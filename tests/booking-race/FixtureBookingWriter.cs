@@ -84,18 +84,34 @@ internal static class FixtureBookingWriter
 
     internal static async Task InsertAllocationAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, FixtureScope scope, PairRequest request,
-        string kind, Guid resource, CancellationToken ct, string state = "confirmed")
+        string kind, Guid resource, CancellationToken ct, string state = "confirmed", int version = 1)
     {
         await using var command = new NpgsqlCommand("""
             INSERT INTO booking_race.allocation (tenant_id,booking_id,snapshot_id,venue_id,resource_id,kind,during,state)
-            VALUES (@tenant,@booking,1,@venue,@resource,@kind,tstzrange(@lo,@hi,'[)'),@state)
+            VALUES (@tenant,@booking,@snapshot,@venue,@resource,@kind,tstzrange(@lo,@hi,'[)'),@state)
             """, connection, transaction);
         AddCommonParameters(command, scope, request);
         command.Parameters.AddWithValue("resource", resource);
         command.Parameters.AddWithValue("kind", kind);
         command.Parameters.AddWithValue("state", state);
+        command.Parameters.AddWithValue("snapshot", version);
         if (await command.ExecuteNonQueryAsync(ct) != 1)
             throw new ProofFailure("Не создано синтетическое назначение ресурса.");
+    }
+
+    internal static async Task InsertNextSnapshotAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        FixtureScope scope, PairRequest request, int version, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO booking_race.snapshot (tenant_id,booking_id,id,venue_id,court_id,coach_id,during)
+            VALUES (@tenant,@booking,@snapshot,@venue,@court,@coach,tstzrange(@lo,@hi,'[)'))
+            """, connection, transaction);
+        AddCommonParameters(command, scope, request);
+        command.Parameters.AddWithValue("snapshot", version);
+        command.Parameters.AddWithValue("court", request.Court);
+        command.Parameters.AddWithValue("coach", request.Coach);
+        if (await command.ExecuteNonQueryAsync(ct) != 1)
+            throw new ProofFailure("Не создан новый неизменяемый снимок синтетической брони.");
     }
 
     private static void AddCommonParameters(NpgsqlCommand command, FixtureScope scope, PairRequest request)

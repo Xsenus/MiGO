@@ -77,7 +77,7 @@ internal sealed class FixtureHoldProof(NpgsqlDataSource source, Func<NpgsqlConne
             partial.Parameters.AddWithValue("booking", old.Id);
             Require(await partial.ExecuteNonQueryAsync(ct) == 1, "Нужен фактический тест частичного освобождения.");
             await ExpectFailureAsync(async () => await tx.CommitAsync(ct),
-                PostgresErrorCodes.ForeignKeyViolation, "race_allocation_state");
+                PostgresErrorCodes.ForeignKeyViolation, "race_allocation_state", "race_current_coach_state");
         }
         await VerifyPairAsync(connection, A, old, "held", "held", Expires, ct);
 
@@ -247,7 +247,7 @@ internal sealed class FixtureHoldProof(NpgsqlDataSource source, Func<NpgsqlConne
         Require(remaining.Count == 0, "Не сохранён ожидаемый точный исход.");
     }
 
-    private static async Task<string> ReadLedgerSignatureAsync(NpgsqlConnection connection, CancellationToken ct)
+    internal static async Task<string> ReadLedgerSignatureAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         // Сравнение всего синтетического набора, не только уже известных ID. Содержимое не логируется.
         await using var select = new NpgsqlCommand("""
@@ -272,10 +272,10 @@ internal sealed class FixtureHoldProof(NpgsqlDataSource source, Func<NpgsqlConne
         Require(await select.ExecuteScalarAsync(ct) is true, "После busy остался элемент проигравшей брони.");
     }
 
-    private static async Task ExpectFailureAsync(Func<Task> action, string state, string key)
+    private static async Task ExpectFailureAsync(Func<Task> action, string state, params string[] keys)
     {
         try { await action(); }
-        catch (PostgresException error) when (error.SqlState == state && error.ConstraintName == key) { return; }
+        catch (PostgresException error) when (error.SqlState == state && keys.Contains(error.ConstraintName)) { return; }
         throw new ProofFailure("Не сработало точное ограничение rollback.");
     }
 

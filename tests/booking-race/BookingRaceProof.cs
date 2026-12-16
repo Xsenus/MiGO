@@ -75,11 +75,12 @@ internal sealed class BookingRaceProof(NpgsqlDataSource source, string run)
                 var incomplete = won with { Id = 105, Start = End.AddHours(1), End = End.AddHours(2) };
                 await FixtureBookingWriter.InsertSnapshotAsync(observer, tx, a, incomplete, ct);
                 await FixtureBookingWriter.InsertAllocationAsync(observer, tx, a, incomplete, "court", incomplete.Court, ct);
-                await ExpectForeignKeyAsync(async () => await tx.CommitAsync(ct), "race_complete_coach");
+                await ExpectForeignKeyAsync(async () => await tx.CommitAsync(ct), "race_complete_coach", "race_current_coach_state");
             }
 
             await VerifyRowsAsync(observer, [(a, won), (a, adjacent), (b, won)], ct);
             await new FixtureHoldProof(source, CheckBackendAsync).RunAsync(observer, ct);
+            await new FixtureMoveProof(source, CheckBackendAsync).RunAsync(observer, ct);
         }
         finally
         {
@@ -211,14 +212,14 @@ internal sealed class BookingRaceProof(NpgsqlDataSource source, string run)
         Require(await check.ExecuteScalarAsync(ct) is true, "Отклонено соединение без идентичности одноразового PG18.");
     }
 
-    private static async Task ExpectForeignKeyAsync(Func<Task> action, string constraint)
+    private static async Task ExpectForeignKeyAsync(Func<Task> action, params string[] constraints)
     {
         try
         {
             await action();
         }
         catch (PostgresException error) when (
-            error.SqlState == PostgresErrorCodes.ForeignKeyViolation && error.ConstraintName == constraint)
+            error.SqlState == PostgresErrorCodes.ForeignKeyViolation && constraints.Contains(error.ConstraintName))
         {
             return;
         }
