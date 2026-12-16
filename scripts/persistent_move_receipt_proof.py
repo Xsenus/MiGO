@@ -4,6 +4,7 @@ import json
 import subprocess
 
 from run_stand import ROOT
+from persistent_move_restore_proof import verify_joined_restore
 
 SEED = ROOT / "infra/stand/c3-receipt-fixture.sql"
 
@@ -88,3 +89,5 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
     print(joined, flush=True)
     print("Persistent receipt 105-05C5: independent snapshot: two new durable receipts only; no stale, FK or rejected-commit rows.",
           flush=True)
+
+    verify_joined_restore(db, dotnet, probe, snapshot, expected)
