@@ -347,3 +347,6 @@ body { container: player / inline-size; }
   .slot:not(:has(:disabled,:checked))::after { width:16px; height:16px; }
   .summary .selection-date .icon { display:none; }
 }
+
+#entry-feedback { margin:8px 0; color:var(--warn); font-weight:650; }
+#entry-feedback:empty { margin:0; }

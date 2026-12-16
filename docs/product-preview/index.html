@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru" data-theme="court">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Клуб и расписание · MiGO</title>
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="visitor.css">
+  <script defer src="shared.js"></script>
+  <script defer src="visitor.js"></script>
+</head>
+<body>
+  <a class="skip" href="#availability">К расписанию</a>
+  <header class="top">
+    <div class="bound top-inner">
+      <span class="brand">
+        <svg aria-hidden="true" viewBox="0 0 36 32" width="34" height="30">
+          <path d="M9 2H36L27 30H0Z" fill="var(--accent)"/>
+          <path d="M7 8H34M2 24H29M18 8L13 24M4 16H32" fill="none" stroke="var(--accent-ink)" stroke-width="1.5"/>
+          <circle cx="24" cy="12" r="2.4" fill="var(--accent-ink)"/>
+        </svg>
+        MiGO
+      </span>
+      <nav aria-label="Разделы демо">
+        <span aria-current="page">Клуб</span>
+        <a href="account.html" data-surface-link>Мои брони</a>
+      </nav>
+      <div class="theme"><label for="theme">Тема</label>
+        <select id="theme" data-theme-picker>
+          <option value="court">Club Court</option>
+          <option value="night">Urban Night</option>
+          <option value="soft">Soft Arena</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="bound layout">
+    <section class="hero" aria-labelledby="headline">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="eyebrow-dot"></span> Пиклбол-клуб · демо</p>
+        <h1 id="headline">Время выйти<br>на корт</h1>
+        <p>Выберите площадку и время. До подтверждения увидите длительность и итоговую стоимость.</p>
+        <a class="hero-link" href="#availability">Посмотреть расписание <span aria-hidden="true">↓</span></a>
+      </div>
+      <svg class="court-drawing" aria-hidden="true" focusable="false" viewBox="0 0 288 118">
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M15 99 98 20h174l-82 79zM102 99l82-79M59 56h173M15 99l83-79M102 99l82-79"/>
+          <path d="M69 99l82-79M134 99l82-79" opacity=".52"/>
+        </g>
+        <circle cx="191" cy="44" r="8" fill="var(--accent)"/>
+      </svg>
+      <p class="hero-note"><span>3 крытых корта</span><span>Слоты по 60 минут</span></p>
+    </section>
+
+    <section id="availability" class="availability" aria-labelledby="availability-title" tabindex="-1">
+      <header class="schedule-head">
+        <p class="eyebrow">Время площадки</p>
+        <h2 id="availability-title">Расписание кортов</h2>
+        <p class="schedule-copy">Свободный слот ведёт к проверке записи, но не резервирует корт.</p>
+        <div class="filters">
+          <div class="filter"><label for="day">Дата</label><select id="day"></select></div>
+          <div class="filter"><label for="court">Корт</label><select id="court"></select></div>
+        </div>
+      </header>
+      <div id="feedback" class="feedback" role="status" aria-atomic="true"></div>
+      <div class="recovery" id="recovery" hidden>
+        <button id="retry-schedule" type="button">Повторить загрузку</button>
+      </div>
+      <div id="schedule" class="list" aria-busy="false">
+        <ul id="slots"></ul>
+      </div>
+      <noscript><p class="schedule-copy">Включите JavaScript для просмотра синтетических слотов.</p></noscript>
+      <details class="demo-tools">
+        <summary>Настройки демонстрации</summary>
+        <div class="demo-settings">
+          <label for="scenario">Состояние расписания</label>
+          <select id="scenario" aria-describedby="scenario-help">
+            <option value="normal">Обычное расписание</option>
+            <option value="empty">Нет свободных слотов</option>
+            <option value="error">Однократный сбой чтения</option>
+          </select>
+          <p id="scenario-help">Меняет только локальный пример. На настоящие брони и платежи не влияет.</p>
+        </div>
+      </details>
+    </section>
+  </main>
+  <footer class="bound footer">
+    <p>Прототип на вымышленных данных. Оплаты и реальные брони отключены.</p>
+  </footer>
+  <template id="slot-template">
+    <li class="slot">
+      <div class="slot-facts">
+        <span class="slot-time"></span>
+        <span class="slot-state"></span>
+      </div>
+      <span class="slot-price"></span>
+      <a class="slot-action" href="player.html">Выбрать</a>
+    </li>
+  </template>
+</body>
+</html>

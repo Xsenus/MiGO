@@ -5,6 +5,7 @@
   const get = id => document.getElementById(id);
   const schedule = get("schedule");
   const slots = get("slot-options");
+  const entryFeedback = get("entry-feedback");
   const filter = get("court-filter");
   const showUnavailable = get("show-unavailable");
   const book = get("book");
@@ -84,12 +85,14 @@
 
   function selectSlot(item) {
     selected = item;
+    entryFeedback.textContent = "";
     clearConflict();
     renderSummary();
   }
 
   function resetSelection() {
     selected = null;
+    entryFeedback.textContent = "";
     clearConflict();
     renderSlots();
   }
@@ -295,6 +298,18 @@
   updatePageLocation();
   const saved = model.receipt();
   if (saved) showReceipt(saved, false);
-  else renderSlots();
+  else {
+    const choice = model.entryChoice();
+    if (choice.slot) {
+      // При переходе с витрины это черновик, не удержание или запись.
+      dayId = choice.slot.dayId;
+      filter.value = choice.slot.courtId;
+      get("day-options").querySelector('input[value="' + dayId + '"]').checked = true;
+      selectSlot(choice.slot);
+    } else if (choice.requested) {
+      entryFeedback.textContent = "Этот слот сейчас недоступен. Выберите другое время.";
+    }
+    renderSlots();
+  }
   window.MiGOPickers?.enhance();
 })();
