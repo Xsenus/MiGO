@@ -80,6 +80,11 @@
             <p><strong>Демо-бронь <span id="receipt-reference"></span></strong></p>
             <p id="receipt-summary"></p>
             <p id="receipt-state"></p>
+            <dl id="receipt-finance" class="receipt-finance" hidden>
+              <dt>Оплата</dt><dd id="admin-payment-state"></dd>
+              <dt>Возврат</dt><dd id="admin-refund-state"></dd>
+              <dt>Чек</dt><dd id="admin-check-state"></dd>
+            </dl>
           </div>
           <div class="receipt-actions">
             <button id="receipt-open" type="button">Показать детали</button>
@@ -100,6 +105,12 @@
         <details class="calendar-tools">
           <summary>Демонстрация сбоя</summary>
           <button id="simulate-calendar-error" type="button">Показать сбой календаря</button>
+        </details>
+        <details id="finance-tools" class="calendar-tools" hidden>
+          <summary>Демособытия оплаты и возврата</summary>
+          <p id="finance-note">Действия меняют только учебную запись. Списаний, возвратов и запросов к провайдеру нет.</p>
+          <button id="demo-paid-event" type="button">Отметить демооплату</button>
+          <button id="demo-refund-event" type="button">Получить демособытие возврата</button>
         </details>
         <noscript>Для просмотра расписания включите JavaScript.</noscript>
       </section>

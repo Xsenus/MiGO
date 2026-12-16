@@ -26,7 +26,7 @@
       id:slot.id, originalId:slot.id, state:"confirmed", revision:1, price:slot.basePrice + (version === "v2" ? priceIncrease : 0),
       reference:"MG-" + slot.dayId.slice(-2) + "-" + slot.courtId.slice(-1) + "-" + slot.time.replace(":",""),
       source, version, dayId:slot.dayId, courtId:slot.courtId,
-      time:slot.time, end:slot.end, duration:slot.duration, paid:false
+      time:slot.time, end:slot.end, duration:slot.duration, paid:false, refund:"none"
     });
   }
   function moveRecord(record, slot) {
@@ -37,8 +37,21 @@
     });
   }
   const cancelRecord = record => Object.freeze({
-    ...record, state:"cancelled", revision:record.revision + 1,
+    ...record, state:"cancelled", refund:record.paid ? "requested" : "none", revision:record.revision + 1,
   });
+  const markDemoPayment = record => Object.freeze({
+    ...record, paid:true, revision:record.revision + 1,
+  });
+  const markDemoRefund = record => Object.freeze({
+    ...record, refund:"confirmed", revision:record.revision + 1,
+  });
+  function finance(record) {
+    return {
+      payment: record.paid ? "Оплачено в демо" : "Не оплачено",
+      refund: {none:"Нет", requested:"Возврат запрошен, ожидает подтверждения", confirmed:"Возвращено в демо"}[record.refund],
+      receipt: record.paid ? "Учебный чек оплаты" : "Не выпущен",
+    };
+  }
   function slots(dayId) {
     const d = days.findIndex(day => day.id === dayId);
     if (d < 0) return [];
@@ -56,7 +69,7 @@
           dayId, courtId:court.id, time:timeAt(h+10), end:timeAt(h+11),
           basePrice, price:isDemo ? booked.price : basePrice + (neededQuote.has(id) ? priceIncrease : 0),
           duration:60, reference:isDemo ? booked.reference : null,
-          status, paid:!isDemo && !isClaimed && status === "booked" && ((h+c+d) % 3 !== 0),
+          status, paid:isDemo ? booked.paid : !isClaimed && status === "booked" && ((h+c+d) % 3 !== 0),
           guest:isDemo ? "Игрок (демо)" : isClaimed ? "Другой игрок (демо)" :
             status === "booked" ? "Игрок " + String(1+h*3+c).padStart(2,"0") : "",
         }));
@@ -77,17 +90,22 @@
   const handoff = findSlot(params.get("demoBooking")), encodedVersion = params.get("demoQuote");
   const encodedSource = params.get("demoFrom");
   const movedId = params.get("demoMove"), cancellation = params.get("demoCancel");
+  const demoPaid = params.get("demoPaid"), demoRefunded = params.get("demoRefund");
   const destination = movedId === null ? null : findSlot(movedId);
-  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom", "demoMove", "demoCancel"];
+  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom", "demoMove", "demoCancel", "demoPaid", "demoRefund"];
   if (handoffKeys.every(key => params.getAll(key).length <= 1) &&
       handoff?.status === "free" &&
       (encodedVersion === null || encodedVersion === "v1" || encodedVersion === "v2") &&
       (encodedSource === null || encodedSource === "player" || encodedSource === "admin") &&
       (movedId === null || destination?.status === "free" && destination.id !== handoff.id) &&
-      (cancellation === null || cancellation === "1")) {
+      (cancellation === null || cancellation === "1") &&
+      (demoPaid === null || demoPaid === "1") &&
+      (demoRefunded === null || demoRefunded === "1" && demoPaid === "1" && cancellation === "1")) {
     booked = receiptFor(handoff, encodedVersion || "v1", encodedSource || "player");
     if (destination) booked = moveRecord(booked, destination);
+    if (demoPaid) booked = markDemoPayment(booked);
     if (cancellation) booked = cancelRecord(booked);
+    if (demoRefunded) booked = markDemoRefund(booked);
   }
 
   function writeHandoff(url) {
@@ -98,6 +116,8 @@
     url.searchParams.set("demoFrom", booked.source);
     if (booked.id !== booked.originalId) url.searchParams.set("demoMove", booked.id);
     if (booked.state === "cancelled") url.searchParams.set("demoCancel", "1");
+    if (booked.paid) url.searchParams.set("demoPaid", "1");
+    if (booked.refund === "confirmed") url.searchParams.set("demoRefund", "1");
     return url;
   }
 
@@ -116,7 +136,7 @@
     const cancel = targetId === null;
     const transferred = booked.id !== booked.originalId;
     const repeatsMove = !cancel && booked.state === "confirmed" && transferred && booked.id === targetId;
-    const repeatsCancellation = cancel && booked.state === "cancelled";
+    const repeatsCancellation = cancel && booked.state === "cancelled" && booked.refund !== "confirmed";
     if ((repeatsMove || repeatsCancellation) && revision === booked.revision - 1) return {outcome:"repeat", booking:booked};
     if (booked.revision !== revision || booked.state !== "confirmed") return {outcome:"stale"};
     if (cancel) {
@@ -131,11 +151,25 @@
     updateLinks();
     return {outcome:cancel ? "cancelled" : "transferred", booking:booked};
   }
+  function demoFinanceEvent(reference, revision, event) {
+    if (!booked || booked.reference !== reference) return {outcome:"unavailable"};
+    if (booked.revision !== revision) return {outcome:"stale"};
+    if (event === "payment" && booked.state === "confirmed" && !booked.paid) {
+      booked = markDemoPayment(booked);
+    } else if (event === "refund" && booked.state === "cancelled" && booked.paid && booked.refund === "requested") {
+      booked = markDemoRefund(booked);
+    } else {
+      // Повтор или неподходящий переход не создают событий и не двигают версию.
+      return {outcome:"unavailable"};
+    }
+    updateLinks();
+    return {outcome:"recorded", booking:booked};
+  }
   window.MiGO = Object.freeze({
     days,courts,slots,money:value => format.format(value)+" ₽",
     booking:() => booked?.id || null,
     receipt:() => booked,
-    changeBooking, writeHandoff,
+    changeBooking, writeHandoff, finance, demoFinanceEvent,
     entryChoice() {
       const choices = params.getAll("demoPick");
       const slot = choices.length === 1 ? findSlot(choices[0]) : null;

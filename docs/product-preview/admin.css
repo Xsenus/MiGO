@@ -201,3 +201,8 @@ footer a { white-space: nowrap; }
 #operation-confirm { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
 @media (max-width:400px) { .receipt-actions { inline-size:100%; } }
 @media (prefers-reduced-motion: reduce) { #booking-operation { animation:none; } }
+
+.receipt-finance { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 10px; margin-top:8px; font-size:.875rem; }
+.receipt-finance dt,#finance-note { color:var(--muted); }
+.receipt-finance dd { margin:0; overflow-wrap:anywhere; font-weight:650; }
+#finance-note { margin-block:0 8px; font-size:.875rem; }

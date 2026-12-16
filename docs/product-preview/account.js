@@ -3,6 +3,7 @@
 
   const model = window.MiGO;
   const saved = model.receipt();
+  const savedFinance = saved && model.finance(saved);
   // Не создаём вторую бронь: кабинет читает тот же снимок демозаписи.
   const fromReceipt = saved && Object.freeze({
     group: saved.state === "cancelled" ? "history" : "upcoming", id: saved.reference, fromReceipt: true,
@@ -11,9 +12,9 @@
     duration: saved.duration, amount: saved.price,
     booking: saved.state === "cancelled" ? ["Отменена в демо", ""]
       : saved.id !== saved.originalId ? ["Перенесена в демо", "good"] : ["Подтверждена в демо", "good"],
-    payment: ["Не оплачено", "warn"],
-    refund: ["Нет", ""],
-    receipt: "Не выпущен",
+    payment: [savedFinance.payment, saved.paid ? "good" : "warn"],
+    refund: [savedFinance.refund, saved.refund === "requested" ? "warn" : saved.refund === "confirmed" ? "good" : ""],
+    receipt: savedFinance.receipt,
   });
   const bookings = Object.freeze([
     { group: "upcoming", id: "MG-DEMO-05", court: "Корт 1", time: "5 января · 18:00–19:00", amount: 1800,
