@@ -22,6 +22,7 @@ internal enum ScheduleImportCode
     AlreadyInPolicy,
     RepeatInFile,
     InputTooLarge,
+    InvalidLineEnding,
     InvalidHeader,
     NoRows,
     TooManyRows,
@@ -44,6 +45,7 @@ internal sealed record ScheduleImportLine(int? Number, ScheduleImportCode Code, 
         ScheduleImportCode.AlreadyInPolicy => "Такое правило уже есть в выбранном расписании.",
         ScheduleImportCode.RepeatInFile => $"Повтор правила из строки {FirstLine}.",
         ScheduleImportCode.InputTooLarge => "Шаблон превышает 32 768 символов.",
+        ScheduleImportCode.InvalidLineEnding => "Допустим перенос строки LF или CRLF, без одиночного CR.",
         ScheduleImportCode.InvalidHeader => "Нужен заголовок kind;start_utc;end_utc в этом порядке.",
         ScheduleImportCode.NoRows => "После заголовка нужна хотя бы одна строка.",
         ScheduleImportCode.TooManyRows => "В запросе может быть не более 256 строк данных.",
@@ -82,6 +84,10 @@ internal static class ScheduleImportPreview
         {
             return Reject(null, ScheduleImportCode.InputTooLarge);
         }
+        if (input is not null && FindBareCarriageReturn(input) is int invalidLine)
+        {
+            return Reject(invalidLine, ScheduleImportCode.InvalidLineEnding);
+        }
 
         using var text = new StringReader(input ?? "");
         var header = text.ReadLine();
@@ -108,14 +114,15 @@ internal static class ScheduleImportPreview
             {
                 report.Add(new(number, error));
             }
-            else if (firstLines.TryGetValue(rule, out var firstLine))
+            // Запоминаем первую каноническую строку даже при переполнении политики.
+            // Повтор ссылается на неё, не стирая исходную ошибку и не становясь кандидатом.
+            else if (!firstLines.TryAdd(rule, number))
             {
-                report.Add(new(number, ScheduleImportCode.RepeatInFile, firstLine));
+                report.Add(new(number, ScheduleImportCode.RepeatInFile, firstLines[rule]));
             }
             else if (known.Contains(rule))
             {
                 report.Add(new(number, ScheduleImportCode.AlreadyInPolicy));
-                firstLines.Add(rule, number);
             }
             else if (plannedIntervals == ScheduleReadLimits.PolicyWindows)
             {
@@ -123,7 +130,6 @@ internal static class ScheduleImportPreview
             }
             else
             {
-                firstLines.Add(rule, number);
                 plannedIntervals++;
                 report.Add(new(number, ScheduleImportCode.Candidate));
             }
@@ -143,6 +149,20 @@ internal static class ScheduleImportPreview
 
     private static ScheduleImportReport Reject(int? number, ScheduleImportCode code) =>
         new(ScheduleImportState.NeedsCorrection, Array.AsReadOnly(new[] { new ScheduleImportLine(number, code) }));
+
+    private static int? FindBareCarriageReturn(string input)
+    {
+        // StringReader сам принимает одиночный CR; здесь считаем только разрешённые разделители.
+        var line = 1;
+        for (var i = 0; i < input.Length; i++)
+        {
+            if (input[i] == '\r' && (i + 1 == input.Length || input[i + 1] != '\n'))
+                return line;
+            if (input[i] == '\n')
+                line++;
+        }
+        return null;
+    }
 
     private static HashSet<TemplateRule> RulesOf(AvailabilityPolicy policy)
     {

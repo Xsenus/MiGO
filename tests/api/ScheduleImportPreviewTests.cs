@@ -127,12 +127,31 @@ public sealed class ScheduleImportPreviewTests
     [Fact]
     public void AllowsBomAndCrLfButRequiresHeaderAndData()
     {
-        Assert.Equal(ScheduleImportState.PreviewReady,
-            ScheduleImportPreview.Analyze(Scope(A), "\uFEFF" + ScheduleImportTemplate.Header + "\r\n" + Opening + "\r\n").State);
+        var crlf = "\uFEFF" + ScheduleImportTemplate.Header + "\r\n" + Opening + "\r\n" + Opening + "\r\n";
+        var report = ScheduleImportPreview.Analyze(Scope(A), crlf);
+        Assert.Equal(ScheduleImportState.PreviewReady, report.State);
+        Assert.Equal([new(2, ScheduleImportCode.Candidate), new(3, ScheduleImportCode.RepeatInFile, 2)], report.Lines);
         Assert.Equal(new(1, ScheduleImportCode.InvalidHeader),
             Assert.Single(ScheduleImportPreview.Analyze(Scope(A), null).Lines));
         Assert.Equal(new(2, ScheduleImportCode.NoRows),
             Assert.Single(ScheduleImportPreview.Analyze(Scope(A), ScheduleImportTemplate.Header + "\n").Lines));
+    }
+
+    [Fact]
+    public void BareCarriageReturnReportsItsPhysicalLineAndNeverEchoesIt()
+    {
+        const string marker = "fixture-raw-cell";
+        var mixed = ScheduleImportTemplate.Header + "\r\n" + Opening + "\n" + marker + "\r" + Opening;
+        var report = ScheduleImportPreview.Analyze(Scope(A), mixed);
+        Assert.Equal(ScheduleImportState.NeedsCorrection, report.State);
+        Assert.Equal(0, report.Candidates);
+        Assert.Equal(new(3, ScheduleImportCode.InvalidLineEnding), Assert.Single(report.Lines));
+        Assert.Contains("одиночного CR", report.Lines[0].Message);
+        Assert.DoesNotContain(marker, JsonSerializer.Serialize(report));
+        Assert.Equal(new(1, ScheduleImportCode.InvalidLineEnding),
+            Assert.Single(ScheduleImportPreview.Analyze(Scope(A), ScheduleImportTemplate.Header + "\r" + Opening).Lines));
+        Assert.Equal(new(2, ScheduleImportCode.InvalidLineEnding),
+            Assert.Single(ScheduleImportPreview.Analyze(Scope(A), File(Opening) + "\r").Lines));
     }
 
     [Fact]
@@ -168,12 +187,16 @@ public sealed class ScheduleImportPreviewTests
             }
         };
         var report = ScheduleImportPreview.Analyze(scope, File(Opening, Opening,
-            "closed;2027-01-12T15:00:00Z;2027-01-12T17:00:00Z", Opening));
+            "closed;2027-01-12T15:00:00Z;2027-01-12T17:00:00Z",
+            "closed;2027-01-12T15:00:00+00:00;2027-01-12T17:00:00+00:00", Opening));
         Assert.Equal(ScheduleImportState.NeedsCorrection, report.State);
+        Assert.Equal(1, report.Candidates);
+        Assert.Equal(1, report.Errors);
         Assert.Equal(
             [
                 new(2, ScheduleImportCode.Candidate), new(3, ScheduleImportCode.RepeatInFile, 2),
-                new(4, ScheduleImportCode.PolicyCapacityExceeded), new(5, ScheduleImportCode.RepeatInFile, 2)
+                new(4, ScheduleImportCode.PolicyCapacityExceeded), new(5, ScheduleImportCode.RepeatInFile, 4),
+                new(6, ScheduleImportCode.RepeatInFile, 2)
             ], report.Lines);
         Assert.Equal(255, scope.Policy.Breaks.Count);
     }
