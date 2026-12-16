@@ -7,10 +7,18 @@ namespace MiGO.Api.Modules.Access;
 // Вход от уже проверившего public route и идентичность серверного адаптера. Не DTO и не проверка cookie/токена.
 internal readonly record struct VerifiedVenueCalendarContext(string RegisteredPublicId, StandSessionSelection Session);
 
+// Наблюдение фазы только для внутренней пробы. Не сериализуется и не меняет внешнюю форму отказа.
+internal enum PostgresReadPhase { NoFinalCheck, FinalMatched, FinalMissing, FinalRevisionChanged, InvalidProjection, StorageFailure }
+internal readonly record struct ObservedBookingRead(BookingObjectRead Response, PostgresReadPhase Phase);
+
 // Внутренний путь карточки календаря. Не регистрируется в DI, не принимает DSN и не выдаёт права.
 internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, NpgsqlDataSource app)
 {
     internal async ValueTask<BookingObjectRead> ReadAsync(VerifiedVenueCalendarContext context,
+        Guid venue, Guid booking, CancellationToken cancellation) =>
+        (await ReadObservedAsync(context, venue, booking, cancellation)).Response;
+
+    internal async ValueTask<ObservedBookingRead> ReadObservedAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -54,25 +62,26 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                 BookingReadView.VenueCalendar, booking, ct);
             await tx.CommitAsync(ct);
             ct.ThrowIfCancellationRequested();
-            return result;
+            return new(result, facts.Phase);
         }
         catch (NpgsqlException)
         {
             cancellation.ThrowIfCancellationRequested();
-            return Unavailable(); // Никогда не возвращаем SQLSTATE, конфигурацию или ранее прочитанный материал.
+            return Unavailable(PostgresReadPhase.StorageFailure); // Ни SQLSTATE, ни ранее прочитанного материала.
         }
         catch (TimeoutException)
         {
             cancellation.ThrowIfCancellationRequested();
-            return Unavailable();
+            return Unavailable(PostgresReadPhase.StorageFailure);
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && ct.IsCancellationRequested)
         {
-            return Unavailable();
+            return Unavailable(PostgresReadPhase.StorageFailure);
         }
     }
 
-    private static BookingObjectRead Unavailable() => new(ScopedReadStatus.Unavailable);
+    private static ObservedBookingRead Unavailable(PostgresReadPhase phase = PostgresReadPhase.NoFinalCheck) =>
+        new(new(ScopedReadStatus.Unavailable), phase);
 
     private static bool ValidPublicId(string? id) =>
         id is { Length: >= 1 and <= 80 } && id[0] != '-' && id[^1] != '-' &&
@@ -87,6 +96,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
     {
         private Stamp? first;
         private bool checkedFirst;
+        internal PostgresReadPhase Phase { get; private set; }
 
         public async ValueTask<BookingReadAuthority?> ReadAuthorityAsync(BookingSelection selection, CancellationToken ct)
         {
@@ -121,6 +131,11 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                 checkedFirst = true;
                 first = observed;
             }
+            else
+            {
+                Phase = observed is null ? PostgresReadPhase.FinalMissing :
+                    observed != first ? PostgresReadPhase.FinalRevisionChanged : PostgresReadPhase.FinalMatched;
+            }
             if (observed is null || observed != first)
                 return null;
             return new(new(selection.Scope, selection.SubjectId, TenantActive: true),
@@ -138,9 +153,14 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             // RLS отделяет tenant даже без WHERE, а собственный запрос отсеивает площадку до LIMIT.
             await using var command = new NpgsqlCommand("""
                 /* migo-c1-object */
-                SELECT b.tenant_id, b.venue_id, b.id, b.client_id, b.starts_at, b.ends_at, b.state
+                SELECT b.tenant_id, b.venue_id, b.id, b.client_id,
+                    CASE WHEN b.starts_at >= bounds.lo AND b.starts_at < bounds.hi THEN b.starts_at END,
+                    CASE WHEN b.ends_at >= bounds.lo AND b.ends_at < bounds.hi THEN b.ends_at END,
+                    b.state
                 FROM migo_c1_read.booking AS b
                 JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (b.tenant_id,b.venue_id)
+                CROSS JOIN (SELECT TIMESTAMPTZ '0001-01-01 00:00:00+00' AS lo,
+                                   TIMESTAMPTZ '9999-12-31 00:00:00+00' + INTERVAL '24 hours' AS hi) AS bounds
                 WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND b.id=@id AND v.data_revision=@revision
                 LIMIT @take
                 """, connection, tx);
@@ -151,9 +171,17 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             var rows = new List<BookingReadFact>();
             await using var r = await command.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
+            {
+                // Допустимый для PostgreSQL timestamptz может не помещаться в CLR. Не скрываем строку фильтром.
+                if (r.IsDBNull(4) || r.IsDBNull(5))
+                {
+                    Phase = PostgresReadPhase.InvalidProjection;
+                    return null;
+                }
                 rows.Add(new(new(r.GetGuid(0), RoleScopeKind.Venue, r.GetGuid(1)), r.GetGuid(2), r.GetGuid(3), null,
                     new(r.GetFieldValue<DateTimeOffset>(4), r.GetFieldValue<DateTimeOffset>(5)),
                     (ReadBookingState)r.GetInt16(6), ReadFreshness.Current));
+            }
             return new(demand, ReadFreshness.Current, rows.AsReadOnly());
         }
 

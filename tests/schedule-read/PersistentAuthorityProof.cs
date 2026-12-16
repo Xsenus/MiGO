@@ -14,6 +14,7 @@ internal static class PersistentAuthorityProof
     private static readonly Guid Subject2 = Guid.Parse("30000000-0000-0000-0000-000000000002");
     private static readonly Guid Booking = Guid.Parse("40000000-0000-0000-0000-000000000001");
     private static readonly Guid Missing = Guid.Parse("40000000-0000-0000-0000-000000000002");
+    private static readonly Guid UnsupportedTime = Guid.Parse("40000000-0000-0000-0000-000000000003");
     private static readonly DateTimeOffset Day = new(2030, 1, 2, 0, 0, 0, TimeSpan.Zero);
 
     internal static async Task<int> RunAsync(string path, bool reopened)
@@ -33,7 +34,8 @@ internal static class PersistentAuthorityProof
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var ct = timeout.Token;
             await using var leftResolver = MakeSource(socket, "migo_probe_resolver", resolverPassword!, "c1-left-resolver");
-            await using var leftRead = MakeSource(socket, "migo_c1_reader", readPassword!, "c1-left-reader");
+            // Только второй одноразовый процесс: не позволяем Npgsql скрыть уборку LOCAL-контекста сбросом.
+            await using var leftRead = MakeSource(socket, "migo_c1_reader", readPassword!, "c1-left-reader", noReset: reopened);
             await VerifyResolverAsync(leftResolver, socket.Run, ct);
             var leftPid = await VerifyCleanAsync(leftRead, socket.Run, ct);
             var left = new PostgresVenueBookingRead(leftResolver, leftRead);
@@ -45,7 +47,8 @@ internal static class PersistentAuthorityProof
                 await FoundAsync(left, Context("fixture-b", 1, B, Subject1), Venue1, 14, ct);
                 Require(await VerifyCleanAsync(leftRead, socket.Run, ct) == leftPid,
                     "После перезапуска не подтверждён чистый lease.");
-                Console.WriteLine("Persistent read 105-05C1: second process confirms durable revocation, A2/B intact.");
+                Console.WriteLine("Persistent read 105-05C1: second process confirms durable revocation, A2/B intact; " +
+                    "raw GUC clean on reused backend without pool reset (fixture only).");
                 return 0;
             }
 
@@ -67,6 +70,10 @@ internal static class PersistentAuthorityProof
             await FoundAsync(right, a1, Venue1, 10, ct);
             await DeniedAsync(left, a1, Venue2, Booking, ct);
             await DeniedAsync(left, a1, Venue1, Missing, ct);
+            var invalid = await left.ReadObservedAsync(a1, Venue1, UnsupportedTime, ct);
+            Require(invalid.Phase == PostgresReadPhase.InvalidProjection &&
+                invalid.Response.Status == ScopedReadStatus.Unavailable && invalid.Response.Row is null,
+                "Запись вне диапазона времени CLR не отклонена на этапе отображения.");
             await DeniedAsync(left, a1 with { RegisteredPublicId = "fixture-b" }, Venue1, Booking, ct);
             foreach (var route in new[] { "fixture-disabled", "fixture-conflict", "fixture-unknown", "fixture-a " })
                 await DeniedAsync(left, a1 with { RegisteredPublicId = route }, Venue1, Booking, ct);
@@ -80,7 +87,7 @@ internal static class PersistentAuthorityProof
             await DuringBlockedReadAsync(control, left, a1, leftPid, """
                 UPDATE migo_c1_read.booking SET starts_at=starts_at+interval '1 hour', ends_at=ends_at+interval '1 hour'
                 WHERE tenant_id=@tenant AND venue_id=@venue AND id=@booking
-                """, rows: 1, ct);
+                """, rows: 1, PostgresReadPhase.FinalRevisionChanged, ct);
             await FoundAsync(left, a1, Venue1, 11, ct);
             await FoundAsync(right, a1, Venue1, 11, ct);
 
@@ -88,12 +95,12 @@ internal static class PersistentAuthorityProof
             await DuringBlockedReadAsync(control, left, a1, leftPid, """
                 UPDATE migo_c1_read.membership SET active=false WHERE tenant_id=@tenant AND account_id=@subject;
                 UPDATE migo_c1_read.membership SET active=true WHERE tenant_id=@tenant AND account_id=@subject
-                """, rows: 2, ct);
+                """, rows: 2, PostgresReadPhase.FinalRevisionChanged, ct);
             await FoundAsync(right, a1, Venue1, 11, ct);
 
             await DuringBlockedReadAsync(control, left, a1, leftPid, """
                 UPDATE migo_c1_read.membership SET active=false WHERE tenant_id=@tenant AND account_id=@subject
-                """, rows: 1, ct);
+                """, rows: 1, PostgresReadPhase.FinalMissing, ct);
             await DeniedAsync(left, a1, Venue1, Booking, ct);
             await DeniedAsync(right, a1, Venue1, Booking, ct);
             await FoundAsync(left, a2, Venue2, 12, ct);
@@ -102,7 +109,7 @@ internal static class PersistentAuthorityProof
                     await VerifyCleanAsync(rightRead, socket.Run, ct) == rightPid,
                 "Чистые исходные backend не переиспользованы.");
             Console.WriteLine("Persistent read 105-05C1: exact resolver, read-only ACL/RLS, two pools and separate writer; " +
-                "observed DB blockage with committed data revision, membership ABA and revocation before recheck.");
+                "final SQL observed data revision, membership ABA, revocation; out-of-range time denied.");
             return 0;
         }
         catch (PostgresException error)
@@ -119,7 +126,7 @@ internal static class PersistentAuthorityProof
     }
 
     private static async Task DuringBlockedReadAsync(NpgsqlConnection writer, PostgresVenueBookingRead api,
-        VerifiedVenueCalendarContext context, int readerPid, string mutation, int rows, CancellationToken ct)
+        VerifiedVenueCalendarContext context, int readerPid, string mutation, int rows, PostgresReadPhase expectedPhase, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(4));
@@ -128,7 +135,7 @@ internal static class PersistentAuthorityProof
         await using (var hold = new NpgsqlCommand("LOCK TABLE migo_c1_read.booking IN ACCESS EXCLUSIVE MODE", writer, tx))
             await hold.ExecuteNonQueryAsync(bounded);
 
-        var reading = api.ReadAsync(context, Venue1, Booking, bounded).AsTask();
+        var reading = api.ReadObservedAsync(context, Venue1, Booking, bounded).AsTask();
         try
         {
             // Наблюдаем настоящий lock wait на запросе данных, не симулируем гонку задержкой.
@@ -157,8 +164,9 @@ internal static class PersistentAuthorityProof
             Require(await change.ExecuteNonQueryAsync(bounded) == rows, "Неверный объём контрольного изменения.");
             await tx.CommitAsync(bounded);
             var result = await reading;
-            Require(result.Status == ScopedReadStatus.Unavailable && result.Row is null,
-                "Ревизия или отзыв между SQL-проверками не предотвратили выдачу.");
+            Require(result.Response.Status == ScopedReadStatus.Unavailable && result.Response.Row is null &&
+                    result.Phase == expectedPhase,
+                "Не подтверждена причина отказа финальной auth-проверки, например запрос мог истечь.");
         }
         finally
         {
@@ -240,12 +248,12 @@ internal static class PersistentAuthorityProof
         return await q.ExecuteScalarAsync(ct) is true;
     }
 
-    private static NpgsqlDataSource MakeSource(StandSocket socket, string role, string password, string application) =>
+    private static NpgsqlDataSource MakeSource(StandSocket socket, string role, string password, string application, bool noReset = false) =>
         NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder
         {
             Host = socket.Path, Port = StandSocket.Port, Database = StandSocket.Database, Username = role,
             Password = password, SslMode = SslMode.Disable, IncludeErrorDetail = false, MaxPoolSize = 1,
-            NoResetOnClose = false, Multiplexing = false, Enlist = false, Timeout = 2, CommandTimeout = 3,
+            NoResetOnClose = noReset, Multiplexing = false, Enlist = false, Timeout = 2, CommandTimeout = 3,
             ApplicationName = application,
         }.ConnectionString);
 
