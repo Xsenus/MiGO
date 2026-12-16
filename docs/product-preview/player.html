@@ -159,7 +159,10 @@
       <dl class="receipt-facts">
         <div><dt>Номер демозаписи</dt><dd id="receipt-reference"></dd></div>
         <div><dt>Итого по демо</dt><dd id="receipt-price"></dd></div>
-        <div><dt>Списано</dt><dd>0 ₽</dd></div>
+        <div id="receipt-test-payment" hidden><dt>Оплата</dt><dd id="receipt-payment"></dd></div>
+        <div id="receipt-test-refund" hidden><dt>Возврат</dt><dd id="receipt-refund"></dd></div>
+        <div id="receipt-test-check" hidden><dt>Чек</dt><dd id="receipt-check"></dd></div>
+        <div><dt>Списано реально</dt><dd>0 ₽</dd></div>
       </dl>
       <p>Настоящий корт не занят. Полный демо-кабинет покажет эту же запись и её статусы.</p>
       <a id="open-account" href="account.html" data-surface-link class="primary">Открыть мои брони <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
@@ -215,7 +218,9 @@
       <div><dt>Длительность</dt><dd id="my-bookings-duration"></dd></div>
       <div><dt>Номер демозаписи</dt><dd id="my-bookings-reference"></dd></div>
       <div><dt>Итого по демо</dt><dd id="my-bookings-price"></dd></div>
-      <div><dt>Списано</dt><dd>0 ₽</dd></div>
+      <div id="summary-test-payment" hidden><dt>Оплата</dt><dd id="summary-payment"></dd></div>
+      <div id="summary-test-refund" hidden><dt>Возврат</dt><dd id="summary-refund"></dd></div>
+      <div><dt>Списано реально</dt><dd>0 ₽</dd></div>
     </dl>
   </dialog>
 

@@ -125,13 +125,23 @@
     const slot = findSlot(record?.id);
     const strip = get("receipt-strip");
     strip.hidden = !slot;
+    get("finance-tools").hidden = !slot;
     if (!slot) return;
     get("receipt-reference").textContent = record.reference;
     get("receipt-summary").textContent = [dayFor(slot).date, interval(slot), courtFor(slot).name, money(record.price)].join(" · ");
     const cancelled = record.state === "cancelled";
     const transferred = record.id !== record.originalId;
-    get("receipt-state").textContent = cancelled ? "Отменена · Не оплачено, возврат не нужен"
-      : transferred ? "Перенесена · Не оплачено" : "Подтверждена в демо · Не оплачено";
+    const values = demo.finance(record);
+    get("receipt-state").textContent = record.paid
+      ? (cancelled ? "Отменена в демо" : transferred ? "Перенесена в демо" : "Подтверждена в демо")
+      : cancelled ? "Отменена · Не оплачено, возврат не нужен"
+        : transferred ? "Перенесена · Не оплачено" : "Подтверждена в демо · Не оплачено";
+    get("receipt-finance").hidden = !record.paid;
+    get("admin-payment-state").textContent = values.payment;
+    get("admin-refund-state").textContent = values.refund;
+    get("admin-check-state").textContent = values.receipt;
+    get("demo-paid-event").disabled = calendarPhase !== "ready" || cancelled || record.paid;
+    get("demo-refund-event").disabled = calendarPhase !== "ready" || record.refund !== "requested";
     get("receipt-open").hidden = cancelled;
     get("move-booking").hidden = cancelled || transferred;
     get("cancel-booking").hidden = cancelled;
@@ -162,7 +172,9 @@
     get("operation-title").textContent = move ? "Перенос демо-брони" : "Отмена демо-брони";
     get("operation-description").textContent = move
       ? "Проверьте новое время. Номер и согласованная стоимость не изменятся. Если новый слот занят, прежнее время останется за записью."
-      : "Подтвердите отмену: слот освободится, а номер и сведения о записи останутся в истории. Оплата не проводилась.";
+      : record.paid
+        ? "Слот освободится, номер и сумма останутся в истории. Создастся только учебный запрос на возврат; он не считается исполненным."
+        : "Подтвердите отмену: слот освободится, а номер и сведения о записи останутся в истории. Оплата не проводилась.";
     get("operation-current").textContent = record.reference + " · " + get("receipt-summary").textContent;
     get("operation-target").hidden = !move;
     operationFeedback.textContent = "";
@@ -203,13 +215,35 @@
     get("receipt-operation-status").textContent = result.outcome === "transferred"
       ? "Демо-бронь перенесена. День и фильтр календаря сохранены."
       : result.outcome === "cancelled"
-        ? "Демо-бронь отменена, слот свободен. Запись осталась в истории."
+        ? (result.booking.paid ? "Демо-бронь отменена. Возврат запрошен, подтверждения пока нет."
+          : "Демо-бронь отменена, слот свободен. Запись осталась в истории.")
         : "Эта команда уже выполнена.";
-    const url = demo.writeHandoff(new URL(location.href));
-    try { history.replaceState(null, "", url.href); } catch { /* ссылки сохраняют демо даже без History API */ }
+    persistReceiptLocation();
     operationDialog.close();
     render();
     window.MiGOPickers?.refresh?.(filter);
+  }
+
+  function persistReceiptLocation() {
+    const url = demo.writeHandoff(new URL(location.href));
+    try { history.replaceState(null, "", url.href); } catch { /* ссылки сохраняют демо даже без History API */ }
+  }
+
+  for (const kind of ["payment", "refund"]) {
+    const button = get(kind === "payment" ? "demo-paid-event" : "demo-refund-event");
+    button.addEventListener("click", () => {
+      const record = receipt();
+      if (button.disabled || !record || calendarPhase !== "ready") return;
+      const result = demo.demoFinanceEvent(record.reference, record.revision, kind);
+      if (result.outcome !== "recorded") return;
+      if (document.activeElement === button) get("receipt-strip").focus();
+      get("receipt-operation-status").textContent = kind === "payment"
+        ? "Тестовый статус оплаты получен. Реальных списаний нет."
+        : "Возврат подтверждён демособытием. Реального перевода не было.";
+      persistReceiptLocation();
+      render();
+      window.MiGOPickers?.refresh?.(filter);
+    });
   }
 
   for (const item of days) get("operation-day").add(new Option(item.label + ", " + item.date, item.id));

@@ -108,6 +108,11 @@
     ].join(" · ");
     get("receipt-price").textContent = amount(item.price);
     get("receipt-reference").textContent = item.reference;
+    const values = model.finance(item);
+    for (const [key, value] of Object.entries({payment:values.payment, refund:values.refund, check:values.receipt})) {
+      get("receipt-test-" + key).hidden = !item.paid;
+      get("receipt-" + key).textContent = value;
+    }
     if (moveFocus) get("receipt-title").focus();
   }
 
@@ -270,6 +275,11 @@
         get("my-bookings-duration").textContent = duration(saved);
         get("my-bookings-price").textContent = amount(saved.price);
         get("my-bookings-reference").textContent = saved.reference;
+        const values = model.finance(saved);
+        get("summary-test-payment").hidden = !saved.paid;
+        get("summary-test-refund").hidden = !saved.paid;
+        get("summary-payment").textContent = values.payment;
+        get("summary-refund").textContent = values.refund;
       }
       account.showModal();
     });
