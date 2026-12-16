@@ -41,6 +41,7 @@ internal sealed class BookingRaceProof(NpgsqlDataSource source, string run)
                     AND NOT has_table_privilege('migo_api','booking_race.booking','SELECT,INSERT,UPDATE,DELETE')
                     AND NOT has_table_privilege('migo_api','booking_race.snapshot','SELECT,INSERT,UPDATE,DELETE')
                     AND NOT has_table_privilege('migo_api','booking_race.allocation','SELECT,INSERT,UPDATE,DELETE')
+                    AND NOT has_table_privilege('migo_api','booking_race.fixture_payment_outcome','SELECT,INSERT,UPDATE,DELETE')
                 """, observer);
             Require(await inaccessible.ExecuteScalarAsync(ct) is true, "Учебная книга не должна быть доступна migo_api.");
 
@@ -78,6 +79,7 @@ internal sealed class BookingRaceProof(NpgsqlDataSource source, string run)
             }
 
             await VerifyRowsAsync(observer, [(a, won), (a, adjacent), (b, won)], ct);
+            await new FixtureHoldProof(source, CheckBackendAsync).RunAsync(observer, ct);
         }
         finally
         {

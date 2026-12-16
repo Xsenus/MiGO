@@ -18,7 +18,7 @@ internal static class FixtureBookingWriter
         var insertedCourt = false;
         try
         {
-            if (!await LockResourcesAsync(connection, transaction, scope, request, ct))
+            if (!await LockResourcesAsync(connection, transaction, scope.Tenant, [request.Court, request.Coach], ct))
             {
                 await transaction.RollbackAsync(ct);
                 return new(request.Id, PairStatus.OutsideFixture, false);
@@ -41,34 +41,34 @@ internal static class FixtureBookingWriter
         }
     }
 
-    private static async Task<bool> LockResourcesAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, FixtureScope scope, PairRequest request, CancellationToken ct)
+    internal static async Task<bool> LockResourcesAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid tenant, Guid[] resourceIds, CancellationToken ct)
     {
         // Общий порядок по каноническим UUID, вне зависимости от порядка корта и тренера в заявке.
         await using var lockQuery = new NpgsqlCommand("""
             SELECT /* booking-race-resource-lock */ id
             FROM migo_catalog.resource
-            WHERE tenant_id=@tenant AND id IN (@court,@coach)
+            WHERE tenant_id=@tenant AND id=ANY(@resources)
             ORDER BY id
             FOR NO KEY UPDATE
             """, connection, transaction);
-        lockQuery.Parameters.AddWithValue("tenant", scope.Tenant);
-        lockQuery.Parameters.AddWithValue("court", request.Court);
-        lockQuery.Parameters.AddWithValue("coach", request.Coach);
+        lockQuery.Parameters.AddWithValue("tenant", tenant);
+        lockQuery.Parameters.AddWithValue("resources", resourceIds);
         var rows = 0;
         await using var locked = await lockQuery.ExecuteReaderAsync(ct);
         while (await locked.ReadAsync(ct))
             rows++;
-        return rows == 2;
+        return rows == resourceIds.Length;
     }
 
     internal static async Task InsertSnapshotAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, FixtureScope scope, PairRequest request, CancellationToken ct)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, FixtureScope scope, PairRequest request, CancellationToken ct,
+        DateTimeOffset? expiresAt = null)
     {
         await using var command = new NpgsqlCommand("""
             WITH created AS (
-                INSERT INTO booking_race.booking (tenant_id,id,current_snapshot)
-                VALUES (@tenant,@booking,1) RETURNING tenant_id,id,current_snapshot
+                INSERT INTO booking_race.booking (tenant_id,id,current_snapshot,state,expires_at)
+                VALUES (@tenant,@booking,1,@state,@expires) RETURNING tenant_id,id,current_snapshot
             )
             INSERT INTO booking_race.snapshot (tenant_id,booking_id,id,venue_id,court_id,coach_id,during)
             SELECT tenant_id,id,current_snapshot,@venue,@court,@coach,tstzrange(@lo,@hi,'[)') FROM created
@@ -76,21 +76,24 @@ internal static class FixtureBookingWriter
         AddCommonParameters(command, scope, request);
         command.Parameters.AddWithValue("court", request.Court);
         command.Parameters.AddWithValue("coach", request.Coach);
+        command.Parameters.AddWithValue("state", expiresAt is null ? "confirmed" : "held");
+        command.Parameters.AddWithValue("expires", NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)expiresAt ?? DBNull.Value);
         if (await command.ExecuteNonQueryAsync(ct) != 1)
             throw new ProofFailure("Не создан точный снимок синтетической брони.");
     }
 
     internal static async Task InsertAllocationAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, FixtureScope scope, PairRequest request,
-        string kind, Guid resource, CancellationToken ct)
+        string kind, Guid resource, CancellationToken ct, string state = "confirmed")
     {
         await using var command = new NpgsqlCommand("""
-            INSERT INTO booking_race.allocation (tenant_id,booking_id,snapshot_id,venue_id,resource_id,kind,during)
-            VALUES (@tenant,@booking,1,@venue,@resource,@kind,tstzrange(@lo,@hi,'[)'))
+            INSERT INTO booking_race.allocation (tenant_id,booking_id,snapshot_id,venue_id,resource_id,kind,during,state)
+            VALUES (@tenant,@booking,1,@venue,@resource,@kind,tstzrange(@lo,@hi,'[)'),@state)
             """, connection, transaction);
         AddCommonParameters(command, scope, request);
         command.Parameters.AddWithValue("resource", resource);
         command.Parameters.AddWithValue("kind", kind);
+        command.Parameters.AddWithValue("state", state);
         if (await command.ExecuteNonQueryAsync(ct) != 1)
             throw new ProofFailure("Не создано синтетическое назначение ресурса.");
     }
