@@ -1,0 +1,256 @@
+"""Репетиция первой миграции каталога только в собственной одноразовой PostgreSQL 18."""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+
+from run_stand import BASELINE_ID, Database, ROOT, clean_env
+
+CATALOG_ID = "20261216000200_CatalogBaseline"
+CATALOG_HISTORY = 'migo_meta."__CatalogMigrationsHistory"'
+MIGRATOR = ROOT / "src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll"
+A = "10000000-0000-0000-0000-000000000001"
+B = "10000000-0000-0000-0000-000000000002"
+A1 = "20000000-0000-0000-0000-000000000001"  # Такой же локальный ID у B1.
+A2 = "20000000-0000-0000-0000-000000000002"
+COURT = "30000000-0000-0000-0000-000000000001"
+COURT2 = "30000000-0000-0000-0000-000000000002"
+COACH = "30000000-0000-0000-0000-000000000003"
+B_ONLY = "30000000-0000-0000-0000-000000000004"
+TABLES = ("tenant", "venue", "resource", "resource_venue")
+
+
+def sql(db, role, label, statement, *, rejected=None):
+    result = db.psql(role, "migo_stand", sql=statement, timeout=12)
+    if rejected is not None:
+        if result.returncode == 0 or rejected not in result.stderr:
+            raise RuntimeError(f"Не доказан отказ {rejected}: {label}.")
+    elif result.returncode:
+        # Только одноразовые данные; пароль/DSN не входят ни в SQL, ни в сообщение.
+        raise RuntimeError(f"Не прошла проверка «{label}»: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def require(condition, explanation):
+    if not condition:
+        raise RuntimeError(explanation)
+
+
+def owner_sql(db, label, statement, *, tenant=None, rejected=None):
+    # SET ROLE вызван контрольным bootstrap только внутри своего лабораторного кластера.
+    scope = "" if tenant is None else f"SET LOCAL migo.tenant_id = '{tenant}';"
+    return sql(db, "migo_bootstrap", label,
+        f"BEGIN; SET LOCAL ROLE migo_owner; {scope}\n{statement}\n{'ROLLBACK' if rejected else 'COMMIT'};",
+        rejected=rejected)
+
+
+def apply_catalog(db, dotnet, *, forced_failure=False):
+    with db.migrator_lease() as password:
+        result = subprocess.run(
+            [dotnet, MIGRATOR, "--catalog", db.socket], input=password + "\n", env=db.env,
+            cwd=ROOT, text=True, capture_output=True, timeout=20,
+        )
+    db.assert_migrator_revoked()
+    if forced_failure:
+        require(result.returncode != 0 and "применение каталога" in result.stderr and "SQLSTATE 23514" in result.stderr,
+                f"Не подтверждён ожидаемый отказ записи версии каталога: {result.stderr.strip()}")
+    else:
+        require(result.returncode == 0 and "Каталог подтверждён." in result.stdout,
+                f"Каталог не применился: {result.stderr.strip()}")
+
+
+def migration_lifecycle(db, dotnet):
+    db.bootstrap()
+    db.migrate(dotnet, MIGRATOR, prove_failure=False)
+    require(db.bootstrap_sql("SELECT to_regnamespace('migo_catalog') IS NULL;") == "t",
+            "Техническая baseline неожиданно создала каталог.")
+    # Контрольное ограничение ломает только последнюю запись EF уже после выполнения Up.
+    owner_sql(db, "сторожевой CHECK истории", f"""
+        CREATE TABLE {CATALOG_HISTORY} (
+            "MigrationId" varchar(150) PRIMARY KEY,
+            "ProductVersion" varchar(32) NOT NULL,
+            CHECK ("MigrationId" <> '{CATALOG_ID}')
+        );
+    """)
+    apply_catalog(db, dotnet, forced_failure=True)
+    require(db.bootstrap_sql(f"""
+        SELECT to_regnamespace('migo_catalog') IS NULL
+           AND NOT EXISTS (SELECT 1 FROM {CATALOG_HISTORY})
+           AND (SELECT count(*) FROM migo_meta."__EFMigrationsHistory") = 1;
+    """) == "t", "После позднего отказа остался DDL каталога или запись версии.")
+    print("Catalog rollback: поздний отказ записи EF (23514), схема/RLS/ACL не остались, версия каталога не записана.")
+    owner_sql(db, "удаление лабораторного сторожа", f"DROP TABLE {CATALOG_HISTORY};")
+
+    for _ in range(2):
+        apply_catalog(db, dotnet)
+    require(db.bootstrap_sql(f'SELECT "MigrationId" FROM {CATALOG_HISTORY};') == CATALOG_ID,
+            "Два применения не дали ровно одну ожидаемую версию каталога.")
+    require(db.bootstrap_sql('SELECT "MigrationId" FROM migo_meta."__EFMigrationsHistory";') == BASELINE_ID,
+            "Отдельная техническая история изменилась.")
+    print("Catalog EF: два применения, одна продуктовая версия и одна неизменная техническая baseline.")
+
+
+def fixtures(db):
+    for tenant, site, zone in ((A, A1, "Europe/Berlin"), (B, A1, "UTC")):
+        owner_sql(db, "организация, площадка, корт и тренер", f"""
+            INSERT INTO migo_catalog.tenant (id) VALUES ('{tenant}');
+            INSERT INTO migo_catalog.venue (tenant_id,id,timezone_name) VALUES ('{tenant}','{site}','{zone}');
+            INSERT INTO migo_catalog.resource (tenant_id,id,kind,court_venue_id) VALUES
+                ('{tenant}','{COURT}','court','{site}'), ('{tenant}','{COACH}','coach',NULL);
+            INSERT INTO migo_catalog.resource_venue (tenant_id,venue_id,resource_id,kind) VALUES
+                ('{tenant}','{site}','{COURT}','court'), ('{tenant}','{site}','{COACH}','coach');
+        """, tenant=tenant)
+    owner_sql(db, "вторая площадка первого клуба и тот же тренер", f"""
+        INSERT INTO migo_catalog.venue (tenant_id,id,timezone_name) VALUES ('{A}','{A2}','Asia/Novosibirsk');
+        INSERT INTO migo_catalog.resource (tenant_id,id,kind,court_venue_id) VALUES ('{A}','{COURT2}','court','{A2}');
+        INSERT INTO migo_catalog.resource_venue (tenant_id,venue_id,resource_id,kind) VALUES
+            ('{A}','{A2}','{COURT2}','court'), ('{A}','{A2}','{COACH}','coach');
+    """, tenant=A)
+    owner_sql(db, "контрольный ресурс только второго клуба", f"""
+        INSERT INTO migo_catalog.resource (tenant_id,id,kind) VALUES ('{B}','{B_ONLY}','coach');
+        INSERT INTO migo_catalog.resource_venue (tenant_id,venue_id,resource_id,kind) VALUES
+            ('{B}','{A1}','{B_ONLY}','coach');
+    """, tenant=B)
+
+
+def verify_acl(db):
+    expected = "\n".join(sorted(TABLES))
+    require(db.bootstrap_sql("""
+        SELECT c.relname FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname='migo_catalog' AND c.relkind='r'
+          AND c.relrowsecurity AND c.relforcerowsecurity
+          AND pg_get_userbyid(c.relowner)='migo_owner'
+          AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner)))
+                          WHERE grantee = 0)
+        ORDER BY c.relname;
+    """) == expected, "Не все четыре таблицы имеют RLS/FORCE, ожидаемого владельца и закрытый PUBLIC.")
+    require(db.bootstrap_sql("""
+        SELECT count(*)=4 FROM pg_policies
+        WHERE schemaname='migo_catalog' AND policyname='tenant_isolation'
+          AND cmd='ALL' AND qual IS NOT NULL AND with_check IS NOT NULL
+          AND roles @> ARRAY['migo_api','migo_owner']::name[] AND cardinality(roles)=2;
+    """) == "t", "Нет полной политики USING/WITH CHECK для всех четырёх таблиц.")
+    require(db.bootstrap_sql("""
+        SELECT pg_get_userbyid(n.nspowner) = 'migo_owner'
+          AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) WHERE grantee=0)
+          AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = 'migo_api'::regrole)
+          AND NOT pg_has_role('migo_api','migo_owner','SET')
+          AND NOT pg_has_role('migo_api','migo_migrator','SET')
+          AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='migo_owner' AND NOT rolcanlogin
+                      AND NOT rolsuper AND NOT rolbypassrls)
+          AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='migo_api' AND rolcanlogin
+                      AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole
+                      AND NOT rolreplication AND NOT rolinherit)
+          AND EXISTS (SELECT 1 FROM pg_auth_members WHERE member='migo_migrator'::regrole
+                      AND roleid='migo_owner'::regrole AND set_option AND NOT inherit_option AND NOT admin_option)
+          AND NOT has_schema_privilege('migo_api','migo_catalog','CREATE')
+          AND NOT has_database_privilege('migo_api','migo_stand','CREATE,TEMPORARY')
+          AND NOT has_schema_privilege('migo_api','public','CREATE,USAGE')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_class c WHERE c.relnamespace=n.oid AND relkind='r'
+              AND (NOT has_table_privilege('migo_api',c.oid,'SELECT')
+                OR has_table_privilege('migo_api',c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')
+                OR has_table_privilege('migo_api',c.oid,'SELECT WITH GRANT OPTION'))
+          )
+        FROM pg_namespace n WHERE nspname='migo_catalog';
+    """) == "t", "Владелец или эффективные разрешения каталога не совпали с инвентарём.")
+    require(sql(db, "migo_bootstrap", "default grants на новые объекты своей схемы", """
+        BEGIN;
+        SET LOCAL ROLE migo_owner;
+        CREATE FUNCTION migo_catalog.catalog_default() RETURNS boolean LANGUAGE sql AS 'SELECT true';
+        CREATE TABLE migo_catalog.catalog_default_probe(id integer);
+        SELECT NOT has_function_privilege('migo_api','migo_catalog.catalog_default()','EXECUTE')
+           AND NOT has_table_privilege('migo_api','migo_catalog.catalog_default_probe','SELECT');
+        ROLLBACK;
+    """) == "t", "Новый объект неожиданно получает лишний default grant.")
+
+    for label, statement in (
+        ("создание схемы", "CREATE SCHEMA catalog_forbidden"),
+        ("создание таблицы", "CREATE TABLE migo_catalog.forbidden (id integer)"),
+        ("изменение DDL", "ALTER TABLE migo_catalog.venue DISABLE ROW LEVEL SECURITY"),
+        ("TRUNCATE", "TRUNCATE migo_catalog.resource_venue"),
+        ("SET ROLE", "SET ROLE migo_owner"),
+        ("чтение миграционной истории", f"SELECT * FROM {CATALOG_HISTORY}"),
+        ("закрытая функция", "SELECT migo_catalog.valid_iana_zone('UTC')"),
+        ("прямая запись даже в своём клубе", f"INSERT INTO migo_catalog.tenant (id) VALUES ('{A}')"),
+    ):
+        sql(db, "migo_api", label, f"BEGIN; SET LOCAL migo.tenant_id = '{A}'; {statement}; ROLLBACK;",
+            rejected="42501")
+    print("Catalog ACL: 4 FORCE RLS, owner NOLOGIN, API SELECT only, no DDL/TRUNCATE/SET/member/history.")
+
+
+def verify_isolation(db):
+    counts = "SELECT json_build_array(pg_backend_pid(), " + ", ".join(
+        f"(SELECT count(*) FROM migo_catalog.{table})" for table in TABLES) + ");"
+    clean = json.loads(sql(db, "migo_api", "чистая сессия API", counts))
+    require(clean[1:] == [0, 0, 0, 0], "Чистая сессия API видит строки.")
+    sequence = sql(db, "migo_api", "контексты одной сессии", f"""
+        {counts}
+        BEGIN; SET LOCAL migo.tenant_id = '{A}'; {counts} COMMIT;
+        {counts}
+        BEGIN; SET LOCAL migo.tenant_id = '{B}'; {counts} ROLLBACK;
+        {counts}
+        BEGIN; SET LOCAL migo.tenant_id = 'not-a-uuid'; {counts} ROLLBACK;
+        BEGIN; SET LOCAL migo.tenant_id = ''; {counts} ROLLBACK;
+    """)
+    actual = [json.loads(line) for line in sequence.splitlines()]
+    zero = [0, 0, 0, 0]
+    require([row[1:] for row in actual] == [zero, [1, 2, 3, 4], zero, [1, 1, 3, 3], zero, zero, zero]
+            and len({row[0] for row in actual}) == 1, "RLS или очистка контекста после commit/rollback не сработали.")
+    require(json.loads(owner_sql(db, "владелец под FORCE без контекста", counts))[1:] == zero,
+            "Владелец обошёл FORCE в обычном запросе.")
+
+    owner_sql(db, "WITH CHECK без контекста",
+              f"INSERT INTO migo_catalog.tenant (id) VALUES ('{A1}');", rejected="42501")
+    owner_sql(db, "WITH CHECK существующего чужого клуба", f"""
+        INSERT INTO migo_catalog.venue (tenant_id,id,timezone_name) VALUES ('{B}','{A2}','UTC');
+    """, tenant=A, rejected="42501")
+    for invalid_zone in ("MSK", "Europe/Unknown"):
+        owner_sql(db, "сокращение или отсутствующее в IANA имя", f"""
+            INSERT INTO migo_catalog.venue (tenant_id,id,timezone_name) VALUES ('{A}','{B_ONLY}','{invalid_zone}');
+        """, tenant=A, rejected="23514")
+    for tenant, venue, resource, kind in ((A, A1, B_ONLY, "coach"), (B, A2, COACH, "coach"),
+                                          (A, A2, COURT, "court"), (A, A2, COURT, "coach")):
+        owner_sql(db, "чужой составной FK или неверный тип/площадка корта", f"""
+            INSERT INTO migo_catalog.resource_venue (tenant_id,venue_id,resource_id,kind)
+            VALUES ('{tenant}','{venue}','{resource}','{kind}');
+        """, tenant=tenant, rejected="23503")
+    print("Catalog runtime: clean/invalid/empty scope denied, A1/A2/B under app LOGIN and one backend, WITH CHECK/FK denied.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pg-bin", type=Path, default=Path("/usr/lib/postgresql/18/bin"))
+    parser.add_argument("--dotnet", default="dotnet")
+    args = parser.parse_args()
+    if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
+        parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
+
+    def interrupted(_signal, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        with tempfile.TemporaryDirectory(prefix="migo-stand-") as folder:
+            location = Path(folder)
+            db = Database(args.pg_bin.resolve(), location, clean_env())
+            db.initialize()
+            with db.start():
+                migration_lifecycle(db, args.dotnet)
+                fixtures(db)
+                verify_acl(db)
+                verify_isolation(db)
+        require(not location.exists(), "Частный кластер каталога не удалён.")
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error)) from None
+    print("Catalog 102-01A: synthetic cluster removed, no API write or deployment.")
+
+
+if __name__ == "__main__":
+    main()

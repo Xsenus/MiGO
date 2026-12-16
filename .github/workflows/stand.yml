@@ -12,6 +12,7 @@ on:
       - 'tests/api/**'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
+      - 'scripts/check_catalog.py'
       - 'scripts/bench_seed.py'
       - 'scripts/seed_fixture.py'
       - 'scripts/smoke_api_contract.py'
@@ -74,6 +75,7 @@ jobs:
           dotnet build MiGO.slnx -c Release --no-restore --warnaserror -m:1
           dotnet test MiGO.slnx -c Release --no-build --no-restore -m:1
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-catalog
           python3 scripts/smoke_api_contract.py
       - name: Test, build and typecheck Web
         working-directory: src/web
@@ -87,3 +89,6 @@ jobs:
 
       - name: Verify deterministic synthetic PostgreSQL seed and query shapes
         run: python3 scripts/bench_seed.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove catalog EF migration, rollback, role and tenant constraints
+        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin
