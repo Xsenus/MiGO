@@ -20,6 +20,7 @@ on:
       - 'scripts/persistent_authority_proof.py'
       - 'scripts/persistent_move_proof.py'
       - 'scripts/persistent_move_receipt_proof.py'
+      - 'scripts/persistent_move_restore_proof.py'
       - 'scripts/probe_resolver_acl.py'
       - 'scripts/test_probe_resolver_acl.py'
       - 'scripts/catalog_time_proof.py'
