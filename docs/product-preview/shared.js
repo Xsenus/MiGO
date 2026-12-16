@@ -29,11 +29,11 @@
       time:slot.time, end:slot.end, duration:slot.duration, paid:false, refund:"none"
     });
   }
-  function moveRecord(record, slot) {
+  function moveRecord(record, slot, moveFromRevision = record.revision) {
     // Снимок цены и номер относятся к исходной записи, а не к новому часу.
     return Object.freeze({
       ...record, id:slot.id, dayId:slot.dayId, courtId:slot.courtId,
-      time:slot.time, end:slot.end, duration:slot.duration, revision:record.revision + 1,
+      time:slot.time, end:slot.end, duration:slot.duration, revision:record.revision + 1, moveFromRevision,
     });
   }
   const cancelRecord = record => Object.freeze({
@@ -89,21 +89,28 @@
   }
   const handoff = findSlot(params.get("demoBooking")), encodedVersion = params.get("demoQuote");
   const encodedSource = params.get("demoFrom");
-  const movedId = params.get("demoMove"), cancellation = params.get("demoCancel");
+  const movedId = params.get("demoMove"), movedAt = params.get("demoMoveAt");
+  const cancellation = params.get("demoCancel");
   const demoPaid = params.get("demoPaid"), demoRefunded = params.get("demoRefund");
   const destination = movedId === null ? null : findSlot(movedId);
-  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom", "demoMove", "demoCancel", "demoPaid", "demoRefund"];
+  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom", "demoMove", "demoMoveAt", "demoCancel", "demoPaid", "demoRefund"];
   if (handoffKeys.every(key => params.getAll(key).length <= 1) &&
       handoff?.status === "free" &&
       (encodedVersion === null || encodedVersion === "v1" || encodedVersion === "v2") &&
       (encodedSource === null || encodedSource === "player" || encodedSource === "admin") &&
       (movedId === null || destination?.status === "free" && destination.id !== handoff.id) &&
+      (movedAt === null || destination && (movedAt === "1" || movedAt === "2" && demoPaid === "1")) &&
       (cancellation === null || cancellation === "1") &&
       (demoPaid === null || demoPaid === "1") &&
       (demoRefunded === null || demoRefunded === "1" && demoPaid === "1" && cancellation === "1")) {
     booked = receiptFor(handoff, encodedVersion || "v1", encodedSource || "player");
-    if (destination) booked = moveRecord(booked, destination);
-    if (demoPaid) booked = markDemoPayment(booked);
+    if (movedAt === "2") booked = markDemoPayment(booked);
+    if (destination) {
+      // Старая ссылка с оплатой и переносом не доказывает, какое событие было первым.
+      const knownRevision = movedAt !== null || !demoPaid ? booked.revision : null;
+      booked = moveRecord(booked, destination, knownRevision);
+    }
+    if (demoPaid && !booked.paid) booked = markDemoPayment(booked);
     if (cancellation) booked = cancelRecord(booked);
     if (demoRefunded) booked = markDemoRefund(booked);
   }
@@ -114,7 +121,10 @@
     url.searchParams.set("demoBooking", booked.originalId);
     url.searchParams.set("demoQuote", booked.version);
     url.searchParams.set("demoFrom", booked.source);
-    if (booked.id !== booked.originalId) url.searchParams.set("demoMove", booked.id);
+    if (booked.id !== booked.originalId) {
+      url.searchParams.set("demoMove", booked.id);
+      if (Number.isInteger(booked.moveFromRevision)) url.searchParams.set("demoMoveAt", String(booked.moveFromRevision));
+    }
     if (booked.state === "cancelled") url.searchParams.set("demoCancel", "1");
     if (booked.paid) url.searchParams.set("demoPaid", "1");
     if (booked.refund === "confirmed") url.searchParams.set("demoRefund", "1");
@@ -137,7 +147,9 @@
     const transferred = booked.id !== booked.originalId;
     const repeatsMove = !cancel && booked.state === "confirmed" && transferred && booked.id === targetId;
     const repeatsCancellation = cancel && booked.state === "cancelled" && booked.refund !== "confirmed";
-    if ((repeatsMove || repeatsCancellation) && revision === booked.revision - 1) return {outcome:"repeat", booking:booked};
+    const repeatMatches = repeatsMove && Number.isInteger(booked.moveFromRevision) && revision === booked.moveFromRevision
+      || repeatsCancellation && revision === booked.revision - 1;
+    if (repeatMatches) return {outcome:"repeat", booking:booked};
     if (booked.revision !== revision || booked.state !== "confirmed") return {outcome:"stale"};
     if (cancel) {
       booked = cancelRecord(booked);

@@ -9,6 +9,7 @@ from smoke_product_preview import follow_surface_link, ui_url
 
 SLOT = "2026-12-19/court-1/10:00"
 NUMBER = "MG-19-1-1000"
+DESTINATION = "2026-12-20/court-2/11:00"
 PRICE = "2 100 ₽"
 PAYMENT = "Оплачено в демо"
 PENDING = "Возврат запрошен, ожидает подтверждения"
@@ -153,6 +154,58 @@ def verify(page, theme, *, touch, width, screenshots=None):
         page.screenshot(path=screenshots / "refund-confirmed.png")
 
 
+def verify_move_provenance(page, *, pay_first):
+    original = {"demoBooking": SLOT, "demoFrom": "player", "demoQuote": "v2"}
+    page.goto(ui_url("admin", "?" + urlencode(original)))
+    if pay_first:
+        open_tools(page)
+        page.get_by_role("button", name="Отметить демооплату").click()
+
+    page.get_by_role("button", name="Перенести", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Перенос демо-брони")
+    dialog.get_by_role("combobox", name="Дата", exact=True).select_option("2026-12-20")
+    dialog.get_by_role("combobox", name="Корт", exact=True).select_option("court-2")
+    dialog.get_by_role("combobox", name="Время", exact=True).select_option(DESTINATION)
+    dialog.get_by_role("button", name="Подтвердить перенос").click()
+    expect(dialog).to_be_hidden()
+    if not pay_first:
+        open_tools(page)
+        page.get_by_role("button", name="Отметить демооплату").click()
+    snapshot = state(page)
+    assert snapshot["paid"] is True and snapshot["revision"] == 3
+    assert snapshot["reference"] == NUMBER and snapshot["id"] == DESTINATION
+
+    def retry(revision):
+        return page.evaluate(
+            "([reference, revision, destination]) => MiGO.changeBooking(reference, revision, destination).outcome",
+            [NUMBER, revision, DESTINATION],
+        )
+
+    real_revision = 2 if pay_first else 1
+    wrong_revision = 1 if pay_first else 2
+    # Проверяем до reload и после восстановления, а не только значение параметра в ссылке.
+    assert retry(real_revision) == "repeat"
+    assert retry(wrong_revision) == "stale"
+    assert snapshot["moveFromRevision"] == real_revision
+    query = parse_qs(urlparse(page.url).query)
+    assert query["demoMoveAt"] == [str(real_revision)]
+    assert state(page) == snapshot
+    page.reload()
+    assert state(page) == snapshot
+    assert retry(real_revision) == "repeat"
+    assert retry(wrong_revision) == "stale"
+    assert state(page) == snapshot
+
+    # Ссылка старого формата восстанавливает видимый снимок, но не доказывает порядок событий.
+    legacy = {**original, "demoMove": DESTINATION, "demoPaid": "1"}
+    page.goto(ui_url("admin", "?" + urlencode(legacy)))
+    legacy_snapshot = state(page)
+    assert legacy_snapshot == {**snapshot, "moveFromRevision": None}
+    for unproven_revision in (1, 2, None):
+        assert retry(unproven_revision) == "stale"
+    assert state(page) == legacy_snapshot
+
+
 def verify_invalid_refund_links(page):
     base = {"demoBooking": SLOT, "demoFrom": "player", "demoQuote": "v2"}
     cases = [
@@ -184,11 +237,13 @@ def run(screenshots=None):
             verify(page, theme, touch=touch, width=width, screenshots=screenshots)
             if theme == "court":
                 verify_invalid_refund_links(page)
+                verify_move_provenance(page, pay_first=False)
+                verify_move_provenance(page, pay_first=True)
             context.close()
         assert not external, external
         assert not errors, errors
         browser.close()
-    print("Refund preview: three themes/desktop-touch flows, pending vs separate event, stable receipt, replay, reload and 4 invalid links; no network.")
+    print("Refund preview: three themes/desktop-touch flows, pending vs separate event, stable receipt, replay, reload both move/payment orders and legacy reload; 7 invalid links, no network.")
 
 
 if __name__ == "__main__":
