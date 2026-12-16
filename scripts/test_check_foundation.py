@@ -56,6 +56,22 @@ class FoundationTest(unittest.TestCase):
         self.assertIn("Closed parent depends on open", text)
         self.assertIn("Closed parent contains open child", text)
 
+    def test_rejects_malformed_task_instead_of_silently_skipping(self):
+        content = ("- [ ] **MIGO-001** ok\n  - Зависимости: —.\n"
+                   "  - [ ] **MIGO-001- broken** undefined\n")
+        self.assertIn("Malformed roadmap checklist", "\n".join(check_roadmap(content, "")))
+
+    def test_unknown_child_reference(self):
+        content = ("- [ ] **MIGO-001** ok\n  - Зависимости: —.\n"
+                   "  - [ ] **MIGO-001-01** x [после: MIGO-001-99]\n")
+        self.assertIn("Unknown roadmap dependency", "\n".join(check_roadmap(content, "")))
+
+    def test_child_cycles(self):
+        content = ("- [ ] **MIGO-001** ok\n  - Зависимости: —.\n"
+                   "  - [ ] **MIGO-001-01** x [после: MIGO-001-02]\n"
+                   "  - [ ] **MIGO-001-02** y [после: MIGO-001-01]\n")
+        self.assertIn("Circular roadmap dependency", "\n".join(check_roadmap(content, "")))
+
     def test_markdown_link(self):
         self.write("README.md", "[missing](no-such-file.md)")
         self.assertIn("Invalid local Markdown link", self.errors())

@@ -8,7 +8,9 @@ ROADMAP = Path("docs/ROADMAP.md")
 PROGRESS = Path("docs/PROGRESS.md")
 REQUIRED = {
     "README.md", "AGENTS.md", "SECURITY.md", "docs/ARCHITECTURE.md",
-    "docs/CLIENT_SURFACES.md", "docs/data/MODEL.md",
+    "docs/CLIENT_SURFACES.md", "docs/data/MODEL.md", "docs/data/PERFORMANCE.md",
+    "docs/COMPONENTS.md", "docs/MASCOT.md", "docs/component-lab/index.html",
+    "docs/component-lab/lab.css", "docs/component-lab/catalog.js",
     "docs/design-preview/index.html", "docs/design-preview/preview.css",
     "docs/design-preview/preview.js",
     "docs/DESIGN.md", "docs/QUALITY.md", str(ROADMAP.as_posix()),
@@ -16,7 +18,8 @@ REQUIRED = {
     ".agents/skills/migo-delivery/SKILL.md", ".agents/skills/migo-ui-quality/SKILL.md",
     ".github/pull_request_template.md", ".github/workflows/foundation.yml",
 }
-TASK = re.compile(r"^( *)- \[([ xX])\] \*\*(MIGO-(?:D\d{2}|\d{3})(?:-\d{2})?)\*\*[^\n]*(?:\n  - Зависимости: ([^\n]+))?", re.MULTILINE)
+ID = re.compile(r"MIGO-(?:D\d{2}|\d{3})(?:-\d{2})?")
+TASK = re.compile(r"^( *)- \[([ xX])\] \*\*(MIGO-(?:D\d{2}|\d{3})(?:-\d{2})?)\*\*([^\n]*)(?:\n  - Зависимости: ([^\n]+))?", re.MULTILINE)
 REF = re.compile(r"\x60(MIGO-(?:D\d{2}|\d{3}))\x60")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
@@ -70,25 +73,48 @@ def check(root, tracked):
 def check_roadmap(roadmap, progress):
     errors = []
     tasks = TASK.findall(roadmap)
-    ids = [task for _, _, task, _ in tasks]
+    ids = [task for _, _, task, _, _ in tasks]
+    checklist = re.findall(r"^\s*-\s*\[[^\]\n]*\][^\n]*", roadmap, re.M)
+    if len(checklist) != len(tasks) or re.search(r"\b(?:undefined|TODO_ID)\b", roadmap, re.I):
+        errors.append("Malformed roadmap checklist entry or placeholder.")
     if not ids or len(ids) != len(set(ids)):
         errors.append("Roadmap must contain tasks with unique IDs.")
-    graph = {}
+    task_graph = {}
+    explicit = {}
+    child_parent = {}
     parent = None
     marks = {}
-    for pad, mark, task, deps in tasks:
+    for pad, mark, task, title, deps in tasks:
         marks[task] = mark.lower()
         if pad:
             if len(pad) != 2 or task.rsplit("-", 1)[0] != parent:
                 errors.append(f"Child task is not under its declared parent: {task}")
+            child_parent[task] = parent
+            suffixes = re.findall(r"\[после: ([^\]\n]+)\]", title)
+            if "[после:" in title and len(suffixes) != 1:
+                errors.append(f"Malformed child dependencies: {task}")
+            values = [item.strip() for item in suffixes[0].split(",")] if suffixes else []
+            if any(not ID.fullmatch(item) for item in values) or len(values) != len(set(values)):
+                errors.append(f"Malformed child dependencies: {task}")
+            explicit[task] = values
         else:
             parent = task
             needs = REF.findall(deps)
-            graph[task] = needs
-            if not deps or (not needs and deps.strip() != "—."):
+            normalized = ", ".join(chr(96) + item + chr(96) for item in needs) + "."
+            if deps.strip() not in (normalized if needs else "—.",):
                 errors.append(f"Parent dependency line is missing or malformed: {task}")
+            explicit[task] = needs
         if marks[task] == "x" and not re.search(r"^\|\s*" + task + r"\s*\|", progress, re.M):
             errors.append(f"Closed roadmap task has no progress record: {task}")
+
+    for task in ids:
+        owner = child_parent.get(task)
+        depends = list(explicit[task])
+        if task in child_parent:
+            depends += explicit.get(owner, [])
+        else:
+            depends += [child for child, scope in child_parent.items() if scope == task]
+        task_graph[task] = list(dict.fromkeys(depends))
     visited, path = set(), set()
 
     def visit(task):
@@ -98,21 +124,21 @@ def check_roadmap(roadmap, progress):
         if task in visited:
             return
         path.add(task)
-        for needed in graph[task]:
-            if needed not in graph:
+        for needed in task_graph[task]:
+            if needed not in task_graph:
                 errors.append(f"Unknown roadmap dependency: {task} -> {needed}")
             else:
                 visit(needed)
                 if marks.get(task) == "x" and marks.get(needed) != "x":
-                    errors.append(f"Closed parent depends on open task: {task} -> {needed}")
+                    if child_parent.get(needed) == task:
+                        errors.append(f"Closed parent contains open child: {task} -> {needed}")
+                    else:
+                        errors.append(f"Closed parent depends on open task: {task} -> {needed}")
         path.remove(task)
         visited.add(task)
 
-    for task in graph:
+    for task in task_graph:
         visit(task)
-    for pad, _, task, _ in tasks:
-        if pad and marks.get(task.rsplit("-", 1)[0]) == "x" and marks[task] != "x":
-            errors.append(f"Closed parent contains open child: {task}")
     return errors
 
 

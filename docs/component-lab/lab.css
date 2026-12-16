@@ -1,0 +1,60 @@
+a{color:var(--fg);text-underline-offset:.17em}
+.lab{width:100%;container-type:inline-size}
+:root[data-mode=phone] .lab,:root[data-mode=telegram] .lab,:root[data-mode=max] .lab{max-width:460px}
+:root[data-mode=tablet] .lab{max-width:870px}
+:root[data-mode=desktop] .lab{max-width:1220px}
+:root[data-mode=telegram] .lab,:root[data-mode=max] .lab{padding-bottom:max(2rem,env(safe-area-inset-bottom))}
+.toolbar,.samples{display:grid;gap:.75rem;grid-template-columns:minmax(0,1fr)}
+.toolbar{margin:1rem 0 .7rem}
+@container(min-width:580px){.toolbar,.samples{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container(min-width:980px){.toolbar{grid-template-columns:repeat(4,minmax(0,1fr))}.samples{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.group{margin:1.4rem 0}
+.group h2{margin:0 0 .65rem}
+.sample{padding:.9rem;overflow-wrap:anywhere}
+.sample h3{margin:0 0 .7rem;font-size:1rem}
+.rule,.count{color:var(--muted);font-size:.82rem;margin-top:.65rem}
+.example{display:grid;align-content:start;gap:.52rem;min-width:0}
+.example :is(p,ul,ol,fieldset){margin:0}
+.example .record{padding:.65rem;border:1px solid var(--line);border-radius:.65rem}
+.inline{display:flex;flex-wrap:wrap;align-items:center;gap:.38rem;min-width:0}
+.steps{display:flex;flex-wrap:wrap;column-gap:1.6rem;row-gap:.25rem;padding-left:1.2rem}
+.steps [aria-current],button[aria-current],button[aria-pressed=true]{font-weight:800;text-decoration:underline}
+label:not(.inline){font-size:.84rem;font-weight:700}
+label:has(>input:not([type=checkbox],[type=radio])),label:has(>textarea),label:has(>select){display:grid;gap:.2rem;min-width:0}
+input:not([type=checkbox],[type=radio]),select,textarea,button{min-height:44px;max-width:100%;border:1px solid var(--line);border-radius:.53rem;padding:.4rem .58rem;background:var(--card);color:var(--fg);font:inherit}
+input:not([type=checkbox],[type=radio]),select,textarea{min-width:0;width:100%}
+label:has(input[type=checkbox],input[type=radio]){display:inline-flex;align-items:center;gap:.28rem;min-height:44px}
+input[type=file]{min-inline-size:0}
+textarea{font:inherit}
+button{font-weight:750;cursor:pointer;min-width:44px;white-space:normal}
+button.primary{width:auto;background:var(--accent);color:var(--on);border:none}
+.danger,.tone-danger{background:var(--issue);color:var(--issuefg)}
+.quiet{border-color:transparent}
+button:disabled{cursor:not-allowed;opacity:.65}
+input[aria-invalid=true]{border-color:var(--issuefg)}
+.message{background:var(--tint);border:1px solid var(--line);border-radius:.55rem;padding:.65rem}
+.message[data-state=error]{background:var(--issue);color:var(--issuefg)}
+.message[data-state=success]{background:var(--good);color:var(--goodfg)}
+[hidden]{display:none!important}
+.avatar,.mascot{width:2.5rem;height:2.5rem;background:var(--accent);color:var(--on);font-weight:900;display:grid;place-items:center;border-radius:100%}
+.mascot.moving{animation:nod 240ms ease-out}
+@keyframes nod{0%,100%{transform:translateY(0)}45%{transform:translateY(-.35rem)}}
+:root[data-theme=night] .mascot{border-radius:32%}
+:root[data-theme=soft] .mascot{border-radius:56% 44% 60% 40%}
+.table-wrap{max-width:100%;overflow:auto}
+.rows{padding:0;list-style:none}
+.rows li{display:flex;align-items:center;justify-content:space-between;gap:.25rem;margin-bottom:.2rem}
+.daygrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,4rem),1fr));gap:.22rem}
+.skeleton{height:1.2rem;width:70%;background:var(--tint);border-radius:.3rem}
+.numeric{font-variant-numeric:tabular-nums}
+dialog{max-width:min(calc(100% - 2rem),28rem);border:1px solid var(--line);border-radius:1rem;padding:1rem;background:var(--card);color:var(--fg)}
+dialog[data-surface=sheet]{margin:auto auto 0;width:100%;border-radius:1rem 1rem 0 0}
+dialog::backdrop{background:#0008}
+dialog p,dialog h2{margin:0 0 .5rem}
+@media(prefers-reduced-motion:reduce){.mascot.moving{animation:none}}
+
+/* Decorative surface dividers keep --line; interactive boundaries need their own token. */
+:root{--control-border:#6c766a}
+:root[data-theme=night]{--control-border:#8793af}
+:root[data-theme=soft]{--control-border:#718074}
+input:not([type=checkbox],[type=radio]),select,textarea,button:not(.primary){border-color:var(--control-border)}
