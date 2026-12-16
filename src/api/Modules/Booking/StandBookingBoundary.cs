@@ -8,6 +8,16 @@ internal enum StandBookingChannel
     Max
 }
 
+internal enum StandBookingScope
+{
+    None,
+    ClubA,
+    ClubB
+}
+
+// Ключ выбирает доверенный серверный код, а не данные заявки.
+internal readonly record struct StandBookingEntryKey(StandBookingChannel Channel, StandBookingScope Scope);
+
 internal enum StandBookingStatus
 {
     OutsideFixture,
@@ -15,7 +25,7 @@ internal enum StandBookingStatus
     Accepted
 }
 
-internal sealed record StandBookingRequest(string Organization, string Slot);
+internal sealed record StandBookingRequest(string Slot);
 
 internal sealed record StandBookingReceipt(string Id, StandBookingChannel Channel);
 
@@ -34,31 +44,36 @@ internal static class StandBookingBoundary
         var writer = new Writer();
         StandBookingChannel[] channels = [StandBookingChannel.Web, StandBookingChannel.Crm,
             StandBookingChannel.Telegram, StandBookingChannel.Max];
+        StandBookingScope[] scopes = [StandBookingScope.ClubA, StandBookingScope.ClubB];
         foreach (var channel in channels)
         {
-            services.AddKeyedSingleton<IStandBookingEntry>(channel, new Entry(channel, writer));
+            foreach (var scope in scopes)
+            {
+                var key = new StandBookingEntryKey(channel, scope);
+                services.AddKeyedSingleton<IStandBookingEntry>(key, new Entry(key, writer));
+            }
         }
     }
 
-    private sealed class Entry(StandBookingChannel channel, Writer writer) : IStandBookingEntry
+    private sealed class Entry(StandBookingEntryKey key, Writer writer) : IStandBookingEntry
     {
-        public StandBookingOutcome Submit(StandBookingRequest request) => writer.Submit(channel, request);
+        public StandBookingOutcome Submit(StandBookingRequest request) => writer.Submit(key, request);
     }
 
     private sealed class Writer
     {
         private StandBookingReceipt? _receipt;
 
-        internal StandBookingOutcome Submit(StandBookingChannel channel, StandBookingRequest request)
+        internal StandBookingOutcome Submit(StandBookingEntryKey caller, StandBookingRequest request)
         {
             // Локальный ID слота сам по себе ничего не разрешает, пока нет боевой авторизации и БД.
-            if (request is not { Organization: "stand-club-a", Slot: "stand-slot-1" })
+            if (caller.Scope != StandBookingScope.ClubA || request is not { Slot: "stand-slot-1" })
             {
                 return new(StandBookingStatus.OutsideFixture);
             }
 
             // Один факт в памяти одного стенда: не транзакция, резерв ресурсов или проверка MIGO-103.
-            var receipt = new StandBookingReceipt("stand-booking-1", channel);
+            var receipt = new StandBookingReceipt("stand-booking-1", caller.Channel);
             return Interlocked.CompareExchange(ref _receipt, receipt, null) is null
                 ? new(StandBookingStatus.Accepted, receipt)
                 : new(StandBookingStatus.SlotTaken);

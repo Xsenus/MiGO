@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HTTP = build_opener(ProxyHandler({}))
 ROUTE = "/api/v1/stand/scenarios/"
 BOOKING_PATHS = ("/api/v1/bookings", "/api/v1/stand/bookings")
-BOOKING_BODY = b'{"organization":"stand-club-a","slot":"stand-slot-1"}'
+BOOKING_BODY = b'{"slot":"stand-slot-1"}'
 
 
 def isolated_environment(environment):

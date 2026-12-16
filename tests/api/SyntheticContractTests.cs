@@ -94,14 +94,15 @@ public sealed class SyntheticContractTests : IClassFixture<WebApplicationFactory
         Assert.NotEmpty(paths.EnumerateObject());
         Assert.All(paths.EnumerateObject(), path => Assert.Equal("get", Assert.Single(path.Value.EnumerateObject()).Name));
 
-        var command = new StandBookingRequest("stand-club-a", "stand-slot-1");
+        var command = new StandBookingRequest("stand-slot-1");
         foreach (var path in new[] { "/api/v1/bookings", "/api/v1/stand/bookings" })
         {
             using var response = await client.PostAsJsonAsync(path, command);
             await AssertProblem(response, 404, "not_found");
         }
 
-        var web = app.Services.GetRequiredKeyedService<IStandBookingEntry>(StandBookingChannel.Web);
+        var web = app.Services.GetRequiredKeyedService<IStandBookingEntry>(
+            new StandBookingEntryKey(StandBookingChannel.Web, StandBookingScope.ClubA));
         Assert.Equal(StandBookingStatus.Accepted, web.Submit(command).Status);
     }
 
