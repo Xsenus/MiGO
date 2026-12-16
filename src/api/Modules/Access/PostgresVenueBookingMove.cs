@@ -128,10 +128,13 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
                 if (await cas.SetItemAsync(c, tx, change, ct) != 1 ||
                     !await ConfirmItemRevisionAsync(c, tx, selected, receipt, ct))
                     return Denied(VenueBookingMovePhase.ExpectedVersionRejected);
+                if (!await AppendTransitionAsync(c, tx, selected, receipt, ct))
+                    return Denied(VenueBookingMovePhase.StorageFailure);
                 phase = VenueBookingMovePhase.Committed;
             }
 
-            // Свежее время и полномочия под тем же lock. Своя запись меняет Data, но не auth tuple.
+            // Свежее время и полномочия после всех четырёх записей, под тем же lock.
+            // Изменение Data своей командой не меняет auth tuple.
             var last = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, ct);
             if (last is null || !first.SameAccess(last) || !Allowed(last, selected))
                 return Denied(VenueBookingMovePhase.PostWriteAccessDenied);
@@ -165,6 +168,33 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
         }
     }
 
+    private static async Task<bool> AppendTransitionAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection selected, VenueBookingMoveReceipt receipt, CancellationToken ct)
+    {
+        // Константы вида/формата и время задаёт БД; команда не передаёт сюда user/key/item/body.
+        await using var audit = new NpgsqlCommand("""
+            INSERT INTO migo_c7_effect.audit_transition (tenant_id,venue_id,booking_id,booking_revision)
+            SELECT tenant_id,venue_id,id,revision FROM migo_c1_read.booking
+            WHERE tenant_id=@tenant AND venue_id=@venue AND id=@booking AND revision=@revision
+            """, c, tx);
+        BindEffect(audit);
+        if (await audit.ExecuteNonQueryAsync(ct) != 1)
+            return false;
+        await using var outbox = new NpgsqlCommand("""
+            INSERT INTO migo_c7_effect.outbox_event (tenant_id,venue_id,booking_id,booking_revision)
+            VALUES (@tenant,@venue,@booking,@revision)
+            """, c, tx);
+        BindEffect(outbox);
+        return await outbox.ExecuteNonQueryAsync(ct) == 1;
+
+        void BindEffect(NpgsqlCommand command)
+        {
+            PostgresVenueAuthority.AddScope(command, selected);
+            command.Parameters.AddWithValue("booking", receipt.Booking);
+            command.Parameters.AddWithValue("revision", receipt.Revision);
+        }
+    }
+
     // SetItemAsync возвращает число строк. PostgreSQL-триггер поднимает версию, поэтому сверяем факт,
     // а не присваиваем его из ожидаемой версии клиента или из кэша EF.
     private static async Task<bool> ConfirmItemRevisionAsync(NpgsqlConnection c, NpgsqlTransaction tx,
@@ -193,6 +223,12 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
               AND EXISTS (SELECT FROM migo_c3_receipt.move_receipt WHERE tenant_id=@tenant AND venue_id=@venue
                           AND principal_id=@principal AND operation=@op AND command_key=@key AND fingerprint=@fingerprint
                           AND booking_id=@booking AND item_id=@item AND resulting_revision=@revision AND xmin=pg_current_xact_id()::xid)
+              AND EXISTS (SELECT FROM migo_c7_effect.audit_transition WHERE tenant_id=@tenant AND venue_id=@venue
+                          AND booking_id=@booking AND booking_revision=@revision AND event_kind='booking.item_moved'
+                          AND event_version=1 AND xmin=pg_current_xact_id()::xid)
+              AND EXISTS (SELECT FROM migo_c7_effect.outbox_event WHERE tenant_id=@tenant AND venue_id=@venue
+                          AND booking_id=@booking AND booking_revision=@revision AND event_kind='booking.item_moved'
+                          AND event_version=1 AND xmin=pg_current_xact_id()::xid)
             """, c, tx);
         AddKeyParameters(q, selected, command);
         q.Parameters.AddWithValue("fingerprint", fingerprint);

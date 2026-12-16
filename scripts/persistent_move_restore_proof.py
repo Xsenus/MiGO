@@ -81,6 +81,16 @@ def metadata_sql():
                            pg_get_expr(p.polqual,p.polrelid,false), pg_get_expr(p.polwithcheck,p.polrelid,false))
                            ORDER BY n.nspname,c.relname,p.polname)
                        FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN schemas n ON n.oid=c.relnamespace),
+          'effectColumns', (
+              SELECT jsonb_object_agg(rel, columns) FROM (
+                  SELECT n.nspname || '.' || c.relname AS rel,
+                         jsonb_agg(jsonb_build_array(a.attname, format_type(a.atttypid,a.atttypmod),a.attnotnull)
+                                   ORDER BY a.attnum) AS columns
+                  FROM pg_class c JOIN schemas n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
+                  WHERE n.nspname='migo_c7_effect' AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
+                  GROUP BY n.nspname,c.relname
+              ) effects
+          ),
           'extends', (SELECT jsonb_agg(jsonb_build_array(extname,extversion) ORDER BY extname) FROM pg_extension),
           'defaults', (SELECT jsonb_agg(jsonb_build_array(COALESCE(n.nspname,'GLOBAL'),pg_get_userbyid(d.defaclrole),
                             d.defaclobjtype,pg_get_userbyid(a.grantor),
@@ -108,13 +118,17 @@ def validate_metadata(actual, contract):
             members = ["migo_owner"]
         elif relation == "migo_c3_receipt.move_receipt":
             policy, members = "scoped_receipt", ["migo_owner", "migo_c2_writer"]
-        variant = ("receipt" if relation == "migo_c3_receipt.move_receipt" else
+        elif relation.startswith("migo_c7_effect."):
+            policy, members = "scoped_effect", ["migo_owner", "migo_c2_writer", "migo_c7_reader"]
+        variant = ("effect" if relation.startswith("migo_c7_effect.") else
+                   "receipt" if relation == "migo_c3_receipt.move_receipt" else
                    "rootTenant" if relation == "migo_catalog.tenant" else "tenant")
         expression = contract["policyExpressions"][variant]
         policies.append([relation, policy, "*", True, sorted(members), expression, expression])
     expected = {
         "owner": contract["databaseOwner"], "schemas": contract["schemaOwners"], "wrongOwner": False,
         "rls": sorted(contract["rlsRelations"]), "policies": policies, "extends": contract["extensions"],
+        "effectColumns": contract["effectColumns"],
         "defaults": sorted(contract["defaultAcl"]), "definers": sorted(contract["securityDefiners"]),
     }
     for key in ("defaults", "definers"):
@@ -127,7 +141,7 @@ def validate_metadata(actual, contract):
 
 def expected_permissions(contract):
     mapping = {"schema": ("schema", "USAGE"), "select": ("relation", "SELECT"), "execute": ("function", "EXECUTE"),
-               "columnUpdate": ("column", "UPDATE"), "columnInsert": ("column", "INSERT")}
+               "columnSelect": ("column", "SELECT"), "columnUpdate": ("column", "UPDATE"), "columnInsert": ("column", "INSERT")}
     required = set()
     for actor, rules in contract["standActors"].items():
         required.add((actor, "database", contract["database"], "CONNECT"))
@@ -158,6 +172,7 @@ def verify_drift_rejected(db, contract):
     # Все probes откатываются до включения LOGIN. Тот же gate обязан отклонить каждый снимок.
     for category, mutation in [
         ("schemas", "CREATE SCHEMA c6_unexpected_fixture AUTHORIZATION migo_owner;"),
+        ("effectColumns", "ALTER TABLE migo_c7_effect.outbox_event ADD COLUMN c7_unexpected_payload text;"),
         ("effective", "GRANT SELECT ON migo_c3_receipt.move_receipt TO PUBLIC;"),
         ("policies", "ALTER POLICY scoped_receipt ON migo_c3_receipt.move_receipt WITH CHECK (true);"),
         ("defaults", "ALTER DEFAULT PRIVILEGES FOR ROLE migo_owner IN SCHEMA migo_c1_read "
@@ -214,14 +229,26 @@ def archive_command(db, label, program, *args):
     require(result.returncode == 0, f"Не пройден этап C6: {label} (код {result.returncode}).")
 
 
+def with_effect_snapshot(expected):
+    # Независимое ожидаемое отображение каждого успешного receipt на одну пару audit/outbox.
+    # В этом наборе лишь одна исходная квитанция C2 относится к другой карточке.
+    effects = [["10000000-0000-0000-0000-000000000002", "20000000-0000-0000-0000-000000000001",
+                "40000000-0000-0000-0000-000000000006", 2, "booking.item_moved", 1]]
+    effects.extend([row[0], row[1], "40000000-0000-0000-0000-000000000007", row[4], "booking.item_moved", 1]
+                   for row in expected["receipts"])
+    require(len(effects) == expected["all_receipts"], "Ожидаемые пары переходов не согласованы с числом команд.")
+    return {**expected, "audit": sorted(effects), "outbox": sorted(effects)}
+
+
 def verify_joined_restore(source, dotnet, probe, snapshot, expected):
     contract = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    require(contract["version"] == 1 and contract["database"] == "migo_stand" and contract["postgresMajor"] == 18 and
+    require(contract["version"] == 2 and contract["database"] == "migo_stand" and contract["postgresMajor"] == 18 and
             contract["databaseOwner"] in contract["offlineRoles"] and
-            contract["activateForProbe"] == ["migo_probe_resolver", "migo_c1_reader", "migo_c2_writer"],
+            contract["activateForProbe"] == ["migo_probe_resolver", "migo_c1_reader", "migo_c2_writer"] and
+            contract["inactiveSourceActors"] == ["migo_c7_reader"],
             "Неподдерживаемый manifest восстановления C6.")
     source_marker = cluster_marker(source)
-    check_roles(source, contract, [*contract["standActors"]])
+    check_roles(source, contract, set(contract["standActors"]) - set(contract["inactiveSourceActors"]))
     validate_metadata(json.loads(bootstrap(source, "manifest исходного кластера C6", metadata_sql())), contract)
     with tempfile.TemporaryDirectory(prefix="migo-stand-") as folder:
         location = Path(folder)
@@ -242,8 +269,8 @@ def verify_joined_restore(source, dotnet, probe, snapshot, expected):
             verify_target_manifest(target, contract)
             verify_drift_rejected(target, contract)
             print("Persistent receipt 105-05C6: same manifest gate rejects an unexpected namespace, PUBLIC grant, "
-                  "WITH CHECK drift, schema default ACL and definer search_path; all rolled back before LOGIN.", flush=True)
-            require(json.loads(bootstrap(target, "точный восстановленный снимок C6", snapshot)) == expected,
+                  "WITH CHECK drift, schema default ACL, definer search_path and unexpected effect column; all rolled back before LOGIN.", flush=True)
+            require(json.loads(bootstrap(target, "точный восстановленный снимок C6", snapshot)) == with_effect_snapshot(expected),
                     "Архив не восстановил выбранные связи, ревизии и квитанции точно.")
             check_roles(target, contract, [])
             enabled = contract["activateForProbe"]
@@ -270,8 +297,8 @@ def verify_joined_restore(source, dotnet, probe, snapshot, expected):
                                            "move_booking_item", "fixture-restore-b", 32])
                 actual["receipts"].sort(key=lambda row: (row[0], row[1], row[2], row[6]))
                 actual["all_receipts"] += 1
-                require(json.loads(bootstrap(target, "новый точный снимок после restore C6", snapshot)) == actual and
-                        json.loads(bootstrap(source, "исходник неизменён C6", snapshot)) == expected,
+                require(json.loads(bootstrap(target, "новый точный снимок после restore C6", snapshot)) == with_effect_snapshot(actual) and
+                        json.loads(bootstrap(source, "исходник неизменён C6", snapshot)) == with_effect_snapshot(expected),
                         "Новый эффект отсутствует, продублирован или вышел за пределы восстановленного кластера.")
                 print(line, flush=True)
             finally:

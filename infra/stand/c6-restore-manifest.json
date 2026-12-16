@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "postgresMajor": 18,
   "database": "migo_stand",
   "databaseOwner": "migo_owner",
@@ -7,6 +7,7 @@
   "inheritingRoles": ["migo_owner"],
   "offlineRoles": ["migo_owner", "migo_migrator", "migo_probe_route_owner"],
   "membership": [["migo_owner", "migo_migrator", false, false, true]],
+  "inactiveSourceActors": ["migo_c7_reader"],
   "activateForProbe": ["migo_probe_resolver", "migo_c1_reader", "migo_c2_writer"],
   "schemaOwners": {
     "public": "pg_database_owner",
@@ -16,6 +17,7 @@
     "migo_c2_gate": "migo_owner",
     "migo_c2_control": "migo_owner",
     "migo_c3_receipt": "migo_owner",
+    "migo_c7_effect": "migo_owner",
     "migo_resolver_club_probe": "migo_owner",
     "migo_resolver_gate": "migo_probe_route_owner",
     "migo_resolver_private": "migo_probe_route_owner"
@@ -24,11 +26,24 @@
     "migo_catalog.tenant", "migo_catalog.venue", "migo_catalog.resource", "migo_catalog.resource_venue",
     "migo_c1_read.tenant_state", "migo_c1_read.membership", "migo_c1_read.session", "migo_c1_read.venue_grant",
     "migo_c1_read.venue_calendar_projection", "migo_c1_read.booking", "migo_c1_read.booking_item",
-    "migo_c3_receipt.move_receipt"
+    "migo_c3_receipt.move_receipt", "migo_c7_effect.audit_transition", "migo_c7_effect.outbox_event"
   ],
+  "effectColumns": {
+    "migo_c7_effect.audit_transition": [
+      ["tenant_id", "uuid", true], ["venue_id", "uuid", true], ["booking_id", "uuid", true],
+      ["booking_revision", "bigint", true], ["event_kind", "text", true], ["event_version", "smallint", true],
+      ["recorded_at", "timestamp with time zone", true]
+    ],
+    "migo_c7_effect.outbox_event": [
+      ["tenant_id", "uuid", true], ["venue_id", "uuid", true], ["booking_id", "uuid", true],
+      ["booking_revision", "bigint", true], ["event_kind", "text", true], ["event_version", "smallint", true],
+      ["enqueued_at", "timestamp with time zone", true]
+    ]
+  },
   "policyExpressions": {
     "rootTenant": "(id = migo_catalog.tenant_scope())",
     "tenant": "(tenant_id = migo_catalog.tenant_scope())",
+    "effect": "((tenant_id = migo_catalog.tenant_scope()) AND (venue_id = migo_c3_receipt.scope_uuid('migo.c3_venue_id'::text)))",
     "receipt": "((tenant_id = migo_catalog.tenant_scope()) AND (principal_id = migo_c3_receipt.scope_uuid('migo.c3_principal_id'::text)) AND (venue_id = migo_c3_receipt.scope_uuid('migo.c3_venue_id'::text)))"
   },
   "defaultAcl": [
@@ -59,17 +74,32 @@
       "execute": ["migo_catalog.tenant_scope()"]
     },
     "migo_c2_writer": {
-      "schema": ["migo_catalog", "migo_c1_read", "migo_c2_gate", "migo_c3_receipt"],
+      "schema": ["migo_catalog", "migo_c1_read", "migo_c2_gate", "migo_c3_receipt", "migo_c7_effect"],
       "select": ["migo_c1_read.tenant_state", "migo_c1_read.membership", "migo_c1_read.session",
                  "migo_c1_read.venue_grant", "migo_c1_read.venue_calendar_projection", "migo_c1_read.booking",
-                 "migo_c3_receipt.move_receipt"],
+                 "migo_c3_receipt.move_receipt", "migo_c7_effect.audit_transition", "migo_c7_effect.outbox_event"],
       "execute": ["migo_catalog.tenant_scope()", "migo_c2_gate.lock_current_tenant()", "migo_c3_receipt.scope_uuid(text)"],
       "columnUpdate": ["migo_c1_read.booking.item_id"],
       "columnInsert": ["migo_c3_receipt.move_receipt.tenant_id", "migo_c3_receipt.move_receipt.principal_id",
                        "migo_c3_receipt.move_receipt.operation", "migo_c3_receipt.move_receipt.command_key",
                        "migo_c3_receipt.move_receipt.venue_id", "migo_c3_receipt.move_receipt.fingerprint",
                        "migo_c3_receipt.move_receipt.booking_id", "migo_c3_receipt.move_receipt.item_id",
-                       "migo_c3_receipt.move_receipt.resulting_revision"]
+                       "migo_c3_receipt.move_receipt.resulting_revision",
+                       "migo_c7_effect.audit_transition.tenant_id", "migo_c7_effect.audit_transition.venue_id",
+                       "migo_c7_effect.audit_transition.booking_id", "migo_c7_effect.audit_transition.booking_revision",
+                       "migo_c7_effect.outbox_event.tenant_id", "migo_c7_effect.outbox_event.venue_id",
+                       "migo_c7_effect.outbox_event.booking_id", "migo_c7_effect.outbox_event.booking_revision"]
+    },
+    "migo_c7_reader": {
+      "schema": ["migo_catalog", "migo_c3_receipt", "migo_c7_effect"],
+      "execute": ["migo_catalog.tenant_scope()", "migo_c3_receipt.scope_uuid(text)"],
+      "columnSelect": ["migo_c7_effect.audit_transition.tenant_id", "migo_c7_effect.audit_transition.venue_id",
+                       "migo_c7_effect.audit_transition.booking_id", "migo_c7_effect.audit_transition.booking_revision",
+                       "migo_c7_effect.audit_transition.event_kind", "migo_c7_effect.audit_transition.event_version",
+                       "migo_c7_effect.audit_transition.recorded_at", "migo_c7_effect.outbox_event.tenant_id",
+                       "migo_c7_effect.outbox_event.venue_id", "migo_c7_effect.outbox_event.booking_id",
+                       "migo_c7_effect.outbox_event.booking_revision", "migo_c7_effect.outbox_event.event_kind",
+                       "migo_c7_effect.outbox_event.event_version", "migo_c7_effect.outbox_event.enqueued_at"]
     },
     "migo_c2_revoker_a": {
       "schema": ["migo_c2_control"],

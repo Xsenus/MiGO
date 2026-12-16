@@ -288,6 +288,8 @@ internal static class PersistentBookingMoveProof
                AND NULLIF(current_setting('migo.c3_venue_id',true),'') IS NULL
                AND NOT EXISTS (SELECT FROM migo_c1_read.booking)
                AND NOT EXISTS (SELECT FROM migo_c3_receipt.move_receipt)
+               AND NOT EXISTS (SELECT FROM migo_c7_effect.audit_transition)
+               AND NOT EXISTS (SELECT FROM migo_c7_effect.outbox_event)
                AND row_security_active('migo_c1_read.booking') AND row_security_active('migo_c3_receipt.move_receipt')
                AND NOT has_table_privilege('migo_c3_receipt.move_receipt','UPDATE,DELETE,TRUNCATE')
                AND NOT has_any_column_privilege('migo_c3_receipt.move_receipt','UPDATE')
