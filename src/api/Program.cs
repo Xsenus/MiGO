@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MiGO.Api.Contracts;
 using MiGO.Api.Hosting;
+using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.StandHealth;
 using MiGO.Api.Modules.SyntheticStand;
 
@@ -14,6 +15,11 @@ if (syntheticStand)
     // Не разрешаем дозагрузить Kestrel Endpoints после проверки (включая reload appsettings).
     builder.WebHost.ConfigureKestrel(options =>
         options.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false));
+}
+if (builder.Environment.IsEnvironment("InternalStand"))
+{
+    // Только серверный синтетический ввод. HTTP-маршрут записи намеренно не регистрируется.
+    builder.Services.AddStandBookingBoundary();
 }
 builder.Services.AddSingleton<ISyntheticScenarios, SyntheticScenarios>();
 builder.Services.ConfigureHttpJsonOptions(options =>

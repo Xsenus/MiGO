@@ -1,12 +1,15 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.SyntheticStand;
 using Xunit;
 
@@ -73,6 +76,34 @@ public sealed class SyntheticContractTests : IClassFixture<WebApplicationFactory
         using var rejected = await client.PostAsync(Route + "ready", null);
         Assert.Contains("GET", rejected.Content.Headers.Allow);
         await AssertProblem(rejected, 405, "method_not_allowed");
+    }
+
+    [Fact]
+    public async Task BookingWriteIsNotAnHttpEndpointEvenOnInternalStand()
+    {
+        using var app = InEnvironment("InternalStand");
+        using var client = app.CreateClient();
+
+        var endpoints = app.Services.GetRequiredService<EndpointDataSource>().Endpoints;
+        Assert.NotEmpty(endpoints);
+        Assert.All(endpoints, endpoint => Assert.Equal(
+            new[] { "GET" }, endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods));
+
+        using var openApi = JsonDocument.Parse(await client.GetStringAsync("/openapi/v1.json"));
+        var paths = openApi.RootElement.GetProperty("paths");
+        Assert.NotEmpty(paths.EnumerateObject());
+        Assert.All(paths.EnumerateObject(), path => Assert.Equal("get", Assert.Single(path.Value.EnumerateObject()).Name));
+
+        var command = new StandBookingRequest("stand-slot-1");
+        foreach (var path in new[] { "/api/v1/bookings", "/api/v1/stand/bookings" })
+        {
+            using var response = await client.PostAsJsonAsync(path, command);
+            await AssertProblem(response, 404, "not_found");
+        }
+
+        var web = app.Services.GetRequiredKeyedService<IStandBookingEntry>(
+            new StandBookingEntryKey(StandBookingChannel.Web, StandBookingScope.ClubA));
+        Assert.Equal(StandBookingStatus.Accepted, web.Submit(command).Status);
     }
 
     [Theory]
