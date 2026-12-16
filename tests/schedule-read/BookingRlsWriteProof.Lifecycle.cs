@@ -15,6 +15,7 @@ internal sealed partial class BookingRlsWriteProof
 {
     private const string LifecycleTicketHeader = "X-MiGO-Proof";
     private const string BeforeScope = "b4_before_scope";
+    private int postLeaseEntries;
     private enum Plan { Plain, GateAfterUpdate, PreCommit40001 }
     private enum Outcome { Denied, Committed, KnownRollback, FailedUnknown }
 
@@ -123,8 +124,11 @@ internal sealed partial class BookingRlsWriteProof
             var revoke = new Ticket(Revokable, Plan.GateAfterUpdate);
             var revokeKey = Issue(revoke);
             // GET не тратит действующий ticket. Вторая попытка POST во время удержания — уже replay.
+            var beforeGet = Volatile.Read(ref postLeaseEntries);
             await Expect(HttpMethod.Get, revokeKey, A1, 1, 1, Outcome.Denied);
-            Require(tickets.ContainsKey(revokeKey) && revoke.Result is null, "GET потратил ticket запроса записи.");
+            Require(tickets.ContainsKey(revokeKey) && revoke.Result is null &&
+                    Volatile.Read(ref postLeaseEntries) == beforeGet,
+                "GET потратил ticket запроса записи или запросил lease PostgreSQL.");
             var inflight = Expect(HttpMethod.Post, revokeKey, A1, 1, 1, Outcome.Denied);
             try
             {
@@ -132,8 +136,11 @@ internal sealed partial class BookingRlsWriteProof
                 Require(reached == revoke.Written.Task && !inflight.IsCompleted,
                     "Запрос завершился до контролируемого окна отзыва.");
                 var observed = scopedAttempts;
+                var activeLease = Volatile.Read(ref postLeaseEntries);
+                Require(activeLease == beforeGet + 1, "Разрешённый POST не вошёл ровно в один lease.");
                 await Expect(HttpMethod.Post, revokeKey, A1, 1, 1, Outcome.Denied);
-                Require(observed == scopedAttempts, "Replay во время первого запроса начал предметный UPDATE.");
+                Require(observed == scopedAttempts && activeLease == Volatile.Read(ref postLeaseEntries),
+                    "Replay во время первого запроса дошёл до lease или предметного UPDATE.");
                 identity.RevokeSession(Revokable.SessionId);
             }
             finally
@@ -159,14 +166,18 @@ internal sealed partial class BookingRlsWriteProof
             await RequireStateAsync(ClubA, initialA, ct);
             await RequireStateAsync(ClubB, initialB, ct);
             var beforeReplay = scopedAttempts;
+            var beforeReplayLease = Volatile.Read(ref postLeaseEntries);
             await Expect(HttpMethod.Post, failedKey, A1, 1, 1, Outcome.Denied);
-            Require(scopedAttempts == beforeReplay, "Погашенный ticket после ошибки начал предметный UPDATE.");
+            Require(scopedAttempts == beforeReplay && beforeReplayLease == Volatile.Read(ref postLeaseEntries),
+                "Погашенный ticket после ошибки дошёл до lease или предметного UPDATE.");
 
             // Явный повтор разрешён только после подтверждённого отката. Свежая попытка сама проверяет сессию и GUC.
             var retry = new Ticket(AdminA, Plan.Plain);
             var retryKey = Issue(retry);
             await Expect(HttpMethod.Post, retryKey, A1, 1, 1, Outcome.Committed);
             VerifyResult(retryKey, retry, Outcome.Committed, 1);
+            Require(Volatile.Read(ref postLeaseEntries) == beforeReplayLease + 1,
+                "Явный корректный POST не использовал новый логический lease.");
             Booking[] committedA = [new(A1, 1, 1), new(A1, 2, 1), new(A2, 1, 3)];
             await RequireStateAsync(ClubA, committedA, ct);
             await RequireStateAsync(ClubB, initialB, ct);
@@ -183,12 +194,14 @@ internal sealed partial class BookingRlsWriteProof
             using var close = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             await app.StopAsync(close.Token);
         }
-        Console.WriteLine("Booking RLS POST 105-05B4: revoked after real UPDATE before COMMIT; no replay before/after fault; " +
+        Console.WriteLine("Booking RLS POST 105-05B4: revoked after real UPDATE before COMMIT; GET/replay before/after fault with zero lease entry; " +
             "precommit synthetic 40001, rollback-to before scope and full rollback; explicit retry on same PID/new XID.");
     }
 
     private async Task<Outcome> ExecutePostAsync(Ticket ticket, RoleScope requested, int booking, int item, CancellationToken ct)
     {
+        // Считаем вход HTTP-пути к PostgreSQL, не фоновые проверки снимка драйвером.
+        Interlocked.Increment(ref postLeaseEntries);
         await using var c = await source.OpenConnectionAsync(ct);
         await RequireCleanAsync(c, ct);
         var scopedBefore = scopedAttempts;
