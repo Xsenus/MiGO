@@ -39,7 +39,8 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
           'receipts', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,principal_id::text,item_id::text,
                                                      resulting_revision,operation,command_key,octet_length(fingerprint))
               FROM migo_c3_receipt.move_receipt WHERE booking_id='40000000-0000-0000-0000-000000000007'
-              ORDER BY tenant_id,venue_id,principal_id,command_key)
+              ORDER BY tenant_id,venue_id,principal_id,command_key),
+          'all_receipts', (SELECT count(*) FROM migo_c3_receipt.move_receipt)
         );
         """)
 
@@ -51,6 +52,7 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
 
     principal = "30000000-0000-0000-0000-000000000007"
     expected = {
+        "all_receipts": 3,  # одна сохранённая команда C2 плюс две команды к карточке C3
         "bookings": [[*scope(1, 1), item(2), 2], [*scope(1, 2), item(3), 1], [*scope(2, 1), item(5), 2]],
         "receipts": [[*scope(t, 1), principal, item(i), 2, "move_booking_item", "MiGO_fixture_Move", 32]
                      for t, i in [(1, 2), (2, 5)]],
@@ -59,4 +61,4 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
         raise RuntimeError("Независимый итог C3 не подтвердил ровно две сохранённые операции и неизменность A2.")
     print(commit, flush=True)
     print(replay, flush=True)
-    print("Persistent receipt 105-05C3: independent two-tenant snapshot and exactly two durable receipts.", flush=True)
+    print("Persistent receipt 105-05C3: independent snapshot: exactly two C3 receipts and one inherited C2 receipt.", flush=True)

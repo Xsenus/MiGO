@@ -86,7 +86,7 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
             await BindReceiptScopeAsync(c, tx, selected.SubjectId, command.Venue, ct);
 
             var fingerprint = command.Fingerprint();
-            var stored = await FindReceiptAsync(c, tx, selected, command, ct);
+            var stored = await FindReceiptAsync(c, tx, selected, command, reconcile, ct);
             VenueBookingMoveReceipt receipt;
             VenueBookingMovePhase phase;
             if (stored is { } old)
@@ -146,21 +146,27 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
             if (committingWrite)
                 return new(new(VenueBookingMoveStatus.Indeterminate), VenueBookingMovePhase.CommitUnknown);
             cancellation.ThrowIfCancellationRequested();
-            return Denied(VenueBookingMovePhase.StorageFailure);
+            // Недоступное хранилище не является отрицательным подтверждением команды.
+            return reconcile
+                ? new(new(VenueBookingMoveStatus.Indeterminate), VenueBookingMovePhase.StorageFailure)
+                : Denied(VenueBookingMovePhase.StorageFailure);
         }
     }
 
     private sealed record StoredReceipt(byte[] Fingerprint, VenueBookingMoveReceipt Receipt);
 
     private static async Task<StoredReceipt?> FindReceiptAsync(NpgsqlConnection c, NpgsqlTransaction tx,
-        BookingSelection selected, VenueBookingMoveCommand command, CancellationToken ct)
+        BookingSelection selected, VenueBookingMoveCommand command, bool reconcile, CancellationToken ct)
     {
         await using var get = new NpgsqlCommand("""
+            /* migo-c3-receipt */
             SELECT fingerprint, booking_id, item_id, resulting_revision
             FROM migo_c3_receipt.move_receipt
             WHERE tenant_id=@tenant AND venue_id=@venue AND principal_id=@principal AND operation=@op AND command_key=@key
+                  AND (NOT @reconcile OR current_setting('transaction_read_only')='on')
             """, c, tx);
         AddKeyParameters(get, selected, command);
+        get.Parameters.AddWithValue("reconcile", reconcile);
         await using var rows = await get.ExecuteReaderAsync(ct);
         return await rows.ReadAsync(ct) ? new(rows.GetFieldValue<byte[]>(0),
             new(rows.GetGuid(1), rows.GetGuid(2), rows.GetInt64(3))) : null;

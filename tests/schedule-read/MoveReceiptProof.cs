@@ -39,7 +39,7 @@ internal static class MoveReceiptProof
             var ct = deadline.Token;
             await using var resolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", secrets[0]!);
             await using var writer = PersistentBookingMoveProof.Source(socket, "migo_c2_writer", secrets[1]!, proveNoReset: true);
-            await using var admin = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", secrets[2]!);
+            await using var admin = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", secrets[2]!, maxPool: 2);
             await using var observe = await admin.OpenConnectionAsync(ct);
             await PersistentBookingMoveProof.IdentityAsync(observe, socket.Run, "migo_bootstrap", ct);
             var writerPid = await PersistentBookingMoveProof.CleanWriterAsync(writer, socket.Run, ct);
@@ -74,6 +74,11 @@ internal static class MoveReceiptProof
             // Самое первое обращение к хранимому ключу здесь — read-only сверка, а не повтор команды.
             Expect(await api.ReconcileObservedAsync(aNext, intent, ct),
                 VenueBookingMoveStatus.Committed, VenueBookingMovePhase.Reconciled, aReceipt);
+            Require(await StateAsync(observe, A, V1, ct) == a1 && await StateAsync(observe, A, V2, ct) == a2 &&
+                    await StateAsync(observe, B, V1, ct) == b1,
+                "Read-only сверка изменила связи, ревизии или число квитанций до replay.");
+            await RequireUnavailableStorageAsync(api, aNext, intent, admin, observe, writerPid, socket.Run, ct);
+            Require(await StateAsync(observe, A, V1, ct) == a1, "Неуспешная сверка изменила сохранённый результат.");
             Expect(await api.MoveObservedAsync(aNext, intent, ct),
                 VenueBookingMoveStatus.Committed, VenueBookingMovePhase.Replayed, aReceipt);
             Require(await StateAsync(observe, A, V1, ct) == a1, "Совпавшая квитанция вызвала второй UPDATE.");
@@ -136,7 +141,7 @@ internal static class MoveReceiptProof
                 "Второй процесс не подтвердил точный снимок и чистое возвращение соединения.");
 
             Console.WriteLine("Persistent receipt 105-05C3: second process read-only reconciliation, exact replay without UPDATE, " +
-                "intent/tenant/account/venue/auth isolation, CAS/FK/deferred COMMIT rollback, missing remains unknown.");
+                "scope and auth isolation, real read lock timeout remains unknown, CAS/FK/deferred COMMIT rollback.");
             return 0;
         }
         catch (PostgresException error)
@@ -150,6 +155,39 @@ internal static class MoveReceiptProof
             Console.Error.WriteLine($"Persistent receipt: {(error is ProofFailure failure ? failure.Message : error.GetType().Name)}.");
             return 1;
         }
+    }
+
+    private static async Task RequireUnavailableStorageAsync(PostgresVenueBookingMove api,
+        VerifiedVenueCalendarContext context, VenueBookingMoveCommand intent, NpgsqlDataSource admin,
+        NpgsqlConnection observer, int readerPid, string run, CancellationToken ct)
+    {
+        await using var blocker = await admin.OpenConnectionAsync(ct);
+        await PersistentBookingMoveProof.IdentityAsync(blocker, run, "migo_bootstrap", ct);
+        Require(blocker.ProcessID != observer.ProcessID && blocker.ProcessID != readerPid,
+            "Сбой сверки требует отдельного блокирующего backend.");
+        await using var tx = await blocker.BeginTransactionAsync(ct);
+        await using (var hold = new NpgsqlCommand(
+            "LOCK TABLE migo_c3_receipt.move_receipt IN ACCESS EXCLUSIVE MODE", blocker, tx))
+            await hold.ExecuteNonQueryAsync(ct);
+
+        // Только read-only lookup уже известного результата. Нет команды Move, повтора или сетевого обрыва.
+        var waiting = api.ReconcileObservedAsync(context, intent, ct).AsTask();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(2));
+        using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(15));
+        await using var query = new NpgsqlCommand("""
+            SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid=@reader AND @blocker=ANY(pg_blocking_pids(pid))
+                                                           AND query LIKE '/* migo-c3-receipt */%')
+            """, observer);
+        query.Parameters.AddWithValue("reader", readerPid);
+        query.Parameters.AddWithValue("blocker", blocker.ProcessID);
+        while (await query.ExecuteScalarAsync(limit.Token) is not true)
+        {
+            Require(!waiting.IsCompleted, "Не наблюдалось ожидаемое SQL-ожидание именно при сверке.");
+            await poll.WaitForNextTickAsync(limit.Token);
+        }
+        Expect(await waiting, VenueBookingMoveStatus.Indeterminate, VenueBookingMovePhase.StorageFailure);
+        await tx.RollbackAsync(ct);
     }
 
     private sealed record Snapshot(Guid Item, long BookingRevision, long VenueRevision, int Receipts);
