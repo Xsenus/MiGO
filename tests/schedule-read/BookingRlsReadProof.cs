@@ -12,6 +12,7 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
     private static readonly Guid Venue1 = Guid.Parse("20000000-0000-0000-0000-000000000001");
     private static readonly Guid Venue2 = Guid.Parse("20000000-0000-0000-0000-000000000002");
     private static readonly Guid Subject = Guid.Parse("30000000-0000-0000-0000-000000000003");
+    private static readonly Guid Member = Guid.Parse("30000000-0000-0000-0000-000000000008");
     private static readonly Guid Common = Guid.Parse("40000000-0000-0000-0000-000000000001");
     private static readonly Guid AOnly = Guid.Parse("40000000-0000-0000-0000-000000000002");
     private static readonly Guid BOnly = Guid.Parse("40000000-0000-0000-0000-000000000003");
@@ -26,8 +27,11 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
     private static readonly StandSessionSelection SessionRevokedBefore = Session(4, A);
     private static readonly StandSessionSelection SessionExpires = Session(5, B);
     private static readonly StandSessionSelection SessionRoleRevoked = Session(6, A);
+    private static readonly StandSessionSelection MemberSessionA = Session(7, A, Member);
+    private static readonly StandSessionSelection MemberSessionB = Session(8, B, Member);
     private static readonly StandSessionSelection[] Sessions =
-        [SessionA1, SessionA2, SessionB1, SessionRevokedBefore, SessionExpires, SessionRoleRevoked];
+        [SessionA1, SessionA2, SessionB1, SessionRevokedBefore, SessionExpires, SessionRoleRevoked,
+            MemberSessionA, MemberSessionB];
 
     private readonly FixedClock clock = new(Start.AddHours(7));
     private readonly Dictionary<Guid, RoleAssignment> grants = new()
@@ -38,6 +42,8 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
         [SessionRevokedBefore.SessionId] = Grant(A1),
         [SessionExpires.SessionId] = Grant(B1),
         [SessionRoleRevoked.SessionId] = Grant(A1),
+        [MemberSessionA.SessionId] = Grant(A2, Member),
+        [MemberSessionB.SessionId] = Grant(B1, Member),
     };
     private readonly HashSet<string> transactionIds = [];
     private int? physicalBackend;
@@ -84,7 +90,7 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
     {
         var identity = new StandIdentityBoundary(clock,
             Sessions.Select(session => new StandSessionFact(session, Start.AddHours(6), Start.AddHours(8))),
-            [new(A, Subject), new(B, Subject)], []);
+            [new(A, Subject), new(B, Subject), new(A, Member), new(B, Member)], []);
         var a = new[] { Row(Common, 10), Row(AOnly, 11) };
         var b = new[] { Row(Common, 14), Row(BOnly, 15) };
 
@@ -117,11 +123,18 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
         Require(identity.IsSessionCurrent(SessionRoleRevoked), "Отзыв назначения не должен отзывать тестовую сессию.");
         await CheckAsync(identity, SessionRoleRevoked, A1, ct);
         await CheckAsync(identity, SessionB1, B1, ct, expected: b, rowsRead: 2);
+        // Отзываем членство A, не инвалидируя отдельную сессию/назначение того же аккаунта в B.
+        await CheckAsync(identity, MemberSessionA, A2, ct, id: A2Only, expected: [Row(A2Only, 8)], rowsRead: 1);
+        await CheckAsync(identity, MemberSessionA, A2, ct, id: A2Only, rowsRead: 1,
+            afterRows: () => identity.RevokeMembership(MemberSessionA.Scope));
+        await CheckAsync(identity, MemberSessionA, A2, ct, id: A2Only);
+        await CheckAsync(identity, MemberSessionB, B1, ct, expected: b, rowsRead: 2);
+
         await CheckAsync(identity, SessionExpires, B1, ct, expected: b, rowsRead: 2);
         clock.Now = Start.AddHours(8);
         await CheckAsync(identity, SessionExpires, B1, ct);
         Console.WriteLine("Booking RLS read 105-05B1: app LOGIN and one backend after commit, rollback and SQL error; " +
-            "A1/A2/B1 exact, no context denies, current role/session required; read-only fixture.");
+            "A1/A2/B1 exact, no context denies, session/role/membership revocation checked; B stays available.");
     }
 
     private enum End { Commit, Rollback, SqlFault }
@@ -141,7 +154,7 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
                 physicalBackend ?? throw new ProofFailure("Не подтверждён физический backend."),
                 transactionIds, afterRows, end == End.SqlFault);
             var reader = new ScopedBookingReader(facts);
-            var selection = new BookingSelection(requested, Subject);
+            var selection = new BookingSelection(requested, session?.Scope.AccountId ?? Subject);
             BookingReadRow[]? actual = null;
             if (end == End.SqlFault)
             {
@@ -218,10 +231,12 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
         physicalBackend = pid;
     }
 
-    private static RoleAssignment Grant(RoleScope scope) => new(scope, Subject, StandRole.VenueAdmin, true);
+    private static RoleAssignment Grant(RoleScope scope, Guid? account = null) =>
+        new(scope, account ?? Subject, StandRole.VenueAdmin, true);
     private static BookingReadRow Row(Guid id, int hour) =>
         new(id, new(Start.AddHours(hour), Start.AddHours(hour + 1)), ReadBookingState.Confirmed);
-    private static StandSessionSelection Session(int id, Guid tenant) => new(new Guid(id, 0, 0, new byte[8]), new(tenant, Subject));
+    private static StandSessionSelection Session(int id, Guid tenant, Guid? account = null) =>
+        new(new Guid(id, 0, 0, new byte[8]), new(tenant, account ?? Subject));
     private static void Require(bool condition, string message)
     {
         if (!condition)
