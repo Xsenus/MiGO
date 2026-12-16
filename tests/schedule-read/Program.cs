@@ -8,6 +8,9 @@ if (args.Length == 2 && args[0] is "--booking-rls-write" or "--booking-rls-write
 if (args.Length == 2 && args[0] is "--booking-rls-read" or "--booking-rls-transport")
     return await BookingRlsReadProof.RunAsync(args[1], withTransport: args[0] == "--booking-rls-transport");
 
+if (args.Length == 2 && args[0] is "--drop-http-move-ack" or "--recover-http-move-ack")
+    return await MoveReceiptProof.RunHttpAckAsync(args[1], reopened: args[0] == "--recover-http-move-ack");
+
 if (args.Length == 2 && args[0] == "--joined-move-effects")
     return await MoveReceiptProof.RunEffectsAsync(args[1]);
 

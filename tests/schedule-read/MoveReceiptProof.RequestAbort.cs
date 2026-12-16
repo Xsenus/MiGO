@@ -45,31 +45,7 @@ internal static partial class MoveReceiptProof
         var receipt = new VenueBookingMoveReceipt(Booking, B1Old, 3);
         var accepted = 0;
         var tickets = new ConcurrentDictionary<string, RequestTicket>(StringComparer.Ordinal);
-        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], EnvironmentName = "Production" });
-        builder.Configuration.Sources.Clear();
-        builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0,
-            endpoint => endpoint.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http1));
-        await using var app = builder.Build();
-        app.Use(async (HttpContext http, RequestDelegate next) =>
-        {
-            http.Response.Headers.CacheControl = "no-store";
-            if (!StandAccess.IsDirectLoopback(http) || !HttpMethods.IsPost(http.Request.Method))
-            {
-                await Reject().ExecuteAsync(http);
-                return;
-            }
-
-            try
-            {
-                await next(http);
-            }
-            catch (Exception) when (!http.Response.HasStarted)
-            {
-                if (!http.RequestAborted.IsCancellationRequested)
-                    await Results.Json(new { code = "write_unknown" }, statusCode: 503).ExecuteAsync(http);
-            }
-        });
+        await using var app = CreateReceiptProofHost();
         app.MapPost(AbortPath, async (HttpContext http) =>
         {
             if (!http.Request.Headers.TryGetValue(ProofHeader, out var values) || values.Count != 1 ||
@@ -112,13 +88,7 @@ internal static partial class MoveReceiptProof
         await app.StartAsync(ct);
         try
         {
-            var listeners = app.Urls.ToArray();
-            Require(listeners.Length == 1 && Uri.TryCreate(listeners[0], UriKind.Absolute, out var bound) &&
-                    bound.Scheme == Uri.UriSchemeHttp && bound.Host == IPAddress.Loopback.ToString() &&
-                    bound.Port > 0 && bound.AbsolutePath == "/" && bound.Query.Length == 0 &&
-                    bound.UserInfo.Length == 0 && bound.Fragment.Length == 0,
-                "Ожидался один listener HTTP на 127.0.0.1.");
-            var address = new Uri(listeners[0]);
+            var address = ReceiptProofAddress(app);
             using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
             {
                 BaseAddress = address, Timeout = TimeSpan.FromSeconds(8),
@@ -219,6 +189,47 @@ internal static partial class MoveReceiptProof
 
         Console.WriteLine("Persistent receipt 105-05C4: loopback TCP RST after verified CAS and pending receipt; " +
             "native RequestAborted, exact rollback, same clean PID; explicit fresh POST on a new XID, prior receipt preserved.");
+    }
+
+    private static WebApplication CreateReceiptProofHost()
+    {
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], EnvironmentName = "Production" });
+        builder.Configuration.Sources.Clear();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0,
+            endpoint => endpoint.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http1));
+        var app = builder.Build();
+        app.Use(async (HttpContext http, RequestDelegate next) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            if (!StandAccess.IsDirectLoopback(http) || !HttpMethods.IsPost(http.Request.Method))
+            {
+                await Reject().ExecuteAsync(http);
+                return;
+            }
+
+            try
+            {
+                await next(http);
+            }
+            catch (Exception) when (!http.Response.HasStarted)
+            {
+                if (!http.RequestAborted.IsCancellationRequested)
+                    await Results.Json(new { code = "write_unknown" }, statusCode: 503).ExecuteAsync(http);
+            }
+        });
+        return app;
+    }
+
+    private static Uri ReceiptProofAddress(WebApplication app)
+    {
+        var listeners = app.Urls.ToArray();
+        Require(listeners.Length == 1 && Uri.TryCreate(listeners[0], UriKind.Absolute, out var bound) &&
+                bound.Scheme == Uri.UriSchemeHttp && bound.Host == IPAddress.Loopback.ToString() &&
+                bound.Port > 0 && bound.AbsolutePath == "/" && bound.Query.Length == 0 &&
+                bound.UserInfo.Length == 0 && bound.Fragment.Length == 0,
+            "Ожидался один listener HTTP на 127.0.0.1.");
+        return new Uri(listeners[0]);
     }
 
     private static IResult Reject() => Results.Json(new { code = "write_unavailable" }, statusCode: 404);
