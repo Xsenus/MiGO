@@ -21,6 +21,7 @@
       <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
       <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
       <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+      <symbol id="cancel" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
       <symbol id="go" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
       <symbol id="calendar" viewBox="0 0 24 24">
         <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/>
@@ -153,7 +154,7 @@
     </section>
 
     <section class="receipt" aria-labelledby="receipt-title" hidden>
-      <div class="stamp"><svg class="icon" aria-hidden="true"><use href="#check"/></svg></div>
+      <div class="stamp" id="receipt-stamp"><svg class="icon" aria-hidden="true"><use href="#check"/></svg></div>
       <h2 id="receipt-title" tabindex="-1">Запись создана в демо</h2>
       <p id="receipt-details"></p>
       <dl class="receipt-facts">

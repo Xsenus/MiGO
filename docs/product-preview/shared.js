@@ -62,6 +62,7 @@
     return {
       payment: record.paid ? "Оплачено в демо" : "Не оплачено",
       refund: {none:"Нет", requested:"Возврат запрошен, ожидает подтверждения", manual:"Ручной разбор, запрос не создан", confirmed:"Возвращено в демо"}[record.refund],
+      refundTone: ["requested", "manual"].includes(record.refund) ? "warn" : record.refund === "confirmed" ? "good" : "",
       receipt: record.paid ? "Учебный чек оплаты" : "Не выпущен",
     };
   }

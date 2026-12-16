@@ -1,5 +1,6 @@
 /* A scheduling surface, not a scaled browser mock-up. Host previews use the same controls. */
 :root {
+  background:var(--paper);
   --gutter: clamp(16px, 4vw, 32px);
   --canvas: 1200px;
   --radius: 14px;
@@ -227,6 +228,7 @@ dd { text-align:right; font-weight:600; }
 .receipt { grid-area:1/2/4/3; max-width:460px; align-self:center; justify-self:center; }
 .stamp { display:grid; place-items:center; color:var(--good); width:48px; height:48px; background:var(--selected); border-radius:50%; }
 .stamp .icon { width:28px; height:28px; }
+.stamp[data-state=cancelled] { color:var(--muted); background:color-mix(in srgb,var(--ink) 8%,var(--paper)); }
 .receipt h2 { margin-top:16px; font-size:clamp(24px,4vw,36px); }
 .receipt p { margin-block:12px; }
 #receipt-details { font-weight:600; font-size:17px; color:var(--ink); }
@@ -251,6 +253,12 @@ dd { text-align:right; font-weight:600; }
   .day:has(:checked),.slot:has(:checked) { outline:2px solid Highlight; outline-offset:-4px; }
   .slot:has(:disabled) { color:GrayText; }
 }
+
+/* Reserve viewport space for sticky controls when the browser scrolls a focused radio into view. */
+@media (max-width:920px) {
+  :root { scroll-padding-block-end:calc(96px + env(safe-area-inset-bottom, 0px)); }
+}
+:root:not([data-host="web"]) { scroll-padding-block-end:calc(96px + env(safe-area-inset-bottom, 0px)); }
 
 /* The phone surface and messenger mockups share a touch-first list. */
 body { container: player / inline-size; }

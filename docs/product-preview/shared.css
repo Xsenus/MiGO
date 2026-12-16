@@ -4,6 +4,8 @@
 :root[data-theme=soft]{--paper:#f8f2e9;--surface:#fff;--ink:#20382f;--muted:#4b6053;--line:#e5dbce;--accent:#17684e;--accent-ink:#fff;--strong:#e4ecde;--strong-ink:#20382f;--good:#176044;--warn:#7b4614;--danger:#9b322b;--ring:#17684e}
 *,*::before,*::after{box-sizing:border-box}
 [hidden]{display:none!important}
+[data-tone=good]{color:var(--good)}
+[data-tone=warn]{color:var(--warn)}
 body{margin:0;color:var(--ink);background:var(--paper);font:400 16px/1.48 system-ui,-apple-system,"Segoe UI",sans-serif}
 a{color:inherit;text-underline-offset:.19em}
 button,input,select,textarea{font:inherit;color:inherit}

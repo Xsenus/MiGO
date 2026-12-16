@@ -43,6 +43,7 @@ def verify_boundary(page, clock_key, label, minutes, theme, width, touch, screen
     is_late = minutes < 24 * 60
     preview = dialog.locator("#operation-refund-preview")
     expect(preview).to_contain_text("Менее 24 часов" if is_late else "Не менее 24 часов")
+    expect(preview).to_have_attribute("data-tone", "warn" if is_late else "")
     assert state(page) == original
     if screenshots and width == 390:
         page.screenshot(path=screenshots / "late-cancellation-review.png")

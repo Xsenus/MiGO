@@ -139,6 +139,7 @@
     get("receipt-finance").hidden = !record.paid;
     get("admin-payment-state").textContent = values.payment;
     get("admin-refund-state").textContent = values.refund;
+    get("admin-refund-state").dataset.tone = values.refundTone;
     get("admin-check-state").textContent = values.receipt;
     get("demo-paid-event").disabled = calendarPhase !== "ready" || cancelled || record.paid;
     get("demo-refund-event").disabled = calendarPhase !== "ready" || record.refund !== "requested";
@@ -168,7 +169,9 @@
     const record = receipt();
     if (!record?.paid || operation?.kind !== "cancel") return;
     const refund = demo.cancellationOutcome(record, get("operation-clock").value);
-    get("operation-refund-preview").textContent = refund === "requested"
+    const preview = get("operation-refund-preview");
+    preview.dataset.tone = refund === "manual" ? "warn" : "";
+    preview.textContent = refund === "requested"
       ? "Не менее 24 часов до игры. Создастся учебный запрос на полный возврат; он не считается исполненным."
       : "Менее 24 часов до игры. Потребуется ручной разбор, запрос на возврат не создастся.";
   }
@@ -536,6 +539,13 @@
     const slot = findSlot(receipt()?.id);
     if (slot) openSlot(slot, event.currentTarget, false);
   });
+  // Нативный фокус может оставить ячейку под закреплённой осью. Прокрутка
+  // учитывает scroll-padding сетки и оставляет время и активную ячейку видимыми.
+  board.addEventListener("focusin", event => {
+    if (view === "grid" && event.target.matches(".slot:focus-visible")) {
+      event.target.scrollIntoView({block:"nearest", inline:"nearest"});
+    }
+  });
   // Таблица остаётся нативной: Tab доступен на каждой ячейке, стрелки ускоряют обход.
   board.addEventListener("keydown", event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -547,7 +557,7 @@
         ? current.time === slot.time : current.courtId === slot.courtId);
     const target = lane[lane.indexOf(current) + step];
     event.preventDefault();
-    if (target) board.querySelectorAll("[data-slot]")[visible.indexOf(target)]?.focus();
+    if (target) board.querySelectorAll("[data-slot]")[visible.indexOf(target)]?.focus({preventScroll:view === "grid"});
   });
   get("dismiss").addEventListener("click", () => sheet.close());
   sheet.addEventListener("close", () => {

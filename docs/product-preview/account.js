@@ -13,7 +13,7 @@
     booking: saved.state === "cancelled" ? ["Отменена в демо", ""]
       : saved.id !== saved.originalId ? ["Перенесена в демо", "good"] : ["Подтверждена в демо", "good"],
     payment: [savedFinance.payment, saved.paid ? "good" : "warn"],
-    refund: [savedFinance.refund, ["requested", "manual"].includes(saved.refund) ? "warn" : saved.refund === "confirmed" ? "good" : ""],
+    refund: [savedFinance.refund, savedFinance.refundTone],
     receipt: savedFinance.receipt,
   });
   const bookings = Object.freeze([
