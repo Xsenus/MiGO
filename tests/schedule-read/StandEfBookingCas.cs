@@ -33,7 +33,7 @@ internal sealed class StandEfBookingCas(bool collectEvidence = false) : IScopedV
         VenueBookingPendingAttempt? before = collectEvidence ? await ObserveAsync(db, change, ct) : null;
 
         // Площадка не является частью RLS уровня клуба: фильтр должен быть в самом CAS.
-        var affected = await db.Set<BookingLink>().TagWith("migo-c2-move")
+        var affected = await db.Set<BookingLink>()
             .Where(b => b.Tenant == change.Tenant && b.Venue == change.Venue && b.Booking == change.Booking &&
                         b.Revision == change.ExpectedRevision)
             .ExecuteUpdateAsync(b => b.SetProperty(x => x.Item, change.Item), ct);
