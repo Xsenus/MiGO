@@ -1,10 +1,16 @@
--- Только одноразовая схема проверки. Не миграция продукта. Нет hold/closure/audit/outbox.
+-- Только одноразовая схема проверки. Не миграция продукта и не финансовая книга.
 CREATE SCHEMA booking_race;
 CREATE EXTENSION btree_gist WITH SCHEMA booking_race;
 
 CREATE TABLE booking_race.booking (
     tenant_id uuid NOT NULL, id integer NOT NULL, current_snapshot integer NOT NULL CHECK (current_snapshot=1),
-    PRIMARY KEY (tenant_id,id)
+    state text NOT NULL DEFAULT 'confirmed' CHECK (state IN ('held','confirmed','expired')),
+    expires_at timestamptz CHECK (expires_at IS NULL OR isfinite(expires_at)),
+    expected_allocation_state text GENERATED ALWAYS AS
+        (CASE WHEN state='expired' THEN 'released'::text ELSE state END) STORED,
+    PRIMARY KEY (tenant_id,id),
+    UNIQUE (tenant_id,id,expected_allocation_state),
+    CHECK (state='confirmed' OR expires_at IS NOT NULL)
 );
 
 CREATE TABLE booking_race.snapshot (
@@ -31,6 +37,7 @@ CREATE TABLE booking_race.snapshot (
 CREATE TABLE booking_race.allocation (
     tenant_id uuid NOT NULL, booking_id integer NOT NULL, snapshot_id integer NOT NULL,
     venue_id uuid NOT NULL, resource_id uuid NOT NULL, kind text NOT NULL, during tstzrange NOT NULL,
+    state text NOT NULL DEFAULT 'confirmed' CHECK (state IN ('held','confirmed','released')),
     court_id uuid GENERATED ALWAYS AS (CASE WHEN kind='court' THEN resource_id END) STORED,
     coach_id uuid GENERATED ALWAYS AS (CASE WHEN kind='coach' THEN resource_id END) STORED,
     PRIMARY KEY (tenant_id,booking_id,snapshot_id,kind),
@@ -43,10 +50,19 @@ CREATE TABLE booking_race.allocation (
         REFERENCES booking_race.snapshot(tenant_id,booking_id,id,venue_id,coach_id,during),
     FOREIGN KEY (tenant_id,venue_id,resource_id)
         REFERENCES migo_catalog.resource_venue(tenant_id,venue_id,resource_id),
-    -- В этой вставочной фикстуре все строки активны (confirmed). Площадка не разделяет тренера.
+    CONSTRAINT race_allocation_state FOREIGN KEY (tenant_id,booking_id,state)
+        REFERENCES booking_race.booking(tenant_id,id,expected_allocation_state) DEFERRABLE INITIALLY DEFERRED,
+    -- Освобождённая история не занимает слот, площадка не разделяет тренера.
     CONSTRAINT race_no_overlap EXCLUDE USING gist (
         tenant_id booking_race.gist_uuid_ops WITH =, resource_id booking_race.gist_uuid_ops WITH =, during WITH &&
-    )
+    ) WHERE (state IN ('held','confirmed'))
+);
+
+CREATE TABLE booking_race.fixture_payment_outcome (
+    tenant_id uuid NOT NULL, event_id integer NOT NULL, booking_id integer NOT NULL, snapshot_id integer NOT NULL,
+    disposition text NOT NULL CHECK (disposition IN ('confirmed','requires_reconciliation')),
+    PRIMARY KEY (tenant_id,event_id),
+    FOREIGN KEY (tenant_id,booking_id,snapshot_id) REFERENCES booking_race.snapshot(tenant_id,booking_id,id)
 );
 
 ALTER TABLE booking_race.booking
