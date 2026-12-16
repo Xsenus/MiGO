@@ -31,7 +31,7 @@ REQUIRED = {
 }
 ID = re.compile(r"MIGO-(?:D\d{2}|\d{3})(?:-\d{2})?")
 TASK = re.compile(r"^( *)- \[([ xX])\] \*\*(MIGO-(?:D\d{2}|\d{3})(?:-\d{2})?)\*\*([^\n]*)(?:\n  - Зависимости: ([^\n]+))?", re.MULTILINE)
-REF = re.compile(r"\x60(MIGO-(?:D\d{2}|\d{3}))\x60")
+REF = re.compile(r"\x60(MIGO-(?:D\d{2}|\d{3})(?:-\d{2})?)\x60")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 BLOCKED_EXT = {".key", ".pem", ".pfx", ".p12", ".jks", ".dump", ".bak", ".docx", ".xlsx"}
@@ -156,7 +156,7 @@ def check_roadmap(roadmap, progress):
             parent = task
             needs = REF.findall(deps)
             normalized = ", ".join(chr(96) + item + chr(96) for item in needs) + "."
-            if deps.strip() not in (normalized if needs else "—.",):
+            if deps.strip() != (normalized if needs else "—.") or len(needs) != len(set(needs)):
                 errors.append(f"Parent dependency line is missing or malformed: {task}")
             explicit[task] = needs
         if marks[task] == "x" and not re.search(r"^\|\s*" + task + r"\s*\|\s*принято\s*\|[^|\n]+\|\s*[^|\n\s][^|\n]*\|", progress, re.M | re.I):
