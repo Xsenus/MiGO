@@ -85,7 +85,8 @@ def run(screenshots=None):
         # Validate fixture invariants before interacting with the visible booking form.
         first = page.evaluate("""() => {
           const slots = MiGO.slots(MiGO.days[0].id);
-          if (MiGO.book("bad") || MiGO.book(slots.find(s=>s.status==="blocked").id))
+          if (MiGO.book("bad",{quotedPrice:1500}).outcome !== "unavailable" ||
+              MiGO.book(slots.find(s=>s.status==="blocked").id,{quotedPrice:1500}).outcome !== "unavailable")
             throw Error("non-bookable slots were accepted");
           return slots.find(s=>s.status==="free").id;
         }""")
@@ -108,7 +109,7 @@ def run(screenshots=None):
         page.locator("#confirm").click()
         result = page.evaluate("id => MiGO.slots(MiGO.days[0].id).find(s => s.id === id)", first)
         assert result["status"] == "booked" and not result["paid"]
-        assert not page.evaluate("id => MiGO.book(id)", first)
+        assert page.evaluate("id => MiGO.book(id,{quotedPrice:1800}).outcome", first) == "unavailable"
 
         page.locator("#open-bookings").click()
         expect(page.locator("#my-bookings-dialog")).to_be_visible()
@@ -175,11 +176,91 @@ def run(screenshots=None):
 
         page.goto(ui_url("admin", "?demoBooking=invalid"))
         assert page.evaluate("MiGO.booking()") is None
+
+        # An accepted quote must be the same amount in receipt, player account and club.
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(ui_url("player", "?theme=court&host=telegram"))
+        first_option = page.locator('input[data-slot][value="' + first + '"]')
+        first_option.press("Space")
+        page.locator("#book").click()
+        expect(page.locator("#booking-dialog")).to_be_visible()
+        expect(page.locator("#confirm-duration")).to_contain_text("60")
+        expect(page.locator("#confirm-court")).to_have_text("Корт 1")
+        expect(page.locator(".review-rules summary")).to_contain_text("Условия отмены")
+        if screenshots:
+            page.screenshot(path=str(screenshots / "booking-review.png"))
+        page.locator("#simulate-price-change").click()
+        expect(page.locator("#quote-warning")).to_be_visible()
+        expect(page.locator("#quote-old-price")).to_contain_text("1\u00a0800")
+        expect(page.locator("#quote-new-price")).to_contain_text("2\u00a0100")
+        expect(page.locator("#confirm")).to_contain_text("2\u00a0100")
+        expect(page.locator("#booking-dialog")).to_be_visible()
+        assert page.evaluate("MiGO.receipt()") is None
+        new_quote = page.evaluate("id => MiGO.slots(MiGO.days[0].id).find(s=>s.id===id).price", first)
+        assert new_quote == 2100, new_quote
+        if screenshots:
+            page.screenshot(path=str(screenshots / "booking-price-changed.png"))
+        page.keyboard.press("Escape")
+        expect(page.locator("#booking-dialog")).not_to_be_visible()
+        assert page.evaluate("MiGO.receipt()") is None
+        page.locator("#book").click()
+        expect(page.locator("#confirm-price")).to_contain_text("2\u00a0100")
+        page.locator("#confirm").click()
+        receipt = page.evaluate("MiGO.receipt()")
+        assert (receipt["id"], receipt["price"], receipt["duration"], receipt["paid"]) == (
+            first, 2100, 60, False
+        )
+        if screenshots:
+            page.screenshot(path=str(screenshots / "booking-receipt.png"))
+        expect(page.locator("#receipt-reference")).to_have_text(receipt["reference"])
+        expect(page.locator("#receipt-price")).to_contain_text("2\u00a0100")
+        page.locator("#open-bookings").click()
+        expect(page.locator("#my-bookings-reference")).to_have_text(receipt["reference"])
+        expect(page.locator("#my-bookings-price")).to_contain_text("2\u00a0100")
+        page.keyboard.press("Escape")
+        page.reload()
+        assert page.evaluate("MiGO.receipt()") == receipt
+        page.locator('.receipt a[data-surface-link][href*="admin.html"]').click()
+        assert parse_qs(urlparse(page.url).query)["demoQuote"] == ["v2"]
+        assert page.evaluate("MiGO.receipt()") == receipt
+        page.set_viewport_size({"width": 1440, "height": 920})
+        chosen = page.locator('button[data-slot="' + first + '"]')
+        chosen.press("Enter")
+        expect(page.locator("#inspector")).to_contain_text(receipt["reference"])
+        expect(page.locator("#inspector")).to_contain_text("2\u00a0100")
+        expect(page.locator("#inspector")).to_contain_text("Не оплачено")
+        if screenshots:
+            page.locator('[data-view="grid"]').click()
+            page.screenshot(path=str(screenshots / "admin-updated-quote.png"))
+        page.goto(ui_url("admin", "?demoBooking=" + first + "&demoQuote=42"))
+        assert page.evaluate("MiGO.booking()") is None
+
+        # The administrator starts a draft without changing the day or active free filter.
+        setup_select(page.locator("#filter"),"free")
+        page.locator('button[data-day="2026-12-20"]').click()
+        new_id = page.evaluate("MiGO.slots('2026-12-20').find(s=>s.status==='free').id")
+        cell = page.locator('button[data-slot="' + new_id + '"]')
+        cell.click()
+        expect(page.locator("#create-demo-booking")).to_have_text("Создать демо-бронь")
+        assert page.evaluate("MiGO.booking()") is None
+        page.locator("#create-demo-booking").click()
+        admin_receipt = page.evaluate("MiGO.receipt()")
+        assert (admin_receipt["id"],admin_receipt["source"],admin_receipt["paid"]) == (new_id,"admin",False)
+        expect(page.locator("#filter")).to_have_value("free")
+        expect(page.locator('button[data-day="2026-12-20"]')).to_have_attribute("aria-pressed","true")
+        expect(page.locator("tr[data-time]")).to_have_count(8)
+        expect(page.locator("#receipt-strip")).to_contain_text(admin_receipt["reference"])
+        expect(cell).to_have_count(0)
+        page.locator("#receipt-open").click()
+        expect(page.locator("#inspector")).to_contain_text(admin_receipt["reference"])
+        page.locator('a[data-surface-link][href*="player.html"]').first.click()
+        assert page.evaluate("MiGO.receipt()") == admin_receipt
+        expect(page.locator("#receipt-reference")).to_have_text(admin_receipt["reference"])
         assert not external, external
         assert not errors, errors
         browser.close()
 
-    print("Product preview: 24 screen/theme/width layouts, host simulations, explicit choice, keyboard, conflict, stable time axis and admin hand-off passed.")
+    print("Product preview: 24 screen/theme/width layouts, host simulations, explicit choice, conflict, changed-price consent, stable time axis and identical admin receipt passed.")
 
 
 if __name__ == "__main__":

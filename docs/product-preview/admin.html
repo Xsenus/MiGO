@@ -75,6 +75,13 @@
             <svg aria-hidden="true"><use href="#down"/></svg>
           </label>
         </div>
+        <section id="receipt-strip" class="receipt-strip" aria-label="Демо-бронь" hidden>
+          <div>
+            <p><strong>Демо-бронь <span id="receipt-reference"></span></strong></p>
+            <p id="receipt-summary"></p>
+          </div>
+          <button id="receipt-open" type="button">Показать детали</button>
+        </section>
         <div class="board-context">
           <p id="board-count" role="status"></p>
           <p id="board-guide"></p>
@@ -90,13 +97,15 @@
               <path d="M42 0h87v180H42ZM42 62h87m0 28H42m0 28h87M85.5 0v62m0 56v62"/>
               <circle cx="110" cy="28" r="8" fill="var(--accent)" stroke="none"/>
             </g></svg>
-            <h2 id="detail-title"></h2>
+            <h2 id="detail-title" tabindex="-1"></h2>
             <p id="hour"></p>
             <p id="court-and-date"></p>
             <button id="dismiss" aria-label="Закрыть детали"><svg aria-hidden="true"><use href="#close"/></svg></button>
           </div>
+          <p id="detail-context" class="detail-context"></p>
+          <p id="review-message" class="review-message" role="status"></p>
           <div id="information"></div>
-          <div class="stepper">
+          <div id="inspector-stepper" class="stepper">
             <button id="prev" aria-label="Предыдущий слот"><svg aria-hidden="true"><use href="#right"/></svg></button>
             <span id="position"></span>
             <button id="next" aria-label="Следующий слот"><svg aria-hidden="true"><use href="#right"/></svg></button>
@@ -109,6 +118,6 @@
       <a href="player.html" data-surface-link>Для игрока <span aria-hidden="true">↗</span></a>
     </footer>
   </main>
-  <dialog id="sheet" aria-label="Детали слота"></dialog>
+  <dialog id="sheet" aria-labelledby="detail-title"></dialog>
 </body>
 </html>

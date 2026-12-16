@@ -146,7 +146,7 @@
           </div>
         </div>
         <button id="book" type="button" class="primary" aria-haspopup="dialog" disabled>
-          Забронировать <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
+          К проверке <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
         </button>
       </div>
     </section>
@@ -156,7 +156,8 @@
       <h2 id="receipt-title" tabindex="-1">Запись создана в демо</h2>
       <p id="receipt-details"></p>
       <dl class="receipt-facts">
-        <div><dt>Стоимость по демо</dt><dd id="receipt-price"></dd></div>
+        <div><dt>Номер демозаписи</dt><dd id="receipt-reference"></dd></div>
+        <div><dt>Итого по демо</dt><dd id="receipt-price"></dd></div>
         <div><dt>Списано</dt><dd>0 ₽</dd></div>
       </dl>
       <p>Настоящий корт не занят. В «Моих бронях» можно ещё раз посмотреть дату, корт и время.</p>
@@ -209,26 +210,51 @@
       <div><dt>Дата</dt><dd id="my-bookings-date"></dd></div>
       <div><dt>Время</dt><dd id="my-bookings-time"></dd></div>
       <div><dt>Корт</dt><dd id="my-bookings-court"></dd></div>
+      <div><dt>Длительность</dt><dd id="my-bookings-duration"></dd></div>
+      <div><dt>Номер демозаписи</dt><dd id="my-bookings-reference"></dd></div>
+      <div><dt>Итого по демо</dt><dd id="my-bookings-price"></dd></div>
       <div><dt>Списано</dt><dd>0 ₽</dd></div>
     </dl>
   </dialog>
 
   <dialog id="booking-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-note">
     <div class="dialog-heading">
-      <h2 id="confirm-title">Проверить запись</h2>
-      <button id="dismiss" type="button" autofocus aria-label="Закрыть и вернуться к выбору">
+      <h2 id="confirm-title" tabindex="-1">Проверьте запись</h2>
+      <button id="dismiss" type="button" aria-label="Закрыть и вернуться к выбору">
         <svg class="icon" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
       </button>
     </div>
-    <dl>
+    <p id="confirm-note">Демонстрация. Мы не занимаем корт и не списываем деньги.</p>
+    <dl class="review-facts">
       <div><dt>Дата</dt><dd id="confirm-date"></dd></div>
       <div><dt>Время</dt><dd id="confirm-time"></dd></div>
+      <div><dt>Длительность</dt><dd id="confirm-duration"></dd></div>
       <div><dt>Корт</dt><dd id="confirm-court"></dd></div>
-      <div><dt>Стоимость</dt><dd id="confirm-price"></dd></div>
     </dl>
-    <p id="confirm-note">Демо: настоящей записи и списания денег не будет.</p>
-    <button id="confirm" type="button" class="primary">Подтвердить запись</button>
-    <button id="simulate-conflict" type="button">Демо: это время уже заняли</button>
+    <dl class="review-total">
+      <div><dt>Итого за аренду</dt><dd id="confirm-price"></dd></div>
+    </dl>
+    <section id="quote-warning" class="review-warning" role="region" tabindex="-1" aria-labelledby="quote-warning-title" aria-describedby="quote-warning-copy" hidden>
+      <h3 id="quote-warning-title">Цена изменилась</h3>
+      <dl class="quote-diff">
+        <div><dt>Было</dt><dd id="quote-old-price"></dd></div>
+        <div><dt>Стало</dt><dd id="quote-new-price"></dd></div>
+      </dl>
+      <p id="quote-warning-copy">Запись ещё не создана. Подтвердите новую сумму или вернитесь к выбору.</p>
+    </section>
+    <details class="review-rules">
+      <summary>Условия отмены · пример</summary>
+      <p>До подтверждения можно вернуться и изменить выбор. Это пример для демо, а не правила клуба: настоящая бронь и оплата здесь не создаются.</p>
+    </details>
+    <div class="review-actions">
+      <button id="confirm" type="button" class="primary">Подтвердить демозапись</button>
+      <button id="review-back" type="button">Вернуться к выбору</button>
+    </div>
+    <div class="review-scenarios" role="group" aria-label="Сценарии демонстрации">
+      <p>Сценарии демо</p>
+      <button id="simulate-price-change" type="button">Показать изменение цены</button>
+      <button id="simulate-conflict" type="button">Показать конфликт времени</button>
+    </div>
   </dialog>
 </body>
 </html>

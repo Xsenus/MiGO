@@ -168,17 +168,62 @@ body:has(dialog[open]) { overflow:hidden; }
 dialog[open],.receipt:not([hidden]) { animation:enter 180ms ease-out; }
 @keyframes enter { from { opacity:0; transform:translateY(8px); } }
 .dialog-heading { justify-content:space-between; gap:8px; }
-#dismiss,#simulate-conflict,.dialog-close { border:0; background:none; min-height:44px; border-radius:8px; }
+#dismiss,.dialog-close { border:0; background:none; min-height:44px; border-radius:8px; }
 #dismiss,.dialog-close { min-width:44px; display:grid; place-items:center; }
 .dialog-heading h2 { min-width:0; }
 .dialog-note { margin-block:8px 16px; }
 #my-bookings-empty { margin-block:12px 4px; }
-#simulate-conflict { color:var(--muted); width:100%; font-size:14px; margin-top:8px; text-decoration:underline; text-underline-offset:3px; }
+
 dl { margin-block:16px; }
 dl div { display:flex; justify-content:space-between; padding-block:12px; border-bottom:1px solid var(--line); gap:12px; }
 dt { color:var(--muted); }
 dd { text-align:right; font-weight:600; }
-#confirm-note { margin-bottom:16px; }
+#booking-dialog { width:480px; }
+#confirm-note { margin-top:4px; line-height:1.4; }
+.review-facts {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  column-gap:16px; margin:12px 0;
+}
+.review-facts div { display:grid; justify-content:start; gap:2px; padding:6px 0; }
+.review-facts dt { font-size:13px; }
+.review-facts dd { text-align:left; }
+.review-total { margin:12px 0; }
+.review-total div {
+  padding:10px 12px; align-items:center; border:0; border-radius:10px;
+  background:color-mix(in srgb,var(--ink) 5%,var(--surface));
+}
+.review-total dt { font-size:14px; font-weight:650; color:var(--ink); }
+.review-total dd { font-size:clamp(20px,5vw,26px); line-height:1.2; white-space:nowrap; }
+.review-warning {
+  padding:10px 12px; margin:12px 0; border-radius:8px;
+  border-inline-start:3px solid var(--warn);
+  background:color-mix(in srgb,var(--warn) 8%,var(--surface));
+}
+.review-warning h3 { margin:0; color:var(--warn); font-size:16px; }
+.review-warning p { color:var(--ink); font-size:14px; line-height:1.4; }
+.quote-diff { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:12px; margin:4px 0 6px; }
+.quote-diff div { display:grid; justify-content:start; gap:0; border:0; padding:2px 0; }
+.quote-diff dt { font-size:13px; }
+.quote-diff dd { text-align:left; }
+.review-rules summary {
+  min-height:44px; display:list-item; width:fit-content; padding:10px 0;
+  color:var(--ink); cursor:pointer; font-size:14px; font-weight:600;
+}
+.review-rules p { margin:0 0 8px; color:var(--muted); font-size:14px; }
+.review-actions { display:grid; gap:4px; padding-top:4px; }
+.review-actions .primary { min-height:48px; }
+#review-back,#simulate-conflict,#simulate-price-change {
+  min-height:44px; border:0; border-radius:8px; background:none;
+}
+#review-back { width:100%; text-align:center; font-size:14px; font-weight:600; }
+.review-scenarios {
+  display:flex; flex-wrap:wrap; align-items:center; gap:0 10px;
+  margin-top:8px; padding-top:4px; border-top:1px solid var(--line);
+}
+.review-scenarios p { width:100%; margin:4px 0 0; color:var(--muted); font-size:13px; }
+.review-scenarios button { padding:4px 0; color:var(--muted); font-size:13px; text-align:left; }
+.review-scenarios button:not(:disabled) { text-decoration:underline; text-underline-offset:3px; }
+.review-scenarios button:disabled { color:var(--muted); opacity:.65; }
 .receipt { grid-area:1/2/4/3; max-width:460px; align-self:center; justify-self:center; }
 .stamp { display:grid; place-items:center; color:var(--good); width:48px; height:48px; background:var(--selected); border-radius:50%; }
 .stamp .icon { width:28px; height:28px; }
@@ -194,7 +239,8 @@ dd { text-align:right; font-weight:600; }
 @media (hover:hover) {
   .primary:not(:disabled):hover { background:color-mix(in srgb,var(--action) 89%,var(--accent-ink)); }
   .slot:not(:has(:disabled)):hover,.day:hover,.picker select:hover { border-color:var(--ring); }
-  #dismiss:hover,#simulate-conflict:hover { background:var(--paper); }
+  #dismiss:hover,#review-back:hover,.dialog-close:hover { background:var(--paper); }
+  .review-scenarios button:not(:disabled):hover { color:var(--ink); }
   .to-admin:hover,.account-link:hover { text-decoration:underline; }
 }
 @media (prefers-reduced-motion:reduce) {

@@ -9,6 +9,9 @@
   const showUnavailable = get("show-unavailable");
   const book = get("book");
   const dialog = get("booking-dialog");
+  const confirm = get("confirm");
+  const priceScenario = get("simulate-price-change");
+  const quoteWarning = get("quote-warning");
   const conflict = get("conflict");
   const chooseAlternative = get("choose-alternative");
   const account = get("my-bookings-dialog");
@@ -19,17 +22,13 @@
   let pending = null;
   let suggested = null;
   let accountTrigger = null;
-  // Конкурентная бронь меняет только этот экран, не тестовый календарь администратора.
-  const busy = new Set();
-  const available = item => item.status === "free" && !busy.has(item.id);
+  const available = item => item.status === "free";
   const currentSlots = () => model.slots(dayId).filter(item => !filter.value || item.courtId === filter.value);
-  const savedBooking = () => {
-    const id = model.booking();
-    return id ? model.slots(id.split("/")[0]).find(item => item.id === id) : null;
-  };
+  const amount = value => model.money(value);
+  const duration = item => item.duration + " мин";
 
   function renderSummary() {
-    get("chosen-day").textContent = day(dayId).date + " · 60 мин";
+    get("chosen-day").textContent = day(dayId).date + (selected ? " · " + duration(selected) : "");
     get("chosen-time").textContent = selected
       ? court(selected.courtId).name + " · " + selected.time
       : currentSlots().some(available) ? "Выберите время" : "Нет свободных слотов";
@@ -40,7 +39,7 @@
   function renderSlots() {
     const courts = model.courts.filter(item => !filter.value || item.id === filter.value);
     const rows = currentSlots();
-    if (selected && !rows.some(item => item.id === selected.id && available(item))) selected = null;
+    if (selected) selected = rows.find(item => item.id === selected.id && available(item)) || null;
     const total = rows.filter(available).length;
     const visible = showUnavailable.checked ? rows : rows.filter(available);
     const times = [...new Set(visible.map(item => item.time))];
@@ -100,14 +99,14 @@
     document.querySelector(".summary").hidden = true;
     document.querySelector(".receipt").hidden = false;
     get("receipt-details").textContent = [
-      day(item.dayId).date, item.time + "–" + item.end, court(item.courtId).name
+      day(item.dayId).date, item.time + "–" + item.end, duration(item), court(item.courtId).name
     ].join(" · ");
-    get("receipt-price").textContent = model.money(item.price);
+    get("receipt-price").textContent = amount(item.price);
+    get("receipt-reference").textContent = item.reference;
     if (moveFocus) get("receipt-title").focus();
   }
 
-  function offerAlternative(item) {
-    busy.add(item.id);
+  function offerAlternative(item, outcome) {
     selected = null;
     const availableSlots = currentSlots().filter(available);
     suggested = availableSlots.find(slot => slot.time >= item.time) || availableSlots[0] || null;
@@ -115,12 +114,16 @@
     const detail = `${court(item.courtId).name} на ${item.time} недоступен. ` + (suggested
       ? "Можно выбрать другое время ниже или воспользоваться предложенным вариантом."
       : "Выберите другой день или корт.");
+    const title = outcome === "conflict" ? "Это время уже заняли" : "Это время больше недоступно";
     if (window.MiGOFeedback?.notice) {
-      const notice = window.MiGOFeedback.notice({ kind:"warning", title:"Это время уже заняли", detail });
+      const notice = window.MiGOFeedback.notice({ kind:"warning", title, detail });
       notice.querySelector(".ui-feedback-title").id = "conflict-title";
       notice.querySelector(".ui-feedback-detail").id = "conflict-copy";
       get("conflict-notice").replaceChildren(notice);
-    } else get("conflict-copy").textContent = detail;
+    } else {
+      get("conflict-title").textContent = title;
+      get("conflict-copy").textContent = detail;
+    }
     if (suggested) {
       chooseAlternative.textContent = `Выбрать ${suggested.time}, ${court(suggested.courtId).name.toLowerCase()}`;
     }
@@ -158,46 +161,110 @@
     field.focus();
   });
 
+  function showReview() {
+    const { slot, quotedPrice, previousPrice } = pending;
+    const revised = previousPrice !== null;
+    get("confirm-date").textContent = day(slot.dayId).date;
+    get("confirm-time").textContent = slot.time + "–" + slot.end;
+    get("confirm-duration").textContent = duration(slot);
+    get("confirm-court").textContent = court(slot.courtId).name;
+    get("confirm-price").textContent = amount(quotedPrice);
+    quoteWarning.hidden = !revised;
+    priceScenario.disabled = revised;
+    confirm.textContent = revised
+      ? `Подтвердить за ${amount(quotedPrice)}`
+      : "Подтвердить демозапись";
+    if (revised) {
+      get("quote-old-price").textContent = amount(previousPrice);
+      get("quote-new-price").textContent = amount(quotedPrice);
+    }
+    if (revised) confirm.setAttribute("aria-describedby", "quote-warning-copy");
+    else confirm.removeAttribute("aria-describedby");
+  }
+
   book.addEventListener("click", () => {
     if (!selected || dialog.open) return;
-    pending = selected;
-    get("confirm-date").textContent = day(pending.dayId).date;
-    get("confirm-time").textContent = pending.time + "–" + pending.end;
-    get("confirm-court").textContent = court(pending.courtId).name;
-    get("confirm-price").textContent = model.money(pending.price);
+    const slot = currentSlots().find(item => item.id === selected.id && available(item));
+    if (!slot) {
+      offerAlternative(selected, "unavailable");
+      return;
+    }
+    pending = { slot, quotedPrice:slot.price, previousPrice:slot.price === slot.basePrice ? null : slot.basePrice };
+    showReview();
     dialog.showModal();
+    get("confirm-title").focus({preventScroll:true});
   });
-  get("dismiss").addEventListener("click", () => dialog.close());
+  for (const close of [get("dismiss"), get("review-back")]) {
+    close.addEventListener("click", () => dialog.close());
+  }
   dialog.addEventListener("close", () => {
     if (!dialog.open) pending = null;
     if (document.activeElement === document.body && !book.disabled && !schedule.hidden) book.focus();
   });
 
-  function finish(simulateConflict) {
-    if (!dialog.open || !pending) return;
-    const requested = pending;
-    pending = null;
-    const success = !simulateConflict && available(requested) && model.book(requested.id);
-    dialog.close();
-    if (success) {
-      updatePageLocation();
-      showReceipt(requested, true);
-    } else offerAlternative(requested);
+  function presentUpdatedQuote(price) {
+    if (!pending || !Number.isSafeInteger(price) || price === pending.quotedPrice) return;
+    pending = { ...pending, previousPrice:pending.quotedPrice, quotedPrice:price };
+    renderSlots();
+    showReview();
+    quoteWarning.focus({preventScroll:true});
+    quoteWarning.scrollIntoView({block:"nearest"});
   }
-  get("simulate-conflict").addEventListener("click", () => finish(true));
-  get("confirm").addEventListener("click", () => finish(false));
+
+  function unavailable(requested, outcome) {
+    pending = null;
+    dialog.close();
+    offerAlternative(requested, outcome);
+  }
+
+  priceScenario.addEventListener("click", () => {
+    if (!dialog.open || !pending || pending.previousPrice !== null) return;
+    const { slot, quotedPrice } = pending;
+    // Симуляция использует прежнюю котировку, поэтому только показывает новую, не создавая бронь.
+    const result = model.book(slot.id, { quotedPrice, revised:true });
+    if (result.outcome === "price-changed") presentUpdatedQuote(result.price);
+    else if (result.outcome === "conflict" || result.outcome === "unavailable") unavailable(slot, result.outcome);
+  });
+
+  get("simulate-conflict").addEventListener("click", () => {
+    if (!dialog.open || !pending) return;
+    const { slot, quotedPrice } = pending;
+    const result = model.book(slot.id, { quotedPrice, conflict:true });
+    unavailable(slot, result.outcome);
+  });
+
+  confirm.addEventListener("click", () => {
+    if (!dialog.open || !pending) return;
+    const { slot, quotedPrice, previousPrice } = pending;
+    const result = model.book(slot.id, { quotedPrice, revised:previousPrice !== null });
+    if (result.outcome === "price-changed") {
+      presentUpdatedQuote(result.price);
+      return;
+    }
+    if (result.outcome !== "booked") {
+      unavailable(slot, result.outcome);
+      return;
+    }
+    pending = null;
+    dialog.close();
+    updatePageLocation();
+    showReceipt(result.booking, true);
+  });
 
   for (const trigger of [get("my-bookings-link"), get("open-bookings")]) {
     trigger.addEventListener("click", () => {
       if (account.open) return;
       accountTrigger = trigger;
-      const saved = savedBooking();
+      const saved = model.receipt();
       get("my-bookings-empty").hidden = !!saved;
       get("my-bookings-record").hidden = !saved;
       if (saved) {
         get("my-bookings-date").textContent = day(saved.dayId).date;
         get("my-bookings-time").textContent = saved.time + "–" + saved.end;
         get("my-bookings-court").textContent = court(saved.courtId).name;
+        get("my-bookings-duration").textContent = duration(saved);
+        get("my-bookings-price").textContent = amount(saved.price);
+        get("my-bookings-reference").textContent = saved.reference;
       }
       account.showModal();
     });
@@ -207,16 +274,18 @@
     accountTrigger = null;
   });
 
-  // Ссылка несёт только идентификатор синтетического слота и оформление, без авторизации или контактов.
+  // В ссылке только демонстрационный слот, вариант цены, источник и оформление, без контактов.
   function updatePageLocation() {
     const { theme, host } = document.documentElement.dataset;
     const reset = new URL("player.html", location.href);
     reset.searchParams.set("theme", theme);
     reset.searchParams.set("host", host);
     get("new-demo").href = reset.href;
-    const saved = model.booking();
+    const saved = model.receipt();
     if (saved) {
-      reset.searchParams.set("demoBooking", saved);
+      reset.searchParams.set("demoBooking", saved.id);
+      reset.searchParams.set("demoQuote", saved.version);
+      reset.searchParams.set("demoFrom", saved.source);
       try { history.replaceState(null, "", reset.href); } catch { /* file/WebView: адрес не нужен для локального режима */ }
     }
   }
@@ -224,7 +293,7 @@
     picker.addEventListener("change", updatePageLocation);
   }
   updatePageLocation();
-  const saved = savedBooking();
+  const saved = model.receipt();
   if (saved) showReceipt(saved, false);
   else renderSlots();
   window.MiGOPickers?.enhance();
