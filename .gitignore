@@ -1,0 +1,24 @@
+# Generated
+**/bin/
+**/obj/
+**/node_modules/
+**/.next/
+**/coverage/
+**/playwright-report/
+**/test-results/
+**/__pycache__/
+# Private configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.dump
+*.bak
+*.stackdump
+*.user
+*.suo
+local-private/
