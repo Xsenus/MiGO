@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from run_stand import BASELINE_ID, Database, ROOT, clean_env
+from catalog_time_proof import verify_catalog_time
 
 CATALOG_ID = "20261216000200_CatalogBaseline"
 POOL_PROBE = ROOT / "tests/catalog-pool/bin/Release/net10.0/MiGO.Catalog.PoolProbe.dll"
@@ -279,6 +280,7 @@ def main():
     parser.add_argument("--pg-bin", type=Path, default=Path("/usr/lib/postgresql/18/bin"))
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--with-pool", action="store_true", help="Проверить также реальный Npgsql/EF пул под app LOGIN.")
+    parser.add_argument("--with-time", action="store_true", help="Проверить IANA/DST, границы суток и временные диапазоны.")
     args = parser.parse_args()
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
@@ -302,12 +304,14 @@ def main():
                 verify_isolation(db)
                 if args.with_pool:
                     verify_npgsql_pool(db, args.dotnet)
+                if args.with_time:
+                    verify_catalog_time(db, club_a=A, club_b=B, site_a1=A1, site_a2=A2, trainer=COACH, court_a2=COURT2)
         require(not location.exists(), "Частный кластер каталога не удалён.")
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from None
-    label = "102-01A/B" if args.with_pool else "102-01A"
+    label = "102-01A" + ("/B" if args.with_pool else "") + ("/C" if args.with_time else "")
     print(f"Catalog {label}: synthetic cluster removed, no API write or deployment.")
 
 
