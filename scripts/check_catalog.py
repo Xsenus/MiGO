@@ -349,7 +349,11 @@ def main():
                         help="Дополнить пробу записи отзывом до COMMIT и известным предкоммитным откатом через POST loopback.")
     parser.add_argument("--with-persistent-booking-read", action="store_true",
                         help="Проверить соединённый resolver/auth/RLS путь карточки и сохранение отзыва после перезапуска.")
+    parser.add_argument("--with-persistent-booking-move", action="store_true",
+                        help="Проверить внутреннюю запись и отзыв в обоих порядках COMMIT под отдельными LOGIN.")
     args = parser.parse_args()
+    if args.with_persistent_booking_move and not args.with_persistent_booking_read:
+        parser.error("--with-persistent-booking-move требует --with-persistent-booking-read.")
     if args.with_booking_rls_write_lifecycle and not args.with_booking_rls_write:
         parser.error("--with-booking-rls-write-lifecycle требует --with-booking-rls-write.")
     if args.with_booking_rls_transport and not args.with_booking_rls_read:
@@ -396,7 +400,8 @@ def main():
                 if args.with_booking_race:
                     verify_booking_race(db, args.dotnet)
                 if args.with_persistent_booking_read:
-                    verify_persistent_authority(db, args.dotnet, SCHEDULE_READ_PROBE)
+                    verify_persistent_authority(db, args.dotnet, SCHEDULE_READ_PROBE,
+                                                with_move=args.with_persistent_booking_move)
         require(not location.exists(), "Частный кластер каталога не удалён.")
     except KeyboardInterrupt:
         raise SystemExit(130) from None

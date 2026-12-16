@@ -37,6 +37,7 @@ CREATE TABLE migo_c1_read.venue_grant (
     account_id uuid NOT NULL,
     venue_id uuid NOT NULL,
     active boolean NOT NULL,
+    move_allowed boolean NOT NULL DEFAULT false,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     PRIMARY KEY (tenant_id, account_id, venue_id),
     FOREIGN KEY (tenant_id, account_id) REFERENCES migo_c1_read.membership(tenant_id, account_id),
@@ -75,7 +76,7 @@ CREATE TRIGGER member_revision BEFORE UPDATE ON migo_c1_read.membership
 CREATE TRIGGER session_revision BEFORE UPDATE ON migo_c1_read.session
     FOR EACH ROW EXECUTE FUNCTION migo_c1_read.advance_authority_revision('revoked_at', 'starts_at', 'expires_at');
 CREATE TRIGGER grant_revision BEFORE UPDATE ON migo_c1_read.venue_grant
-    FOR EACH ROW EXECUTE FUNCTION migo_c1_read.advance_authority_revision('active');
+    FOR EACH ROW EXECUTE FUNCTION migo_c1_read.advance_authority_revision('active', 'move_allowed');
 
 -- Ведём ревизию представления в той же транзакции, что и изменение строки.
 CREATE FUNCTION migo_c1_read.advance_data_revision() RETURNS trigger
