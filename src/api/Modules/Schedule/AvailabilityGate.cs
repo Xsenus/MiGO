@@ -20,7 +20,15 @@ internal sealed record AvailabilityPolicy(
     ScheduleWindow Horizon,
     IReadOnlyList<ScheduleWindow> Openings,
     IReadOnlyList<ScheduleWindow> Breaks,
-    IReadOnlyList<ScheduleWindow> ClosedExceptions);
+    IReadOnlyList<ScheduleWindow> ClosedExceptions)
+{
+    internal bool IsValidFor(CanonicalResource resource) =>
+        resource.Valid && TenantId == resource.TenantId && VenueId != Guid.Empty && Horizon.Valid &&
+        Openings is not null && Breaks is not null && ClosedExceptions is not null &&
+        (long)Openings.Count + Breaks.Count + ClosedExceptions.Count <= ScheduleReadLimits.PolicyWindows &&
+        Openings.All(window => window.Valid) && Breaks.All(window => window.Valid) &&
+        ClosedExceptions.All(window => window.Valid);
+}
 
 internal enum LedgerFreshness { Unknown, Current, Stale }
 internal enum LedgerSource { Booking = 1, Closure }
@@ -34,12 +42,23 @@ internal sealed record LedgerEntry(
     LedgerState State);
 
 internal sealed record ResourceLedgerSnapshot(
-    CanonicalResource Resource, LedgerFreshness Freshness, IReadOnlyList<LedgerEntry> Entries);
+    CanonicalResource Resource, ScheduleWindow CoveredWindow, LedgerFreshness Freshness, IReadOnlyList<LedgerEntry> Entries)
+{
+    internal bool IsCompleteFor(CanonicalResource resource, ScheduleWindow window) =>
+        Resource == resource && CoveredWindow == window && Freshness == LedgerFreshness.Current &&
+        Entries is not null && Entries.Count <= ScheduleReadLimits.LedgerEntries && Entries.All(entry =>
+            entry is not null && entry.Resource == resource && entry.VenueId != Guid.Empty && entry.Window.Valid &&
+            (entry.Source, entry.State) is
+                (LedgerSource.Booking, LedgerState.Held or LedgerState.Confirmed or LedgerState.Released) or
+                (LedgerSource.Closure, LedgerState.Blocked or LedgerState.Released));
+}
 
 internal interface ICanonicalLedgerReader
 {
-    // Ни фильтра по площадке, ни отдельного источника ремонта. Исход неизвестен — null/не Current.
-    ValueTask<ResourceLedgerSnapshot?> ReadAsync(CanonicalResource resource, ScheduleWindow window, CancellationToken cancellation);
+    // Пересечения с окном, без фильтра по площадке. take включает дополнительную строку для обнаружения переполнения.
+    // Не выдаём усечённую выборку за Current с полным покрытием. Исход неизвестен — null/не Current.
+    ValueTask<ResourceLedgerSnapshot?> ReadAsync(
+        CanonicalResource resource, ScheduleWindow window, int take, CancellationToken cancellation);
 }
 
 internal enum AvailabilityDecision
@@ -60,9 +79,7 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
         AvailabilityPolicy policy, CanonicalResource resource, ScheduleWindow window, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (!resource.Valid || policy.TenantId != resource.TenantId || policy.VenueId == Guid.Empty ||
-            !window.Valid || !policy.Horizon.Valid || !ValidWindows(policy.Openings) ||
-            !ValidWindows(policy.Breaks) || !ValidWindows(policy.ClosedExceptions))
+        if (!window.Valid || !policy.IsValidFor(resource))
         {
             return AvailabilityDecision.Unavailable;
         }
@@ -91,7 +108,7 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
         ResourceLedgerSnapshot? snapshot;
         try
         {
-            snapshot = await ledger.ReadAsync(resource, window, cancellation);
+            snapshot = await ledger.ReadAsync(resource, window, ScheduleReadLimits.LedgerEntries + 1, cancellation);
         }
         catch (TimeoutException)
         {
@@ -100,7 +117,7 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
         }
 
         cancellation.ThrowIfCancellationRequested();
-        if (snapshot is not { Freshness: LedgerFreshness.Current, Entries: not null } || snapshot.Resource != resource)
+        if (snapshot?.IsCompleteFor(resource, window) != true)
         {
             return AvailabilityDecision.Unavailable;
         }
@@ -108,11 +125,6 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
         var decision = AvailabilityDecision.Eligible;
         foreach (var entry in snapshot.Entries)
         {
-            if (!ValidEntry(entry, resource))
-            {
-                return AvailabilityDecision.Unavailable;
-            }
-
             if (entry.State == LedgerState.Released || !entry.Window.Overlaps(window))
             {
                 continue;
@@ -131,15 +143,6 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
         // Это предварительный допуск, не подтверждение брони. Реальная команда пересчитает состояние под блокировкой.
         return decision;
     }
-
-    private static bool ValidWindows(IReadOnlyList<ScheduleWindow>? windows) =>
-        windows is not null && windows.All(window => window.Valid);
-
-    private static bool ValidEntry(LedgerEntry? entry, CanonicalResource resource) =>
-        entry is not null && entry.Resource == resource && entry.VenueId != Guid.Empty && entry.Window.Valid &&
-        (entry.Source, entry.State) is
-            (LedgerSource.Booking, LedgerState.Held or LedgerState.Confirmed or LedgerState.Released) or
-            (LedgerSource.Closure, LedgerState.Blocked or LedgerState.Released);
 
     private static bool CoveredByOpenings(IReadOnlyList<ScheduleWindow> openings, ScheduleWindow window)
     {

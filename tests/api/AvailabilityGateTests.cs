@@ -93,18 +93,19 @@ public sealed class AvailabilityGateTests
         var snapshots = new ResourceLedgerSnapshot?[]
         {
             null,
-            new(Trainer, LedgerFreshness.Unknown, []),
-            new(Trainer, LedgerFreshness.Stale, []),
-            new(Trainer with { TenantId = OtherVenue }, LedgerFreshness.Current, []),
-            new(Trainer, LedgerFreshness.Current,
+            new(Trainer, demand, LedgerFreshness.Unknown, []),
+            new(Trainer, demand, LedgerFreshness.Stale, []),
+            new(Trainer, Window(600, 659), LedgerFreshness.Current, []),
+            new(Trainer with { TenantId = OtherVenue }, demand, LedgerFreshness.Current, []),
+            new(Trainer, demand, LedgerFreshness.Current,
                 [new(Trainer with { ResourceId = OtherVenue }, Venue, demand, LedgerSource.Booking, LedgerState.Confirmed)]),
-            new(Trainer, LedgerFreshness.Current,
+            new(Trainer, demand, LedgerFreshness.Current,
                 [new(Trainer, Venue, demand, LedgerSource.Closure, LedgerState.Confirmed)]),
         };
 
         foreach (var snapshot in snapshots)
         {
-            Assert.Equal(AvailabilityDecision.Unavailable, await Evaluate(new Reader(snapshot), Policy(), demand));
+            Assert.Equal(AvailabilityDecision.Unavailable, await Evaluate(new Reader(_ => snapshot), Policy(), demand));
         }
 
         Assert.Equal(AvailabilityDecision.Unavailable,
@@ -127,19 +128,19 @@ public sealed class AvailabilityGateTests
         new AvailabilityGate(reader).EvaluateAsync(policy, Trainer, demand, cancellation);
 
     private static Reader Current(params LedgerEntry[] entries) =>
-        new(new ResourceLedgerSnapshot(Trainer, LedgerFreshness.Current, entries));
+        new(window => new ResourceLedgerSnapshot(Trainer, window, LedgerFreshness.Current, entries));
 
-    private sealed class Reader(ResourceLedgerSnapshot? snapshot, Exception? error = null) : ICanonicalLedgerReader
+    private sealed class Reader(Func<ScheduleWindow, ResourceLedgerSnapshot?>? snapshot, Exception? error = null) : ICanonicalLedgerReader
     {
         internal int Reads { get; private set; }
         internal (CanonicalResource, ScheduleWindow) Request { get; private set; }
 
         public ValueTask<ResourceLedgerSnapshot?> ReadAsync(
-            CanonicalResource resource, ScheduleWindow window, CancellationToken cancellation)
+            CanonicalResource resource, ScheduleWindow window, int take, CancellationToken cancellation)
         {
             Reads++;
             Request = (resource, window);
-            return error is null ? ValueTask.FromResult(snapshot) : ValueTask.FromException<ResourceLedgerSnapshot?>(error);
+            return error is null ? ValueTask.FromResult(snapshot?.Invoke(window)) : ValueTask.FromException<ResourceLedgerSnapshot?>(error);
         }
     }
 }
