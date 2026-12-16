@@ -1,4 +1,4 @@
-"""Два процесса C3 над хранимой квитанцией, затем отдельный loopback-процесс C4."""
+"""Сохранённая квитанция C3, loopback C4, отдельный joined EF + raw процесс C5."""
 
 import json
 import subprocess
@@ -25,7 +25,7 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
         if result.returncode or safe_line is None:
             error = next((line for line in result.stderr.splitlines()
                           if line.startswith("Persistent receipt: ") and len(line) <= 190), "без безопасного сообщения")
-            raise RuntimeError(f"C3 не подтверждён ({mode}, код {result.returncode}): {error}")
+            raise RuntimeError(f"Проба Move не подтверждена ({mode}, код {result.returncode}): {error}")
         return safe_line
 
     credentials = [resolve_password, writer_password, db.owner_password]
@@ -71,4 +71,20 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
         raise RuntimeError("Независимый итог C4 не подтвердил ровно один явный POST и сохранение C3.")
     print(aborted, flush=True)
     print("Persistent receipt 105-05C4: independent snapshot: one additional receipt and revision only after explicit POST.",
+          flush=True)
+
+    joined = run("--join-ef-move", "Persistent receipt 105-05C5: one EF CAS and raw receipt", credentials)
+    expected["bookings"][0] = [*scope(1, 1), item(1), 3]
+    expected["bookings"][-1] = [*scope(2, 1), item(5), 4]
+    peer = "30000000-0000-0000-0000-000000000008"
+    expected["receipts"].extend([
+        [*scope(1, 1), peer, item(1), 3, "move_booking_item", "fixture-ef-a", 32],
+        [*scope(2, 1), principal, item(5), 4, "move_booking_item", "fixture-ef-b", 32],
+    ])
+    expected["receipts"].sort(key=lambda row: (row[0], row[1], row[2], row[6]))
+    expected["all_receipts"] = 6  # C2 + 2 C3 + C4 + 2 C5; stale, FK и rejected COMMIT ничего не добавляют
+    if json.loads(db.bootstrap_sql(snapshot)) != expected:
+        raise RuntimeError("Независимый итог C5 не подтвердил два EF CAS/квитанции, неизменность A2 и отсутствие частичных записей.")
+    print(joined, flush=True)
+    print("Persistent receipt 105-05C5: independent snapshot: two new durable receipts only; no stale, FK or rejected-commit rows.",
           flush=True)

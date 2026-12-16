@@ -10,7 +10,7 @@ internal enum VenueBookingMoveStatus { Unavailable, Committed, Indeterminate }
 internal enum VenueBookingMovePhase
 {
     NoAccess, FirstAccessDenied, PostWriteAccessDenied, RelationshipRejected, ExpectedVersionRejected,
-    IntentConflict, NoReceipt, Committed, Replayed, Reconciled, StorageFailure, CommitUnknown,
+    IntentConflict, NoReceipt, Committed, Replayed, Reconciled, StorageFailure, CommitUnknown, CommitConstraintRejected,
 }
 internal readonly record struct VenueBookingMoveCommand(Guid Venue, Guid Booking, Guid Item, long ExpectedRevision, string Key)
 {
@@ -32,8 +32,16 @@ internal readonly record struct VenueBookingMoveResult(VenueBookingMoveStatus St
 internal readonly record struct VenueBookingPendingAttempt(int BackendPid, string Xid);
 internal readonly record struct ObservedVenueBookingMove(VenueBookingMoveResult Result, VenueBookingMovePhase Phase);
 
-// Внутреннее изменение одной связи карточки. Нет привязки к route/DI или полнофункциональной записи книги.
-internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, NpgsqlDataSource writer)
+// Доверенный внутренний адаптер получает уже проверенную область и заимствует открытый lease.
+internal readonly record struct ScopedVenueBookingChange(Guid Tenant, Guid Venue, Guid Booking, Guid Item, long ExpectedRevision);
+internal interface IScopedVenueBookingCas
+{
+    ValueTask<int> SetItemAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ScopedVenueBookingChange change, CancellationToken cancellation);
+}
+
+// Внутреннее изменение одной связи карточки. Нет привязки к route/DI, запасного DML или права на весь каталог.
+internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, NpgsqlDataSource writer, IScopedVenueBookingCas cas)
 {
     internal async ValueTask<VenueBookingMoveResult> MoveAsync(VerifiedVenueCalendarContext context,
         VenueBookingMoveCommand command, CancellationToken cancellation) =>
@@ -115,17 +123,10 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
                 // Unique также блокирует конфликт со скрытой другой venue. В той же tx затем проверяем CAS.
                 if (!await ClaimAsync(c, tx, selected, command, fingerprint, receipt, ct))
                     return Denied(VenueBookingMovePhase.IntentConflict);
-                await using var change = new NpgsqlCommand("""
-                    /* migo-c2-move */
-                    UPDATE migo_c1_read.booking SET item_id=@item
-                    WHERE tenant_id=@tenant AND venue_id=@venue AND id=@booking AND revision=@expected
-                    RETURNING revision
-                    """, c, tx);
-                PostgresVenueAuthority.AddScope(change, selected);
-                change.Parameters.AddWithValue("booking", command.Booking);
-                change.Parameters.AddWithValue("item", command.Item);
-                change.Parameters.AddWithValue("expected", command.ExpectedRevision);
-                if (await change.ExecuteScalarAsync(ct) is not long revision || revision != receipt.Revision)
+                var change = new ScopedVenueBookingChange(selected.Scope.TenantId, command.Venue, command.Booking,
+                    command.Item, command.ExpectedRevision);
+                if (await cas.SetItemAsync(c, tx, change, ct) != 1 ||
+                    !await ConfirmItemRevisionAsync(c, tx, selected, receipt, ct))
                     return Denied(VenueBookingMovePhase.ExpectedVersionRejected);
                 phase = VenueBookingMovePhase.Committed;
             }
@@ -146,6 +147,11 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
         {
             return Denied(VenueBookingMovePhase.RelationshipRejected);
         }
+        catch (PostgresException error) when (committingWrite && error.SqlState == "23514")
+        {
+            // Оставляем консервативный внешний исход; отдельная внутренняя фаза нужна для точной пробы PostgreSQL.
+            return new(new(VenueBookingMoveStatus.Indeterminate), VenueBookingMovePhase.CommitConstraintRejected);
+        }
         catch (Exception error) when (error is NpgsqlException or TimeoutException or OperationCanceledException)
         {
             // На уровне клиента исключение при COMMIT не доказывает откат. Никогда не повторяем автоматически.
@@ -159,6 +165,22 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
         }
     }
 
+    // SetItemAsync возвращает число строк. PostgreSQL-триггер поднимает версию, поэтому сверяем факт,
+    // а не присваиваем его из ожидаемой версии клиента или из кэша EF.
+    private static async Task<bool> ConfirmItemRevisionAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection selected, VenueBookingMoveReceipt receipt, CancellationToken ct)
+    {
+        await using var q = new NpgsqlCommand("""
+            SELECT EXISTS (SELECT FROM migo_c1_read.booking WHERE tenant_id=@tenant AND venue_id=@venue
+                           AND id=@booking AND item_id=@item AND revision=@revision)
+            """, c, tx);
+        PostgresVenueAuthority.AddScope(q, selected);
+        q.Parameters.AddWithValue("booking", receipt.Booking);
+        q.Parameters.AddWithValue("item", receipt.Item);
+        q.Parameters.AddWithValue("revision", receipt.Revision);
+        return await q.ExecuteScalarAsync(ct) is true;
+    }
+
     // Только явная внутренняя stand-проба; штатный путь и read-only сверка не делают этот SELECT.
     private static async Task<VenueBookingPendingAttempt> ObservePendingAsync(NpgsqlConnection c, NpgsqlTransaction tx,
         BookingSelection selected, VenueBookingMoveCommand command, VenueBookingMoveReceipt receipt, byte[] fingerprint,
@@ -167,10 +189,10 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
         await using var q = new NpgsqlCommand("""
             SELECT pg_backend_pid(), pg_current_xact_id()::text
             WHERE EXISTS (SELECT FROM migo_c1_read.booking WHERE tenant_id=@tenant AND venue_id=@venue
-                          AND id=@booking AND item_id=@item AND revision=@revision)
+                          AND id=@booking AND item_id=@item AND revision=@revision AND xmin=pg_current_xact_id()::xid)
               AND EXISTS (SELECT FROM migo_c3_receipt.move_receipt WHERE tenant_id=@tenant AND venue_id=@venue
                           AND principal_id=@principal AND operation=@op AND command_key=@key AND fingerprint=@fingerprint
-                          AND booking_id=@booking AND item_id=@item AND resulting_revision=@revision)
+                          AND booking_id=@booking AND item_id=@item AND resulting_revision=@revision AND xmin=pg_current_xact_id()::xid)
             """, c, tx);
         AddKeyParameters(q, selected, command);
         q.Parameters.AddWithValue("fingerprint", fingerprint);

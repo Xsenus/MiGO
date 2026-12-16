@@ -55,7 +55,8 @@ internal static class PersistentBookingMoveProof
             var pid = await CleanWriterAsync(writer, socket.Run, ct);
             Require(new[] { pid, observe.ProcessID, block.ProcessID, revokerA.ProcessID, revokerB.ProcessID }.Distinct().Count() == 5,
                 "Нужны раздельные наблюдаемые backend.");
-            var move = new PostgresVenueBookingMove(resolver, writer);
+            var effects = new StandEfBookingCas();
+            var move = new PostgresVenueBookingMove(resolver, writer, effects);
             var a = Context("fixture-a", A);
             var b = Context("fixture-b", B);
 
@@ -92,7 +93,7 @@ internal static class PersistentBookingMoveProof
             {
                 Require(await RevokeAsync(revokerA, revokeTx, A, ct), "Не выполнен ожидаемый отзыв A.");
                 var pending = move.MoveObservedAsync(a, new(Venue1, Booking, A1New, 1, "c2-revoke-first"), ct).AsTask();
-                await ObserveBlockedAsync(observe, pid, revokerA.ProcessID, "/* migo-c2-lock */", pending, ct);
+                await ObserveBlockedAsync(observe, pid, revokerA.ProcessID, WaitStage.RevokeFirst, pending, ct);
                 await revokeTx.CommitAsync(ct);
                 var result = await pending;
                 Require(result is { Result.Status: VenueBookingMoveStatus.Unavailable, Phase: VenueBookingMovePhase.FirstAccessDenied },
@@ -107,12 +108,14 @@ internal static class PersistentBookingMoveProof
             {
                 await using (var lockBooking = new NpgsqlCommand("LOCK TABLE migo_c1_read.booking IN ACCESS EXCLUSIVE MODE", block, held))
                     await lockBooking.ExecuteNonQueryAsync(ct);
+                var beforeWrite = effects.Started;
                 var pendingWrite = move.MoveObservedAsync(b, new(Venue1, Booking, B1New, 1, "c2-write-first"), ct).AsTask();
-                await ObserveBlockedAsync(observe, pid, block.ProcessID, "/* migo-c2-move */", pendingWrite, ct);
+                await ObserveBlockedAsync(observe, pid, block.ProcessID, WaitStage.WriterDml, pendingWrite, ct);
+                Require(effects.Started == beforeWrite + 1, "Ожидается реальный EF ExecuteUpdate на заблокированном lease.");
 
                 await using var revokeTx = await revokerB.BeginTransactionAsync(ct);
                 var pendingRevoke = RevokeAsync(revokerB, revokeTx, B, ct);
-                await ObserveBlockedAsync(observe, revokerB.ProcessID, pid, "/* migo-c2-revoke */", pendingRevoke, ct);
+                await ObserveBlockedAsync(observe, revokerB.ProcessID, pid, WaitStage.RevokeAfterWriter, pendingRevoke, ct);
                 await held.CommitAsync(ct);
                 var result = await pendingWrite;
                 Require(result is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed },
@@ -174,23 +177,39 @@ internal static class PersistentBookingMoveProof
         return await cmd.ExecuteScalarAsync(ct) is true;
     }
 
+    private enum WaitStage { RevokeFirst, WriterDml, RevokeAfterWriter }
+
     private static async Task ObserveBlockedAsync(NpgsqlConnection observer, int waiter, int blocker,
-        string queryPrefix, Task active, CancellationToken ct)
+        WaitStage stage, Task active, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(16));
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(2));
+        // На EF-пути проверяем настоящий lock DML на OID fixture, а не формат SQL или наличие комментария.
         await using var check = new NpgsqlCommand("""
-            SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid=@waiter AND @blocker=ANY(pg_blocking_pids(pid))
-                                                          AND query LIKE @prefix)
+            SELECT EXISTS (
+                SELECT FROM pg_stat_activity a WHERE a.pid=@waiter AND @blocker=ANY(pg_blocking_pids(a.pid)) AND
+                  CASE WHEN @writer_dml THEN EXISTS (
+                    SELECT FROM pg_locks l WHERE l.pid=a.pid AND NOT l.granted AND l.locktype='relation'
+                       AND l.relation='migo_c1_read.booking'::regclass AND l.mode='RowExclusiveLock'
+                  ) ELSE a.query LIKE @prefix END
+            )
             """, observer);
         check.Parameters.AddWithValue("waiter", waiter);
         check.Parameters.AddWithValue("blocker", blocker);
-        check.Parameters.AddWithValue("prefix", queryPrefix + "%");
-        while (await check.ExecuteScalarAsync(limit.Token) is not true)
+        check.Parameters.AddWithValue("prefix", stage == WaitStage.RevokeFirst ? "/* migo-c2-lock */%" : "/* migo-c2-revoke */%");
+        check.Parameters.AddWithValue("writer_dml", stage == WaitStage.WriterDml);
+        try
         {
-            Require(!active.IsCompleted, "Операция завершилась раньше наблюдаемой связи waiter/blocker.");
-            await timer.WaitForNextTickAsync(limit.Token);
+            while (await check.ExecuteScalarAsync(limit.Token) is not true)
+            {
+                Require(!active.IsCompleted, $"Операция C2 завершилась до SQL-ожидания ({stage}).");
+                await timer.WaitForNextTickAsync(limit.Token);
+            }
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new ProofFailure($"Не наблюдалась точная SQL-блокировка C2 ({stage}).");
         }
     }
 
