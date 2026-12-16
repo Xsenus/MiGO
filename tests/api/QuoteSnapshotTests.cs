@@ -150,6 +150,30 @@ public sealed class QuoteSnapshotTests
     }
 
     [Fact]
+    public void MissingOrDefaultServerInstantsNeverIssueOrAcceptAnOffer()
+    {
+        var version = Version(Plan);
+        var zeroWithOffset = DateTimeOffset.MinValue.ToOffset(TimeSpan.FromHours(1));
+        DateTimeOffset?[] missing = [null, default(DateTimeOffset), zeroWithOffset];
+        foreach (var missingInstant in missing)
+        {
+            Assert.Equal(new(QuoteIssueStatus.InvalidTerms),
+                QuoteSnapshot.Issue(A, Quote1, version, Slot, missingInstant, Expiry));
+            Assert.Equal(new(QuoteIssueStatus.InvalidTerms),
+                QuoteSnapshot.Issue(A, Quote1, version, Slot, Issued, missingInstant));
+        }
+
+        var snapshot = IssuedQuote();
+        var claim = Claim(snapshot);
+        foreach (var missingInstant in missing)
+        {
+            Reject(A, snapshot, claim, missingInstant, QuoteCheckStatus.TimeUnavailable);
+            Reject(A, snapshot, claim with { MinorUnits = 1 }, missingInstant, QuoteCheckStatus.TimeUnavailable);
+            Reject(B, snapshot, claim, missingInstant, QuoteCheckStatus.Unavailable);
+        }
+    }
+
+    [Fact]
     public void TenantVenuePlanSubjectAndQuoteIdentityMustAllMatch()
     {
         var quotedA = IssuedQuote();
@@ -186,7 +210,7 @@ public sealed class QuoteSnapshotTests
         new(snapshot.Id, snapshot.Window, snapshot.Currency, snapshot.MinorUnits);
 
     private static void Reject(QuoteScope? scope, QuoteSnapshot? quote, QuoteClaim claim,
-        DateTimeOffset at, QuoteCheckStatus expected)
+        DateTimeOffset? at, QuoteCheckStatus expected)
     {
         var result = QuoteSnapshot.CheckClaim(scope, quote, claim, at);
         Assert.Equal(expected, result.Status);

@@ -11,7 +11,7 @@ internal readonly record struct QuoteScope(TariffScope Tariff, Guid SubjectId)
 internal readonly record struct ApprovedQuoteDiscount(string Currency, long MinorUnits);
 
 internal enum QuoteIssueStatus { Unavailable, InvalidTerms, PriceUnavailable, InvalidDiscount, Issued }
-internal enum QuoteCheckStatus { Unavailable, NotYetValid, Expired, DifferentOffer, Accepted }
+internal enum QuoteCheckStatus { Unavailable, TimeUnavailable, NotYetValid, Expired, DifferentOffer, Accepted }
 internal readonly record struct QuoteIssue(QuoteIssueStatus Status, QuoteSnapshot? Snapshot = null);
 internal readonly record struct QuoteClaim(Guid QuoteId, ScheduleWindow Window, string? Currency, long MinorUnits);
 internal readonly record struct QuoteCheck(QuoteCheckStatus Status, QuoteSnapshot? Snapshot = null);
@@ -42,14 +42,16 @@ internal sealed class QuoteSnapshot
     }
 
     internal static QuoteIssue Issue(QuoteScope? authorizedScope, Guid serverQuoteId, TariffVersion? selectedVersion,
-        ScheduleWindow window, DateTimeOffset issuedAt, DateTimeOffset expiresAt, ApprovedQuoteDiscount? approvedDiscount = null)
+        ScheduleWindow window, DateTimeOffset? issuedAt, DateTimeOffset? expiresAt, ApprovedQuoteDiscount? approvedDiscount = null)
     {
         if (authorizedScope is not { Valid: true } scope || selectedVersion is null || selectedVersion.Scope != scope.Tariff)
         {
             return new(QuoteIssueStatus.Unavailable);
         }
 
-        if (serverQuoteId == Guid.Empty || !window.Valid || issuedAt >= expiresAt)
+        if (serverQuoteId == Guid.Empty || !window.Valid ||
+            issuedAt is not { } issued || expiresAt is not { } expires ||
+            !IsExplicitInstant(issued) || !IsExplicitInstant(expires) || issued >= expires)
         {
             return new(QuoteIssueStatus.InvalidTerms);
         }
@@ -70,11 +72,11 @@ internal sealed class QuoteSnapshot
 
         // Сумма уже округлена 104-01. Целый разрешённый вычет не запускает новое округление.
         return new(QuoteIssueStatus.Issued,
-            new(serverQuoteId, scope, window, issuedAt, expiresAt, basePrice, approvedDiscount));
+            new(serverQuoteId, scope, window, issued, expires, basePrice, approvedDiscount));
     }
 
     internal static QuoteCheck CheckClaim(QuoteScope? authorizedScope, QuoteSnapshot? serverSnapshot,
-        QuoteClaim claim, DateTimeOffset serverNow)
+        QuoteClaim claim, DateTimeOffset? serverNow)
     {
         // Снимок и часы поставляет доверенная серверная сторона; клиент передаёт только подтверждение увиденного.
         if (authorizedScope is not { Valid: true } scope || serverSnapshot is null ||
@@ -83,12 +85,17 @@ internal sealed class QuoteSnapshot
             return new(QuoteCheckStatus.Unavailable);
         }
 
-        if (serverNow < serverSnapshot.IssuedAt)
+        if (serverNow is not { } now || !IsExplicitInstant(now))
+        {
+            return new(QuoteCheckStatus.TimeUnavailable);
+        }
+
+        if (now < serverSnapshot.IssuedAt)
         {
             return new(QuoteCheckStatus.NotYetValid);
         }
 
-        if (serverNow >= serverSnapshot.ExpiresAt)
+        if (now >= serverSnapshot.ExpiresAt)
         {
             return new(QuoteCheckStatus.Expired);
         }
@@ -102,4 +109,7 @@ internal sealed class QuoteSnapshot
 
         return new(QuoteCheckStatus.Accepted, serverSnapshot);
     }
+
+    // Нулевой UTC-момент — sentinel отсутствующего бизнес-времени, даже с другим смещением.
+    private static bool IsExplicitInstant(DateTimeOffset moment) => moment != default;
 }
