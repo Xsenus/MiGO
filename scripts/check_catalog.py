@@ -14,6 +14,7 @@ from availability_ledger_proof import verify_availability_ledger
 CATALOG_ID = "20261216000200_CatalogBaseline"
 POOL_PROBE = ROOT / "tests/catalog-pool/bin/Release/net10.0/MiGO.Catalog.PoolProbe.dll"
 SCHEDULE_READ_PROBE = ROOT / "tests/schedule-read/bin/Release/net10.0/MiGO.Schedule.ReadProbe.dll"
+BOOKING_RACE_PROBE = ROOT / "tests/booking-race/bin/Release/net10.0/MiGO.Booking.RaceProbe.dll"
 CATALOG_HISTORY = 'migo_meta."__CatalogMigrationsHistory"'
 MIGRATOR = ROOT / "src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll"
 A = "10000000-0000-0000-0000-000000000001"
@@ -288,6 +289,17 @@ def verify_schedule_read(db, dotnet):
     print(proof.stdout.strip(), flush=True)
 
 
+def verify_booking_race(db, dotnet):
+    # В тестовый процесс пароль передаётся только по stdin; доступ API не расширяется.
+    proof = subprocess.run(
+        [dotnet, BOOKING_RACE_PROBE, db.socket], cwd=ROOT, env=db.env,
+        input=db.owner_password + "\n", text=True, capture_output=True, timeout=42,
+    )
+    require(proof.returncode == 0 and "99 concurrent waiters" in proof.stdout and "fixture schema removed" in proof.stdout,
+            f"Конкурентная проба бронирования не прошла: {proof.stderr.strip()}")
+    print(proof.stdout.strip(), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin", type=Path, default=Path("/usr/lib/postgresql/18/bin"))
@@ -296,6 +308,7 @@ def main():
     parser.add_argument("--with-time", action="store_true", help="Проверить IANA/DST, границы суток и временные диапазоны.")
     parser.add_argument("--with-rules", action="store_true", help="Проверить учебные инварианты единой книги.")
     parser.add_argument("--with-schedule-read", action="store_true", help="Проверить SQL-фикстуру чтения расписания.")
+    parser.add_argument("--with-booking-race", action="store_true", help="Проверить реальную конкурентную гонку на синтетике.")
     args = parser.parse_args()
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
@@ -304,6 +317,8 @@ def main():
         parser.error("Нужна Release сборка Catalog.PoolProbe.")
     if args.with_schedule_read and not SCHEDULE_READ_PROBE.is_file():
         parser.error("Нужна Release сборка Schedule.ReadProbe.")
+    if args.with_booking_race and not BOOKING_RACE_PROBE.is_file():
+        parser.error("Нужна Release сборка Booking.RaceProbe.")
 
     def interrupted(_signal, _frame):
         raise KeyboardInterrupt
@@ -314,7 +329,7 @@ def main():
             location = Path(folder)
             db = Database(args.pg_bin.resolve(), location, clean_env())
             db.initialize()
-            with db.start():
+            with db.start(booking_race=args.with_booking_race):
                 migration_lifecycle(db, args.dotnet)
                 fixtures(db)
                 verify_acl(db)
@@ -328,6 +343,8 @@ def main():
                                                court_a1=COURT, court_a2=COURT2, coach=COACH)
                 if args.with_schedule_read:
                     verify_schedule_read(db, args.dotnet)
+                if args.with_booking_race:
+                    verify_booking_race(db, args.dotnet)
         require(not location.exists(), "Частный кластер каталога не удалён.")
     except KeyboardInterrupt:
         raise SystemExit(130) from None

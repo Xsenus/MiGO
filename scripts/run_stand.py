@@ -119,10 +119,12 @@ class Database:
             secret.unlink(missing_ok=True)
 
     @contextmanager
-    def start(self):
+    def start(self, *, booking_race=False):
+        # Один временный режим для 100 новых backend и наблюдателя; остальные прогоны не меняются.
+        extra = ["-c", "max_connections=110"] if booking_race else []
         with child([self.bin / "postgres", "-D", self.data, "-h", "", "-p", "5432", "-k", self.socket,
                     "-c", "unix_socket_permissions=0700", "-c", "log_min_error_statement=panic",
-                    "-c", f"migo.stand_run={self.socket.name}"],
+                    "-c", f"migo.stand_run={self.socket.name}", *extra],
                    self.env, "PostgreSQL", ROOT, self.socket / "postgres.log", signal.SIGINT) as process:
             def ready():
                 return self.psql("migo_bootstrap", "postgres", "-c", "SELECT 1").returncode == 0
