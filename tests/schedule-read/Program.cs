@@ -8,8 +8,9 @@ if (args.Length == 2 && args[0] is "--booking-rls-write" or "--booking-rls-write
 if (args.Length == 2 && args[0] is "--booking-rls-read" or "--booking-rls-transport")
     return await BookingRlsReadProof.RunAsync(args[1], withTransport: args[0] == "--booking-rls-transport");
 
-if (args.Length == 2 && args[0] is "--commit-move-receipt" or "--reconcile-move-receipt")
-    return await MoveReceiptProof.RunAsync(args[1], reopened: args[0] == "--reconcile-move-receipt");
+if (args.Length == 2 && args[0] is "--commit-move-receipt" or "--reconcile-move-receipt" or "--abort-move-request")
+    return await MoveReceiptProof.RunAsync(args[1], reopened: args[0] == "--reconcile-move-receipt",
+        proveAbort: args[0] == "--abort-move-request");
 
 if (args.Length == 2 && args[0] == "--persistent-booking-move")
     return await PersistentBookingMoveProof.RunAsync(args[1]);

@@ -1,4 +1,4 @@
-"""Два процесса над сохранённой квитанцией C3, без имитации внешнего сервиса."""
+"""Два процесса C3 над хранимой квитанцией, затем отдельный loopback-процесс C4."""
 
 import json
 import subprocess
@@ -32,17 +32,17 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
     commit = run("--commit-move-receipt", "Persistent receipt 105-05C3: actual COMMIT;", credentials)
     # Нет передачи ответа, process state или descriptor предыдущей транзакции.
     replay = run("--reconcile-move-receipt", "Persistent receipt 105-05C3: second process", [*credentials, revoker_password])
-    raw = db.bootstrap_sql("""
+    snapshot = """
         SELECT json_build_object(
           'bookings', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,item_id::text,revision)
               FROM migo_c1_read.booking WHERE id='40000000-0000-0000-0000-000000000007' ORDER BY tenant_id,venue_id),
           'receipts', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,principal_id::text,item_id::text,
                                                      resulting_revision,operation,command_key,octet_length(fingerprint))
               FROM migo_c3_receipt.move_receipt WHERE booking_id='40000000-0000-0000-0000-000000000007'
-              ORDER BY tenant_id,venue_id,principal_id,command_key),
+              ORDER BY tenant_id,venue_id,principal_id,command_key COLLATE "C"),
           'all_receipts', (SELECT count(*) FROM migo_c3_receipt.move_receipt)
         );
-        """)
+        """
 
     def scope(tenant, venue):
         return [f"10000000-0000-0000-0000-{tenant:012d}", f"20000000-0000-0000-0000-{venue:012d}"]
@@ -57,8 +57,18 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
         "receipts": [[*scope(t, 1), principal, item(i), 2, "move_booking_item", "MiGO_fixture_Move", 32]
                      for t, i in [(1, 2), (2, 5)]],
     }
-    if json.loads(raw) != expected:
+    if json.loads(db.bootstrap_sql(snapshot)) != expected:
         raise RuntimeError("Независимый итог C3 не подтвердил ровно две сохранённые операции и неизменность A2.")
     print(commit, flush=True)
     print(replay, flush=True)
     print("Persistent receipt 105-05C3: independent snapshot: exactly two C3 receipts and one inherited C2 receipt.", flush=True)
+
+    aborted = run("--abort-move-request", "Persistent receipt 105-05C4: loopback TCP RST", credentials)
+    expected["bookings"][-1] = [*scope(2, 1), item(4), 3]
+    expected["receipts"].append([*scope(2, 1), principal, item(4), 3, "move_booking_item", "fixture-request-abort", 32])
+    expected["all_receipts"] = 4  # C2 + обе C3 + одна явная C4, несмотря на прерванный первый POST
+    if json.loads(db.bootstrap_sql(snapshot)) != expected:
+        raise RuntimeError("Независимый итог C4 не подтвердил ровно один явный POST и сохранение C3.")
+    print(aborted, flush=True)
+    print("Persistent receipt 105-05C4: independent snapshot: one additional receipt and revision only after explicit POST.",
+          flush=True)
