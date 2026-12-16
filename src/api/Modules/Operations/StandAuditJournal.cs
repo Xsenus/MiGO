@@ -30,7 +30,7 @@ internal sealed class StandAuditJournal
     private readonly int maxSnapshotBytes;
     private readonly Dictionary<Guid, JournalState> journal;
 
-    private sealed record JournalState(List<StandAuditRow> Rows, int CanonicalBytes);
+    private sealed record JournalState(List<StandAuditRow> Rows, int CanonicalBytes, bool SnapshotInstalled = false);
 
     internal StandAuditJournal(IEnumerable<Guid> tenants, TimeProvider clock, int maxRows, int maxSnapshotBytes)
     {
@@ -138,13 +138,14 @@ internal sealed class StandAuditJournal
         if (canonicalBytes > maxSnapshotBytes)
             return StandGuardResult.Invalid;
 
-        // Публикация целого снимка только в пустой журнал. Чтение файла не держит lock
-        // и не перезаписывает запись, появившуюся параллельно.
+        // Установка только в новый пустой журнал и ровно один раз, даже для снимка без записей.
+        // Чтение файла не держит lock и не перезаписывает запись, появившуюся параллельно.
         lock (gate)
         {
-            if (journal[tenant].Rows.Count != 0)
+            var current = journal[tenant];
+            if (current.SnapshotInstalled || current.Rows.Count != 0)
                 return StandGuardResult.Unavailable;
-            journal[tenant] = new([.. restored.Rows], canonicalBytes);
+            journal[tenant] = new([.. restored.Rows], canonicalBytes, SnapshotInstalled: true);
             return StandGuardResult.Accepted;
         }
     }

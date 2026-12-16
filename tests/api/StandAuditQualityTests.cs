@@ -183,6 +183,45 @@ public sealed class StandAuditQualityTests
     }
 
     [Fact]
+    public void FailedEmptyRestoreDoesNotConsumeInstallButValidEmptyRestoreDoesOnlyOncePerTenant()
+    {
+        var source = Journal(new());
+        var emptyA = RequireArchive(source, A);
+        var emptyB = RequireArchive(source, B);
+        Assert.Empty(Decode(emptyA).Rows);
+        var target = Journal(new());
+        Assert.Equal(StandGuardResult.Invalid, Restore(target, A, emptyA with { Contents = emptyA.Contents[..^1] }));
+        Assert.Equal(StandGuardResult.Accepted, Restore(target, A, emptyA));
+        Assert.Empty(Decode(RequireArchive(target, A)).Rows);
+        Assert.Equal(StandGuardResult.Unavailable, Restore(target, A, emptyA));
+        Assert.Equal(StandGuardResult.Accepted, Restore(target, B, emptyB));
+        Assert.Equal(StandGuardResult.Accepted, target.Append(A, Move));
+        Assert.Equal(1, Assert.Single(Decode(RequireArchive(target, A)).Rows).Sequence);
+        Assert.Empty(Decode(RequireArchive(target, B)).Rows);
+    }
+
+    [Fact]
+    public async Task TwoValidatedEmptySnapshotsCanPublishOnlyOnceToTheSameTenant()
+    {
+        var source = Journal(new());
+        var empty = RequireArchive(source, A);
+        var target = Journal(new());
+        using var readyToRead = new Barrier(2);
+        Task<StandGuardResult> RestoreEmptyAsync() => Task.Factory.StartNew(() =>
+        {
+            // Оба потока проходят предварительные проверки и начинают читать до публикации одного из них.
+            using var file = new CallbackStream(empty.Contents, () => Assert.True(readyToRead.SignalAndWait(TimeSpan.FromSeconds(5))));
+            return target.Restore(A, empty.Manifest, file);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        var results = await Task.WhenAll(RestoreEmptyAsync(), RestoreEmptyAsync());
+        Assert.Single(results, result => result == StandGuardResult.Accepted);
+        Assert.Single(results, result => result == StandGuardResult.Unavailable);
+        Assert.Empty(Decode(RequireArchive(target, A)).Rows);
+        Assert.Equal(StandGuardResult.Unavailable, Restore(target, A, empty));
+    }
+
+    [Fact]
     public void BothAuditCapacityBoundsRefuseNewRowsWithoutKeepingAnUnrecoverableSnapshot()
     {
         var clock = new ProofClock();
