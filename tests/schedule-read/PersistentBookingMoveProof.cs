@@ -55,7 +55,7 @@ internal static class PersistentBookingMoveProof
             var pid = await CleanWriterAsync(writer, socket.Run, ct);
             Require(new[] { pid, observe.ProcessID, block.ProcessID, revokerA.ProcessID, revokerB.ProcessID }.Distinct().Count() == 5,
                 "Нужны раздельные наблюдаемые backend.");
-            var move = new PostgresVenueBookingMove(resolver, writer);
+            var move = new PostgresVenueBookingMove(resolver, writer, new StandEfBookingCas());
             var a = Context("fixture-a", A);
             var b = Context("fixture-b", B);
 
@@ -108,7 +108,7 @@ internal static class PersistentBookingMoveProof
                 await using (var lockBooking = new NpgsqlCommand("LOCK TABLE migo_c1_read.booking IN ACCESS EXCLUSIVE MODE", block, held))
                     await lockBooking.ExecuteNonQueryAsync(ct);
                 var pendingWrite = move.MoveObservedAsync(b, new(Venue1, Booking, B1New, 1, "c2-write-first"), ct).AsTask();
-                await ObserveBlockedAsync(observe, pid, block.ProcessID, "/* migo-c2-move */", pendingWrite, ct);
+                await ObserveBlockedAsync(observe, pid, block.ProcessID, "-- migo-c2-move", pendingWrite, ct, writerDml: true);
 
                 await using var revokeTx = await revokerB.BeginTransactionAsync(ct);
                 var pendingRevoke = RevokeAsync(revokerB, revokeTx, B, ct);
@@ -175,18 +175,20 @@ internal static class PersistentBookingMoveProof
     }
 
     private static async Task ObserveBlockedAsync(NpgsqlConnection observer, int waiter, int blocker,
-        string queryPrefix, Task active, CancellationToken ct)
+        string queryPrefix, Task active, CancellationToken ct, bool writerDml = false)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(16));
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(2));
         await using var check = new NpgsqlCommand("""
             SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid=@waiter AND @blocker=ANY(pg_blocking_pids(pid))
-                                                          AND query LIKE @prefix)
+                                                          AND query LIKE @prefix
+                                                          AND (NOT @writer_dml OR position('UPDATE migo_c1_read.booking' in query) > 0))
             """, observer);
         check.Parameters.AddWithValue("waiter", waiter);
         check.Parameters.AddWithValue("blocker", blocker);
         check.Parameters.AddWithValue("prefix", queryPrefix + "%");
+        check.Parameters.AddWithValue("writer_dml", writerDml);
         while (await check.ExecuteScalarAsync(limit.Token) is not true)
         {
             Require(!active.IsCompleted, "Операция завершилась раньше наблюдаемой связи waiter/blocker.");

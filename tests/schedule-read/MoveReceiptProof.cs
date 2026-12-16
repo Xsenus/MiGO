@@ -20,7 +20,7 @@ internal static partial class MoveReceiptProof
     private static readonly Guid B1New = Item(5);
     private const string Key = "MiGO_fixture_Move";
 
-    internal static async Task<int> RunAsync(string path, bool reopened, bool proveAbort = false)
+    internal static async Task<int> RunAsync(string path, bool reopened, bool proveAbort = false, bool proveEf = false)
     {
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
@@ -44,7 +44,8 @@ internal static partial class MoveReceiptProof
             await PersistentBookingMoveProof.IdentityAsync(observe, socket.Run, "migo_bootstrap", ct);
             var writerPid = await PersistentBookingMoveProof.CleanWriterAsync(writer, socket.Run, ct);
             Require(writerPid != observe.ProcessID, "Нужен независимый наблюдатель состояния.");
-            var api = new PostgresVenueBookingMove(resolver, writer);
+            var effects = new StandEfBookingCas(collectEvidence: proveEf);
+            var api = new PostgresVenueBookingMove(resolver, writer, effects);
             var a = Context("fixture-a", A, Account, 7);
             var aNext = Context("fixture-a", A, Account, 9);
             var b = Context("fixture-b", B, Account, 7);
@@ -54,6 +55,12 @@ internal static partial class MoveReceiptProof
             var a1 = await StateAsync(observe, A, V1, ct);
             var a2 = await StateAsync(observe, A, V2, ct);
             var b1 = await StateAsync(observe, B, V1, ct);
+
+            if (proveEf)
+            {
+                await RunEfWriteAsync(api, effects, writer, observe, socket.Run, writerPid, a1, a2, b1, ct);
+                return 0;
+            }
 
             if (proveAbort)
             {
@@ -112,7 +119,7 @@ internal static partial class MoveReceiptProof
             await UnknownAsync(api, aNext, badLink, ct);
             var abort = intent with { Item = A1Old, ExpectedRevision = 2, Key = "fixture-force-commit-abort" };
             Expect(await api.MoveObservedAsync(aNext, abort, ct),
-                VenueBookingMoveStatus.Indeterminate, VenueBookingMovePhase.CommitUnknown);
+                VenueBookingMoveStatus.Indeterminate, VenueBookingMovePhase.CommitConstraintRejected);
             await UnknownAsync(api, aNext, abort, ct);
             Require(await StateAsync(observe, A, V1, ct) == a1 && await StateAsync(observe, A, V2, ct) == a2 &&
                     await StateAsync(observe, B, V1, ct) == b1,
