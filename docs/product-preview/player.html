@@ -105,7 +105,7 @@
       </svg>
     </div>
 
-    <section id="schedule" aria-label="Расписание кортов">
+    <section id="schedule" tabindex="-1" aria-label="Расписание кортов">
       <div class="section-heading">
         <h2 id="date-heading">День игры</h2>
         <span class="month"><svg class="icon" aria-hidden="true"><use href="#calendar"/></svg>Декабрь 2026</span>
@@ -130,6 +130,7 @@
         <button id="choose-alternative" type="button" hidden></button>
       </div>
       <p id="slots-empty" hidden>Нет свободных слотов. Выберите другой день или корт.</p>
+      <p id="entry-feedback" role="status" hidden>Этот слот сейчас недоступен. Выберите другое время.</p>
       <div id="slot-options" role="radiogroup" aria-labelledby="time-heading"></div>
       <p class="footnote">Время местное. Сумма указана за час аренды корта.</p>
     </section>

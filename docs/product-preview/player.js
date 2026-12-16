@@ -295,6 +295,18 @@
   updatePageLocation();
   const saved = model.receipt();
   if (saved) showReceipt(saved, false);
-  else renderSlots();
+  else {
+    const choice = model.entryChoice();
+    if (choice.slot) {
+      // При переходе с витрины это черновик, не удержание или запись.
+      dayId = choice.slot.dayId;
+      filter.value = choice.slot.courtId;
+      get("day-options").querySelector('input[value="' + dayId + '"]').checked = true;
+      selectSlot(choice.slot);
+    } else if (choice.requested) {
+      get("entry-feedback").hidden = false;
+    }
+    renderSlots();
+  }
   window.MiGOPickers?.enhance();
 })();

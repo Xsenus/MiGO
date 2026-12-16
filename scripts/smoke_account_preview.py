@@ -19,13 +19,13 @@ EXPECTED = {
 }
 
 
-def verify_readability(page, theme, width):
+def verify_readability(page, theme, width, panel_selector=".board"):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (theme, width)
     assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
-    assert page.evaluate("""() => {
-      const style = getComputedStyle(document.querySelector('.board'));
+    assert page.evaluate("""selector => {
+      const style = getComputedStyle(document.querySelector(selector));
       return style.animationName === 'none' && parseFloat(style.transitionDuration) <= .001;
-    }"""), (theme, width)
+    }""", panel_selector), (theme, width)
     pairs = [
         ("ink", "paper"), ("ink", "surface"), ("muted", "surface"), ("muted", "paper"),
         ("accent-ink", "accent"), ("strong-ink", "strong"), ("good", "surface"),

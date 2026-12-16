@@ -91,6 +91,11 @@
     days,courts,slots,money:value => format.format(value)+" ₽",
     booking:() => booked?.id || null,
     receipt:() => booked,
+    entryChoice() {
+      const choices = params.getAll("demoPick");
+      const slot = choices.length === 1 ? findSlot(choices[0]) : null;
+      return { requested: choices.length > 0, slot: slot?.status === "free" ? slot : null };
+    },
     book(id, {quotedPrice, revised=false, conflict=false, source="player"} = {}) {
       if (booked) return {outcome:"unavailable"};
       const slot = findSlot(id);
