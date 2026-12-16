@@ -24,7 +24,7 @@ SELECT session_user::text || '|' || current_user::text || '|' ||
        coalesce(current_setting('migo.stand_run',true),'');
 """
 WANTED_ACL = (
-    "database-connect-only", "identity-flags", "locked-definer", "narrow-schema-only",
+    "database-connect-only", "future-type-default-closed", "identity-flags", "locked-definer", "narrow-schema-only",
     "no-grants-on-fixture-tables", "no-membership-path", "one-function-no-grant-option", "public-and-default-closed",
 )
 SQLSTATE = re.compile(r"\b(?:ERROR|FATAL):\s+([0-9A-Z]{5}):")
@@ -155,6 +155,8 @@ def verify_api_boundary(db):
     require_stand_marker(sql_result(result, "отдельный app LOGIN"), db.socket.name, "migo_api")
     for label, statement in (
         ("API не вызывает resolver", "SELECT migo_resolver_gate.resolve_tenant('public_id','','','fixture-a')"),
+        ("API не читает реестр напрямую", "SELECT count(*) FROM migo_resolver_private.route_key"),
+        ("API не читает отдельную колонку реестра", "SELECT tenant_id FROM migo_resolver_private.route_key"),
         ("API не принимает роль resolver", f"SET ROLE {RESOLVER}"),
     ):
         result = db.psql("migo_api", DATABASE, sql=f"BEGIN; {statement}; ROLLBACK;")

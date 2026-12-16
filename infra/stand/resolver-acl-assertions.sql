@@ -39,7 +39,8 @@ checks(label, passed) AS (
         AND NOT pg_catalog.has_schema_privilege(resolver,'public','USAGE,CREATE')
         AND NOT pg_catalog.has_schema_privilege(resolver,'migo_meta','USAGE,CREATE')
         AND NOT pg_catalog.has_schema_privilege(definer,'migo_resolver_club_probe','USAGE,CREATE')
-        AND NOT pg_catalog.has_schema_privilege(api,'migo_resolver_gate','USAGE,CREATE') FROM allowed
+        AND NOT pg_catalog.has_schema_privilege(api,'migo_resolver_gate','USAGE,CREATE')
+        AND NOT pg_catalog.has_schema_privilege(api,'migo_resolver_private','USAGE,CREATE') FROM allowed
     UNION ALL
     SELECT 'no-grants-on-fixture-tables', NOT EXISTS (
         SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
@@ -48,7 +49,10 @@ checks(label, passed) AS (
              OR pg_catalog.has_any_column_privilege(resolver,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
              OR (n.nspname='migo_resolver_club_probe'
                  AND pg_catalog.has_table_privilege(definer,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')))
-    ) AND (SELECT count(*)=2 FROM migo_resolver_club_probe.marker) FROM allowed
+    ) AND NOT pg_catalog.has_table_privilege(api,'migo_resolver_private.route_key',
+                                           'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')
+      AND NOT pg_catalog.has_any_column_privilege(api,'migo_resolver_private.route_key','SELECT,INSERT,UPDATE,REFERENCES')
+      AND (SELECT count(*)=2 FROM migo_resolver_club_probe.marker) FROM allowed
     UNION ALL
     SELECT 'one-function-no-grant-option', (
         SELECT count(*)=1 AND bool_and(p.oid=allowed.entrypoint)
@@ -88,5 +92,18 @@ checks(label, passed) AS (
         SELECT FROM pg_catalog.pg_default_acl d WHERE d.defaclrole=definer AND d.defaclobjtype='f' AND d.defaclnamespace=0
           AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(d.defaclacl) grant_row WHERE grant_row.grantee=0)
     ) FROM allowed
+    UNION ALL
+    SELECT 'future-type-default-closed', EXISTS (
+        SELECT FROM pg_catalog.pg_default_acl d WHERE d.defaclrole=definer AND d.defaclobjtype='T' AND d.defaclnamespace=0
+          AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(d.defaclacl) grant_row WHERE grant_row.grantee=0)
+    ) AND EXISTS (
+        SELECT FROM pg_catalog.pg_type t WHERE t.oid='migo_resolver_gate.default_type_probe'::regtype
+          AND t.typowner=definer AND t.typtype='e'
+          AND NOT EXISTS (
+              SELECT FROM pg_catalog.aclexplode(coalesce(t.typacl,pg_catalog.acldefault('T',t.typowner))) grant_row
+              WHERE grant_row.grantee=0
+          )
+    ) AND NOT pg_catalog.has_type_privilege(resolver,'migo_resolver_gate.default_type_probe','USAGE')
+      AND NOT pg_catalog.has_type_privilege(api,'migo_resolver_gate.default_type_probe','USAGE') FROM allowed
 )
 SELECT label || '=' || CASE WHEN passed THEN 'ok' ELSE 'deny' END FROM checks ORDER BY label;

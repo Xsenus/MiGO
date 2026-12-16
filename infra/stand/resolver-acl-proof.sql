@@ -73,8 +73,9 @@ REVOKE ALL ON FUNCTION migo_resolver_gate.resolve_tenant(text,text,text,text) FR
 GRANT USAGE ON SCHEMA migo_resolver_gate TO migo_probe_resolver;
 GRANT EXECUTE ON FUNCTION migo_resolver_gate.resolve_tenant(text,text,text,text) TO migo_probe_resolver;
 
--- Новый объект в доступной входной схеме не получает EXECUTE. Новая таблица не получает чтение.
+-- В доступной входной схеме новые объекты не наследуют EXECUTE/USAGE или чтение.
 CREATE FUNCTION migo_resolver_gate.default_function_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+CREATE TYPE migo_resolver_gate.default_type_probe AS ENUM ('fixture');
 CREATE TABLE migo_resolver_gate.default_table_probe(id integer);
 RESET ROLE;
 COMMIT;
