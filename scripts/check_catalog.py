@@ -183,25 +183,65 @@ def verify_acl(db):
     print("Catalog ACL: 4 FORCE RLS, owner NOLOGIN, API SELECT only, no DDL/TRUNCATE/SET/member/history.")
 
 
+RUNTIME_SNAPSHOT = """
+SELECT json_build_object(
+  'backend', pg_backend_pid(),
+  'tenant', ARRAY(SELECT id FROM migo_catalog.tenant ORDER BY id),
+  'venue', ARRAY(SELECT json_build_array(tenant_id,id,timezone_name) FROM migo_catalog.venue ORDER BY tenant_id,id),
+  'resource', ARRAY(SELECT json_build_array(tenant_id,id,kind,court_venue_id) FROM migo_catalog.resource ORDER BY tenant_id,id),
+  'resource_venue', ARRAY(SELECT json_build_array(tenant_id,venue_id,resource_id,kind,court_venue_id)
+                         FROM migo_catalog.resource_venue ORDER BY tenant_id,venue_id,resource_id)
+);
+"""
+
+
+def expected_runtime():
+    none = {table: [] for table in TABLES}
+    club_a = {
+        "tenant": [A],
+        "venue": [[A, A1, "Europe/Berlin"], [A, A2, "Asia/Novosibirsk"]],
+        "resource": [[A, COURT, "court", A1], [A, COURT2, "court", A2], [A, COACH, "coach", None]],
+        "resource_venue": [[A, A1, COURT, "court", A1], [A, A1, COACH, "coach", None],
+                           [A, A2, COURT2, "court", A2], [A, A2, COACH, "coach", None]],
+    }
+    club_b = {
+        "tenant": [B],
+        "venue": [[B, A1, "UTC"]],
+        "resource": [[B, COURT, "court", A1], [B, COACH, "coach", None], [B, B_ONLY, "coach", None]],
+        "resource_venue": [[B, A1, COURT, "court", A1], [B, A1, COACH, "coach", None],
+                           [B, A1, B_ONLY, "coach", None]],
+    }
+    return none, club_a, club_b
+
+
+def visible_rows(snapshot):
+    return {key: value for key, value in snapshot.items() if key != "backend"}
+
+
+def verify_runtime_snapshots(clean, sequence):
+    none, club_a, club_b = expected_runtime()
+    require(visible_rows(clean) == none, "Чистая сессия API видит строки.")
+    require([visible_rows(snapshot) for snapshot in sequence] == [none, club_a, none, club_b, none, none, none]
+            and all(type(snapshot.get("backend")) is int and snapshot["backend"] > 0 for snapshot in sequence)
+            and len({snapshot["backend"] for snapshot in sequence}) == 1,
+            "Неверный состав RLS/контекста после commit или rollback; счётчика строк недостаточно.")
+
+
 def verify_isolation(db):
-    counts = "SELECT json_build_array(pg_backend_pid(), " + ", ".join(
-        f"(SELECT count(*) FROM migo_catalog.{table})" for table in TABLES) + ");"
-    clean = json.loads(sql(db, "migo_api", "чистая сессия API", counts))
-    require(clean[1:] == [0, 0, 0, 0], "Чистая сессия API видит строки.")
+    snapshot = RUNTIME_SNAPSHOT
+    clean = json.loads(sql(db, "migo_api", "чистая сессия API", snapshot))
     sequence = sql(db, "migo_api", "контексты одной сессии", f"""
-        {counts}
-        BEGIN; SET LOCAL migo.tenant_id = '{A}'; {counts} COMMIT;
-        {counts}
-        BEGIN; SET LOCAL migo.tenant_id = '{B}'; {counts} ROLLBACK;
-        {counts}
-        BEGIN; SET LOCAL migo.tenant_id = 'not-a-uuid'; {counts} ROLLBACK;
-        BEGIN; SET LOCAL migo.tenant_id = ''; {counts} ROLLBACK;
+        {snapshot}
+        BEGIN; SET LOCAL migo.tenant_id = '{A}'; {snapshot} COMMIT;
+        {snapshot}
+        BEGIN; SET LOCAL migo.tenant_id = '{B}'; {snapshot} ROLLBACK;
+        {snapshot}
+        BEGIN; SET LOCAL migo.tenant_id = 'not-a-uuid'; {snapshot} ROLLBACK;
+        BEGIN; SET LOCAL migo.tenant_id = ''; {snapshot} ROLLBACK;
     """)
-    actual = [json.loads(line) for line in sequence.splitlines()]
-    zero = [0, 0, 0, 0]
-    require([row[1:] for row in actual] == [zero, [1, 2, 3, 4], zero, [1, 1, 3, 3], zero, zero, zero]
-            and len({row[0] for row in actual}) == 1, "RLS или очистка контекста после commit/rollback не сработали.")
-    require(json.loads(owner_sql(db, "владелец под FORCE без контекста", counts))[1:] == zero,
+    verify_runtime_snapshots(clean, [json.loads(line) for line in sequence.splitlines()])
+    none, _, _ = expected_runtime()
+    require(visible_rows(json.loads(owner_sql(db, "владелец под FORCE без контекста", snapshot))) == none,
             "Владелец обошёл FORCE в обычном запросе.")
 
     owner_sql(db, "WITH CHECK без контекста",
@@ -219,7 +259,7 @@ def verify_isolation(db):
             INSERT INTO migo_catalog.resource_venue (tenant_id,venue_id,resource_id,kind)
             VALUES ('{tenant}','{venue}','{resource}','{kind}');
         """, tenant=tenant, rejected="23503")
-    print("Catalog runtime: clean/invalid/empty scope denied, A1/A2/B under app LOGIN and one backend, WITH CHECK/FK denied.")
+    print("Catalog runtime: clean/invalid/empty scope denied, exact tenant/venue/resource/resource_venue A1/A2/B under app LOGIN and one backend, WITH CHECK/FK denied.")
 
 
 def main():
