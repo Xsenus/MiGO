@@ -11,6 +11,7 @@ on:
       - 'src/**'
       - 'tests/api/**'
       - 'tests/catalog-pool/**'
+      - 'tests/schedule-read/**'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
@@ -94,5 +95,5 @@ jobs:
       - name: Verify deterministic synthetic PostgreSQL seed and query shapes
         run: python3 scripts/bench_seed.py --pg-bin /usr/lib/postgresql/18/bin
 
-      - name: Prove catalog, Npgsql pool, IANA time and single-ledger invariants
-        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules
+      - name: Prove catalog, Npgsql pool, IANA time, single ledger and bounded schedule
+        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules --with-schedule-read

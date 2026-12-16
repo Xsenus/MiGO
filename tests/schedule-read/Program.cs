@@ -1,0 +1,54 @@
+using MiGO.Schedule.ReadProbe;
+using MiGO.Stand;
+using Npgsql;
+
+var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
+if (socket is null || !Console.IsInputRedirected)
+{
+    Console.Error.WriteLine("Schedule read: нужен приватный сокет одноразового стенда и пароль через stdin.");
+    return 2;
+}
+
+var password = await Console.In.ReadLineAsync();
+if (!StandSocket.IsPassword(password))
+{
+    Console.Error.WriteLine("Schedule read: одноразовый пароль не получен.");
+    return 2;
+}
+
+// Только тестовый bootstrap на собственном Unix-сокете. В application host и его окружение пароль не передаётся.
+var settings = new NpgsqlConnectionStringBuilder
+{
+    Host = socket.Path,
+    Database = StandSocket.Database,
+    Port = StandSocket.Port,
+    Username = "migo_bootstrap",
+    Password = password,
+    SslMode = SslMode.Disable,
+    Pooling = false,
+    Enlist = false,
+    Timeout = 2,
+    CommandTimeout = 3,
+    IncludeErrorDetail = false,
+};
+
+try
+{
+    await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+    await using var writer = await source.OpenConnectionAsync(deadline.Token);
+    await using var reader = await source.OpenConnectionAsync(deadline.Token);
+    await new ScheduleReadProof(writer, reader).RunAsync(socket.Run, deadline.Token);
+    return 0;
+}
+catch (PostgresException error)
+{
+    Console.Error.WriteLine($"Schedule read: неожиданный SQLSTATE {error.SqlState}.");
+    return 1;
+}
+catch (Exception error) when (error is NpgsqlException or InvalidOperationException or
+                              TimeoutException or OperationCanceledException)
+{
+    Console.Error.WriteLine(error is ProofFailure failure ? failure.Message : $"Schedule read: {error.GetType().Name}.");
+    return 1;
+}
