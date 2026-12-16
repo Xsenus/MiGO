@@ -12,6 +12,7 @@ on:
       - 'tests/api/**'
       - 'tests/catalog-pool/**'
       - 'tests/schedule-read/**'
+      - 'tests/booking-race/**'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
@@ -95,5 +96,5 @@ jobs:
       - name: Verify deterministic synthetic PostgreSQL seed and query shapes
         run: python3 scripts/bench_seed.py --pg-bin /usr/lib/postgresql/18/bin
 
-      - name: Prove catalog, Npgsql pool, IANA time, single ledger and bounded schedule
-        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules --with-schedule-read
+      - name: Prove catalog, pool, schedule and the synthetic booking race
+        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules --with-schedule-read --with-booking-race
