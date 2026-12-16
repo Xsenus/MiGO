@@ -59,7 +59,11 @@ class ManifestMismatch(RuntimeError):
 
 def metadata_sql():
     return """
-        WITH schemas AS (SELECT * FROM pg_namespace WHERE left(nspname,5)='migo_')
+        WITH schemas AS (
+            SELECT * FROM pg_namespace
+            WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+              AND nspname !~ '^pg_(toast_)?temp_[0-9]+$'
+        )
         SELECT jsonb_build_object(
           'owner', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()),
           'schemas', (SELECT jsonb_object_agg(nspname,pg_get_userbyid(nspowner)) FROM schemas),
@@ -87,8 +91,8 @@ def metadata_sql():
           'definers', (
               SELECT jsonb_agg(jsonb_build_array(n.nspname || '.' || p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
                   pg_get_userbyid(p.proowner),p.proconfig))
-              FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-              WHERE p.prosecdef AND (left(n.nspname,5)='migo_' OR n.nspname='public')
+              FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace
+              WHERE p.prosecdef
           ));
         """
 
@@ -153,6 +157,7 @@ def verify_target_manifest(db, contract, mutation=None):
 def verify_drift_rejected(db, contract):
     # Все probes откатываются до включения LOGIN. Тот же gate обязан отклонить каждый снимок.
     for category, mutation in [
+        ("schemas", "CREATE SCHEMA c6_unexpected_fixture AUTHORIZATION migo_owner;"),
         ("effective", "GRANT SELECT ON migo_c3_receipt.move_receipt TO PUBLIC;"),
         ("policies", "ALTER POLICY scoped_receipt ON migo_c3_receipt.move_receipt WITH CHECK (true);"),
         ("defaults", "ALTER DEFAULT PRIVILEGES FOR ROLE migo_owner IN SCHEMA migo_c1_read "
@@ -193,7 +198,9 @@ def prepare_target(db, contract):
         GRANT CONNECT ON DATABASE migo_stand TO {','.join(actors)};
         """, database="postgres")
     require(bootstrap(db, "пустая предметная схема C6", """
-        SELECT NOT EXISTS (SELECT FROM pg_namespace WHERE left(nspname,5)='migo_');
+        SELECT ARRAY(SELECT nspname::text FROM pg_namespace
+                     WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+                       AND nspname !~ '^pg_(toast_)?temp_[0-9]+$')=ARRAY['public'];
         """) == "t", "Целевая БД C6 не пуста перед pg_restore.")
 
 
@@ -234,8 +241,8 @@ def verify_joined_restore(source, dotnet, probe, snapshot, expected):
             check_roles(target, contract, [])
             verify_target_manifest(target, contract)
             verify_drift_rejected(target, contract)
-            print("Persistent receipt 105-05C6: same manifest gate rejects PUBLIC grant, WITH CHECK drift, "
-                  "schema default ACL and definer search_path; all negatives rolled back before LOGIN.", flush=True)
+            print("Persistent receipt 105-05C6: same manifest gate rejects an unexpected namespace, PUBLIC grant, "
+                  "WITH CHECK drift, schema default ACL and definer search_path; all rolled back before LOGIN.", flush=True)
             require(json.loads(bootstrap(target, "точный восстановленный снимок C6", snapshot)) == expected,
                     "Архив не восстановил выбранные связи, ревизии и квитанции точно.")
             check_roles(target, contract, [])

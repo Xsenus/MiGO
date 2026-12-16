@@ -2,7 +2,8 @@
 WITH actors AS (SELECT oid, rolname FROM pg_roles WHERE rolname IN (__ACTORS__)),
 schemas AS (
     SELECT oid, nspname FROM pg_namespace
-    WHERE nspname='public' OR left(nspname,5)='migo_'
+    WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+      AND nspname !~ '^pg_(toast_)?temp_[0-9]+$'
 ),
 relations AS (
     SELECT c.*, n.nspname || '.' || c.relname AS name FROM pg_class c JOIN schemas n ON n.oid=c.relnamespace

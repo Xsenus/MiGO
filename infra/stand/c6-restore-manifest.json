@@ -9,6 +9,7 @@
   "membership": [["migo_owner", "migo_migrator", false, false, true]],
   "activateForProbe": ["migo_probe_resolver", "migo_c1_reader", "migo_c2_writer"],
   "schemaOwners": {
+    "public": "pg_database_owner",
     "migo_meta": "migo_owner",
     "migo_catalog": "migo_owner",
     "migo_c1_read": "migo_owner",
