@@ -100,7 +100,7 @@ jobs:
         run: python3 scripts/bench_seed.py --pg-bin /usr/lib/postgresql/18/bin
 
       - name: Prove catalog, pool, schedule and the synthetic booking race
-        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules --with-schedule-read --with-booking-race --with-booking-rls-read --with-booking-rls-transport --with-booking-rls-write
+        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules --with-schedule-read --with-booking-race --with-booking-rls-read --with-booking-rls-transport --with-booking-rls-write --with-booking-rls-write-lifecycle
 
       - name: Prove disposable pre-tenant resolver and effective ACL
         run: python3 scripts/probe_resolver_acl.py --pg-bin /usr/lib/postgresql/18/bin

@@ -344,7 +344,11 @@ def main():
                         help="Дополнить пробу чтения тестовым loopback HTTP и сверкой EF/raw.")
     parser.add_argument("--with-booking-rls-write", action="store_true",
                         help="Проверить узкую запись и составную связь под отдельным LOGIN стенда.")
+    parser.add_argument("--with-booking-rls-write-lifecycle", action="store_true",
+                        help="Дополнить пробу записи отзывом до COMMIT и известным предкоммитным откатом через POST loopback.")
     args = parser.parse_args()
+    if args.with_booking_rls_write_lifecycle and not args.with_booking_rls_write:
+        parser.error("--with-booking-rls-write-lifecycle требует --with-booking-rls-write.")
     if args.with_booking_rls_transport and not args.with_booking_rls_read:
         parser.error("--with-booking-rls-transport требует --with-booking-rls-read.")
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
@@ -383,7 +387,8 @@ def main():
                 if args.with_booking_rls_read:
                     verify_booking_rls_read(db, args.dotnet, with_transport=args.with_booking_rls_transport)
                 if args.with_booking_rls_write:
-                    verify_booking_write_isolation(db, args.dotnet, SCHEDULE_READ_PROBE)
+                    verify_booking_write_isolation(db, args.dotnet, SCHEDULE_READ_PROBE,
+                                                   with_lifecycle=args.with_booking_rls_write_lifecycle)
                 if args.with_booking_race:
                     verify_booking_race(db, args.dotnet)
         require(not location.exists(), "Частный кластер каталога не удалён.")

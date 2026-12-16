@@ -5,7 +5,7 @@ using Npgsql;
 namespace MiGO.Schedule.ReadProbe;
 
 // Только синтетическое UPDATE связи в собственной схеме. Ни маршрутов, ни продуктового доступа.
-internal sealed class BookingRlsWriteProof(NpgsqlDataSource source, string run)
+internal sealed partial class BookingRlsWriteProof(NpgsqlDataSource source, string run)
 {
     private static readonly Guid ClubA = Guid.Parse("10000000-0000-0000-0000-000000000001");
     private static readonly Guid ClubB = Guid.Parse("10000000-0000-0000-0000-000000000002");
@@ -35,7 +35,7 @@ internal sealed class BookingRlsWriteProof(NpgsqlDataSource source, string run)
     private int? backend;
     private int scopedAttempts;
 
-    internal static async Task<int> RunAsync(string path)
+    internal static async Task<int> RunAsync(string path, bool withLifecycle)
     {
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected ||
@@ -55,8 +55,12 @@ internal sealed class BookingRlsWriteProof(NpgsqlDataSource source, string run)
         try
         {
             await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await new BookingRlsWriteProof(source, socket.Run).RunCasesAsync(deadline.Token);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(withLifecycle ? 30 : 15));
+            var proof = new BookingRlsWriteProof(source, socket.Run);
+            if (withLifecycle)
+                await proof.RunLifecycleAsync(deadline.Token);
+            else
+                await proof.RunCasesAsync(deadline.Token);
             return 0;
         }
         catch (PostgresException error)
@@ -178,11 +182,7 @@ internal sealed class BookingRlsWriteProof(NpgsqlDataSource source, string run)
     private async Task<int?> TryMoveAsync(NpgsqlConnection c, MeasuredAttempt attempt, StandSessionSelection? session,
         RoleScope requested, int bookingId, int itemId, CancellationToken ct)
     {
-        if (session is not { } verified || !identity.IsSessionCurrent(verified) ||
-            !assignments.TryGetValue(verified.SessionId, out var grant) ||
-            grant.SubjectId != verified.Scope.AccountId || grant.Scope.TenantId != verified.Scope.TenantId ||
-            grant.Scope != requested || !StandRolePolicy.Allows(new RoleContext(grant.Scope, verified.Scope.AccountId, true),
-                grant, StandAction.MoveVenueBooking, new RoleTarget(grant.Scope, Destination: grant.Scope)))
+        if (AuthorizeMove(session, requested) is not { } grant)
             return null;
 
         // Запрошенные поля не создают область, SQL использует tenant/venue авторизованного назначения.
@@ -194,6 +194,14 @@ internal sealed class BookingRlsWriteProof(NpgsqlDataSource source, string run)
         await RequireSameTransactionAsync(c, attempt, ct);
         return affected;
     }
+
+    private RoleAssignment? AuthorizeMove(StandSessionSelection? session, RoleScope requested) =>
+        session is { } verified && identity.IsSessionCurrent(verified) &&
+        assignments.TryGetValue(verified.SessionId, out var grant) &&
+        grant.SubjectId == verified.Scope.AccountId && grant.Scope.TenantId == verified.Scope.TenantId &&
+        grant.Scope == requested && StandRolePolicy.Allows(new RoleContext(grant.Scope, verified.Scope.AccountId, true),
+            grant, StandAction.MoveVenueBooking, new RoleTarget(grant.Scope, Destination: grant.Scope))
+                ? grant : null;
 
     private static async Task<int> UpdateFixtureAsync(NpgsqlConnection c, NpgsqlTransaction tx, RoleScope scope,
         int bookingId, int itemId, CancellationToken ct)
