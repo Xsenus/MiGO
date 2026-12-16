@@ -190,10 +190,10 @@ footer a { white-space: nowrap; }
 #booking-operation h2 { font-size:clamp(1.2rem,4vw,1.5rem); line-height:1.2; margin-block-end:8px; }
 #booking-operation p { margin-block:4px 8px; color:var(--muted); }
 #booking-operation .operation-current { padding:10px; border:1px solid var(--line); border-radius:8px; font-size:.88rem; color:var(--ink); }
-#operation-target { min-inline-size:0; margin:8px 0; padding:8px; border:1px solid var(--line); border-radius:8px; display:grid; gap:4px; }
-#operation-target label { font-weight:650; font-size:.85rem; }
-#operation-target select { inline-size:100%; padding-inline:8px; border:1px solid var(--line); border-radius:8px; }
-#operation-target option { background:var(--surface); color:var(--ink); }
+#operation-target, #operation-refund-clock { min-inline-size:0; margin:8px 0; padding:8px; border:1px solid var(--line); border-radius:8px; display:grid; gap:4px; }
+#operation-target label, #operation-refund-clock label { font-weight:650; font-size:.85rem; }
+#operation-target select, #operation-refund-clock select { inline-size:100%; padding-inline:8px; border:1px solid var(--line); border-radius:8px; }
+#operation-target option, #operation-refund-clock option { background:var(--surface); color:var(--ink); }
 .operation-race { display:flex; align-items:center; gap:6px; min-height:44px; }
 #booking-operation #operation-feedback { color:var(--warn); font-weight:650; }
 #booking-operation #operation-feedback:empty { margin:0; }

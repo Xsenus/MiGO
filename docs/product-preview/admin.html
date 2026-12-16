@@ -157,6 +157,12 @@
       <select id="operation-slot"></select>
       <label class="operation-race"><input id="operation-race" type="checkbox"> Показать конфликт в момент переноса</label>
     </fieldset>
+    <fieldset id="operation-refund-clock" hidden>
+      <legend>Фиксированное время стенда · UTC+03:00</legend>
+      <label for="operation-clock">Время учебной отмены</label>
+      <select id="operation-clock" aria-describedby="operation-refund-preview"></select>
+      <p id="operation-refund-preview" role="status" aria-atomic="true"></p>
+    </fieldset>
     <p id="operation-feedback" role="status" aria-atomic="true"></p>
     <div class="operation-actions">
       <button id="operation-close" type="button" autofocus>Назад</button>

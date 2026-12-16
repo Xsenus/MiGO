@@ -97,7 +97,7 @@ def verify(page, theme, *, touch, width, screenshots=None):
     cancel.press("Enter")
     dialog = page.get_by_role("dialog", name="Отмена демо-брони")
     expect(dialog.get_by_role("button", name="Назад")).to_be_focused()
-    expect(dialog.locator("#operation-description")).to_contain_text("не считается исполненным")
+    expect(dialog.locator("#operation-refund-preview")).to_contain_text("не считается исполненным")
     page.keyboard.press("Escape")
     expect(cancel).to_be_focused()
     assert state(page) == after_payment
