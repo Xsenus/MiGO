@@ -25,8 +25,21 @@
     "migo_c1_read.venue_calendar_projection", "migo_c1_read.booking", "migo_c1_read.booking_item",
     "migo_c3_receipt.move_receipt"
   ],
-  "globalClosedDefaults": [
-    ["migo_owner", "f"], ["migo_probe_route_owner", "f"], ["migo_probe_route_owner", "T"]
+  "policyExpressions": {
+    "rootTenant": "(id = migo_catalog.tenant_scope())",
+    "tenant": "(tenant_id = migo_catalog.tenant_scope())",
+    "receipt": "((tenant_id = migo_catalog.tenant_scope()) AND (principal_id = migo_c3_receipt.scope_uuid('migo.c3_principal_id'::text)) AND (venue_id = migo_c3_receipt.scope_uuid('migo.c3_venue_id'::text)))"
+  },
+  "defaultAcl": [
+    ["GLOBAL", "migo_owner", "f", "migo_owner", "migo_owner", "EXECUTE", false],
+    ["GLOBAL", "migo_probe_route_owner", "T", "migo_probe_route_owner", "migo_probe_route_owner", "USAGE", false],
+    ["GLOBAL", "migo_probe_route_owner", "f", "migo_probe_route_owner", "migo_probe_route_owner", "EXECUTE", false]
+  ],
+  "securityDefiners": [
+    ["migo_c1_read.advance_data_revision()", "migo_owner", ["search_path=pg_catalog, pg_temp"]],
+    ["migo_c2_control.revoke_current_membership(uuid)", "migo_owner", ["search_path=pg_catalog, pg_temp"]],
+    ["migo_resolver_gate.resolve_tenant(text, text, text, text)", "migo_probe_route_owner",
+     ["search_path=pg_catalog, migo_resolver_private, pg_temp"]]
   ],
   "standActors": {
     "migo_api": {

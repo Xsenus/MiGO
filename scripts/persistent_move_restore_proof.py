@@ -52,8 +52,13 @@ def check_roles(db, contract, enabled):
             "C6 не подтвердил точный граф / LOGIN / отсутствие привилегированных ролей из manifest.")
 
 
-def database_metadata(db, contract):
-    raw = bootstrap(db, "owners/RLS/extensions C6", """
+class ManifestMismatch(RuntimeError):
+    # Безопасное имя проверяемой категории, без фактических ACL, паролей или данных.
+    pass
+
+
+def metadata_sql():
+    return """
         WITH schemas AS (SELECT * FROM pg_namespace WHERE left(nspname,5)='migo_')
         SELECT jsonb_build_object(
           'owner', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()),
@@ -68,26 +73,27 @@ def database_metadata(db, contract):
                     AND EXISTS (SELECT FROM pg_policy WHERE polrelid=c.oid)),
           'policies', (SELECT jsonb_agg(jsonb_build_array(n.nspname || '.' || c.relname,p.polname,p.polcmd,
                            p.polpermissive,(SELECT array_agg(pg_get_userbyid(role_id) ORDER BY pg_get_userbyid(role_id))
-                                           FROM unnest(p.polroles) role_id)) ORDER BY n.nspname,c.relname,p.polname)
+                                           FROM unnest(p.polroles) role_id),
+                           pg_get_expr(p.polqual,p.polrelid,false), pg_get_expr(p.polwithcheck,p.polrelid,false))
+                           ORDER BY n.nspname,c.relname,p.polname)
                        FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN schemas n ON n.oid=c.relnamespace),
           'extends', (SELECT jsonb_agg(jsonb_build_array(extname,extversion) ORDER BY extname) FROM pg_extension),
-          'defaults', (SELECT jsonb_agg(jsonb_build_array(pg_get_userbyid(d.defaclrole),d.defaclobjtype)
-                            ORDER BY pg_get_userbyid(d.defaclrole),d.defaclobjtype)
-                       FROM pg_default_acl d
-                       WHERE d.defaclnamespace=0 AND d.defaclrole IN (SELECT nspowner FROM schemas)
-                         AND NOT EXISTS (SELECT FROM aclexplode(d.defaclacl) p WHERE p.grantee=0 OR p.is_grantable)
-          ),
+          'defaults', (SELECT jsonb_agg(jsonb_build_array(COALESCE(n.nspname,'GLOBAL'),pg_get_userbyid(d.defaclrole),
+                            d.defaclobjtype,pg_get_userbyid(a.grantor),
+                            CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,
+                            a.privilege_type,a.is_grantable))
+                       FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+                       CROSS JOIN LATERAL aclexplode(d.defaclacl) a),
           'definers', (
-              SELECT count(*)=3 AND bool_and(p.prosecdef AND p.proconfig = CASE WHEN n.nspname='migo_resolver_gate'
-                  THEN ARRAY['search_path=pg_catalog, migo_resolver_private, pg_temp']
-                  ELSE ARRAY['search_path=pg_catalog, pg_temp'] END)
-              FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace
-              WHERE (n.nspname,p.proname) IN (
-                  ('migo_resolver_gate','resolve_tenant'),('migo_c2_control','revoke_current_membership'),
-                  ('migo_c1_read','advance_data_revision')
-              )
+              SELECT jsonb_agg(jsonb_build_array(n.nspname || '.' || p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
+                  pg_get_userbyid(p.proowner),p.proconfig))
+              FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+              WHERE p.prosecdef AND (left(n.nspname,5)='migo_' OR n.nspname='public')
           ));
-        """)
+        """
+
+
+def validate_metadata(actual, contract):
     policies = []
     for relation in sorted(contract["rlsRelations"]):
         policy = "tenant_scope"
@@ -98,16 +104,21 @@ def database_metadata(db, contract):
             members = ["migo_owner"]
         elif relation == "migo_c3_receipt.move_receipt":
             policy, members = "scoped_receipt", ["migo_owner", "migo_c2_writer"]
-        policies.append([relation, policy, "*", True, sorted(members)])
+        variant = ("receipt" if relation == "migo_c3_receipt.move_receipt" else
+                   "rootTenant" if relation == "migo_catalog.tenant" else "tenant")
+        expression = contract["policyExpressions"][variant]
+        policies.append([relation, policy, "*", True, sorted(members), expression, expression])
     expected = {
         "owner": contract["databaseOwner"], "schemas": contract["schemaOwners"], "wrongOwner": False,
         "rls": sorted(contract["rlsRelations"]), "policies": policies, "extends": contract["extensions"],
-        "defaults": sorted(contract["globalClosedDefaults"]), "definers": True,
+        "defaults": sorted(contract["defaultAcl"]), "definers": sorted(contract["securityDefiners"]),
     }
-    actual = json.loads(raw)
-    # Печатаем только имя категории, не фактическое содержимое и не полномочия.
+    for key in ("defaults", "definers"):
+        actual[key] = sorted(actual[key] or [], key=lambda row: json.dumps(row))
+        expected[key] = sorted(expected[key], key=lambda row: json.dumps(row))
     for key, value in expected.items():
-        require(actual.get(key) == value, f"C6 metadata manifest не совпал: {key}.")
+        if actual.get(key) != value:
+            raise ManifestMismatch(key)
 
 
 def expected_permissions(contract):
@@ -122,23 +133,40 @@ def expected_permissions(contract):
     return required
 
 
-def assert_effective(db, contract):
+def verify_target_manifest(db, contract, mutation=None):
     query = EFFECTIVE.read_text(encoding="utf-8").replace("__ACTORS__", quoted_roles(contract["standActors"]))
-    expected = expected_permissions(contract)
-    first = json.loads(bootstrap(db, "точная ACL C6", query))
-    require(not first["publicOrDelegation"] and {tuple(row) for row in first["effective"]} == expected,
-            "C6 не подтвердил точную effective ACL из manifest.")
-    # Сверхгрант проверяется только внутри отдельной откатываемой транзакции; логины ещё выключены.
-    negative = json.loads(bootstrap(db, "отрицательный ACL C6", f"""
+    inspected = bootstrap(db, "закрытая сверка manifest C6", f"""
         BEGIN;
-        GRANT SELECT ON migo_c3_receipt.move_receipt TO PUBLIC;
+        {mutation or ""}
+        {metadata_sql()}
         {query}
         ROLLBACK;
-        """))
-    require(negative["publicOrDelegation"] and {tuple(row) for row in negative["effective"]} > expected,
-            "Проверка C6 пропустила лишнее право PUBLIC.")
-    require(json.loads(bootstrap(db, "откат отрицательной ACL C6", query)) == first,
-            "Отрицательная ACL-проба изменила закрытый контур.")
+        """).splitlines()
+    require(len(inspected) == 2, "Некорректный ответ проверки manifest C6.")
+    validate_metadata(json.loads(inspected[0]), contract)
+    effective = json.loads(inspected[1])
+    if (effective["publicOrDelegation"] or
+            {tuple(row) for row in effective["effective"]} != expected_permissions(contract)):
+        raise ManifestMismatch("effective")
+
+
+def verify_drift_rejected(db, contract):
+    # Все probes откатываются до включения LOGIN. Тот же gate обязан отклонить каждый снимок.
+    for category, mutation in [
+        ("effective", "GRANT SELECT ON migo_c3_receipt.move_receipt TO PUBLIC;"),
+        ("policies", "ALTER POLICY scoped_receipt ON migo_c3_receipt.move_receipt WITH CHECK (true);"),
+        ("defaults", "ALTER DEFAULT PRIVILEGES FOR ROLE migo_owner IN SCHEMA migo_c1_read "
+                     "GRANT SELECT ON TABLES TO migo_c2_writer;"),
+        ("definers", "ALTER FUNCTION migo_resolver_gate.resolve_tenant(text,text,text,text) "
+                     "SET search_path = pg_catalog, pg_temp;"),
+    ]:
+        try:
+            verify_target_manifest(db, contract, mutation)
+        except ManifestMismatch as error:
+            require(str(error) == category, f"Лишний drift C6 не подтверждён: {category}.")
+        else:
+            raise RuntimeError(f"Закрытый C6 gate не отклонил drift {category}.")
+        verify_target_manifest(db, contract)
 
 
 def prepare_target(db, contract):
@@ -187,7 +215,7 @@ def verify_joined_restore(source, dotnet, probe, snapshot, expected):
             "Неподдерживаемый manifest восстановления C6.")
     source_marker = cluster_marker(source)
     check_roles(source, contract, [*contract["standActors"]])
-    database_metadata(source, contract)
+    validate_metadata(json.loads(bootstrap(source, "manifest исходного кластера C6", metadata_sql())), contract)
     with tempfile.TemporaryDirectory(prefix="migo-stand-") as folder:
         location = Path(folder)
         target = Database(source.bin, location, source.env)
@@ -203,8 +231,11 @@ def verify_joined_restore(source, dotnet, probe, snapshot, expected):
             # Не пропускаем ownership и ACL из архива. Никаких globals или credentials из исходника.
             archive_command(target, "pg_restore в чистый кластер", "pg_restore", "--single-transaction",
                             "--exit-on-error", archive)
-            database_metadata(target, contract)
-            assert_effective(target, contract)
+            check_roles(target, contract, [])
+            verify_target_manifest(target, contract)
+            verify_drift_rejected(target, contract)
+            print("Persistent receipt 105-05C6: same manifest gate rejects PUBLIC grant, WITH CHECK drift, "
+                  "schema default ACL and definer search_path; all negatives rolled back before LOGIN.", flush=True)
             require(json.loads(bootstrap(target, "точный восстановленный снимок C6", snapshot)) == expected,
                     "Архив не восстановил выбранные связи, ревизии и квитанции точно.")
             check_roles(target, contract, [])

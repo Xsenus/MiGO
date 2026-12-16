@@ -99,7 +99,8 @@ internal static partial class MoveReceiptProof
                 "Новая команда или read-only сверка не сохранили ровно одно изменение и чистый физический backend.");
             await CheckStateAsync(Applied(b1, B1Old));
             Console.WriteLine("Persistent receipt 105-05C6: restored roles and joined path; matching A1/A2/B IDs, " +
-                "absent/foreign scope and saved revocation denied, restored receipt without replay DML, one new EF effect.");
+                "absent/foreign scope and saved revocation denied, foreign receipt INSERT rejected with 42501; " +
+                "restored receipt without replay DML, one new EF effect.");
             return 0;
 
             async Task RequireReadAsync(VerifiedVenueCalendarContext context, Guid venue, int? startHour)
@@ -135,6 +136,11 @@ internal static partial class MoveReceiptProof
     private static async Task RequirePermissionDeniedAsync(NpgsqlConnection c, string sql, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand(sql, c);
+        await RequirePermissionDeniedAsync(q, ct);
+    }
+
+    private static async Task RequirePermissionDeniedAsync(NpgsqlCommand q, CancellationToken ct)
+    {
         try
         {
             await q.ExecuteNonQueryAsync(ct);
@@ -178,5 +184,37 @@ internal static partial class MoveReceiptProof
             Require(await update.ExecuteNonQueryAsync(ct) == 0, "No-context/foreign SQL изменил чужую строку.");
             await tx.RollbackAsync(ct);
         }
+
+        // Правильные tenant/venue, но другая существующая membership в B. Это именно WITH CHECK, не 23503.
+        await using var claim = await c.BeginTransactionAsync(ct);
+        Require(await PostgresVenueAuthority.BindTenantAsync(c, claim, B, ct), "Нет B scope для проверки receipt.");
+        var foreign = Guid.Parse("30000000-0000-0000-0000-000000000001");
+        await using (var bind = new NpgsqlCommand("""
+            SELECT set_config('migo.c3_principal_id', @own, true), set_config('migo.c3_venue_id', @venue, true),
+                   EXISTS (SELECT FROM migo_c1_read.membership WHERE tenant_id=@tenant AND account_id=@foreign AND active)
+            """, c, claim))
+        {
+            bind.Parameters.AddWithValue("own", Account.ToString("D"));
+            bind.Parameters.AddWithValue("venue", V1.ToString("D"));
+            bind.Parameters.AddWithValue("tenant", B);
+            bind.Parameters.AddWithValue("foreign", foreign);
+            await using var row = await bind.ExecuteReaderAsync(ct);
+            Require(await row.ReadAsync(ct) && row.GetBoolean(2), "Чужой fixture principal должен существовать внутри B.");
+        }
+        await using (var denied = new NpgsqlCommand("""
+            INSERT INTO migo_c3_receipt.move_receipt
+                (tenant_id,principal_id,operation,command_key,venue_id,fingerprint,booking_id,item_id,resulting_revision)
+            VALUES (@tenant,@foreign,'move_booking_item','fixture-c6-denied-principal',@venue,
+                    decode(repeat('aa',32),'hex'),@booking,@item,5)
+            """, c, claim))
+        {
+            denied.Parameters.AddWithValue("tenant", B);
+            denied.Parameters.AddWithValue("foreign", foreign);
+            denied.Parameters.AddWithValue("venue", V1);
+            denied.Parameters.AddWithValue("booking", Booking);
+            denied.Parameters.AddWithValue("item", B1Old);
+            await RequirePermissionDeniedAsync(denied, ct);
+        }
+        await claim.RollbackAsync(ct);
     }
 }
