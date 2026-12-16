@@ -34,6 +34,8 @@ test("missing, unrecognized version and failed ready all fall back with no capab
     { version: "1", ready: () => assert.fail() },
     { version: 2, ready: () => assert.fail() },
     { version: 1 },
+    { get version() { throw new Error("fake version getter"); } },
+    { version: 1, get ready() { throw new Error("fake ready getter"); } },
     createDemoBridge("broken").bridge,
   ];
   for (const bridge of bridges) {
@@ -56,18 +58,41 @@ test("one-sided Back and invalid getters use the browser fallback", () => {
   adapter.subscribeBack(() => assert.fail())();
 });
 
+test("throwing optional getters are read once and do not break intact capabilities", () => {
+  const reads = { back: 0, offBack: 0, theme: 0, viewport: 0, external: 0 };
+  const bridge = {
+    version: 1, ready() { assert.equal(this, bridge); },
+    get onBack() { reads.back++; throw new Error("fake Back getter"); },
+    get offBack() { reads.offBack++; return () => assert.fail(); },
+    get theme() { reads.theme++; return function () { assert.equal(this, bridge); return "dark"; }; },
+    get viewport() { reads.viewport++; throw new Error("fake viewport getter"); },
+    get openExternal() { reads.external++; throw new Error("fake external getter"); },
+  };
+  const adapter = createShellAdapter("telegram", browser, bridge);
+  assert.equal(adapter.ready(), "telegram");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual(adapter.getCapabilities(), { back: false, viewport: false, theme: true, external: false });
+    assert.equal(adapter.getTheme(), "dark");
+    assert.deepEqual(adapter.getViewport(), browser.viewport());
+    adapter.subscribeBack(() => assert.fail())();
+    assert.equal(adapter.openExternal(demoExternalTarget), false);
+  }
+  assert.deepEqual(reads, { back: 1, offBack: 1, theme: 1, viewport: 1, external: 1 });
+});
+
 test("unsubscribe and dispose are idempotent and late callbacks cannot act", () => {
   const listeners = [];
   let removed = 0, actions = 0, ready = 0;
   const adapter = createShellAdapter("telegram", browser, {
     version: 1, ready: () => { ready++; },
-    onBack: (callback) => listeners.push(callback),
+    onBack: (callback) => { listeners.push(callback); callback(); },
     offBack: (callback) => { assert.ok(listeners.includes(callback)); removed++; throw new Error("fake"); },
   });
   assert.equal(adapter.ready(), "telegram");
   assert.equal(adapter.ready(), "telegram");
   const un = adapter.subscribeBack(() => { actions++; });
   adapter.subscribeBack(() => { actions++; });
+  assert.equal(actions, 0);
   listeners.forEach((callback) => callback());
   assert.equal(actions, 2);
   un();
@@ -84,12 +109,12 @@ test("unsubscribe and dispose are idempotent and late callbacks cannot act", () 
   assert.deepEqual(adapter.getCapabilities(), none);
 });
 
-test("failed subscription removes its partial listener and turns Back capability off", () => {
+test("failed registration suppresses even a synchronous Back and removes its partial listener", () => {
   let callback, removed = 0;
   const adapter = createShellAdapter("telegram", browser, {
     version: 1, ready() {},
-    onBack: (listener) => { callback = listener; throw new Error("fake"); },
-    offBack: (listener) => { assert.equal(listener, callback); removed++; },
+    onBack: (listener) => { callback = listener; callback(); throw new Error("fake"); },
+    offBack: (listener) => { assert.equal(listener, callback); removed++; listener(); },
   });
   adapter.ready();
   adapter.subscribeBack(() => assert.fail())();
@@ -99,9 +124,27 @@ test("failed subscription removes its partial listener and turns Back capability
   assert.equal(adapter.getCapabilities().back, false);
 });
 
+test("dispose during registration removes the newly installed listener", () => {
+  let callback, removed = 0;
+  const adapter = createShellAdapter("telegram", browser, {
+    version: 1, ready() {},
+    onBack: (listener) => { adapter.dispose(); callback = listener; },
+    offBack: (listener) => { assert.equal(listener, callback); removed++; },
+  });
+  adapter.ready();
+  adapter.subscribeBack(() => assert.fail())();
+  callback();
+  assert.equal(removed, 1);
+  assert.deepEqual(adapter.getCapabilities(), none);
+});
+
 test("external opening delegates only the fixed synthetic marker, never a URL from input", () => {
   const opened = [];
-  const bridge = { version: 1, ready() {}, openExternal: (target) => opened.push(target) };
+  let failed = false;
+  const bridge = { version: 1, ready() {}, openExternal: (target) => {
+    if (failed) throw new Error("fake");
+    opened.push(target);
+  } };
   const adapter = createShellAdapter("telegram", browser, bridge);
   adapter.ready();
   for (const input of ["", "//outside.invalid", "javascript:demo", "/shell/sample-return?extra=1"]) {
@@ -109,7 +152,7 @@ test("external opening delegates only the fixed synthetic marker, never a URL fr
   }
   assert.equal(adapter.openExternal(demoExternalTarget), true);
   assert.deepEqual(opened, [demoExternalTarget]);
-  bridge.openExternal = () => { throw new Error("fake"); };
+  failed = true;
   assert.equal(adapter.openExternal(demoExternalTarget), false);
   adapter.dispose();
   assert.equal(adapter.openExternal(demoExternalTarget), false);

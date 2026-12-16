@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ShellPreview } from "./shell-preview";
+
+export const metadata: Metadata = { title: "MiGO · оболочки стенда" };
 
 export default function ShellPage() {
   return (

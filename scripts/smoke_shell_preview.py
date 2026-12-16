@@ -76,6 +76,7 @@ def run_case(browser, base, width, height, output):
         page.goto(base)
         page.get_by_role("link", name="Проверить оболочки").click()
         expect(page.get_by_role("heading", level=1, name="Оболочки MiGO")).to_be_visible()
+        expect(page).to_have_title("MiGO · оболочки стенда")
         expect(page.get_by_text(str(height) + " пкс", exact=True)).to_be_visible()
         button = lambda name: page.get_by_role("button", name=name, exact=True)
         mode = page.get_by_role("status")
@@ -136,6 +137,7 @@ def run_case(browser, base, width, height, output):
 
         page.get_by_role("link", name="На главную стенда").click()
         expect(page.get_by_role("heading", level=1, name="Внутренний стенд")).to_be_visible()
+        expect(page).to_have_title("MiGO · внутренний стенд")
         page.get_by_role("link", name="Проверить оболочки").click()
         expect(button("Браузер")).to_have_attribute("aria-pressed", "true")
         expect(opener).to_be_visible()

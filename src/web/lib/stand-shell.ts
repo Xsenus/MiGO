@@ -36,8 +36,22 @@ function checkedViewport(raw: unknown): ShellViewport | null {
   return { height, bottom };
 }
 
+type ActiveBridge = Omit<StandBridge, "version" | "ready">;
+
+function capture<Args extends unknown[], Result>(
+  source: StandBridge, read: (value: StandBridge) => ((...args: Args) => Result) | undefined,
+): ((...args: Args) => Result) | undefined {
+  try {
+    const method = read(source);
+    return typeof method === "function" ? (...args) => Reflect.apply(method, source, args) : undefined;
+  } catch {
+    // Один сбой getter отключает только его возможность; рендер не читает Bridge повторно.
+    return undefined;
+  }
+}
+
 export function createShellAdapter(mode: ShellMode, browser: BrowserShell, bridge?: StandBridge): ShellAdapter {
-  let active: StandBridge | undefined;
+  let active: ActiveBridge | undefined;
   let started = false;
   let disposed = false;
   let backFailed = false;
@@ -48,9 +62,19 @@ export function createShellAdapter(mode: ShellMode, browser: BrowserShell, bridg
       if (!started && !disposed) {
         started = true;
         try {
-          if (mode !== "browser" && bridge?.version === 1 && typeof bridge.ready === "function") {
-            bridge.ready();
-            active = bridge;
+          if (mode !== "browser" && bridge?.version === 1) {
+            const initialize = capture(bridge, (source) => source.ready);
+            if (initialize) {
+              initialize();
+              const methods = {
+                viewport: capture(bridge, (source) => source.viewport),
+                theme: capture(bridge, (source) => source.theme),
+                onBack: capture(bridge, (source) => source.onBack),
+                offBack: capture(bridge, (source) => source.offBack),
+                openExternal: capture(bridge, (source) => source.openExternal),
+              };
+              if (!disposed) active = methods;
+            }
           }
         } catch {
           // Сбой адаптера не делает обычный браузер недоступным.
@@ -85,18 +109,31 @@ export function createShellAdapter(mode: ShellMode, browser: BrowserShell, bridg
       return browser.theme();
     },
     subscribeBack(listener) {
-      const target = active;
-      if (backFailed || typeof target?.onBack !== "function" || typeof target.offBack !== "function") return noOp;
-      let subscribed = true;
-      const guarded = () => { if (subscribed && !disposed) listener(); };
+      const onBack = active?.onBack;
+      const offBack = active?.offBack;
+      if (!onBack || !offBack || backFailed) return noOp;
+      let armed = false;
+      let removed = false;
+      const guarded = () => { if (armed && !disposed) listener(); };
       const remove = () => {
-        if (!subscribed) return;
-        subscribed = false; // Позднее событие игнорируется даже при ошибке удаления.
+        if (removed) return;
+        armed = false; // Сначала гасим обработчик, даже если сама отписка завершится ошибкой.
+        removed = true;
         removals.delete(remove);
-        try { target.offBack?.(guarded); } catch { /* обработчик уже не влияет на состояние */ }
+        try { offBack(guarded); } catch { /* обработчик уже не влияет на состояние */ }
       };
-      removals.add(remove);
-      try { target.onBack(guarded); } catch { backFailed = true; remove(); }
+      try {
+        onBack(guarded);
+        // Синхронный callback при регистрации ещё не является событием «Назад».
+        if (disposed) remove();
+        else {
+          armed = true;
+          removals.add(remove);
+        }
+      } catch {
+        backFailed = true;
+        remove();
+      }
       return remove;
     },
     openExternal(target) {
