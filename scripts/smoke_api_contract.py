@@ -14,6 +14,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 ROOT = Path(__file__).resolve().parents[1]
 HTTP = build_opener(ProxyHandler({}))
 ROUTE = "/api/v1/stand/scenarios/"
+BOOKING_PATHS = ("/api/v1/bookings", "/api/v1/stand/bookings")
+BOOKING_BODY = b'{"organization":"stand-club-a","slot":"stand-slot-1"}'
 
 
 def isolated_environment(environment):
@@ -61,9 +63,9 @@ def start_api(dotnet, assembly, environment, address="127.0.0.1"):
                     process.wait()
 
 
-def get_json(base, path, status, media_type, headers=None):
+def request_json(base, path, status, media_type, headers=None, *, data=None):
     try:
-        response = HTTP.open(Request(base + path, headers=headers or {}), timeout=5)
+        response = HTTP.open(Request(base + path, headers=headers or {}, data=data), timeout=5)
     except HTTPError as error:
         response = error
     with response:
@@ -72,11 +74,16 @@ def get_json(base, path, status, media_type, headers=None):
         return json.load(response)
 
 
-def check_problem(base, path, status, code, headers=None):
-    problem = get_json(base, path, status, "application/problem+json", headers)
+def check_problem(base, path, status, code, headers=None, *, data=None):
+    problem = request_json(base, path, status, "application/problem+json", headers, data=data)
     assert set(problem) == {"type", "title", "status", "code", "traceId"}, problem
     assert (problem["type"], problem["status"], problem["code"]) == ("about:blank", status, code), problem
     assert problem["title"] and problem["traceId"], problem
+
+
+def check_no_booking_http(base):
+    for path in BOOKING_PATHS:
+        check_problem(base, path, 404, "not_found", {"Content-Type": "application/json"}, data=BOOKING_BODY)
 
 
 def main():
@@ -90,28 +97,34 @@ def main():
 
     with start_api(args.dotnet, assembly, "InternalStand") as base:
         for scenario in ("ready", "empty"):
-            assert get_json(base, ROUTE + scenario, 200, "application/json") == {
+            assert request_json(base, ROUTE + scenario, 200, "application/json") == {
                 "id": scenario, "mode": "synthetic", "state": scenario,
             }
         check_problem(base, ROUTE + "Missing", 400, "invalid_scenario_id")
         check_problem(base, ROUTE + "missing", 404, "scenario_not_found")
-        schema = get_json(base, "/openapi/v1.json", 200, "application/json")
+        schema = request_json(base, "/openapi/v1.json", 200, "application/json")
         assert schema["openapi"].startswith("3.1.") and schema["info"]["version"] == "v1", schema["info"]
-        responses = schema["paths"][ROUTE + "{scenarioId}"]["get"]["responses"]
+        assert set(schema["paths"]) == {ROUTE + "{scenarioId}"}, schema["paths"]
+        path = schema["paths"][ROUTE + "{scenarioId}"]
+        assert set(path) == {"get"}, path
+        responses = path["get"]["responses"]
         assert "application/json" in responses["200"]["content"]
         assert all("application/problem+json" in responses[str(status)]["content"] for status in (400, 404, 500))
         for path in (ROUTE + "ready", "/openapi/v1.json"):
             check_problem(base, path, 404, "not_found", {"Host": "synthetic.invalid"})
             check_problem(base, path, 404, "not_found", {"Forwarded": "for=127.0.0.1"})
             check_problem(base, path, 404, "not_found", {"X-Forwarded-Host": "localhost"})
+        check_no_booking_http(base)
 
     with start_api(args.dotnet, assembly, "InternalStand", "[::1]") as base:
-        assert get_json(base, ROUTE + "ready", 200, "application/json")["mode"] == "synthetic"
-        assert get_json(base, "/openapi/v1.json", 200, "application/json")["info"]["version"] == "v1"
+        assert request_json(base, ROUTE + "ready", 200, "application/json")["mode"] == "synthetic"
+        assert request_json(base, "/openapi/v1.json", 200, "application/json")["info"]["version"] == "v1"
+        check_no_booking_http(base)
 
     with start_api(args.dotnet, assembly, "Production") as base:
         check_problem(base, ROUTE + "ready", 404, "not_found")
         check_problem(base, "/openapi/v1.json", 404, "not_found")
+        check_no_booking_http(base)
 
     # Конфигурации намеренно указывают только loopback даже при регрессии.
     for key, value in (
@@ -127,7 +140,7 @@ def main():
         assert "Now listening on:" not in failed.stdout, key
 
     print("Kestrel HTTP: IPv4/IPv6, live OpenAPI 3.1, Problem Details, both routes reject Host/forwarding; "
-          "alternative binding and forwarded override fail before listen; Production routes absent.")
+          "alternative binding and forwarded override fail before listen; Production routes and booking HTTP writes absent.")
 
 
 if __name__ == "__main__":
