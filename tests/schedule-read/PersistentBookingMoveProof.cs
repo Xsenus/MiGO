@@ -91,11 +91,11 @@ internal static class PersistentBookingMoveProof
             await using (var revokeTx = await revokerA.BeginTransactionAsync(ct))
             {
                 Require(await RevokeAsync(revokerA, revokeTx, A, ct), "Не выполнен ожидаемый отзыв A.");
-                var pending = move.MoveObservedAsync(a, Venue1, Booking, A1New, ct).AsTask();
+                var pending = move.MoveObservedAsync(a, new(Venue1, Booking, A1New, 1, "c2-revoke-first"), ct).AsTask();
                 await ObserveBlockedAsync(observe, pid, revokerA.ProcessID, "/* migo-c2-lock */", pending, ct);
                 await revokeTx.CommitAsync(ct);
                 var result = await pending;
-                Require(result is { Status: VenueBookingMoveStatus.Unavailable, Phase: VenueBookingMovePhase.FirstAccessDenied },
+                Require(result is { Result.Status: VenueBookingMoveStatus.Unavailable, Phase: VenueBookingMovePhase.FirstAccessDenied },
                     "После COMMIT отзыва writer не отказал в первой свежей проверке до UPDATE.");
             }
             Require(await SnapshotAsync(observe, A, Venue1, ct) == a1Prior,
@@ -107,7 +107,7 @@ internal static class PersistentBookingMoveProof
             {
                 await using (var lockBooking = new NpgsqlCommand("LOCK TABLE migo_c1_read.booking IN ACCESS EXCLUSIVE MODE", block, held))
                     await lockBooking.ExecuteNonQueryAsync(ct);
-                var pendingWrite = move.MoveObservedAsync(b, Venue1, Booking, B1New, ct).AsTask();
+                var pendingWrite = move.MoveObservedAsync(b, new(Venue1, Booking, B1New, 1, "c2-write-first"), ct).AsTask();
                 await ObserveBlockedAsync(observe, pid, block.ProcessID, "/* migo-c2-move */", pendingWrite, ct);
 
                 await using var revokeTx = await revokerB.BeginTransactionAsync(ct);
@@ -115,13 +115,13 @@ internal static class PersistentBookingMoveProof
                 await ObserveBlockedAsync(observe, revokerB.ProcessID, pid, "/* migo-c2-revoke */", pendingRevoke, ct);
                 await held.CommitAsync(ct);
                 var result = await pendingWrite;
-                Require(result is { Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed },
+                Require(result is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed },
                     "Writer не завершил COMMIT, уже удерживая предкоммитную сериализацию.");
                 Require(await pendingRevoke, "После COMMIT writer не завершено узкое действие отзыва.");
 
                 // Обновление членства ещё не закоммичено, наблюдатель видит старые права, но уже результат записи.
                 Require(await MembershipAsync(observe, B, ct), "Отзыв стал виден до своего COMMIT.");
-                Require(await SnapshotAsync(observe, B, Venue1, ct) == (bPrior with { Item = B1New, Version = bPrior.Version + 1 }),
+                Require(await SnapshotAsync(observe, B, Venue1, ct) == (bPrior with { Item = B1New, Version = bPrior.Version + 1, BookingRevision = bPrior.BookingRevision + 1 }),
                     "Запись, выигравшая порядок, не создала ровно одно изменение и ревизию.");
                 await revokeTx.CommitAsync(ct);
             }
@@ -132,7 +132,7 @@ internal static class PersistentBookingMoveProof
             Require(!await MembershipAsync(observe, A, ct) && !await MembershipAsync(observe, B, ct) &&
                     await SnapshotAsync(observe, A, Venue1, ct) == a1Prior &&
                     await SnapshotAsync(observe, A, Venue2, ct) == a2Prior &&
-                    await SnapshotAsync(observe, B, Venue1, ct) == (bPrior with { Item = B1New, Version = bPrior.Version + 1 }) &&
+                    await SnapshotAsync(observe, B, Venue1, ct) == (bPrior with { Item = B1New, Version = bPrior.Version + 1, BookingRevision = bPrior.BookingRevision + 1 }) &&
                     await CleanWriterAsync(writer, socket.Run, ct) == pid,
                 "Окончательный снимок, ожидаемый отзыв или сырой GUC не подтверждены.");
             Console.WriteLine("Persistent move 105-05C2: real advisory waits, committed revoke wins A; " +
@@ -155,12 +155,12 @@ internal static class PersistentBookingMoveProof
     private static async Task ExpectAsync(PostgresVenueBookingMove move, VerifiedVenueCalendarContext context,
         Guid venue, Guid item, VenueBookingMovePhase phase, CancellationToken ct)
     {
-        var result = await move.MoveObservedAsync(context, venue, Booking, item, ct);
-        Require(result.Status == VenueBookingMoveStatus.Unavailable && result.Phase == phase,
+        var result = await move.MoveObservedAsync(context, new(venue, Booking, item, 1, $"c2-probe-{item:N}"), ct);
+        Require(result.Result.Status == VenueBookingMoveStatus.Unavailable && result.Phase == phase,
             "Отказ не произошёл на ожидаемой границе, generic timeout недостаточен.");
     }
 
-    private static async Task<bool> RevokeAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid tenant, CancellationToken ct)
+    internal static async Task<bool> RevokeAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid tenant, CancellationToken ct, Guid? account = null)
     {
         if (!await PostgresVenueAuthority.BindTenantAsync(c, tx, tenant, ct))
             return false;
@@ -170,7 +170,7 @@ internal static class PersistentBookingMoveProof
             /* migo-c2-revoke */
             SELECT migo_c2_control.revoke_current_membership(@account)
             """, c, tx);
-        cmd.Parameters.AddWithValue("account", Account);
+        cmd.Parameters.AddWithValue("account", account ?? Account);
         return await cmd.ExecuteScalarAsync(ct) is true;
     }
 
@@ -194,11 +194,11 @@ internal static class PersistentBookingMoveProof
         }
     }
 
-    private sealed record Snapshot(Guid Item, long Version, int State, DateTimeOffset Starts, DateTimeOffset Ends);
+    private sealed record Snapshot(Guid Item, long Version, long BookingRevision, int State, DateTimeOffset Starts, DateTimeOffset Ends);
     private static async Task<Snapshot> SnapshotAsync(NpgsqlConnection observer, Guid tenant, Guid venue, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("""
-            SELECT b.item_id, v.data_revision, b.state, b.starts_at, b.ends_at
+            SELECT b.item_id, v.data_revision, b.revision, b.state, b.starts_at, b.ends_at
             FROM migo_c1_read.booking b
             JOIN migo_c1_read.venue_calendar_projection v ON (v.tenant_id,v.venue_id)=(b.tenant_id,b.venue_id)
             WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND b.id=@booking
@@ -208,8 +208,8 @@ internal static class PersistentBookingMoveProof
         cmd.Parameters.AddWithValue("booking", Booking);
         await using var row = await cmd.ExecuteReaderAsync(ct);
         Require(await row.ReadAsync(ct), "Нет контрольной строки снимка.");
-        var actual = new Snapshot(row.GetGuid(0), row.GetInt64(1), row.GetInt16(2),
-            row.GetFieldValue<DateTimeOffset>(3), row.GetFieldValue<DateTimeOffset>(4));
+        var actual = new Snapshot(row.GetGuid(0), row.GetInt64(1), row.GetInt64(2), row.GetInt16(3),
+            row.GetFieldValue<DateTimeOffset>(4), row.GetFieldValue<DateTimeOffset>(5));
         Require(!await row.ReadAsync(ct), "Снимок содержит повтор локального ID в той же области.");
         return actual;
     }
@@ -259,14 +259,19 @@ internal static class PersistentBookingMoveProof
         Require(await q.ExecuteScalarAsync(ct) is true, "После COMMIT у revoker остался LOCAL scope или advisory lock.");
     }
 
-    private static async Task<int> CleanWriterAsync(NpgsqlDataSource source, string run, CancellationToken ct)
+    internal static async Task<int> CleanWriterAsync(NpgsqlDataSource source, string run, CancellationToken ct)
     {
         await using var c = await source.OpenConnectionAsync(ct);
         await IdentityAsync(c, run, "migo_c2_writer", ct);
         await using var cmd = new NpgsqlCommand("""
             SELECT NULLIF(current_setting('migo.tenant_id',true),'') IS NULL
+               AND NULLIF(current_setting('migo.c3_principal_id',true),'') IS NULL
+               AND NULLIF(current_setting('migo.c3_venue_id',true),'') IS NULL
                AND NOT EXISTS (SELECT FROM migo_c1_read.booking)
-               AND row_security_active('migo_c1_read.booking')
+               AND NOT EXISTS (SELECT FROM migo_c3_receipt.move_receipt)
+               AND row_security_active('migo_c1_read.booking') AND row_security_active('migo_c3_receipt.move_receipt')
+               AND NOT has_table_privilege('migo_c3_receipt.move_receipt','UPDATE,DELETE,TRUNCATE')
+               AND NOT has_any_column_privilege('migo_c3_receipt.move_receipt','UPDATE')
                AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member='migo_c2_writer'::regrole)
                AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND NOT (rolsuper OR rolbypassrls))
                AND NOT has_schema_privilege('migo_c2_control','USAGE')
@@ -280,7 +285,7 @@ internal static class PersistentBookingMoveProof
         return c.ProcessID;
     }
 
-    private static async Task IdentityAsync(NpgsqlConnection c, string run, string role, CancellationToken ct)
+    internal static async Task IdentityAsync(NpgsqlConnection c, string run, string role, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand("""
             SELECT current_database()='migo_stand' AND current_user=@role AND session_user=current_user
@@ -293,7 +298,7 @@ internal static class PersistentBookingMoveProof
         Require(await q.ExecuteScalarAsync(ct) is true, "Доступ только к проверенной одноразовой роли и кластеру PG18.");
     }
 
-    private static NpgsqlDataSource Source(StandSocket socket, string role, string password, bool proveNoReset = false,
+    internal static NpgsqlDataSource Source(StandSocket socket, string role, string password, bool proveNoReset = false,
         int maxPool = 1) => NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder
     {
         Host = socket.Path, Port = StandSocket.Port, Database = StandSocket.Database, Username = role, Password = password,

@@ -11,7 +11,7 @@ DDL = ROOT / "infra/stand/c1-persistent-read.sql"
 DATA = ROOT / "infra/stand/c1-persistent-read-fixture.sql"
 
 
-def verify_persistent_authority(db, dotnet, probe, *, with_move=False):
+def verify_persistent_authority(db, dotnet, probe, *, with_move=False, with_receipt=False):
     if db.bootstrap_sql("""
         SELECT to_regnamespace('migo_resolver_gate') IS NULL
             AND to_regnamespace('migo_resolver_private') IS NULL
@@ -58,7 +58,7 @@ def verify_persistent_authority(db, dotnet, probe, *, with_move=False):
         # Второй процесс не получает credential bootstrap и начинает с новых data sources.
         restarted = run("--persistent-booking-reopened", "Persistent read 105-05C1: second process", credentials)
         if with_move:
-            verify_persistent_move(db, dotnet, probe, resolve_pass)
+            verify_persistent_move(db, dotnet, probe, resolve_pass, with_receipt=with_receipt)
     finally:
         if created_read:
             db.bootstrap_sql("""

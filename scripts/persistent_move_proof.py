@@ -5,14 +5,17 @@ import secrets
 import subprocess
 
 from run_stand import ROOT
+from persistent_move_receipt_proof import verify_move_receipt
 
 DDL = ROOT / "infra/stand/c2-persistent-write.sql"
 SEED = ROOT / "infra/stand/c2-persistent-write-fixture.sql"
+RECEIPT = ROOT / "infra/stand/c3-receipt.sql"
 
 
-def verify_persistent_move(db, dotnet, probe, resolve_password):
+def verify_persistent_move(db, dotnet, probe, resolve_password, *, with_receipt=False):
     if db.bootstrap_sql("""
         SELECT to_regnamespace('migo_c2_gate') IS NULL AND to_regnamespace('migo_c2_control') IS NULL
+            AND to_regnamespace('migo_c3_receipt') IS NULL
             AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b'));
         """) != "t":
         raise RuntimeError("C2 может использовать только свежие испытательные схемы и роли.")
@@ -30,6 +33,7 @@ def verify_persistent_move(db, dotnet, probe, resolve_password):
         SET LOCAL ROLE migo_owner;
         {DDL.read_text(encoding="utf-8")}
         {SEED.read_text(encoding="utf-8")}
+        {RECEIPT.read_text(encoding="utf-8")}
         COMMIT;
         """)
     try:
@@ -60,6 +64,8 @@ def verify_persistent_move(db, dotnet, probe, resolve_password):
         }
         if json.loads(raw) != expected:
             raise RuntimeError("Независимый снимок связей/отзывов не совпал после обоих порядков COMMIT.")
+        if with_receipt:
+            verify_move_receipt(db, dotnet, probe, resolve_password, writer, revoke_a)
     finally:
         db.bootstrap_sql("""
             BEGIN;
@@ -84,7 +90,8 @@ def verify_persistent_move(db, dotnet, probe, resolve_password):
             ALTER POLICY tenant_scope ON migo_c1_read.venue_grant TO migo_owner,migo_c1_reader;
             ALTER POLICY tenant_scope ON migo_c1_read.venue_calendar_projection TO migo_owner,migo_c1_reader;
             ALTER POLICY tenant_scope ON migo_c1_read.booking TO migo_owner,migo_c1_reader;
-            DROP SCHEMA migo_c2_gate,migo_c2_control CASCADE;
+            DROP SCHEMA migo_c2_gate,migo_c2_control,migo_c3_receipt CASCADE;
+            ALTER TABLE migo_c1_read.booking DROP COLUMN revision;
             ALTER TABLE migo_c1_read.booking DROP COLUMN item_id;
             DROP TABLE migo_c1_read.booking_item;
             ALTER FUNCTION migo_c1_read.advance_data_revision() SECURITY INVOKER;
@@ -94,7 +101,7 @@ def verify_persistent_move(db, dotnet, probe, resolve_password):
             """)
         if db.bootstrap_sql("""
             SELECT to_regnamespace('migo_c2_gate') IS NULL AND to_regnamespace('migo_c2_control') IS NULL
-               AND to_regclass('migo_c1_read.booking_item') IS NULL
+               AND to_regnamespace('migo_c3_receipt') IS NULL\n               AND to_regclass('migo_c1_read.booking_item') IS NULL
                AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b'))
                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b'));
             """) != "t":
