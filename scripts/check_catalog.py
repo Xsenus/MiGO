@@ -13,6 +13,7 @@ from availability_ledger_proof import verify_availability_ledger
 
 CATALOG_ID = "20261216000200_CatalogBaseline"
 POOL_PROBE = ROOT / "tests/catalog-pool/bin/Release/net10.0/MiGO.Catalog.PoolProbe.dll"
+SCHEDULE_READ_PROBE = ROOT / "tests/schedule-read/bin/Release/net10.0/MiGO.Schedule.ReadProbe.dll"
 CATALOG_HISTORY = 'migo_meta."__CatalogMigrationsHistory"'
 MIGRATOR = ROOT / "src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll"
 A = "10000000-0000-0000-0000-000000000001"
@@ -276,6 +277,17 @@ def verify_npgsql_pool(db, dotnet):
     print(proof.stdout.strip(), flush=True)
 
 
+def verify_schedule_read(db, dotnet):
+    # Отдельный тестовый процесс только на своём сокете. Пароль bootstrap не попадает в env/argv/API.
+    proof = subprocess.run(
+        [dotnet, SCHEDULE_READ_PROBE, db.socket], cwd=ROOT, env=db.env,
+        input=db.owner_password + "\n", text=True, capture_output=True, timeout=24,
+    )
+    require(proof.returncode == 0 and "fixture schema removed" in proof.stdout,
+            f"Проба чтения расписания не прошла: {proof.stderr.strip()}")
+    print(proof.stdout.strip(), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin", type=Path, default=Path("/usr/lib/postgresql/18/bin"))
@@ -283,12 +295,15 @@ def main():
     parser.add_argument("--with-pool", action="store_true", help="Проверить также реальный Npgsql/EF пул под app LOGIN.")
     parser.add_argument("--with-time", action="store_true", help="Проверить IANA/DST, границы суток и временные диапазоны.")
     parser.add_argument("--with-rules", action="store_true", help="Проверить учебные инварианты единой книги.")
+    parser.add_argument("--with-schedule-read", action="store_true", help="Проверить SQL-фикстуру чтения расписания.")
     args = parser.parse_args()
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
 
     if args.with_pool and not POOL_PROBE.is_file():
         parser.error("Нужна Release сборка Catalog.PoolProbe.")
+    if args.with_schedule_read and not SCHEDULE_READ_PROBE.is_file():
+        parser.error("Нужна Release сборка Schedule.ReadProbe.")
 
     def interrupted(_signal, _frame):
         raise KeyboardInterrupt
@@ -311,6 +326,8 @@ def main():
                 if args.with_rules:
                     verify_availability_ledger(db, club_a=A, club_b=B, site_a1=A1, site_a2=A2,
                                                court_a1=COURT, court_a2=COURT2, coach=COACH)
+                if args.with_schedule_read:
+                    verify_schedule_read(db, args.dotnet)
         require(not location.exists(), "Частный кластер каталога не удалён.")
     except KeyboardInterrupt:
         raise SystemExit(130) from None

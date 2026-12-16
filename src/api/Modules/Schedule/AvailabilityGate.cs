@@ -48,6 +48,7 @@ internal sealed record ResourceLedgerSnapshot(
         Resource == resource && CoveredWindow == window && Freshness == LedgerFreshness.Current &&
         Entries is not null && Entries.Count <= ScheduleReadLimits.LedgerEntries && Entries.All(entry =>
             entry is not null && entry.Resource == resource && entry.VenueId != Guid.Empty && entry.Window.Valid &&
+            entry.Window.Overlaps(window) &&
             (entry.Source, entry.State) is
                 (LedgerSource.Booking, LedgerState.Held or LedgerState.Confirmed or LedgerState.Released) or
                 (LedgerSource.Closure, LedgerState.Blocked or LedgerState.Released));
@@ -125,7 +126,7 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
         var decision = AvailabilityDecision.Eligible;
         foreach (var entry in snapshot.Entries)
         {
-            if (entry.State == LedgerState.Released || !entry.Window.Overlaps(window))
+            if (entry.State == LedgerState.Released)
             {
                 continue;
             }

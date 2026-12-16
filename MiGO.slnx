@@ -6,5 +6,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/api/MiGO.Api.Tests.csproj" />
     <Project Path="tests/catalog-pool/MiGO.Catalog.PoolProbe.csproj" />
+    <Project Path="tests/schedule-read/MiGO.Schedule.ReadProbe.csproj" />
   </Folder>
 </Solution>

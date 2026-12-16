@@ -101,6 +101,10 @@ public sealed class AvailabilityGateTests
                 [new(Trainer with { ResourceId = OtherVenue }, Venue, demand, LedgerSource.Booking, LedgerState.Confirmed)]),
             new(Trainer, demand, LedgerFreshness.Current,
                 [new(Trainer, Venue, demand, LedgerSource.Closure, LedgerState.Confirmed)]),
+            new(Trainer, demand, LedgerFreshness.Current,
+                [new(Trainer, Venue, Window(550, 600), LedgerSource.Closure, LedgerState.Blocked)]),
+            new(Trainer, demand, LedgerFreshness.Current,
+                [new(Trainer, Venue, Window(661, 680), LedgerSource.Booking, LedgerState.Confirmed)]),
         };
 
         foreach (var snapshot in snapshots)
@@ -128,7 +132,8 @@ public sealed class AvailabilityGateTests
         new AvailabilityGate(reader).EvaluateAsync(policy, Trainer, demand, cancellation);
 
     private static Reader Current(params LedgerEntry[] entries) =>
-        new(window => new ResourceLedgerSnapshot(Trainer, window, LedgerFreshness.Current, entries));
+        new(window => new ResourceLedgerSnapshot(Trainer, window, LedgerFreshness.Current,
+            entries.Where(entry => entry.Window.Overlaps(window)).ToArray()));
 
     private sealed class Reader(Func<ScheduleWindow, ResourceLedgerSnapshot?>? snapshot, Exception? error = null) : ICanonicalLedgerReader
     {

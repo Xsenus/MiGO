@@ -178,6 +178,9 @@ public sealed class ScheduleReaderTests
             fresh with { Freshness = LedgerFreshness.Stale },
             fresh with { Entries = [Entry(SameLocalInB, Venue, 600, 620, LedgerSource.Booking, LedgerState.Confirmed)] },
             fresh with { Entries = [Entry(Trainer, Venue, 600, 620, LedgerSource.Closure, LedgerState.Held)] },
+            fresh with { Entries = [Entry(Trainer, Venue, 550, 600, LedgerSource.Closure, LedgerState.Blocked)] },
+            fresh with { Entries = [Entry(Trainer, Venue, 660, 680, LedgerSource.Booking, LedgerState.Released)] },
+            fresh with { Entries = [Entry(Trainer, Venue, 661, 680, LedgerSource.Booking, LedgerState.Confirmed)] },
             fresh with { Entries = [null!] },
         })
         {
