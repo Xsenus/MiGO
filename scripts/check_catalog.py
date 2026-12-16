@@ -289,6 +289,28 @@ def verify_schedule_read(db, dotnet):
     print(proof.stdout.strip(), flush=True)
 
 
+def verify_booking_rls_read(db, dotnet):
+    fixture = ROOT / "infra/stand/booking-rls-read.sql"
+    require(db.bootstrap_sql("SELECT to_regnamespace('booking_read_probe') IS NULL;") == "t",
+            "Фикстура пробы чтения уже существует.")
+    owner_sql(db, "одноразовая фикстура чтения с FORCE RLS", fixture.read_text(encoding="utf-8"))
+    try:
+        # Только app пароль через stdin, на приватном Unix-сокете. HTTP не запускается.
+        proof = subprocess.run(
+            [dotnet, SCHEDULE_READ_PROBE, "--booking-rls-read", db.socket],
+            cwd=ROOT, env=db.env, input=db.app_password + "\n",
+            text=True, capture_output=True, timeout=22,
+        )
+        require(proof.returncode == 0 and "Booking RLS read 105-05B1: app LOGIN and one backend" in proof.stdout,
+                f"Проба чтения через ядро API и RLS не прошла: {proof.stderr.strip()}")
+    finally:
+        owner_sql(db, "удаление схемы пробы чтения", "DROP SCHEMA booking_read_probe CASCADE;")
+        require(db.bootstrap_sql("SELECT to_regnamespace('booking_read_probe') IS NULL;") == "t",
+                "Не удалось удалить фикстуру пробы чтения.")
+    print(proof.stdout.strip(), flush=True)
+    print("Booking RLS read 105-05B1: fixture schema removed.", flush=True)
+
+
 def verify_booking_race(db, dotnet):
     # В тестовый процесс пароль передаётся только по stdin; доступ API не расширяется.
     proof = subprocess.run(
@@ -313,13 +335,15 @@ def main():
     parser.add_argument("--with-rules", action="store_true", help="Проверить учебные инварианты единой книги.")
     parser.add_argument("--with-schedule-read", action="store_true", help="Проверить SQL-фикстуру чтения расписания.")
     parser.add_argument("--with-booking-race", action="store_true", help="Проверить гонку, состояния и повтор команды на синтетике.")
+    parser.add_argument("--with-booking-rls-read", action="store_true",
+                        help="Проверить внутреннее чтение A1/A2/B через ядро API и PG18 RLS.")
     args = parser.parse_args()
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
 
     if args.with_pool and not POOL_PROBE.is_file():
         parser.error("Нужна Release сборка Catalog.PoolProbe.")
-    if args.with_schedule_read and not SCHEDULE_READ_PROBE.is_file():
+    if (args.with_schedule_read or args.with_booking_rls_read) and not SCHEDULE_READ_PROBE.is_file():
         parser.error("Нужна Release сборка Schedule.ReadProbe.")
     if args.with_booking_race and not BOOKING_RACE_PROBE.is_file():
         parser.error("Нужна Release сборка Booking.RaceProbe.")
@@ -347,6 +371,8 @@ def main():
                                                court_a1=COURT, court_a2=COURT2, coach=COACH)
                 if args.with_schedule_read:
                     verify_schedule_read(db, args.dotnet)
+                if args.with_booking_rls_read:
+                    verify_booking_rls_read(db, args.dotnet)
                 if args.with_booking_race:
                     verify_booking_race(db, args.dotnet)
         require(not location.exists(), "Частный кластер каталога не удалён.")
