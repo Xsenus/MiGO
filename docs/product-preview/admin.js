@@ -164,6 +164,15 @@
     operationConfirm.disabled = true;
   }
 
+  function renderRefundPreview() {
+    const record = receipt();
+    if (!record?.paid || operation?.kind !== "cancel") return;
+    const refund = demo.cancellationOutcome(record, get("operation-clock").value);
+    get("operation-refund-preview").textContent = refund === "requested"
+      ? "Не менее 24 часов до игры. Создастся учебный запрос на полный возврат; он не считается исполненным."
+      : "Менее 24 часов до игры. Потребуется ручной разбор, запрос на возврат не создастся.";
+  }
+
   function startOperation(kind, trigger) {
     const record = receipt();
     if (!record || record.state === "cancelled" || calendarPhase !== "ready" || operationDialog.open) return;
@@ -173,10 +182,13 @@
     get("operation-description").textContent = move
       ? "Проверьте новое время. Номер и согласованная стоимость не изменятся. Если новый слот занят, прежнее время останется за записью."
       : record.paid
-        ? "Слот освободится, номер и сумма останутся в истории. Создастся только учебный запрос на возврат; он не считается исполненным."
+        ? "Слот освободится, номер и сумма останутся в истории. Выберите фиксированное время отмены для учебной проверки."
         : "Подтвердите отмену: слот освободится, а номер и сведения о записи останутся в истории. Оплата не проводилась.";
     get("operation-current").textContent = record.reference + " · " + get("receipt-summary").textContent;
     get("operation-target").hidden = !move;
+    get("operation-refund-clock").hidden = move || !record.paid;
+    get("operation-clock").value = "early";
+    renderRefundPreview();
     operationFeedback.textContent = "";
     get("operation-race").checked = false;
     operationConfirm.textContent = move ? "Подтвердить перенос" : "Подтвердить отмену";
@@ -195,6 +207,7 @@
     operationConfirm.disabled = true;
     const result = demo.changeBooking(operation.reference, operation.revision, target, {
       conflict: move && get("operation-race").checked,
+      clockKey: get("operation-clock").value,
     });
     if (result.outcome === "conflict") {
       operation.rejected = target;
@@ -215,7 +228,8 @@
     get("receipt-operation-status").textContent = result.outcome === "transferred"
       ? "Демо-бронь перенесена. День и фильтр календаря сохранены."
       : result.outcome === "cancelled"
-        ? (result.booking.paid ? "Демо-бронь отменена. Возврат запрошен, подтверждения пока нет."
+        ? (result.booking.refund === "requested" ? "Демо-бронь отменена. Возврат запрошен, подтверждения пока нет."
+          : result.booking.refund === "manual" ? "Демо-бронь отменена. Нужен ручной разбор; запрос на возврат не создан."
           : "Демо-бронь отменена, слот свободен. Запись осталась в истории.")
         : "Эта команда уже выполнена.";
     persistReceiptLocation();
@@ -245,6 +259,10 @@
       window.MiGOPickers?.refresh?.(filter);
     });
   }
+
+  const clockField = get("operation-clock");
+  for (const [id, clock] of Object.entries(demo.cancellationClocks)) clockField.add(new Option(clock.label, id));
+  clockField.addEventListener("change", renderRefundPreview);
 
   for (const item of days) get("operation-day").add(new Option(item.label + ", " + item.date, item.id));
   for (const item of courts) get("operation-court").add(new Option(item.name, item.id));

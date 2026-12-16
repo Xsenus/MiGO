@@ -36,8 +36,21 @@
       time:slot.time, end:slot.end, duration:slot.duration, revision:record.revision + 1, moveFromRevision,
     });
   }
-  const cancelRecord = record => Object.freeze({
-    ...record, state:"cancelled", refund:record.paid ? "requested" : "none", revision:record.revision + 1,
+  // Фиксированная шкала площадки демо, а не часы ОС. Для 19.12 в 10:00 это 24:01, 24:00 и 23:59.
+  const cancellationClocks = Object.freeze({
+    early:Object.freeze({label:"18 декабря, 09:59", instant:Date.parse("2026-12-18T09:59:00+03:00")}),
+    boundary:Object.freeze({label:"18 декабря, 10:00", instant:Date.parse("2026-12-18T10:00:00+03:00")}),
+    late:Object.freeze({label:"18 декабря, 10:01", instant:Date.parse("2026-12-18T10:01:00+03:00")}),
+  });
+  function cancellationOutcome(record, clockKey) {
+    if (!record.paid) return "none";
+    if (!Object.hasOwn(cancellationClocks, clockKey)) return null;
+    const startsAt = Date.parse(record.dayId + "T" + record.time + ":00+03:00");
+    return startsAt - cancellationClocks[clockKey].instant >= 24 * 60 * 60 * 1000 ? "requested" : "manual";
+  }
+  const cancelRecord = (record, clockKey) => Object.freeze({
+    ...record, state:"cancelled", refund:cancellationOutcome(record, clockKey), revision:record.revision + 1,
+    ...(record.paid ? { cancellationClock:clockKey } : {}),
   });
   const markDemoPayment = record => Object.freeze({
     ...record, paid:true, revision:record.revision + 1,
@@ -48,7 +61,7 @@
   function finance(record) {
     return {
       payment: record.paid ? "Оплачено в демо" : "Не оплачено",
-      refund: {none:"Нет", requested:"Возврат запрошен, ожидает подтверждения", confirmed:"Возвращено в демо"}[record.refund],
+      refund: {none:"Нет", requested:"Возврат запрошен, ожидает подтверждения", manual:"Ручной разбор, запрос не создан", confirmed:"Возвращено в демо"}[record.refund],
       receipt: record.paid ? "Учебный чек оплаты" : "Не выпущен",
     };
   }
@@ -90,10 +103,14 @@
   const handoff = findSlot(params.get("demoBooking")), encodedVersion = params.get("demoQuote");
   const encodedSource = params.get("demoFrom");
   const movedId = params.get("demoMove"), movedAt = params.get("demoMoveAt");
-  const cancellation = params.get("demoCancel");
+  const cancellation = params.get("demoCancel"), recordedClock = params.get("demoCancelAt");
   const demoPaid = params.get("demoPaid"), demoRefunded = params.get("demoRefund");
   const destination = movedId === null ? null : findSlot(movedId);
-  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom", "demoMove", "demoMoveAt", "demoCancel", "demoPaid", "demoRefund"];
+  const cancelClock = recordedClock ?? "early";
+  const cancelledSlot = destination ?? handoff;
+  const canConfirmRefund = demoPaid === "1" && cancellation === "1" && cancelledSlot
+    && cancellationOutcome({ ...cancelledSlot, paid:true }, cancelClock) === "requested";
+  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom", "demoMove", "demoMoveAt", "demoCancel", "demoCancelAt", "demoPaid", "demoRefund"];
   if (handoffKeys.every(key => params.getAll(key).length <= 1) &&
       handoff?.status === "free" &&
       (encodedVersion === null || encodedVersion === "v1" || encodedVersion === "v2") &&
@@ -102,7 +119,8 @@
       (movedAt === null || destination && (movedAt === "1" || movedAt === "2" && demoPaid === "1")) &&
       (cancellation === null || cancellation === "1") &&
       (demoPaid === null || demoPaid === "1") &&
-      (demoRefunded === null || demoRefunded === "1" && demoPaid === "1" && cancellation === "1")) {
+      (recordedClock === null || demoPaid === "1" && cancellation === "1" && Object.hasOwn(cancellationClocks, recordedClock)) &&
+      (demoRefunded === null || demoRefunded === "1" && canConfirmRefund)) {
     booked = receiptFor(handoff, encodedVersion || "v1", encodedSource || "player");
     if (movedAt === "2") booked = markDemoPayment(booked);
     if (destination) {
@@ -111,7 +129,7 @@
       booked = moveRecord(booked, destination, knownRevision);
     }
     if (demoPaid && !booked.paid) booked = markDemoPayment(booked);
-    if (cancellation) booked = cancelRecord(booked);
+    if (cancellation) booked = cancelRecord(booked, cancelClock);
     if (demoRefunded) booked = markDemoRefund(booked);
   }
 
@@ -125,7 +143,10 @@
       url.searchParams.set("demoMove", booked.id);
       if (Number.isInteger(booked.moveFromRevision)) url.searchParams.set("demoMoveAt", String(booked.moveFromRevision));
     }
-    if (booked.state === "cancelled") url.searchParams.set("demoCancel", "1");
+    if (booked.state === "cancelled") {
+      url.searchParams.set("demoCancel", "1");
+      if (booked.paid) url.searchParams.set("demoCancelAt", booked.cancellationClock);
+    }
     if (booked.paid) url.searchParams.set("demoPaid", "1");
     if (booked.refund === "confirmed") url.searchParams.set("demoRefund", "1");
     return url;
@@ -141,18 +162,20 @@
   }
 
   // В демо один перенос и одна отмена; номер и версия команды отличают повтор от устаревшей операции.
-  function changeBooking(reference, revision, targetId, { conflict = false } = {}) {
+  function changeBooking(reference, revision, targetId, { conflict = false, clockKey = "early" } = {}) {
     if (!booked || reference !== booked.reference) return {outcome:"unavailable"};
     const cancel = targetId === null;
     const transferred = booked.id !== booked.originalId;
     const repeatsMove = !cancel && booked.state === "confirmed" && transferred && booked.id === targetId;
-    const repeatsCancellation = cancel && booked.state === "cancelled" && booked.refund !== "confirmed";
+    const repeatsCancellation = cancel && booked.state === "cancelled" && booked.refund !== "confirmed"
+      && (!booked.paid || booked.cancellationClock === clockKey);
     const repeatMatches = repeatsMove && Number.isInteger(booked.moveFromRevision) && revision === booked.moveFromRevision
       || repeatsCancellation && revision === booked.revision - 1;
     if (repeatMatches) return {outcome:"repeat", booking:booked};
     if (booked.revision !== revision || booked.state !== "confirmed") return {outcome:"stale"};
     if (cancel) {
-      booked = cancelRecord(booked);
+      if (cancellationOutcome(booked, clockKey) === null) return {outcome:"unavailable"};
+      booked = cancelRecord(booked, clockKey);
     } else {
       if (transferred || targetId === booked.id) return {outcome:"unavailable"};
       const target = findSlot(targetId);
@@ -181,7 +204,7 @@
     days,courts,slots,money:value => format.format(value)+" ₽",
     booking:() => booked?.id || null,
     receipt:() => booked,
-    changeBooking, writeHandoff, finance, demoFinanceEvent,
+    changeBooking, writeHandoff, finance, demoFinanceEvent, cancellationClocks, cancellationOutcome,
     entryChoice() {
       const choices = params.getAll("demoPick");
       const slot = choices.length === 1 ? findSlot(choices[0]) : null;
