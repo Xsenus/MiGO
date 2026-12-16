@@ -297,7 +297,8 @@ def verify_booking_race(db, dotnet):
     )
     require(proof.returncode == 0 and "99 concurrent waiters" in proof.stdout
             and "live PG clock crosses locked expiry" in proof.stdout
-            and "real second-resource collision" in proof.stdout and "fixture schema removed" in proof.stdout,
+            and "real second-resource collision" in proof.stdout and "pre-COMMIT deadline" in proof.stdout
+            and "fixture schema removed" in proof.stdout,
             f"Конкурентная проба бронирования не прошла: {proof.stderr.strip()}")
     print(proof.stdout.strip(), flush=True)
 

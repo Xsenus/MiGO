@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using Npgsql;
 
@@ -13,16 +12,17 @@ internal static class FixtureMoveWriter
 {
     internal static Task<PairChange> MoveAsync(NpgsqlConnection connection, FixtureScope origin, FixtureScope destination,
         ExpectedPair expected, PairRequest target, TimeSpan budget, CancellationToken ct,
-        Func<NpgsqlTransaction, CancellationToken, Task>? beforeFixtureCommit = null) =>
-        ExecuteAsync(connection, origin, destination, expected, target, budget, ct, beforeFixtureCommit);
+        Func<NpgsqlTransaction, CancellationToken, Task>? beforeFixtureCommit = null, TimeProvider? fixtureMonotonic = null) =>
+        ExecuteAsync(connection, origin, destination, expected, target, budget, ct, beforeFixtureCommit,
+            fixtureMonotonic ?? TimeProvider.System);
 
     internal static Task<PairChange> CancelAsync(NpgsqlConnection connection, FixtureScope scope, ExpectedPair expected,
         TimeSpan budget, CancellationToken ct) =>
-        ExecuteAsync(connection, scope, scope, expected, null, budget, ct, null);
+        ExecuteAsync(connection, scope, scope, expected, null, budget, ct, null, TimeProvider.System);
 
     private static async Task<PairChange> ExecuteAsync(NpgsqlConnection connection, FixtureScope origin,
         FixtureScope destination, ExpectedPair expected, PairRequest? target, TimeSpan budget, CancellationToken ct,
-        Func<NpgsqlTransaction, CancellationToken, Task>? beforeFixtureCommit)
+        Func<NpgsqlTransaction, CancellationToken, Task>? beforeFixtureCommit, TimeProvider monotonic)
     {
         ct.ThrowIfCancellationRequested();
         if (origin.Tenant != destination.Tenant || target is { } move &&
@@ -33,7 +33,7 @@ internal static class FixtureMoveWriter
         if (budget <= TimeSpan.Zero || budget > TimeSpan.FromSeconds(8))
             return new(PairChangeStatus.Deadline);
 
-        var elapsed = Stopwatch.StartNew();
+        var started = monotonic.GetTimestamp();
         using var limited = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limited.CancelAfter(budget);
         var token = limited.Token;
@@ -41,12 +41,21 @@ internal static class FixtureMoveWriter
         var court = false;
         var committing = false;
 
+        bool ReachedDeadline()
+        {
+            ct.ThrowIfCancellationRequested();
+            // Таймер прерывает ожидание, но может сработать позже срока. Решение сверяем с монотонными часами.
+            return monotonic.GetElapsedTime(started) >= budget || limited.IsCancellationRequested;
+        }
+
         try
         {
             await using var tx = await connection.BeginTransactionAsync(token);
+            if (ReachedDeadline())
+                return new(PairChangeStatus.Deadline);
             await using (var limit = new NpgsqlCommand("SELECT set_config('lock_timeout', @budget, true)", connection, tx))
             {
-                var ms = Math.Max(1, (int)Math.Ceiling((budget - elapsed.Elapsed).TotalMilliseconds));
+                var ms = Math.Max(1, (int)Math.Ceiling((budget - monotonic.GetElapsedTime(started)).TotalMilliseconds));
                 limit.Parameters.AddWithValue("budget", ms.ToString(CultureInfo.InvariantCulture) + "ms");
                 await limit.ExecuteScalarAsync(token);
             }
@@ -73,7 +82,8 @@ internal static class FixtureMoveWriter
             if (actual.State != "confirmed")
                 return new(PairChangeStatus.NotConfirmed);
 
-            token.ThrowIfCancellationRequested();
+            if (ReachedDeadline())
+                return new(PairChangeStatus.Deadline);
             await ReleasePriorAsync(connection, tx, origin, expected, token);
             released = true;
             var updatedVersion = expected.Version;
@@ -91,7 +101,8 @@ internal static class FixtureMoveWriter
             await ChangeRootAsync(connection, tx, origin, expected, updatedVersion, target is null, token);
             if (beforeFixtureCommit is not null)
                 await beforeFixtureCommit(tx, token);
-            token.ThrowIfCancellationRequested();
+            if (ReachedDeadline())
+                return new(PairChangeStatus.Deadline, ReleasedPrior: released, InsertedCourt: court);
             committing = true;
             await tx.CommitAsync(token);
             return new(target is null ? PairChangeStatus.Cancelled : PairChangeStatus.Moved,

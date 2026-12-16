@@ -46,6 +46,10 @@ internal sealed class FixtureMoveProof(NpgsqlDataSource source, Func<NpgsqlConne
         await ProveDeadlineAsync(observer, mover, contender, old, safe, ct);
         Require(await FixtureHoldProof.ReadLedgerSignatureAsync(observer, ct) == untouched, "Дедлайн изменил книгу.");
 
+        await ProveDeadlineAfterWritesAsync(mover, old, safe, ct);
+        Require(await FixtureHoldProof.ReadLedgerSignatureAsync(observer, ct) == untouched,
+            "Дедлайн после вставки полного нового комплекта изменил книгу или версию.");
+
         var deferred = await FixtureMoveWriter.MoveAsync(mover, A, A2, old, safe, NormalBudget, ct, async (tx, token) =>
         {
             await using var incomplete = new NpgsqlCommand("""
@@ -94,7 +98,7 @@ internal sealed class FixtureMoveProof(NpgsqlDataSource source, Func<NpgsqlConne
         await VerifyAsync(observer, B.Tenant, original.Id, 1, "confirmed", [(1, B, original, "confirmed")], ct);
         await SeedAsync(observer, A2, safe with { Id = 305 }, ct);
 
-        Console.WriteLine("Booking move: real second-resource collision, insert/lock-deadline/COMMIT rollback; exact older and current pairs, scoped cancellation, stale version and tenant isolation verified.");
+        Console.WriteLine("Booking move: real second-resource collision, insert/lock-deadline/pre-COMMIT deadline/COMMIT rollback; exact older and current pairs, scoped cancellation, stale version and tenant isolation verified.");
     }
 
     private static async Task ProveConcurrentCollisionAsync(NpgsqlConnection observer, NpgsqlConnection mover,
@@ -175,6 +179,30 @@ internal sealed class FixtureMoveProof(NpgsqlDataSource source, Func<NpgsqlConne
         Require(await FixtureHoldProof.ReadLedgerSignatureAsync(connection, ct) == before, "Отказ реактивации изменил историю.");
     }
 
+    private static async Task ProveDeadlineAfterWritesAsync(NpgsqlConnection mover, ExpectedPair old, PairRequest target,
+        CancellationToken ct)
+    {
+        var clock = new FixtureMonotonicClock();
+        var outcome = await FixtureMoveWriter.MoveAsync(mover, A, A2, old, target, NormalBudget, ct, async (tx, token) =>
+        {
+            // Реальная SQL-транзакция уже освободила обе старые строки, вставила обе новые и сменила версию.
+            await using var check = new NpgsqlCommand("""
+                SELECT (SELECT current_snapshot FROM booking_race.booking WHERE tenant_id=@tenant AND id=@id)=2
+                    AND (SELECT count(*) FROM booking_race.allocation
+                         WHERE tenant_id=@tenant AND booking_id=@id AND snapshot_id=1 AND state='released')=2
+                    AND (SELECT count(*) FROM booking_race.allocation
+                         WHERE tenant_id=@tenant AND booking_id=@id AND snapshot_id=2 AND state='confirmed')=2
+                """, mover, tx);
+            check.Parameters.AddWithValue("tenant", A.Tenant);
+            check.Parameters.AddWithValue("id", old.BookingId);
+            Require(await check.ExecuteScalarAsync(token) is true, "Дедлайн должен наступить после всех записей нового комплекта.");
+            clock.SetElapsed(NormalBudget);
+            Require(!token.IsCancellationRequested, "Монотонный дедлайн проверяется независимо от callback таймера.");
+        }, fixtureMonotonic: clock);
+        Require(outcome is { Status: PairChangeStatus.Deadline, ReleasedPrior: true, InsertedCourt: true, NewVersion: null },
+            "Не отклонён COMMIT по монотонному дедлайну после полной записи.");
+    }
+
     private static async Task SeeWaitingAsync(NpgsqlConnection observer, int pid, Task operation, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -236,5 +264,13 @@ internal sealed class FixtureMoveProof(NpgsqlDataSource source, Func<NpgsqlConne
     {
         if (!condition)
             throw new ProofFailure(message);
+    }
+
+    private sealed class FixtureMonotonicClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        internal void SetElapsed(TimeSpan elapsed) => Interlocked.Exchange(ref _ticks, elapsed.Ticks);
     }
 }
