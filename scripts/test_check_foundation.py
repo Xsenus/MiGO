@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_foundation import REQUIRED, check, check_preview, check_roadmap
+from check_foundation import REQUIRED, ROOT, TASK, check, check_preview, check_roadmap
 
 
 class FoundationTest(unittest.TestCase):
@@ -86,6 +86,54 @@ class FoundationTest(unittest.TestCase):
                    "  - [ ] **MIGO-001-01** · test. Доказательство: отчёт. "
                    "[после: MIGO-001] [после:MIGO-999-01]\n")
         self.assertIn("Malformed child dependencies", "\n".join(check_roadmap(content, "")))
+
+    def synthetic_acceptance(self, accepted):
+        # Переключаем отметки только во временной копии реального графа.
+        roadmap = (ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8")
+        evidence = []
+
+        def mark(match):
+            task = match[3]
+            if accepted(task):
+                evidence.append(f"| {task} | принято | гипотеза | тест графа |")
+            # TASK захватывает строку зависимостей эпика: сохраняем остальной текст без правок.
+            offset = match.start(2) - match.start(0)
+            return match[0][:offset] + ("x" if accepted(task) else " ") + match[0][offset + 1:]
+
+        return check_roadmap(TASK.sub(mark, roadmap), "\n".join(evidence))
+
+    def test_g1_keeps_all_internal_g0_requirements(self):
+        base_open = {"MIGO-D02", "MIGO-D02-05"}
+
+        def accepted(task):
+            return task not in base_open and not task.startswith(
+                ("MIGO-303", "MIGO-304", "MIGO-4")
+            )
+
+        self.assertEqual([], self.synthetic_acceptance(accepted))
+        for required in ("MIGO-D01", "MIGO-D02-01", "MIGO-D02-02", "MIGO-D02-03",
+                         "MIGO-D02-04", "MIGO-D02-06", "MIGO-D03", "MIGO-D03-04"):
+            with self.subTest(required=required):
+                errors = self.synthetic_acceptance(lambda task: accepted(task) and task != required)
+                blocker = "MIGO-D03" if required == "MIGO-D03-04" else required
+                if required == "MIGO-D03-04":
+                    self.assertIn("Closed parent contains open child: MIGO-D03 -> MIGO-D03-04", errors)
+                else:
+                    self.assertIn("Closed parent depends on open task: MIGO-101 -> " + blocker, errors)
+
+    def test_release_still_requires_opening_scope(self):
+        errors = self.synthetic_acceptance(lambda task: task not in {"MIGO-D02", "MIGO-D02-05"})
+        self.assertIn("Closed parent depends on open task: MIGO-303-03 -> MIGO-D02-05", errors)
+        self.assertEqual([], self.synthetic_acceptance(lambda _task: True))
+
+    def test_parent_dependencies_reject_unknown_child_or_duplicate(self):
+        for refs, expected in (("`MIGO-001-99`", "Unknown roadmap dependency"),
+                               ("`MIGO-001-01`, `MIGO-001-01`", "missing or malformed")):
+            with self.subTest(refs=refs):
+                content = ("- [ ] **MIGO-001** · ok\n  - Зависимости: —.\n"
+                           "  - [ ] **MIGO-001-01** · x. Доказательство: отчёт.\n"
+                           f"- [ ] **MIGO-102** · y\n  - Зависимости: {refs}.\n")
+                self.assertIn(expected, "\n".join(check_roadmap(content, "")))
 
     def test_preview_assets_and_labels(self):
         errors = check_preview(

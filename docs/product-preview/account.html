@@ -6,6 +6,7 @@
   <title>Мои брони · MiGO</title>
   <link rel="stylesheet" href="shared.css">
   <link rel="stylesheet" href="account.css">
+  <script defer src="shared.js"></script>
   <script defer src="account.js"></script>
 </head>
 <body>
@@ -21,12 +22,12 @@
         MiGO
       </span>
       <nav aria-label="Экраны прототипа">
-        <a href="player.html" data-with-theme>Запись на корт</a>
+        <a href="player.html" data-surface-link>Запись на корт</a>
         <span aria-current="page">Мои брони</span>
       </nav>
       <div class="theme">
         <label for="theme">Тема</label>
-        <select id="theme">
+        <select id="theme" data-theme-picker>
           <option value="court">Club Court</option>
           <option value="night">Urban Night</option>
           <option value="soft">Soft Arena</option>
@@ -44,7 +45,7 @@
     <div class="account-grid">
       <section id="bookings" class="board" aria-labelledby="board-title" tabindex="-1">
         <div class="board-head">
-          <h2 id="board-title">Брони</h2>
+          <h2 id="board-title" tabindex="-1">Брони</h2>
           <fieldset class="views">
             <legend class="visually-hidden">Период</legend>
             <label><input type="radio" name="view" value="upcoming" checked><span>Предстоящие</span></label>
@@ -52,7 +53,10 @@
           </fieldset>
         </div>
         <div id="notice" role="status" aria-atomic="true" class="notice"></div>
-        <div id="records" class="records"></div>
+        <div class="retry-area" id="retry-area" hidden>
+          <button type="button" id="retry-bookings">Повторить загрузку</button>
+        </div>
+        <div id="records" class="records" aria-busy="false"></div>
         <noscript>Включите JavaScript, чтобы посмотреть состояния прототипа.</noscript>
       </section>
 
@@ -63,9 +67,9 @@
         <select id="example" aria-describedby="scenario-hint">
           <option value="normal">Есть брони</option>
           <option value="empty">Нет записей</option>
-          <option value="unavailable">Не удалось загрузить</option>
+          <option value="unavailable">Однократный сбой чтения</option>
         </select>
-        <p id="scenario-hint">Один набор вымышленных записей для всех трёх тем. Переключатели ничего не отправляют.</p>
+        <p id="scenario-hint">Вымышленные записи одинаковы для всех тем. При однократном сбое повтор загрузит тот же список. Сетевых запросов нет.</p>
       </aside>
     </div>
   </main>
@@ -85,6 +89,7 @@
     <article class="record">
       <div class="record-summary">
         <p class="reference"></p>
+        <p class="from-receipt" hidden>Из текущей демозаписи</p>
         <h3></h3>
         <p class="time"></p>
       </div>

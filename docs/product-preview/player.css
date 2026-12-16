@@ -231,6 +231,7 @@ dd { text-align:right; font-weight:600; }
 .receipt p { margin-block:12px; }
 #receipt-details { font-weight:600; font-size:17px; color:var(--ink); }
 .receipt .primary { margin-top:12px; }
+.receipt-summary { min-height:44px; padding:0 8px; margin:4px auto 0; display:block; border:0; background:transparent; text-decoration:underline; text-underline-offset:4px; }
 .receipt-facts { margin-block:12px; }
 .receipt-facts div { padding-block:8px; }
 .receipt-links { display:flex; flex-wrap:wrap; justify-content:center; gap:0 16px; margin-top:8px; }

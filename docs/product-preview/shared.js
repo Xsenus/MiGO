@@ -65,7 +65,9 @@
   }
   const handoff = findSlot(params.get("demoBooking")), encodedVersion = params.get("demoQuote");
   const encodedSource = params.get("demoFrom");
-  if (handoff?.status === "free" &&
+  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom"];
+  if (handoffKeys.every(key => params.getAll(key).length <= 1) &&
+      handoff?.status === "free" &&
       (encodedVersion === null || encodedVersion === "v1" || encodedVersion === "v2") &&
       (encodedSource === null || encodedSource === "player" || encodedSource === "admin")) {
     booked = receiptFor(handoff, encodedVersion || "v1", encodedSource || "player");
@@ -80,7 +82,7 @@
         url.searchParams.set("demoQuote",booked.version);
         url.searchParams.set("demoFrom",booked.source);
       } else {
-        for (const key of ["demoBooking","demoQuote","demoFrom"]) url.searchParams.delete(key);
+        for (const key of handoffKeys) url.searchParams.delete(key);
       }
       link.href = url.href;
     });

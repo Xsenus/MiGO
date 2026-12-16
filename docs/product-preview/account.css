@@ -43,10 +43,13 @@ dd[data-tone=warn]{color:var(--warn)}
 dd[data-tone=danger]{color:var(--danger)}
 .record-end{display:grid;justify-items:end;gap:4px}
 .price{white-space:nowrap;font-variant-numeric:tabular-nums}
-.details-button,.return{min-block-size:44px;padding:6px 12px;font-weight:650;background:var(--surface);border:1px solid var(--line);border-radius:8px}
-.details-button:hover,.return:hover{border-color:var(--ring)}
+.details-button,.return,#retry-bookings{min-block-size:44px;padding:6px 12px;font-weight:650;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+.details-button:hover,.return:hover,#retry-bookings:hover{border-color:var(--ring)}
 .notice{padding:20px 16px;color:var(--muted);overflow-wrap:anywhere}
 .notice:empty{padding:0}
+.retry-area{padding:0 16px 16px}
+#retry-bookings[aria-disabled=true]{cursor:wait;color:var(--muted)}
+.from-receipt{display:inline-block;margin:4px 0 0;border-inline-start:3px solid var(--accent);padding-inline-start:6px;color:var(--muted);font-size:.82rem;font-weight:650}
 .scenario{padding:16px;background:var(--strong);color:var(--strong-ink);border-color:var(--strong)}
 .scenario .eyebrow{color:inherit;margin-block-end:8px}
 .scenario select{inline-size:100%;color:var(--ink);margin-block-start:12px}
