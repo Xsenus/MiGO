@@ -10,7 +10,7 @@ from persistent_move_restore_proof import verify_joined_restore, with_effect_sna
 SEED = ROOT / "infra/stand/c3-receipt-fixture.sql"
 
 
-def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, revoker_password):
+def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, revoker_a_password, revoker_b_password):
     db.bootstrap_sql(f"""
         BEGIN;
         SET LOCAL ROLE migo_owner;
@@ -33,7 +33,7 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
     credentials = [resolve_password, writer_password, db.owner_password]
     commit = run("--commit-move-receipt", "Persistent receipt 105-05C3: actual COMMIT;", credentials)
     # Нет передачи ответа, process state или descriptor предыдущей транзакции.
-    replay = run("--reconcile-move-receipt", "Persistent receipt 105-05C3: second process", [*credentials, revoker_password])
+    replay = run("--reconcile-move-receipt", "Persistent receipt 105-05C3: second process", [*credentials, revoker_a_password])
     snapshot = """
         SELECT json_build_object(
           'bookings', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,item_id::text,revision)
@@ -120,4 +120,31 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
             """) != "t":
             raise RuntimeError("Не закрыт временный читатель C7.")
     print("Persistent receipt 105-05C7: independent exact audit/outbox tuples for all committed transitions; reader LOGIN removed.",
+          flush=True)
+
+    # PID передаётся только через файл 0600 внутри одноразового Unix-каталога, не через CI.
+    pid_path = db.socket / "c8-writer-pid"
+    if pid_path.exists() or pid_path.is_symlink():
+        raise RuntimeError("C8 требуется свежий закрытый служебный файл.")
+    try:
+        dropped = run("--drop-http-move-ack", "Persistent receipt 105-05C8: actual COMMIT independently visible",
+                      credentials)
+        expected["bookings"][-1] = [*scope(2, 1), item(5), 6]
+        expected["receipts"].append([*scope(2, 1), principal, item(5), 6, "move_booking_item", "fixture-http-ack", 32])
+        expected["receipts"].sort(key=lambda row: (row[0], row[1], row[2], row[6]))
+        expected["all_receipts"] += 1
+        if json.loads(db.bootstrap_sql(snapshot)) != with_effect_snapshot(expected):
+            raise RuntimeError("C8 после первого процесса не подтвердил один устойчивый эффект без HTTP ответа.")
+        recovered = run("--recover-http-move-ack", "Persistent receipt 105-05C8: second process and distinct clean writer PID",
+                        [*credentials, revoker_b_password])
+        if json.loads(db.bootstrap_sql(snapshot)) != with_effect_snapshot(expected) or db.bootstrap_sql("""
+            SELECT NOT active FROM migo_c1_read.membership
+            WHERE tenant_id='10000000-0000-0000-0000-000000000002' AND account_id='30000000-0000-0000-0000-000000000007';
+            """) != "t":
+            raise RuntimeError("C8 сверка/повтор изменили durable снимок или не сохранили ожидаемый отзыв.")
+        print(dropped, flush=True)
+        print(recovered, flush=True)
+    finally:
+        pid_path.unlink(missing_ok=True)
+    print("Persistent receipt 105-05C8: independent exact snapshot unchanged by recovery/replay; evidence file removed.",
           flush=True)
