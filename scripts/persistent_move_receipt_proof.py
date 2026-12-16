@@ -1,0 +1,62 @@
+"""Два процесса над сохранённой квитанцией C3, без имитации внешнего сервиса."""
+
+import json
+import subprocess
+
+from run_stand import ROOT
+
+SEED = ROOT / "infra/stand/c3-receipt-fixture.sql"
+
+
+def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, revoker_password):
+    db.bootstrap_sql(f"""
+        BEGIN;
+        SET LOCAL ROLE migo_owner;
+        {SEED.read_text(encoding="utf-8")}
+        COMMIT;
+        """)
+
+    def run(mode, phrase, passwords):
+        result = subprocess.run(
+            [dotnet, probe, mode, db.socket], cwd=ROOT, env=db.env,
+            input="\n".join(passwords) + "\n", text=True, capture_output=True, timeout=24,
+        )
+        safe_line = next((line for line in result.stdout.splitlines() if line.startswith(phrase)), None)
+        if result.returncode or safe_line is None:
+            error = next((line for line in result.stderr.splitlines()
+                          if line.startswith("Persistent receipt: ") and len(line) <= 190), "без безопасного сообщения")
+            raise RuntimeError(f"C3 не подтверждён ({mode}, код {result.returncode}): {error}")
+        return safe_line
+
+    credentials = [resolve_password, writer_password, db.owner_password]
+    commit = run("--commit-move-receipt", "Persistent receipt 105-05C3: actual COMMIT;", credentials)
+    # Нет передачи ответа, process state или descriptor предыдущей транзакции.
+    replay = run("--reconcile-move-receipt", "Persistent receipt 105-05C3: second process", [*credentials, revoker_password])
+    raw = db.bootstrap_sql("""
+        SELECT json_build_object(
+          'bookings', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,item_id::text,revision)
+              FROM migo_c1_read.booking WHERE id='40000000-0000-0000-0000-000000000007' ORDER BY tenant_id,venue_id),
+          'receipts', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,principal_id::text,item_id::text,
+                                                     resulting_revision,operation,command_key,octet_length(fingerprint))
+              FROM migo_c3_receipt.move_receipt WHERE booking_id='40000000-0000-0000-0000-000000000007'
+              ORDER BY tenant_id,venue_id,principal_id,command_key)
+        );
+        """)
+
+    def scope(tenant, venue):
+        return [f"10000000-0000-0000-0000-{tenant:012d}", f"20000000-0000-0000-0000-{venue:012d}"]
+
+    def item(number):
+        return f"60000000-0000-0000-0000-{number:012d}"
+
+    principal = "30000000-0000-0000-0000-000000000007"
+    expected = {
+        "bookings": [[*scope(1, 1), item(2), 2], [*scope(1, 2), item(3), 1], [*scope(2, 1), item(5), 2]],
+        "receipts": [[*scope(t, 1), principal, item(i), 2, "move_booking_item", "MiGO_fixture_Move", 32]
+                     for t, i in [(1, 2), (2, 5)]],
+    }
+    if json.loads(raw) != expected:
+        raise RuntimeError("Независимый итог C3 не подтвердил ровно две сохранённые операции и неизменность A2.")
+    print(commit, flush=True)
+    print(replay, flush=True)
+    print("Persistent receipt 105-05C3: independent two-tenant snapshot and exactly two durable receipts.", flush=True)
