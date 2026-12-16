@@ -26,24 +26,3 @@ jobs:
           persist-credentials: false
       - name: Verify disposable PostgreSQL 18 model and restore
         run: python3 scripts/run_g0.py
-
-  ecr-acquisition-proof:
-    # Одноразовое подтверждение доступности ECR в отдельной VM. Не меняет organization-probe.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify exact Public ECR manifest and original G0 probes
-        shell: bash
-        run: |
-          set -euo pipefail
-          export DOCKER_CONFIG="$(mktemp -d)"
-          printf '%s\n' '{"auths":{"public.ecr.aws":{}}}' > "$DOCKER_CONFIG/config.json"
-          ref="public.ecr.aws/docker/library/postgres@sha256:9de48fa2ddf18d60a94eca863cd5148ac818b5e896e5ec7801430e2bb9fec06a"
-          docker pull --platform=linux/amd64 "$ref" </dev/null
-          proof="$(mktemp)"
-          python3 scripts/run_g0.py | tee "$proof"
-          grep -Fq "G0: $ref → linux/amd64 " "$proof"
-          grep -Fq 'G0: проверки исходной и восстановленной БД пройдены.' "$proof"
