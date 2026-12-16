@@ -23,8 +23,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
     {
         cancellation.ThrowIfCancellationRequested();
         var session = context.Session;
-        if (ReferenceEquals(resolver, app) || !ValidPublicId(context.RegisteredPublicId) || session.SessionId == Guid.Empty || !session.Scope.Valid ||
-            venue == Guid.Empty || booking == Guid.Empty)
+        if (ReferenceEquals(resolver, app) || !PostgresVenueAuthority.Valid(context, venue, booking))
             return Unavailable();
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -32,29 +31,16 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
         var ct = deadline.Token;
         try
         {
-            // Отдельный LOGIN: без прямого доступа к реестру и без клубного контекста.
-            await using (var c = await resolver.OpenConnectionAsync(ct))
-            await using (var route = new NpgsqlCommand("""
-                SELECT migo_resolver_gate.resolve_tenant('public_id', '', '', @key)
-                """, c))
-            {
-                route.Parameters.AddWithValue("key", context.RegisteredPublicId);
-                if (await route.ExecuteScalarAsync(ct) is not Guid resolved || resolved != session.Scope.TenantId)
-                    return Unavailable();
-            }
+            if (!await PostgresVenueAuthority.MatchesRouteAsync(resolver, context, ct))
+                return Unavailable();
 
             await using var connection = await app.OpenConnectionAsync(ct);
             // Вторая проверка видит коммиты других PostgreSQL сессий; не использовать RepeatableRead.
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx))
                 await readOnly.ExecuteNonQueryAsync(ct);
-            await using (var bind = new NpgsqlCommand("SELECT set_config('migo.tenant_id', @tenant, true)", connection, tx))
-            {
-                var requested = session.Scope.TenantId.ToString("D");
-                bind.Parameters.AddWithValue("tenant", requested);
-                if (await bind.ExecuteScalarAsync(ct) is not string value || value != requested)
-                    return Unavailable();
-            }
+            if (!await PostgresVenueAuthority.BindTenantAsync(connection, tx, session.Scope.TenantId, ct))
+                return Unavailable();
 
             var selection = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, venue), session.Scope.AccountId);
             var facts = new TransactionFacts(connection, tx, selection, session.SessionId);
@@ -83,18 +69,11 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
     private static ObservedBookingRead Unavailable(PostgresReadPhase phase = PostgresReadPhase.NoFinalCheck) =>
         new(new(ScopedReadStatus.Unavailable), phase);
 
-    private static bool ValidPublicId(string? id) =>
-        id is { Length: >= 1 and <= 80 } && id[0] != '-' && id[^1] != '-' &&
-        id.All(ch => char.IsAsciiLetterLower(ch) || char.IsAsciiDigit(ch) || ch == '-');
-
-    // access-версия API существующего ядра — ревизия назначения, но для карточки
-    // сравниваем весь кортеж без свёртки/коллизий. Публичный курсор этим не поддерживается.
-    private sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data);
-
+    // access-версия ядра — ревизия назначения; в карточке сравниваем весь кортеж без свёртки.
     private sealed class TransactionFacts(NpgsqlConnection connection, NpgsqlTransaction tx,
         BookingSelection authorizedScope, Guid sessionId) : IBookingReadFacts
     {
-        private Stamp? first;
+        private PostgresVenueAuthority.Stamp? first;
         private bool checkedFirst;
         internal PostgresReadPhase Phase { get; private set; }
 
@@ -103,29 +82,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             if (selection != authorizedScope)
                 return null;
 
-            // Одна выборка auth-фактов в statement snapshot, одно время PostgreSQL на весь запрос.
-            await using var command = new NpgsqlCommand("""
-                WITH observed AS MATERIALIZED (SELECT clock_timestamp() AS now)
-                SELECT t.revision, m.revision, s.revision, g.revision, v.data_revision
-                FROM migo_c1_read.session AS s
-                JOIN migo_c1_read.tenant_state AS t ON t.tenant_id = s.tenant_id
-                JOIN migo_c1_read.membership AS m ON (m.tenant_id,m.account_id) = (s.tenant_id,s.account_id)
-                JOIN migo_c1_read.venue_grant AS g ON (g.tenant_id,g.account_id) = (m.tenant_id,m.account_id)
-                JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (g.tenant_id,g.venue_id)
-                CROSS JOIN observed
-                WHERE s.tenant_id=@tenant AND s.session_id=@session AND s.account_id=@subject AND g.venue_id=@venue
-                  AND t.enabled AND m.active AND g.active AND s.revoked_at IS NULL
-                  AND s.starts_at <= observed.now AND observed.now < s.expires_at
-                """, connection, tx);
-            AddScope(command);
-            command.Parameters.AddWithValue("session", sessionId);
-            await using var r = await command.ExecuteReaderAsync(ct);
-            var observed = await r.ReadAsync(ct)
-                ? new Stamp(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4))
-                : null;
-            if (observed is not null && await r.ReadAsync(ct))
-                return null;
-
+            var observed = await PostgresVenueAuthority.ObserveAsync(connection, tx, selection, sessionId, ct);
             if (!checkedFirst)
             {
                 checkedFirst = true;
@@ -138,8 +95,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             }
             if (observed is null || observed != first)
                 return null;
-            return new(new(selection.Scope, selection.SubjectId, TenantActive: true),
-                new(selection.Scope, selection.SubjectId, StandRole.VenueAdmin, Active: true),
+            return new(observed.RoleContext(selection), observed.Assignment(selection),
                 ReadFreshness.Current, observed.Grant, observed.Data);
         }
 
@@ -164,7 +120,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                 WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND b.id=@id AND v.data_revision=@revision
                 LIMIT @take
                 """, connection, tx);
-            AddScope(command, includeSubject: false);
+            PostgresVenueAuthority.AddScope(command, authorizedScope);
             command.Parameters.AddWithValue("id", id);
             command.Parameters.AddWithValue("revision", stamp.Data);
             command.Parameters.AddWithValue("take", demand.Take);
@@ -183,14 +139,6 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                     (ReadBookingState)r.GetInt16(6), ReadFreshness.Current));
             }
             return new(demand, ReadFreshness.Current, rows.AsReadOnly());
-        }
-
-        private void AddScope(NpgsqlCommand command, bool includeSubject = true)
-        {
-            command.Parameters.AddWithValue("tenant", authorizedScope.Scope.TenantId);
-            command.Parameters.AddWithValue("venue", authorizedScope.Scope.VenueId ?? throw new InvalidOperationException());
-            if (includeSubject)
-                command.Parameters.AddWithValue("subject", authorizedScope.SubjectId);
         }
     }
 }
