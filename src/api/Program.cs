@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MiGO.Api.Contracts;
 using MiGO.Api.Hosting;
+using MiGO.Api.Modules.StandHealth;
 using MiGO.Api.Modules.SyntheticStand;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -9,6 +10,7 @@ var syntheticStand = builder.Environment.IsDevelopment() || builder.Environment.
 if (syntheticStand)
 {
     builder.WebHost.UseUrls(StandAccess.ValidateBinding(builder.Configuration));
+    builder.Services.AddSingleton(service => new StandPostgres(service.GetRequiredService<IConfiguration>()));
     // Не разрешаем дозагрузить Kestrel Endpoints после проверки (включая reload appsettings).
     builder.WebHost.ConfigureKestrel(options =>
         options.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false));
@@ -46,6 +48,7 @@ if (syntheticStand)
     app.Use((context, next) => StandAccess.IsDirectLoopback(context)
         ? next(context)
         : ApiProblems.ForStatus(context, StatusCodes.Status404NotFound).ExecuteAsync(context));
+    app.MapStandHealth();
     app.MapOpenApi();
     app.MapGroup("/api/v1/stand").WithGroupName("v1").MapSyntheticScenarios();
 }

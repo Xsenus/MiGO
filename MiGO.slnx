@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/api/MiGO.Api.csproj" />
+    <Project Path="src/migrations/MiGO.Stand.Migrations.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/api/MiGO.Api.Tests.csproj" />
