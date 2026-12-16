@@ -13,18 +13,20 @@ SEED = ROOT / "infra/stand/c2-persistent-write-fixture.sql"
 def verify_persistent_move(db, dotnet, probe, resolve_password):
     if db.bootstrap_sql("""
         SELECT to_regnamespace('migo_c2_gate') IS NULL AND to_regnamespace('migo_c2_control') IS NULL
-            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('migo_c2_writer','migo_c2_revoker'));
+            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b'));
         """) != "t":
         raise RuntimeError("C2 может использовать только свежие испытательные схемы и роли.")
 
-    writer, revoker = secrets.token_hex(24), secrets.token_hex(24)
+    writer, revoke_a, revoke_b = (secrets.token_hex(24) for _ in range(3))
     db.bootstrap_sql(f"""
         BEGIN;
         CREATE ROLE migo_c2_writer LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS
             NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{writer}';
-        CREATE ROLE migo_c2_revoker LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS
-            NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{revoker}';
-        GRANT CONNECT ON DATABASE migo_stand TO migo_c2_writer,migo_c2_revoker;
+        CREATE ROLE migo_c2_revoker_a LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS
+            NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{revoke_a}';
+        CREATE ROLE migo_c2_revoker_b LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS
+            NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{revoke_b}';
+        GRANT CONNECT ON DATABASE migo_stand TO migo_c2_writer,migo_c2_revoker_a,migo_c2_revoker_b;
         SET LOCAL ROLE migo_owner;
         {DDL.read_text(encoding="utf-8")}
         {SEED.read_text(encoding="utf-8")}
@@ -33,7 +35,7 @@ def verify_persistent_move(db, dotnet, probe, resolve_password):
     try:
         proof = subprocess.run(
             [dotnet, probe, "--persistent-booking-move", db.socket], cwd=ROOT, env=db.env,
-            input="\n".join([resolve_password, writer, revoker, db.owner_password]) + "\n",
+            input="\n".join([resolve_password, writer, revoke_a, revoke_b, db.owner_password]) + "\n",
             text=True, capture_output=True, timeout=27,
         )
         marker = "Persistent move 105-05C2: real advisory waits"
@@ -62,15 +64,16 @@ def verify_persistent_move(db, dotnet, probe, resolve_password):
         db.bootstrap_sql("""
             BEGIN;
             ALTER ROLE migo_c2_writer NOLOGIN PASSWORD NULL;
-            ALTER ROLE migo_c2_revoker NOLOGIN PASSWORD NULL;
-            REVOKE CONNECT ON DATABASE migo_stand FROM migo_c2_writer,migo_c2_revoker;
+            ALTER ROLE migo_c2_revoker_a NOLOGIN PASSWORD NULL;
+            ALTER ROLE migo_c2_revoker_b NOLOGIN PASSWORD NULL;
+            REVOKE CONNECT ON DATABASE migo_stand FROM migo_c2_writer,migo_c2_revoker_a,migo_c2_revoker_b;
             COMMIT;
             """)
         if db.bootstrap_sql("""
-            SELECT NOT EXISTS (SELECT FROM pg_authid WHERE rolname IN ('migo_c2_writer','migo_c2_revoker')
+            SELECT NOT EXISTS (SELECT FROM pg_authid WHERE rolname IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b')
                  AND (rolcanlogin OR rolpassword IS NOT NULL OR has_database_privilege(oid,'migo_stand','CONNECT')))
                 AND COALESCE((SELECT bool_and(pg_terminate_backend(pid, 500)) FROM pg_stat_activity
-                 WHERE datname='migo_stand' AND usename IN ('migo_c2_writer','migo_c2_revoker')), true);
+                 WHERE datname='migo_stand' AND usename IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b')), true);
             """) != "t":
             raise RuntimeError("C2 испытательные LOGIN не закрыты.")
         db.bootstrap_sql("""
@@ -85,15 +88,15 @@ def verify_persistent_move(db, dotnet, probe, resolve_password):
             ALTER TABLE migo_c1_read.booking DROP COLUMN item_id;
             DROP TABLE migo_c1_read.booking_item;
             ALTER FUNCTION migo_c1_read.advance_data_revision() SECURITY INVOKER;
-            DROP OWNED BY migo_c2_writer,migo_c2_revoker;
-            DROP ROLE migo_c2_writer,migo_c2_revoker;
+            DROP OWNED BY migo_c2_writer,migo_c2_revoker_a,migo_c2_revoker_b;
+            DROP ROLE migo_c2_writer,migo_c2_revoker_a,migo_c2_revoker_b;
             COMMIT;
             """)
         if db.bootstrap_sql("""
             SELECT to_regnamespace('migo_c2_gate') IS NULL AND to_regnamespace('migo_c2_control') IS NULL
                AND to_regclass('migo_c1_read.booking_item') IS NULL
-               AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('migo_c2_writer','migo_c2_revoker'))
-               AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ('migo_c2_writer','migo_c2_revoker'));
+               AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b'))
+               AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ('migo_c2_writer','migo_c2_revoker_a','migo_c2_revoker_b'));
             """) != "t":
             raise RuntimeError("C2 роли, сессии или fixture-объекты ещё существуют.")
     print(next(line for line in proof.stdout.splitlines() if line.startswith(marker)), flush=True)

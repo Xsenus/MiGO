@@ -24,7 +24,7 @@ internal static class PersistentBookingMoveProof
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
             return 2;
-        var credentials = new string?[4];
+        var credentials = new string?[5];
         for (var i = 0; i < credentials.Length; i++)
         {
             credentials[i] = await Console.In.ReadLineAsync();
@@ -39,17 +39,21 @@ internal static class PersistentBookingMoveProof
             await using var resolver = Source(socket, "migo_probe_resolver", credentials[0]!);
             // В одноразовой пробе отключён reset для доказательства чистого сырого GUC; не настройка runtime.
             await using var writer = Source(socket, "migo_c2_writer", credentials[1]!, proveNoReset: true);
-            await using var revokeSource = Source(socket, "migo_c2_revoker", credentials[2]!);
-            await using var admin = Source(socket, "migo_bootstrap", credentials[3]!, maxPool: 2);
+            await using var revokeSourceA = Source(socket, "migo_c2_revoker_a", credentials[2]!);
+            await using var revokeSourceB = Source(socket, "migo_c2_revoker_b", credentials[3]!);
+            await using var admin = Source(socket, "migo_bootstrap", credentials[4]!, maxPool: 2);
             await using var observe = await admin.OpenConnectionAsync(ct);
             await using var block = await admin.OpenConnectionAsync(ct);
-            await using var revoker = await revokeSource.OpenConnectionAsync(ct);
+            await using var revokerA = await revokeSourceA.OpenConnectionAsync(ct);
+            await using var revokerB = await revokeSourceB.OpenConnectionAsync(ct);
             await IdentityAsync(observe, socket.Run, "migo_bootstrap", ct);
             await IdentityAsync(block, socket.Run, "migo_bootstrap", ct);
-            await IdentityAsync(revoker, socket.Run, "migo_c2_revoker", ct);
-            await CheckNarrowRevokerAsync(revoker, ct);
+            await IdentityAsync(revokerA, socket.Run, "migo_c2_revoker_a", ct);
+            await IdentityAsync(revokerB, socket.Run, "migo_c2_revoker_b", ct);
+            await CheckNarrowRevokerAsync(revokerA, ct);
+            await CheckNarrowRevokerAsync(revokerB, ct);
             var pid = await CleanWriterAsync(writer, socket.Run, ct);
-            Require(new[] { pid, observe.ProcessID, block.ProcessID, revoker.ProcessID }.Distinct().Count() == 4,
+            Require(new[] { pid, observe.ProcessID, block.ProcessID, revokerA.ProcessID, revokerB.ProcessID }.Distinct().Count() == 5,
                 "Нужны раздельные наблюдаемые backend.");
             var move = new PostgresVenueBookingMove(resolver, writer);
             var a = Context("fixture-a", A);
@@ -60,7 +64,7 @@ internal static class PersistentBookingMoveProof
             var bPrior = await SnapshotAsync(observe, B, Venue1, ct);
             Require(a1Prior.Item == A1Old && a2Prior.Item == A2Item && bPrior.Item == B1Old,
                 "Не подтверждён начальный снимок C2.");
-            await ExpectAsync(move, a, Venue2, A2Item, VenueBookingMovePhase.NoAccess, ct);
+            await ExpectAsync(move, a, Venue2, A2Item, VenueBookingMovePhase.FirstAccessDenied, ct);
             await ExpectAsync(move, a with { RegisteredPublicId = "fixture-b" }, Venue1, B1New,
                 VenueBookingMovePhase.NoAccess, ct);
             await ExpectAsync(move, a, Venue1, A2Item, VenueBookingMovePhase.RelationshipRejected, ct);
@@ -70,16 +74,29 @@ internal static class PersistentBookingMoveProof
                     await SnapshotAsync(observe, B, Venue1, ct) == bPrior,
                 "Отказ venue/FK изменил состояние или ревизию.");
 
-            // Отзыв держит lock до COMMIT. Writer реально стоит на нём, а не делает догадку по final SELECT.
-            await using (var revokeTx = await revoker.BeginTransactionAsync(ct))
+            // GUC по произвольному B не повышает полномочия LOGIN A, даже при совпадающем известном аккаунте.
+            await using (var denied = await revokerA.BeginTransactionAsync(ct))
             {
-                Require(await RevokeAsync(revoker, revokeTx, A, ct), "Не выполнен ожидаемый отзыв A.");
+                Require(!await RevokeAsync(revokerA, denied, B, ct), "LOGIN A отозвал известного участника B через чужой GUC.");
+                await using var noLock = new NpgsqlCommand("""
+                    SELECT NOT EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')
+                    """, revokerA, denied);
+                Require(await noLock.ExecuteScalarAsync(ct) is true, "Чужая область дошла до advisory lock.");
+                await denied.CommitAsync(ct);
+            }
+            Require(await MembershipAsync(observe, B, ct) && await SnapshotAsync(observe, B, Venue1, ct) == bPrior,
+                "При отказе LOGIN A изменены полномочия, связь или ревизия B.");
+
+            // Отзыв держит lock до COMMIT. Writer реально стоит на нём, а не делает догадку по final SELECT.
+            await using (var revokeTx = await revokerA.BeginTransactionAsync(ct))
+            {
+                Require(await RevokeAsync(revokerA, revokeTx, A, ct), "Не выполнен ожидаемый отзыв A.");
                 var pending = move.MoveObservedAsync(a, Venue1, Booking, A1New, ct).AsTask();
-                await ObserveBlockedAsync(observe, pid, revoker.ProcessID, "/* migo-c2-lock */", pending, ct);
+                await ObserveBlockedAsync(observe, pid, revokerA.ProcessID, "/* migo-c2-lock */", pending, ct);
                 await revokeTx.CommitAsync(ct);
                 var result = await pending;
-                Require(result is { Status: VenueBookingMoveStatus.Unavailable, Phase: VenueBookingMovePhase.NoAccess },
-                    "После коммита отзыва writer не отказал в свежей проверке.");
+                Require(result is { Status: VenueBookingMoveStatus.Unavailable, Phase: VenueBookingMovePhase.FirstAccessDenied },
+                    "После COMMIT отзыва writer не отказал в первой свежей проверке до UPDATE.");
             }
             Require(await SnapshotAsync(observe, A, Venue1, ct) == a1Prior,
                 "Отзыв первым не сохранил точный снимок и ревизию A.");
@@ -93,9 +110,9 @@ internal static class PersistentBookingMoveProof
                 var pendingWrite = move.MoveObservedAsync(b, Venue1, Booking, B1New, ct).AsTask();
                 await ObserveBlockedAsync(observe, pid, block.ProcessID, "/* migo-c2-move */", pendingWrite, ct);
 
-                await using var revokeTx = await revoker.BeginTransactionAsync(ct);
-                var pendingRevoke = RevokeAsync(revoker, revokeTx, B, ct);
-                await ObserveBlockedAsync(observe, revoker.ProcessID, pid, "/* migo-c2-revoke */", pendingRevoke, ct);
+                await using var revokeTx = await revokerB.BeginTransactionAsync(ct);
+                var pendingRevoke = RevokeAsync(revokerB, revokeTx, B, ct);
+                await ObserveBlockedAsync(observe, revokerB.ProcessID, pid, "/* migo-c2-revoke */", pendingRevoke, ct);
                 await held.CommitAsync(ct);
                 var result = await pendingWrite;
                 Require(result is { Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed },
@@ -109,7 +126,9 @@ internal static class PersistentBookingMoveProof
                 await revokeTx.CommitAsync(ct);
             }
 
-            await ExpectAsync(move, b, Venue1, B1Old, VenueBookingMovePhase.NoAccess, ct);
+            await RequireCleanRevokerAsync(revokerA, ct);
+            await RequireCleanRevokerAsync(revokerB, ct);
+            await ExpectAsync(move, b, Venue1, B1Old, VenueBookingMovePhase.FirstAccessDenied, ct);
             Require(!await MembershipAsync(observe, A, ct) && !await MembershipAsync(observe, B, ct) &&
                     await SnapshotAsync(observe, A, Venue1, ct) == a1Prior &&
                     await SnapshotAsync(observe, A, Venue2, ct) == a2Prior &&
@@ -117,7 +136,7 @@ internal static class PersistentBookingMoveProof
                     await CleanWriterAsync(writer, socket.Run, ct) == pid,
                 "Окончательный снимок, ожидаемый отзыв или сырой GUC не подтверждены.");
             Console.WriteLine("Persistent move 105-05C2: real advisory waits, committed revoke wins A; " +
-                "writer wins B then committed revoke denies follow-up; exact FK/venue, revision and clean same PID.");
+                "writer wins B then committed revoke denies follow-up; tenant-bound revoker, first auth denies before UPDATE, FK/venue, revision and clean same PID.");
             return 0;
         }
         catch (PostgresException error)
@@ -219,10 +238,25 @@ internal static class PersistentBookingMoveProof
                    WHERE n.nspname='migo_c2_control' AND p.proname='revoke_current_membership'
                      AND p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
                      AND pg_get_userbyid(p.proowner)='migo_owner')
-               AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member='migo_c2_revoker'::regrole)
+               AND NOT EXISTS (
+                 SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                   CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a
+                 WHERE ((n.nspname='migo_c2_control' AND p.proname='revoke_current_membership') OR
+                        (n.nspname='migo_c2_gate' AND p.proname='lock_current_tenant'))
+                   AND a.grantee=0 AND a.privilege_type='EXECUTE')
+               AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)
                AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND NOT (rolsuper OR rolbypassrls))
             """, c);
         Require(await cmd.ExecuteScalarAsync(ct) is true, "Роль отзыва не изолирована от прямого DML.");
+    }
+
+    private static async Task RequireCleanRevokerAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await using var q = new NpgsqlCommand("""
+            SELECT NULLIF(current_setting('migo.tenant_id',true),'') IS NULL
+               AND NOT EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')
+            """, c);
+        Require(await q.ExecuteScalarAsync(ct) is true, "После COMMIT у revoker остался LOCAL scope или advisory lock.");
     }
 
     private static async Task<int> CleanWriterAsync(NpgsqlDataSource source, string run, CancellationToken ct)

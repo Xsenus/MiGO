@@ -23,8 +23,15 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     t uuid := migo_catalog.tenant_scope();
+    -- SESSION_USER остаётся исходным LOGIN даже под SECURITY DEFINER. GUC маршрутизирует, но не даёт прав.
+    allowed_tenant uuid := CASE SESSION_USER
+        WHEN 'migo_c2_revoker_a' THEN '10000000-0000-0000-0000-000000000001'::uuid
+        WHEN 'migo_c2_revoker_b' THEN '10000000-0000-0000-0000-000000000002'::uuid
+        ELSE NULL
+    END;
 BEGIN
-    IF t IS NULL OR subject IS NULL OR NOT migo_c2_gate.lock_current_tenant() THEN RETURN false; END IF;
+    IF allowed_tenant IS NULL OR t IS DISTINCT FROM allowed_tenant OR subject IS NULL THEN RETURN false; END IF;
+    IF NOT migo_c2_gate.lock_current_tenant() THEN RETURN false; END IF;
     UPDATE migo_c1_read.membership AS m SET active=false
         WHERE m.tenant_id=t AND m.account_id=subject AND m.active;
     RETURN FOUND;
@@ -32,8 +39,8 @@ END;
 $$;
 REVOKE ALL ON FUNCTION migo_c2_control.revoke_current_membership(uuid) FROM PUBLIC;
 
-GRANT USAGE ON SCHEMA migo_c2_control TO migo_c2_revoker;
-GRANT EXECUTE ON FUNCTION migo_c2_control.revoke_current_membership(uuid) TO migo_c2_revoker;
+GRANT USAGE ON SCHEMA migo_c2_control TO migo_c2_revoker_a,migo_c2_revoker_b;
+GRANT EXECUTE ON FUNCTION migo_c2_control.revoke_current_membership(uuid) TO migo_c2_revoker_a,migo_c2_revoker_b;
 
 CREATE TABLE migo_c1_read.booking_item (
     tenant_id uuid NOT NULL,

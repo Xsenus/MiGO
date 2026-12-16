@@ -4,7 +4,11 @@ using Npgsql;
 namespace MiGO.Api.Modules.Access;
 
 internal enum VenueBookingMoveStatus { Unavailable, Committed, Indeterminate }
-internal enum VenueBookingMovePhase { NoAccess, RelationshipRejected, NoObject, Committed, StorageFailure, CommitUnknown }
+internal enum VenueBookingMovePhase
+{
+    NoAccess, FirstAccessDenied, PostWriteAccessDenied, RelationshipRejected,
+    NoObject, Committed, StorageFailure, CommitUnknown,
+}
 internal readonly record struct ObservedVenueBookingMove(VenueBookingMoveStatus Status, VenueBookingMovePhase Phase);
 
 // Только внутреннее изменение привязки в той же площадке. Не полный перенос времени/ресурсов в книге.
@@ -46,7 +50,7 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
                     return Denied(VenueBookingMovePhase.NoAccess);
             var first = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, ct);
             if (first is null || !Allowed(first, selected))
-                return Denied(VenueBookingMovePhase.NoAccess);
+                return Denied(VenueBookingMovePhase.FirstAccessDenied);
 
             await using (var change = new NpgsqlCommand("""
                 /* migo-c2-move */
@@ -63,7 +67,7 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
             // Повторная проверка под тем же lock учитывает истечение и точные факты; собственная запись меняет Data.
             var last = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, ct);
             if (last is null || !first.SameAccess(last) || !Allowed(last, selected))
-                return Denied(VenueBookingMovePhase.NoAccess);
+                return Denied(VenueBookingMovePhase.PostWriteAccessDenied);
             ct.ThrowIfCancellationRequested();
             committing = true;
             await tx.CommitAsync(ct);
