@@ -31,6 +31,11 @@ INSERT INTO migo_c1_read.booking(tenant_id,venue_id,id,client_id,starts_at,ends_
  (migo_catalog.tenant_scope(),'20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000007',
   '30000000-0000-0000-0000-000000000007','2030-01-02 14:00+00','2030-01-02 15:00+00',2,'60000000-0000-0000-0000-000000000004');
 
+-- C4 после известного отката использует отдельную актуальную сессию того же автора.
+INSERT INTO migo_c1_read.session(tenant_id,account_id,session_id,starts_at,expires_at) VALUES
+ (migo_catalog.tenant_scope(),'30000000-0000-0000-0000-000000000007','50000000-0000-0000-0000-000000000009',
+  statement_timestamp()-interval '1 hour',statement_timestamp()+interval '1 hour');
+
 -- Известное серверное отклонение COMMIT в отрицательной пробе, не имитация реального сетевого обрыва.
 CREATE FUNCTION migo_c3_receipt.fixture_reject_commit() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$

@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
-internal static class MoveReceiptProof
+internal static partial class MoveReceiptProof
 {
     private static readonly Guid A = Guid.Parse("10000000-0000-0000-0000-000000000001");
     private static readonly Guid B = Guid.Parse("10000000-0000-0000-0000-000000000002");
@@ -20,7 +20,7 @@ internal static class MoveReceiptProof
     private static readonly Guid B1New = Item(5);
     private const string Key = "MiGO_fixture_Move";
 
-    internal static async Task<int> RunAsync(string path, bool reopened)
+    internal static async Task<int> RunAsync(string path, bool reopened, bool proveAbort = false)
     {
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
@@ -54,6 +54,12 @@ internal static class MoveReceiptProof
             var a1 = await StateAsync(observe, A, V1, ct);
             var a2 = await StateAsync(observe, A, V2, ct);
             var b1 = await StateAsync(observe, B, V1, ct);
+
+            if (proveAbort)
+            {
+                await RunRequestAbortAsync(api, writer, observe, socket.Run, writerPid, a1, a2, b1, ct);
+                return 0;
+            }
 
             if (!reopened)
             {
@@ -150,7 +156,8 @@ internal static class MoveReceiptProof
             return 1;
         }
         catch (Exception error) when (error is NpgsqlException or InvalidOperationException or
-                                      OperationCanceledException or TimeoutException)
+                                      OperationCanceledException or TimeoutException or System.Net.Sockets.SocketException or IOException or
+                                      HttpRequestException)
         {
             Console.Error.WriteLine($"Persistent receipt: {(error is ProofFailure failure ? failure.Message : error.GetType().Name)}.");
             return 1;

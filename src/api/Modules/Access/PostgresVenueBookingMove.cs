@@ -28,6 +28,8 @@ internal readonly record struct VenueBookingMoveCommand(Guid Venue, Guid Booking
 }
 internal readonly record struct VenueBookingMoveReceipt(Guid Booking, Guid Item, long Revision);
 internal readonly record struct VenueBookingMoveResult(VenueBookingMoveStatus Status, VenueBookingMoveReceipt? Receipt = null);
+// Наблюдение синтетической пробы: без соединения, ключа или содержимого строки наружу.
+internal readonly record struct VenueBookingPendingAttempt(int BackendPid, string Xid);
 internal readonly record struct ObservedVenueBookingMove(VenueBookingMoveResult Result, VenueBookingMovePhase Phase);
 
 // Внутреннее изменение одной связи карточки. Нет привязки к route/DI или полнофункциональной записи книги.
@@ -42,15 +44,17 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
         (await RunAsync(context, command, reconcile: true, cancellation)).Result;
 
     internal ValueTask<ObservedVenueBookingMove> MoveObservedAsync(VerifiedVenueCalendarContext context,
-        VenueBookingMoveCommand command, CancellationToken cancellation) =>
-        RunAsync(context, command, reconcile: false, cancellation);
+        VenueBookingMoveCommand command, CancellationToken cancellation,
+        Func<VenueBookingPendingAttempt, CancellationToken, ValueTask>? observePending = null) =>
+        RunAsync(context, command, reconcile: false, cancellation, observePending);
 
     internal ValueTask<ObservedVenueBookingMove> ReconcileObservedAsync(VerifiedVenueCalendarContext context,
         VenueBookingMoveCommand command, CancellationToken cancellation) =>
         RunAsync(context, command, reconcile: true, cancellation);
 
     private async ValueTask<ObservedVenueBookingMove> RunAsync(VerifiedVenueCalendarContext context,
-        VenueBookingMoveCommand command, bool reconcile, CancellationToken cancellation)
+        VenueBookingMoveCommand command, bool reconcile, CancellationToken cancellation,
+        Func<VenueBookingPendingAttempt, CancellationToken, ValueTask>? observePending = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (ReferenceEquals(resolver, writer) || !command.Valid ||
@@ -130,6 +134,8 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
             var last = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, ct);
             if (last is null || !first.SameAccess(last) || !Allowed(last, selected))
                 return Denied(VenueBookingMovePhase.PostWriteAccessDenied);
+            if (phase == VenueBookingMovePhase.Committed && observePending is not null)
+                await observePending(await ObservePendingAsync(c, tx, selected, command, receipt, fingerprint, ct), ct);
             ct.ThrowIfCancellationRequested();
             committingWrite = phase == VenueBookingMovePhase.Committed;
             await tx.CommitAsync(ct);
@@ -151,6 +157,30 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
                 ? new(new(VenueBookingMoveStatus.Indeterminate), VenueBookingMovePhase.StorageFailure)
                 : Denied(VenueBookingMovePhase.StorageFailure);
         }
+    }
+
+    // Только явная внутренняя stand-проба; штатный путь и read-only сверка не делают этот SELECT.
+    private static async Task<VenueBookingPendingAttempt> ObservePendingAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection selected, VenueBookingMoveCommand command, VenueBookingMoveReceipt receipt, byte[] fingerprint,
+        CancellationToken ct)
+    {
+        await using var q = new NpgsqlCommand("""
+            SELECT pg_backend_pid(), pg_current_xact_id()::text
+            WHERE EXISTS (SELECT FROM migo_c1_read.booking WHERE tenant_id=@tenant AND venue_id=@venue
+                          AND id=@booking AND item_id=@item AND revision=@revision)
+              AND EXISTS (SELECT FROM migo_c3_receipt.move_receipt WHERE tenant_id=@tenant AND venue_id=@venue
+                          AND principal_id=@principal AND operation=@op AND command_key=@key AND fingerprint=@fingerprint
+                          AND booking_id=@booking AND item_id=@item AND resulting_revision=@revision)
+            """, c, tx);
+        AddKeyParameters(q, selected, command);
+        q.Parameters.AddWithValue("fingerprint", fingerprint);
+        q.Parameters.AddWithValue("booking", receipt.Booking);
+        q.Parameters.AddWithValue("item", receipt.Item);
+        q.Parameters.AddWithValue("revision", receipt.Revision);
+        await using var row = await q.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct))
+            throw new InvalidOperationException("Нет ожидаемого предварительного результата транзакции.");
+        return new(row.GetInt32(0), row.GetString(1));
     }
 
     private sealed record StoredReceipt(byte[] Fingerprint, VenueBookingMoveReceipt Receipt);
