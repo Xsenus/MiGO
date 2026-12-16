@@ -10,6 +10,7 @@ import tempfile
 from run_stand import BASELINE_ID, Database, ROOT, clean_env
 
 CATALOG_ID = "20261216000200_CatalogBaseline"
+POOL_PROBE = ROOT / "tests/catalog-pool/bin/Release/net10.0/MiGO.Catalog.PoolProbe.dll"
 CATALOG_HISTORY = 'migo_meta."__CatalogMigrationsHistory"'
 MIGRATOR = ROOT / "src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll"
 A = "10000000-0000-0000-0000-000000000001"
@@ -262,13 +263,28 @@ def verify_isolation(db):
     print("Catalog runtime: clean/invalid/empty scope denied, exact tenant/venue/resource/resource_venue A1/A2/B under app LOGIN and one backend, WITH CHECK/FK denied.")
 
 
+def verify_npgsql_pool(db, dotnet):
+    # Та же учебная роль API, но отдельный процесс: не запускает миграции и не получает пароль владельца.
+    proof = subprocess.run(
+        [dotnet, POOL_PROBE, db.socket], cwd=ROOT, env=db.env,
+        input=db.app_password + "\n", text=True, capture_output=True, timeout=22,
+    )
+    require(proof.returncode == 0 and "rebuilt backend verified" in proof.stdout,
+            f"Независимая проба Npgsql/EF не прошла: {proof.stderr.strip()}")
+    print(proof.stdout.strip(), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin", type=Path, default=Path("/usr/lib/postgresql/18/bin"))
     parser.add_argument("--dotnet", default="dotnet")
+    parser.add_argument("--with-pool", action="store_true", help="Проверить также реальный Npgsql/EF пул под app LOGIN.")
     args = parser.parse_args()
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
+
+    if args.with_pool and not POOL_PROBE.is_file():
+        parser.error("Нужна Release сборка Catalog.PoolProbe.")
 
     def interrupted(_signal, _frame):
         raise KeyboardInterrupt
@@ -284,12 +300,15 @@ def main():
                 fixtures(db)
                 verify_acl(db)
                 verify_isolation(db)
+                if args.with_pool:
+                    verify_npgsql_pool(db, args.dotnet)
         require(not location.exists(), "Частный кластер каталога не удалён.")
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from None
-    print("Catalog 102-01A: synthetic cluster removed, no API write or deployment.")
+    label = "102-01A/B" if args.with_pool else "102-01A"
+    print(f"Catalog {label}: synthetic cluster removed, no API write or deployment.")
 
 
 if __name__ == "__main__":
