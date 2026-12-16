@@ -73,10 +73,11 @@ jobs:
           dotnet test MiGO.slnx -c Release --no-build --no-restore -m:1
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe
           python3 scripts/smoke_api_contract.py
-      - name: Build and typecheck Web
+      - name: Test, build and typecheck Web
         working-directory: src/web
         run: |
           npm ci
+          npm test
           npm run build
           npm run typecheck
       - name: Start isolated stack, stop database and verify recovery

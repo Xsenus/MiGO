@@ -10,3 +10,25 @@ p, li { line-height: 1.55; }
 section { padding: 1rem; margin-top: 1.5rem; border: 1px solid #bcc9ba;
   border-inline-start: .3rem solid #385326; background: #fff; border-radius: .5rem; }
 section[data-state="unavailable"] { border-inline-start-color: #9a4b13; }
+
+/* Club Court: графит для текста, лайм только на выбранном действии. */
+.shell-page { max-width: 50rem; }
+.shell-screen { border-inline-start-width: 1px; padding: clamp(1rem, 4vw, 1.5rem); }
+.shell-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.shell-action {
+  display: inline-flex; align-items: center; justify-content: center; text-align: center;
+  min-width: 44px; min-height: 44px; max-width: 100%; padding: .5rem .875rem;
+  border: 1px solid #879482; border-radius: .5rem; background: #fff; color: #293236;
+  text-decoration: none; font: inherit; font-weight: 650; cursor: pointer;
+}
+.shell-choice-mark { flex: 0 0 1rem; text-align: start; }
+.shell-action:hover { background: #edf2e8; }
+.shell-action[aria-pressed="true"] { background: #b7e53a; border-color: #365525; }
+.shell-action:focus-visible, .shell-screen h2:focus-visible { outline: 3px solid #385326; outline-offset: 3px; }
+.shell-feedback { margin-block: .875rem; }
+.shell-feedback p { margin-block: .35rem; }
+.shell-facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); gap: .75rem; }
+.shell-facts div { border-top: 1px solid #bcc9ba; padding-block-start: .5rem; }
+.shell-facts dt { font-size: .875rem; color: #48574f; }
+.shell-facts dd { margin: .125rem 0 0; }
+.shell-footer { margin-block-start: 1rem; padding-block-end: env(safe-area-inset-bottom, 0px); }

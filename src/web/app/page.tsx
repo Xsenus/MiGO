@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { connection } from "next/server";
 
 type Scenario = "ready" | "empty";
@@ -62,6 +63,9 @@ export default async function StandPage() {
           </>
         )}
       </section>
+      <nav className="shell-footer" aria-label="Проверки стенда">
+        <Link className="shell-action" href="/shell">Проверить оболочки</Link>
+      </nav>
     </main>
   );
 }
