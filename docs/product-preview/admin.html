@@ -5,7 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Расписание клуба · MiGO</title>
   <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="../ui-controls/tokens.css">
+  <link rel="stylesheet" href="../ui-controls/pickers.css">
+  <link rel="stylesheet" href="../ui-controls/feedback.css">
   <link rel="stylesheet" href="admin.css">
+  <script defer src="../ui-controls/pickers.js"></script>
+  <script defer src="../ui-controls/feedback.js"></script>
   <script defer src="shared.js"></script>
   <script defer src="admin.js"></script>
 </head>
@@ -33,7 +38,7 @@
       <span class="demo">Демо</span>
       <a class="player" href="player.html" data-surface-link>Для игрока <span aria-hidden="true">↗</span></a>
       <label class="picker">
-        <select data-theme-picker aria-label="Тема">
+        <select data-theme-picker data-migo-select aria-label="Тема">
           <option value="court">Club Court</option>
           <option value="night">Urban Night</option>
           <option value="soft">Soft Arena</option>
@@ -60,7 +65,7 @@
           </div>
           <label class="picker filter">
             <svg aria-hidden="true"><use href="#filter-icon"/></svg>
-            <select id="filter" aria-label="Состояние слотов">
+            <select id="filter" data-migo-select aria-label="Состояние слотов">
               <option value="all">Все слоты</option>
               <option value="booked">Брони</option>
               <option value="unpaid">Без оплаты</option>
@@ -69,6 +74,10 @@
             </select>
             <svg aria-hidden="true"><use href="#down"/></svg>
           </label>
+        </div>
+        <div class="board-context">
+          <p id="board-count" role="status"></p>
+          <p id="board-guide"></p>
         </div>
         <p class="sr" id="announce" role="status"></p>
         <div id="board"></div>

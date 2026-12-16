@@ -27,6 +27,12 @@ def ui_url(screen, query=""):
     return (ROOT / (screen + ".html")).as_uri() + query
 
 
+def setup_select(locator, value):
+    locator.evaluate("""(el, value) => {
+      el.value=value; el.dispatchEvent(new Event("change",{bubbles:true}));
+    }""", value)
+
+
 def check_layout(page, screen, theme, width):
     page.set_viewport_size({"width": width, "height": 920})
     page.goto(ui_url(screen, "?theme=" + theme), wait_until="load")
@@ -62,7 +68,7 @@ def run(screenshots=None):
                         page.screenshot(path=str(screenshots / f"{screen}-{theme}.png"))
                 picker = page.locator("[data-theme-picker]")
                 if picker.count():
-                    picker.select_option("soft")
+                    setup_select(picker,"soft")
                     expect(page.locator("html")).to_have_attribute("data-theme", "soft")
 
         page.set_viewport_size({"width": 390, "height": 844})
@@ -70,7 +76,7 @@ def run(screenshots=None):
         expect(page.locator("html")).to_have_attribute("data-host", "telegram")
         picker = page.locator("select[data-host-picker]")
         if picker.count():
-            picker.select_option("max")
+            setup_select(picker,"max")
             expect(page.locator("html")).to_have_attribute("data-host", "max")
         page.goto(ui_url("player", "?theme=soft&host=max"))
         expect(page.locator("html")).to_have_attribute("data-host", "max")
@@ -86,6 +92,8 @@ def run(screenshots=None):
         slot = page.locator('input[data-slot][value="' + first + '"]')
         if not slot.count():
             slot = page.locator('[data-slot="' + first + '"]')
+        expect(page.locator("#book")).to_be_disabled()
+        expect(page.locator("input[data-slot]:checked")).to_have_count(0)
         slot.focus()
         slot.press("Space")
         begin = page.locator("#book")
@@ -102,7 +110,12 @@ def run(screenshots=None):
         assert result["status"] == "booked" and not result["paid"]
         assert not page.evaluate("id => MiGO.book(id)", first)
 
-        page.locator('a[data-surface-link][href*="admin.html"]').first.click()
+        page.locator("#open-bookings").click()
+        expect(page.locator("#my-bookings-dialog")).to_be_visible()
+        expect(page.locator("#my-bookings-record")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.locator("#open-bookings")).to_be_focused()
+        page.locator('.receipt a[data-surface-link][href*="admin.html"]').click()
         assert parse_qs(urlparse(page.url).query)["demoBooking"] == [first]
         expect(page.locator("html")).to_have_attribute("data-theme", "soft")
         expect(page.get_by_text("Игрок (демо)", exact=True).first).to_be_visible()
@@ -120,10 +133,10 @@ def run(screenshots=None):
         page.keyboard.press("Escape")
         expect(sheet).not_to_be_visible()
         expect(chosen).to_be_focused()
-        page.locator("#filter").select_option("free")
+        setup_select(page.locator("#filter"),"free")
         expect(chosen).to_have_count(0)
         expect(page.locator('button[data-slot]:not([data-status="free"])')).to_have_count(0)
-        page.locator("#filter").select_option("all")
+        setup_select(page.locator("#filter"),"all")
         page.locator('button[data-day="2026-12-20"]').click()
         expect(page.locator('button[data-day="2026-12-20"]')).to_have_attribute("aria-pressed","true")
         expect(page.locator('button[data-slot^="2026-12-20/"]')).to_have_count(24)
@@ -137,7 +150,12 @@ def run(screenshots=None):
         page.locator("#book").click()
         page.locator("#simulate-conflict").click()
         expect(page.locator("#booking-dialog")).not_to_be_visible()
+        expect(page.locator("#book")).to_be_disabled()
+        expect(page.locator("input[data-slot]:checked")).to_have_count(0)
+        page.locator("#show-unavailable").check()
         expect(slot).to_be_disabled()
+        expect(page.locator("#choose-alternative")).to_be_visible()
+        page.locator("#choose-alternative").click()
         assert page.evaluate("MiGO.booking()") is None
         alternative = page.locator('input[data-slot]:checked').input_value()
         assert alternative != first and alternative.split("/")[0] == first.split("/")[0]
@@ -145,13 +163,23 @@ def run(screenshots=None):
         page.locator("#confirm").click()
         assert page.evaluate("MiGO.booking()") == alternative
 
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.goto(ui_url("admin", "?theme=court"))
+        setup_select(page.locator("#filter"),"unpaid")
+        expect(page.locator("tr[data-time]")).to_have_count(8)
+        expect(page.locator("tr[data-time='10:00']")).to_be_visible()
+        setup_select(page.locator("#filter"),"all")
+        page.locator('button[data-slot="2026-12-19/court-3/16:00"]').click()
+        page.locator('button[data-day="2026-12-20"]').click()
+        expect(page.locator('button[data-slot="2026-12-20/court-3/16:00"]')).to_have_attribute("aria-pressed","true")
+
         page.goto(ui_url("admin", "?demoBooking=invalid"))
         assert page.evaluate("MiGO.booking()") is None
         assert not external, external
         assert not errors, errors
         browser.close()
 
-    print("Product preview: 24 screen/theme/width layouts, host simulations, keyboard, conflict, booking and admin hand-off passed.")
+    print("Product preview: 24 screen/theme/width layouts, host simulations, explicit choice, keyboard, conflict, stable time axis and admin hand-off passed.")
 
 
 if __name__ == "__main__":

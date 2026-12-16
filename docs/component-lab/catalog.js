@@ -73,7 +73,7 @@ const catalogue = [
    [
     "invalid",
     "Валидация",
-    "<label>Электронная почта <input type=\"email\" aria-invalid=\"true\" aria-describedby=\"bad-mail\" value=\"player\"></label><p class=\"tone-danger\" id=\"bad-mail\">Добавьте @ и домен, например player@example.com</p>",
+    "<label>Электронная почта <input type=\"email\" data-demo-email required aria-invalid=\"true\" aria-describedby=\"bad-mail\" value=\"player\"></label><p class=\"ui-field-note\" data-kind=\"error\" id=\"bad-mail\">Добавьте @ и домен, например player@example.com</p>",
     "Ошибка показывает способ исправления и сохраняет введённое."
    ],
    [
@@ -98,13 +98,13 @@ const catalogue = [
     "select",
     "Select",
     "<label>Услуга <select><option>Аренда корта</option><option>Тренировка с тренером</option></select></label>",
-    "Короткий список использует нативный select без второй нарисованной стрелки."
+    "Список в теме. Название и выбранный пункт остаются читаемыми на узком экране."
    ],
    [
     "combobox",
     "Combobox с поиском",
-    "<label>Тренер <input list=\"people\" placeholder=\"Начните вводить имя\"></label><datalist id=\"people\"><option value=\"Без тренера\"><option value=\"Тренер А\"><option value=\"Тренер Б\"></datalist><small>В эскизе это подсказки, не ограничение ввода.</small>",
-    "В продукте: один combobox, клавиатура, загрузка и отсутствие совпадений."
+    "<label>Тренер <input list=\"people\" placeholder=\"Начните вводить имя\"></label><datalist id=\"people\"><option value=\"Без тренера\"><option value=\"Тренер А\"><option value=\"Тренер Б\"></datalist><small>Стрелки двигают выбор, Enter применяет, Escape закрывает.</small>",
+    "Поиск, список и пустой результат видны в одной теме."
    ],
    [
     "multiselect",
@@ -217,13 +217,13 @@ const catalogue = [
    [
     "date",
     "Дата / время",
-    "<div class=\"inline\"><label>Дата площадки <input type=\"date\" value=\"2026-10-12\"></label><label>Начало для администратора <input type=\"time\" value=\"16:00\"></label></div><p class=\"hint\">Время площадки</p>",
-    "Нативный ввод. Для клиента время выбирается из свободных слотов."
+    "<div class=\"inline\"><label>Дата площадки <input type=\"date\" value=\"2026-10-12\"></label><label>Начало для администратора <select><option>15:00</option><option selected>16:00</option><option>17:00</option><option>18:00</option></select></label></div><p class=\"hint\">Время площадки</p>",
+    "Календарь и список времени оформлены в теме. Игрок выбирает из свободных слотов."
    ],
    [
     "date-range",
     "Диапазон дат",
-    "<div class=\"inline\"><label>С даты <input type=\"date\" value=\"2026-10-12\" data-start></label><label>По дату включительно <input type=\"date\" value=\"2026-10-18\" data-end></label></div><p class=\"hint\" role=\"status\" data-date-error>Обе даты относятся к зоне площадки</p>",
+    "<div class=\"inline\"><label>С даты <input type=\"date\" value=\"2026-10-12\" data-start></label><label>По дату включительно <input type=\"date\" value=\"2026-10-18\" data-end aria-describedby=\"range-date-note\"></label></div><p class=\"ui-field-note\" id=\"range-date-note\" role=\"status\" data-date-error>Обе даты относятся к зоне площадки</p>",
     "Неверный порядок не меняется молча; обе даты сохраняются."
    ],
    [
@@ -265,13 +265,13 @@ const catalogue = [
    [
     "banner",
     "Баннер и offline",
-    "<div class=\"message\"><strong>Нет сети</strong><p>Выбранное время осталось на экране. Чтобы проверить его, подключись к сети.</p></div>",
+    "<div data-notice-demo></div><div class=\"inline\"><button type=\"button\" class=\"quiet\" data-notice=\"offline\">Нет сети</button><button type=\"button\" class=\"quiet\" data-notice=\"error\">Ошибка запроса</button><button type=\"button\" class=\"quiet\" data-notice=\"success\">Восстановлено</button></div>",
     "Офлайн не равен пустому расписанию."
    ],
    [
     "toast",
     "Ненавязчивое уведомление",
-    "<div class=\"inline\"><button type=\"button\" data-demo-toast>Показать уведомление</button><span role=\"status\" data-toast></span></div>",
+    "<div class=\"inline\"><button type=\"button\" data-demo-toast=\"success\">Успех</button><button type=\"button\" data-demo-toast=\"info\">Информация</button><button type=\"button\" data-demo-toast=\"warning\">Предупреждение</button><button type=\"button\" data-demo-toast=\"error\">Ошибка</button></div><p class=\"hint\">Сверху на телефоне, справа внизу на ПК. Важные сообщения остаются до закрытия.</p>",
     "Некритичное сообщение не прерывает текущую работу."
    ],
    [
@@ -289,7 +289,7 @@ const catalogue = [
    [
     "dialog",
     "Диалог",
-    "<button type=\"button\" data-show-dialog>Открыть диалог</button>",
+    "<div class=\"inline\"><button type=\"button\" data-show-dialog>Открыть диалог</button><button type=\"button\" data-show-dialog data-dialog-kind=\"cancel\" class=\"danger\">Проверить отмену</button></div>",
     "Escape и отмена закрывают слой, фокус возвращается."
    ],
    [
@@ -313,7 +313,7 @@ const catalogue = [
    [
     "typography",
     "Текст, код и числа",
-    "<div class=\"reading\"><strong>Бронирование корта</strong><p>Проверь время и стоимость до оплаты.</p><small class=\"hint\">Время площадки · <strong class='numeric'>16:00–17:00</strong></small><p class=\"numeric\">1 234,50 ₽</p></div>",
+    "<div class=\"reading type-sheet\"><p class=\"kicker\">Роль текста · размер 13</p><strong class=\"type-display\">Бронирование корта</strong><p>Проверь время и стоимость до оплаты.</p><small class=\"hint\">Время площадки · <strong class='numeric'>16:00–17:00</strong></small><p class=\"numeric\">1 234,50 ₽</p></div>",
     "Один формат денег, время выровнено табличными цифрами."
    ],
    [
@@ -346,12 +346,48 @@ const messages={
   success:"Расписание обновлено в демо.",
 };
 const ranges=["Записи 1–3 из 6","Записи 4–6 из 6"];
+const feedback=window.MiGOFeedback;
+const notices={
+  offline:{kind:"warning",title:"Нет сети",detail:"Выбранное время осталось на экране. Подключись к сети, чтобы проверить доступность."},
+  error:{kind:"error",title:"Не удалось загрузить расписание",detail:"Выбор не пропал. Повтори запрос после восстановления сети."},
+  success:{kind:"success",title:"Связь восстановлена",detail:"Можно снова проверять свободное время."},
+};
+const toasts={
+  success:{kind:"success",title:"Расписание обновлено",detail:"Изменения видны в демо."},
+  info:{kind:"info",title:"Фильтры сохранены",detail:"Выбор останется при возврате на экран."},
+  warning:{kind:"warning",title:"Удержание истекло",detail:"Выбери другое время. Оплата не начата.",persistent:true},
+  error:{kind:"error",title:"Не удалось сохранить бронь",detail:"Данные не отправлены. Проверь сообщение рядом с формой.",persistent:true},
+};
+const forms={
+  move:{title:"Перенести занятие?",detail:"Корт А · сегодня в 16:00. Реальная бронь не изменится.",action:"Перенести в демо",toast:"Перенос проверен в демо"},
+  cancel:{title:"Отменить бронь?",detail:"Корт А · сегодня в 16:00. Настоящая бронь и платёж не изменятся.",action:"Отменить бронь",back:"Оставить бронь",toast:"Отмена проверена в демо"},
+  sheet:{title:"Детали записи",detail:"Корт А · сегодня в 16:00. Бронь подтверждена, оплата ожидается.",action:"Понятно",toast:null},
+};
+let activeForm=forms.move;
+function showNotice(key){
+  const box=catalog.querySelector("[data-notice-demo]"), notice=notices[key];
+  if(feedback?.notice)box.replaceChildren(feedback.notice(notice));
+  else box.textContent=notice.title+": "+notice.detail;
+}
 let trigger=null;
 let pageNumber=1;
 const sections=catalogue.map(([id,title,items],i)=>'<section class="group" id="'+id+'"><header class="group-title"><span>'+String(i+1).padStart(2,"0")+'</span><h2>'+title+'</h2></header>'
   +items.map(([key,label,html,note])=>'<article class="specimen" id="sample-'+key+'"><div><h3>'+label+'</h3><p class="rule">'+note+'</p></div><div class="example">'+html+'</div></article>').join("")+'</section>').join("");
 catalog.innerHTML=sections+'<p class="message" id="lab-empty" hidden>Компоненты не найдены. Попробуй другое слово.</p>';
 const samples=[...catalog.querySelectorAll(".specimen")], groups=[...catalog.querySelectorAll(".group")];
+samples.forEach((sample,index)=>{
+  const title=sample.querySelector("h3");
+  title.id=sample.id+"-title";
+  sample.setAttribute("aria-labelledby",title.id);
+  const number=document.createElement("span");
+  number.className="specimen-index"; number.textContent=String(index+1).padStart(2,"0");
+  number.setAttribute("aria-hidden","true");
+  title.before(number);
+});
+document.querySelectorAll("select").forEach(node=>node.setAttribute("data-migo-select",""));
+catalog.querySelectorAll('input[type="date"]').forEach(node=>node.setAttribute("data-migo-date",""));
+catalog.querySelector("input[list]").setAttribute("data-migo-combo","");
+showNotice("offline");
 function filter() {
   const q=query.value.toLocaleLowerCase("ru").trim();
   let total=0;
@@ -397,14 +433,23 @@ function syncSelection(example){
 function dateCheck(example){
   const start=example.querySelector("[data-start]").value,end=example.querySelector("[data-end]").value;
   const invalid=Boolean(start&&end&&end<start);
-  example.querySelector("[data-end]").setAttribute("aria-invalid",String(invalid));
-  example.querySelector("[data-date-error]").textContent=invalid?"Конец раньше начала. Проверь обе даты.":"Обе даты относятся к зоне площадки";
+  const input=example.querySelector("[data-end]"), messageNode=example.querySelector("[data-date-error]");
+  const message=invalid?"Конец раньше начала. Выбери дату не раньше начала.":"Обе даты относятся к зоне площадки.";
+  if(feedback?.field)feedback.field(input,{messageNode,message,kind:invalid?"error":"info"});
+  else{ input.setAttribute("aria-invalid",String(invalid)); messageNode.textContent=message; }
+  window.MiGOPickers?.refresh?.(input);
 }
 ["theme","mode","state"].forEach(id=>get(id).addEventListener("change",controls));
 query.addEventListener("input",filter);
 catalog.addEventListener("input",event=>{
   const t=event.target, ex=t.closest(".example");
   if(!ex)return;
+  if(t.matches("[data-demo-email]")){
+    const messageNode=get("bad-mail");
+    const message=t.validity.valid?"Адрес имеет допустимый формат.":"Добавь @ и домен, например player@example.com.";
+    if(feedback?.field)feedback.field(t,{messageNode,message,kind:t.validity.valid?"success":"error"});
+    else{t.setAttribute("aria-invalid",String(!t.validity.valid));messageNode.textContent=message;}
+  }
   if(t.matches("[data-mini-search]")){
     const items=["Корт А","Корт Б","Тренировка"].filter(s=>s.toLocaleLowerCase("ru").includes(t.value.toLocaleLowerCase("ru").trim()));
     ex.querySelector("[data-mini-results]").textContent=items.join(" · ")||"Ничего не найдено. Попробуй другое слово.";
@@ -429,7 +474,11 @@ catalog.addEventListener("change",event=>{
   if(t.matches("[data-start],[data-end]"))dateCheck(ex);
 });
 document.querySelectorAll(".section-nav a").forEach(link=>link.addEventListener("click",e=>{e.preventDefault();jump(link.hash.slice(1));}));
-dialog.addEventListener("close",()=>{if(trigger?.isConnected&&!trigger.closest("[hidden]"))trigger.focus();});
+dialog.addEventListener("close",()=>{
+  if(trigger?.isConnected&&!trigger.closest("[hidden]"))trigger.focus();
+  if(dialog.returnValue==="confirm" && activeForm.toast)
+    feedback?.toast?.({kind:"success",title:activeForm.toast,detail:"Рабочие данные не менялись."});
+});
 catalog.addEventListener("click",event=>{
   const jumpNode=event.target.closest("[data-jump]");
   if(jumpNode){event.preventDefault();jump(jumpNode.dataset.jump);return;}
@@ -438,7 +487,17 @@ catalog.addEventListener("click",event=>{
   if(t.matches("[data-show-dialog],[data-show-sheet]")){
     trigger=t;
     dialog.dataset.surface=t.hasAttribute("data-show-sheet")?"sheet":"dialog";
-    get("demo-title").textContent=t.dataset.dialogKind==="cancel"?"Отменить бронь?":"Перенести занятие?";
+    const key=t.hasAttribute("data-show-sheet")?"sheet":t.dataset.dialogKind==="cancel"?"cancel":"move";
+    activeForm=forms[key]; dialog.dataset.kind=key; dialog.returnValue="";
+    get("demo-title").textContent=activeForm.title;
+    get("demo-detail").textContent=activeForm.detail;
+    const confirm=get("demo-confirm");
+    confirm.textContent=activeForm.action;
+    get("demo-back").textContent=activeForm.back || "Назад";
+    if(key==="cancel")dialog.setAttribute("role","alertdialog");
+    else dialog.removeAttribute("role");
+    confirm.classList.toggle("primary",key!=="cancel");
+    confirm.classList.toggle("danger",key==="cancel");
     dialog.showModal();
   }
   if(t.dataset.page){
@@ -478,7 +537,8 @@ catalog.addEventListener("click",event=>{
     ex.querySelectorAll("[data-day]:not([disabled])").forEach(button=>button.setAttribute("aria-pressed",String(button===t)));
     ex.querySelector("[data-day-out]").textContent="Выбрано "+t.dataset.day+" октября";
   }
-  if(t.matches("[data-demo-toast]"))ex.querySelector("[data-toast]").textContent="Расписание обновлено в демо";
+  if(t.dataset.demoToast)feedback?.toast?.(toasts[t.dataset.demoToast]);
+  if(t.dataset.notice)showNotice(t.dataset.notice);
   if(t.matches("[data-mascot]")&&!matchMedia("(prefers-reduced-motion: reduce)").matches){
     const mascot=ex.querySelector(".mascot");
     mascot.classList.remove("moving");
@@ -488,4 +548,6 @@ catalog.addEventListener("click",event=>{
 syncChecks();
 filter();
 controls();
+dateCheck(get("sample-date-range"));
+window.MiGOPickers?.enhance?.(document);
 if(/^#sample-[a-z-]+$/.test(location.hash))requestAnimationFrame(()=>jump(location.hash.slice(1)));

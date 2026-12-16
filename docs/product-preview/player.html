@@ -6,7 +6,12 @@
   <meta name="color-scheme" content="light dark">
   <title>Запись на корт · MiGO</title>
   <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="../ui-controls/tokens.css">
+  <link rel="stylesheet" href="../ui-controls/pickers.css">
+  <link rel="stylesheet" href="../ui-controls/feedback.css">
   <link rel="stylesheet" href="player.css">
+  <script defer src="../ui-controls/pickers.js"></script>
+  <script defer src="../ui-controls/feedback.js"></script>
   <script defer src="shared.js"></script>
   <script defer src="player.js"></script>
 </head>
@@ -31,18 +36,8 @@
       </svg>
       MiGO
     </div>
-    <span class="role">Игрок</span>
     <span class="demo">Демо</span>
-    <a class="to-admin" href="admin.html" data-surface-link>Для клуба <svg class="icon" aria-hidden="true"><use href="#go"/></svg></a>
-    <label class="picker theme">
-      <span class="sr">Цветовая тема</span>
-      <select data-theme-picker>
-        <option value="court">Club Court</option>
-        <option value="night">Urban Night</option>
-        <option value="soft">Soft Arena</option>
-      </select>
-      <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
-    </label>
+    <button id="my-bookings-link" type="button" class="account-link" aria-haspopup="dialog">Мои брони</button>
   </header>
 
   <main class="booking">
@@ -117,26 +112,38 @@
       </div>
       <div id="day-options" role="radiogroup" aria-labelledby="date-heading"></div>
       <div class="section-heading availability">
-        <h2 id="time-heading">Начало игры</h2>
-        <label class="picker court">
-          <span class="sr">Фильтр по корту</span>
-          <select id="court-filter"><option value="">Все корты</option></select>
-          <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
-        </label>
+        <h2 id="time-heading">Доступное время</h2>
+        <div class="picker court">
+          <label class="sr" for="court-filter">Фильтр по корту</label>
+          <select id="court-filter" data-migo-select><option value="">Все корты</option></select>
+        </div>
       </div>
-      <p id="conflict" role="alert" tabindex="-1" hidden></p>
+      <div class="slot-controls">
+        <p id="slot-count" role="status"></p>
+        <label class="unavailable-toggle"><input id="show-unavailable" type="checkbox"> Показать недоступные</label>
+      </div>
+      <div id="conflict" role="region" tabindex="-1" aria-labelledby="conflict-title" aria-describedby="conflict-copy" hidden>
+        <div id="conflict-notice">
+          <p id="conflict-title"><strong>Это время уже заняли</strong></p>
+          <p id="conflict-copy"></p>
+        </div>
+        <button id="choose-alternative" type="button" hidden></button>
+      </div>
+      <p id="slots-empty" hidden>Нет свободных слотов. Выберите другой день или корт.</p>
       <div id="slot-options" role="radiogroup" aria-labelledby="time-heading"></div>
       <p class="footnote">Время местное. Сумма указана за час аренды корта.</p>
     </section>
 
     <section class="summary" aria-label="Твой выбор">
       <div class="summary-inner">
-        <div class="desktop-selection"><svg class="icon" aria-hidden="true"><use href="#calendar"/></svg>
-          <span id="chosen-day"></span>
-        </div>
-        <div class="chosen" aria-live="polite" aria-atomic="true">
-          <span id="chosen-time"></span>
-          <strong id="chosen-price"></strong>
+        <div class="summary-info" aria-live="polite" aria-atomic="true">
+          <div class="selection-date"><svg class="icon" aria-hidden="true"><use href="#calendar"/></svg>
+            <span id="chosen-day"></span>
+          </div>
+          <div class="chosen">
+            <span id="chosen-time"></span>
+            <strong id="chosen-price"></strong>
+          </div>
         </div>
         <button id="book" type="button" class="primary" aria-haspopup="dialog" disabled>
           Забронировать <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
@@ -148,24 +155,63 @@
       <div class="stamp"><svg class="icon" aria-hidden="true"><use href="#check"/></svg></div>
       <h2 id="receipt-title" tabindex="-1">Запись создана в демо</h2>
       <p id="receipt-details"></p>
-      <p>Это тестовая бронь. Деньги не списаны, настоящий корт не занят.</p>
-      <a href="admin.html" data-surface-link class="primary">Проверить в расписании <svg class="icon" aria-hidden="true"><use href="#go"/></svg></a>
-      <a id="new-demo" href="player.html">Начать демо заново</a>
+      <dl class="receipt-facts">
+        <div><dt>Стоимость по демо</dt><dd id="receipt-price"></dd></div>
+        <div><dt>Списано</dt><dd>0 ₽</dd></div>
+      </dl>
+      <p>Настоящий корт не занят. В «Моих бронях» можно ещё раз посмотреть дату, корт и время.</p>
+      <button id="open-bookings" type="button" class="primary" aria-haspopup="dialog">Открыть «Мои брони» <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+      <div class="receipt-links">
+        <a href="admin.html" data-surface-link>Запись в демо-расписании клуба <svg class="icon" aria-hidden="true"><use href="#go"/></svg></a>
+        <a id="new-demo" href="player.html">Начать демо заново</a>
+      </div>
     </section>
   </main>
 
   <footer>
     <span id="scope">Демонстрация без реальных бронирований</span>
-    <label class="picker host">
-      <span class="sr">Режим просмотра без подключения к мессенджеру</span>
-      <select data-host-picker>
-        <option value="web">В браузере</option>
-        <option value="telegram">Telegram · демо</option>
-        <option value="max">MAX · демо</option>
-      </select>
-      <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
-    </label>
+    <details class="demo-tools">
+      <summary>Режимы демонстрации</summary>
+      <div class="demo-options">
+        <div class="picker theme">
+          <label for="demo-theme">Тема</label>
+          <select id="demo-theme" data-theme-picker data-migo-select>
+            <option value="court">Club Court</option>
+            <option value="night">Urban Night</option>
+            <option value="soft">Soft Arena</option>
+          </select>
+        </div>
+        <div class="picker host">
+          <label for="demo-host">Режим просмотра</label>
+          <select id="demo-host" data-host-picker data-migo-select>
+            <option value="web">В браузере</option>
+            <option value="telegram">Telegram · демо</option>
+            <option value="max">MAX · демо</option>
+          </select>
+        </div>
+        <a class="to-admin" href="admin.html" data-surface-link>Демо для клуба <svg class="icon" aria-hidden="true"><use href="#go"/></svg></a>
+      </div>
+    </details>
   </footer>
+
+  <dialog id="my-bookings-dialog" aria-labelledby="my-bookings-title" aria-describedby="my-bookings-note">
+    <div class="dialog-heading">
+      <h2 id="my-bookings-title">Мои брони</h2>
+      <form method="dialog">
+        <button type="submit" class="dialog-close" autofocus aria-label="Закрыть «Мои брони»">
+          <svg class="icon" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </form>
+    </div>
+    <p id="my-bookings-note" class="dialog-note">Демо-кабинет игрока. Вход не нужен.</p>
+    <p id="my-bookings-empty">Пока нет записей. Выберите время в расписании.</p>
+    <dl id="my-bookings-record" hidden>
+      <div><dt>Дата</dt><dd id="my-bookings-date"></dd></div>
+      <div><dt>Время</dt><dd id="my-bookings-time"></dd></div>
+      <div><dt>Корт</dt><dd id="my-bookings-court"></dd></div>
+      <div><dt>Списано</dt><dd>0 ₽</dd></div>
+    </dl>
+  </dialog>
 
   <dialog id="booking-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-note">
     <div class="dialog-heading">

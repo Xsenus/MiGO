@@ -1,0 +1,28 @@
+/* MiGO spacing, type and motion contract. Fontsource blobs pinned in UI_SYSTEM.md. */
+@font-face{font-family:Manrope;src:url("fonts/manrope-cyrillic.woff2") format("woff2");font-weight:200 800;font-style:normal;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:Manrope;src:url("fonts/manrope-latin.woff2") format("woff2");font-weight:200 800;font-style:normal;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+:root{
+ --ui-display:Manrope,system-ui,-apple-system,"Segoe UI",sans-serif;
+ --ui-copy:system-ui,-apple-system,"Segoe UI",sans-serif;
+ --ui-space-1:4px;--ui-space-2:8px;--ui-space-3:12px;--ui-space-4:16px;--ui-space-5:20px;--ui-space-6:24px;--ui-space-8:32px;--ui-space-10:40px;
+ --ui-hit:44px;--ui-radius:12px;--ui-panel-radius:18px;
+ --ui-type-meta:.8125rem;--ui-type-body:1rem;--ui-type-label:.875rem;
+ --ui-fast:140ms;--ui-overlay-time:190ms;--ui-ease:cubic-bezier(.2,.7,.2,1);
+ --ui-paper:var(--bg,var(--paper,#f3f5ef));--ui-surface:var(--card,var(--surface,#fff));
+ --ui-ink:var(--fg,var(--ink,#293236));--ui-muted:var(--muted,#526059);
+ --ui-line:var(--line,#dce2d6);--ui-ring:var(--focus,var(--ring,#265a40));
+ --ui-accent:var(--accent,#b7e53a);--ui-accent-ink:var(--on,var(--accent-ink,#293236));
+ --ui-good:var(--goodfg,var(--good,#285b3d));--ui-warn:var(--holdfg,var(--warn,#744617));
+ --ui-danger:var(--issuefg,var(--danger,#962f28));
+ --u-bg:var(--ui-paper);--u-surface:var(--ui-surface);--u-ink:var(--ui-ink);--u-muted:var(--ui-muted);
+ --u-border:var(--ui-line);--u-accent:var(--ui-accent);--u-on-accent:var(--ui-accent-ink);--u-focus:var(--ui-ring);--u-radius:var(--ui-radius);
+}
+:root[data-theme=night]{--ui-radius:10px;--ui-panel-radius:16px}
+:root[data-theme=soft]{--ui-radius:14px;--ui-panel-radius:22px}
+body{font-family:var(--ui-copy)}
+h1,h2,h3,.wordmark{font-family:var(--ui-display)}
+button,input,select,textarea{font-family:inherit}
+@media(prefers-reduced-motion:reduce){
+ :root{--ui-fast:0ms;--ui-overlay-time:0ms}
+ *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}

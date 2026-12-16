@@ -4,6 +4,11 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Компоненты MiGO</title>
 <link rel="stylesheet" href="../design-preview/preview.css"><link rel="stylesheet" href="lab.css">
+<link rel="stylesheet" href="../ui-controls/tokens.css">
+<link rel="stylesheet" href="../ui-controls/pickers.css">
+<link rel="stylesheet" href="../ui-controls/feedback.css">
+<script defer src="../ui-controls/pickers.js"></script>
+<script defer src="../ui-controls/feedback.js"></script>
 <script defer src="catalog.js"></script>
 </head>
 <body><svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
@@ -15,7 +20,7 @@
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19 7v5h-5M19 12a7 7 0 1 0-1.5 4.5"/></symbol>
 </defs></svg>
 <a class="skip" href="#catalog">К образцам</a>
-<header class="mast"><div class="mast-inner"><a href="#demo" class="wordmark">MiGO<span>Пиклбол</span></a><a class="back-link" href="../design-preview/index.html">Бронирование и CRM <span aria-hidden="true">↗</span></a></div></header>
+<header class="mast"><div class="mast-inner"><a href="#demo" class="wordmark">MiGO<span>Пиклбол</span></a><a class="back-link" href="../product-preview/player.html">Бронирование и CRM <span aria-hidden="true">↗</span></a></div></header>
 <main class="lab" id="demo">
 <div class="headline">
 <div><p class="kicker">Библиотека интерфейса</p><h1>Компоненты MiGO</h1><p class="lead">Один набор для записи на корт, календаря и работы клуба.</p></div>
@@ -43,5 +48,5 @@
 </div>
 <footer>Образцы с условными данными, без API, платежей и передачи введённых значений.</footer>
 </main>
-<dialog id="demo-dialog" aria-labelledby="demo-title"><div class="dialog-head"><h2 id="demo-title">Перенести занятие?</h2><p>Корт А · сегодня в 16:00. Это демонстрация: занятие не изменится.</p></div><form method="dialog" class="inline end"><button value="cancel" autofocus type="submit">Отмена</button><button value="confirm" class="primary" type="submit">Готово</button></form></dialog>
+<dialog id="demo-dialog" aria-labelledby="demo-title" aria-describedby="demo-detail"><div class="dialog-head"><span class="dialog-symbol" aria-hidden="true"><svg class="glyph"><use href="#i-clock"></use></svg></span><p class="kicker">Демонстрация · Бронь</p><h2 id="demo-title">Перенести занятие?</h2><p id="demo-detail">Корт А · сегодня в 16:00. Занятие не изменится.</p></div><form method="dialog" class="dialog-actions"><button id="demo-back" value="cancel" autofocus type="submit">Отмена</button><button id="demo-confirm" value="confirm" class="primary" type="submit">Готово</button></form></dialog>
 </body></html>
