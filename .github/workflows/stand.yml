@@ -15,6 +15,7 @@ on:
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
       - 'scripts/catalog_time_proof.py'
+      - 'scripts/availability_ledger_proof.py'
       - 'scripts/test_catalog_time_proof.py'
       - 'scripts/bench_seed.py'
       - 'scripts/seed_fixture.py'
@@ -93,5 +94,5 @@ jobs:
       - name: Verify deterministic synthetic PostgreSQL seed and query shapes
         run: python3 scripts/bench_seed.py --pg-bin /usr/lib/postgresql/18/bin
 
-      - name: Prove catalog, Npgsql pool, IANA dates and half-open resource intervals
-        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time
+      - name: Prove catalog, Npgsql pool, IANA time and single-ledger invariants
+        run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules
