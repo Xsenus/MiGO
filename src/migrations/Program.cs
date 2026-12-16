@@ -5,25 +5,29 @@ using Npgsql;
 
 const string migratorRole = "migo_migrator";
 
-if (args is ["--describe"])
+var describeCatalog = args is ["--describe-catalog"];
+if (args is ["--describe"] || describeCatalog)
 {
     // Описание состава без попытки соединения (OpenConnection / Migrate здесь не вызываются).
-    var descriptorOptions = new DbContextOptionsBuilder<StandMigrationContext>()
-        .UseNpgsql(options => options.MigrationsHistoryTable("__EFMigrationsHistory", "migo_meta"))
-        .Options;
-    await using var descriptor = new StandMigrationContext(descriptorOptions);
+    await using var descriptor = describeCatalog
+        ? (DbContext)new CatalogMigrationContext(new DbContextOptionsBuilder<CatalogMigrationContext>()
+            .UseNpgsql(options => options.MigrationsHistoryTable(CatalogBaseline.History, "migo_meta")).Options)
+        : new StandMigrationContext(new DbContextOptionsBuilder<StandMigrationContext>()
+            .UseNpgsql(options => options.MigrationsHistoryTable("__EFMigrationsHistory", "migo_meta")).Options);
+    var expected = describeCatalog ? CatalogBaseline.Id : StandBaseline.Id;
     if (descriptor.Database.HasPendingModelChanges() ||
-        !descriptor.Database.GetMigrations().SequenceEqual([StandBaseline.Id]))
+        !descriptor.Database.GetMigrations().SequenceEqual([expected]))
     {
-        Console.Error.WriteLine("Техническая baseline не совпадает со снимком EF.");
+        Console.Error.WriteLine("Версия не совпадает со снимком EF.");
         return 1;
     }
 
-    Console.WriteLine(StandBaseline.Id);
+    Console.WriteLine(expected);
     return 0;
 }
 
-var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
+var catalog = args is ["--catalog", _];
+var socket = StandSocket.Find(catalog ? args[1] : args.Length == 1 ? args[0] : null);
 if (socket is null || !Console.IsInputRedirected)
 {
     Console.Error.WriteLine("Нужен частный сокет одноразового стенда и пароль через stdin.");
@@ -78,24 +82,31 @@ try
         await selectOwner.ExecuteNonQueryAsync(deadline.Token);
     }
 
-    stage = "применение технической версии";
+    stage = catalog ? "применение каталога" : "применение технической версии";
     // EF использует то же уже открытое выделенное соединение без пула/повторов роли.
-    var options = new DbContextOptionsBuilder<StandMigrationContext>()
-        .UseNpgsql(connection, postgres => postgres.MigrationsHistoryTable("__EFMigrationsHistory", "migo_meta"))
-        .Options;
-    await using var context = new StandMigrationContext(options);
+    await using var context = catalog
+        ? (DbContext)new CatalogMigrationContext(new DbContextOptionsBuilder<CatalogMigrationContext>()
+            .UseNpgsql(connection, postgres => postgres.MigrationsHistoryTable(CatalogBaseline.History, "migo_meta")).Options)
+        : new StandMigrationContext(new DbContextOptionsBuilder<StandMigrationContext>()
+            .UseNpgsql(connection, postgres => postgres.MigrationsHistoryTable("__EFMigrationsHistory", "migo_meta")).Options);
+    var expected = catalog ? CatalogBaseline.Id : StandBaseline.Id;
     await context.Database.MigrateAsync(deadline.Token);
-    if (!(await context.Database.GetAppliedMigrationsAsync(deadline.Token)).SequenceEqual([StandBaseline.Id]))
+    if (!(await context.Database.GetAppliedMigrationsAsync(deadline.Token)).SequenceEqual([expected]))
     {
         throw new InvalidOperationException();
     }
 
-    Console.WriteLine("Техническая baseline подтверждена.");
+    Console.WriteLine(catalog ? "Каталог подтверждён." : "Техническая baseline подтверждена.");
     return 0;
 }
 catch (Exception error) when (error is NpgsqlException or InvalidOperationException or
                               OperationCanceledException or TimeoutException)
 {
     Console.Error.WriteLine($"Мигратор: отказ, этап «{stage}».");
+    // Для частной репетиции отличаем откат по CHECK от ошибок подключения, без сообщения SQL-сервера.
+    if (catalog && error is PostgresException postgresError)
+    {
+        Console.Error.WriteLine($"Каталог: SQLSTATE {postgresError.SqlState}.");
+    }
     return 1;
 }
