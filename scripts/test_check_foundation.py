@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_foundation import REQUIRED, check
+from check_foundation import REQUIRED, check, check_roadmap
 
 
 class FoundationTest(unittest.TestCase):
@@ -13,7 +13,7 @@ class FoundationTest(unittest.TestCase):
         self.tracked = set(REQUIRED)
         for name in self.tracked:
             self.write(name, "")
-        self.write("docs/ROADMAP.md", "- [ ] **MIGO-001** task\n")
+        self.write("docs/ROADMAP.md", "- [ ] **MIGO-001** task\n  - Зависимости: —.\n")
 
     def write(self, name, value):
         p = self.root / name
@@ -31,10 +31,30 @@ class FoundationTest(unittest.TestCase):
         self.assertIn("unique IDs", self.errors())
 
     def test_closed_requires_progress(self):
-        self.write("docs/ROADMAP.md", "- [x] **MIGO-001** done")
+        self.write("docs/ROADMAP.md", "- [x] **MIGO-001** done\n  - Зависимости: —.")
         self.assertIn("no progress record: MIGO-001", self.errors())
         self.write("docs/PROGRESS.md", "| MIGO-001 | done | verified via PR |")
         self.assertEqual("", self.errors())
+
+    def test_child_parent_and_unknown_dependency(self):
+        content = (
+            "- [ ] **MIGO-001** x\n  - Зависимости: `MIGO-404`.\n"
+            "  - [ ] **MIGO-102-01** misplaced\n"
+        )
+        text = "\n".join(check_roadmap(content, ""))
+        self.assertIn("Unknown roadmap dependency", text)
+        self.assertIn("not under its declared parent", text)
+
+    def test_cycles_and_unclosed_child(self):
+        content = (
+            "- [x] **MIGO-001** x\n  - Зависимости: `MIGO-102`.\n"
+            "  - [ ] **MIGO-001-01** child\n"
+            "- [ ] **MIGO-102** y\n  - Зависимости: `MIGO-001`.\n"
+        )
+        text = "\n".join(check_roadmap(content, "| MIGO-001 | evidence |"))
+        self.assertIn("Circular roadmap dependency", text)
+        self.assertIn("Closed parent depends on open", text)
+        self.assertIn("Closed parent contains open child", text)
 
     def test_markdown_link(self):
         self.write("README.md", "[missing](no-such-file.md)")

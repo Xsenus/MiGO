@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru" data-theme="court">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>MiGO — три концепции</title><link rel="stylesheet" href="preview.css"><script src="preview.js" defer></script></head>
+<body>
+<a class="skip" href="#demo">К сравнению</a>
+<header class="top"><span class="brand">MiGO<span> / </span>UI STUDY</span><span>Каркас · Синтетические данные</span></header>
+<main id="demo">
+<section class="intro" aria-labelledby="direction">
+<p class="eyebrow" id="edition">01 · БАЗОВОЕ НАПРАВЛЕНИЕ</p>
+<h1 id="direction">Club Court</h1>
+<p id="lead">Светлый спортивный интерфейс, графит и энергичный лаймовый акцент.</p>
+<fieldset class="themes"><legend>Сравнить направление</legend>
+<label><input type="radio" name="theme" value="court" checked> Club Court</label>
+<label><input type="radio" name="theme" value="night"> Urban Night</label>
+<label><input type="radio" name="theme" value="soft"> Soft Arena</label>
+</fieldset>
+</section>
+<div class="demos">
+<section class="pane booking" aria-labelledby="booking">
+<header><p class="eyebrow">01 · САЙТ И MINI APP</p><h2 id="booking">Забронировать корт</h2><p>Пример выбора слота. Реальной записи нет.</p></header>
+<form id="slots">
+<fieldset><legend>Свободное время · демонстрационный день</legend>
+<label class="slot"><input type="radio" name="slot" value="16:00" checked><span><strong>16:00</strong><small>Корт A · 60 мин</small></span><span class="badge success">Свободно</span></label>
+<label class="slot unavailable"><input type="radio" name="slot" value="17:00" disabled><span><strong>17:00</strong><small>Корт A · 60 мин</small></span><span class="badge hold">Занято</span></label>
+<label class="slot"><input type="radio" name="slot" value="18:00"><span><strong>18:00</strong><small>Корт B · 60 мин</small></span><span class="badge success">Свободно</span></label>
+</fieldset>
+<div class="total"><span>К подтверждению</span><output id="chosen">16:00 · 60 мин</output></div>
+<button class="primary" type="submit">Показать подтверждение</button>
+<p id="notice" class="notice" role="status"></p>
+</form>
+</section>
+<section class="pane crm" aria-labelledby="crm">
+<header><p class="eyebrow">02 · РАБОЧЕЕ МЕСТО</p><h2 id="crm">Расписание сегодня</h2><p>Один источник данных для сайта и сотрудников.</p></header>
+<div class="stats"><div><span>Брони</span><strong>04</strong></div><div><span>На удержании</span><strong>01</strong></div><div><span>Нужна проверка</span><strong>01</strong></div></div>
+<table>
+<caption>Демонстрационная выборка</caption><thead><tr><th scope="col">Время</th><th scope="col">Ресурс</th><th scope="col">Состояние</th></tr></thead>
+<tbody><tr><th scope="row">16:00</th><td>Корт A</td><td><span class="badge success">Оплачено</span></td></tr><tr><th scope="row">17:00</th><td>Корт A</td><td><span class="badge hold">Удержание</span></td></tr><tr><th scope="row">18:00</th><td>Корт B</td><td><span class="badge issue">Проверка</span></td></tr></tbody>
+</table>
+<details><summary>Что сравниваем</summary><p>Заметность действия, контраст статусов, плотность календаря и удобство на узком экране.</p></details>
+</section>
+</div>
+<footer>Дизайн-образец, не приложение · Без внешних ресурсов и реальных операций</footer>
+</main>
+</body>
+</html>
