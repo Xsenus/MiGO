@@ -187,6 +187,30 @@ public sealed class StandIdentityBoundaryTests
     }
 
     [Fact]
+    public void IntentCannotPredateItsStoredSessionAndRejectionDoesNotConsumeTheEvent()
+    {
+        var clock = new TestClock();
+        var beforeSession = Intent(50, Sa, Tg) with { StartsAt = T0.AddMinutes(-2) };
+        var valid = Intent(51, Sa, Tg) with { StartsAt = T0 };
+        var prematureProof = Proof(beforeSession) with { OccurredAt = T0.AddMinutes(-1) };
+        var boundary = Boundary(clock, [beforeSession, valid]);
+        Assert.True(boundary.IsSessionCurrent(Sa));
+        Assert.False(boundary.ConfirmLink(Sa, beforeSession.Id, prematureProof));
+        Assert.False(boundary.ConfirmLink(Sa, beforeSession.Id, prematureProof with { OccurredAt = T0 }));
+        Assert.False(boundary.HasConfirmedLink(Sa, Tg));
+
+        // Тот же scoped event ID не сгорел на отказе; допустимы равные начала сессии, намерения и события.
+        var validProof = Proof(valid) with { OccurredAt = T0 };
+        Assert.Equal(prematureProof.EventId, validProof.EventId);
+        Assert.True(boundary.ConfirmLink(Sa, valid.Id, validProof));
+        Assert.True(boundary.HasConfirmedLink(Sa, Tg));
+
+        clock.UtcNow = T0;
+        var atStart = Boundary(clock, [valid]);
+        Assert.True(atStart.ConfirmLink(Sa, valid.Id, validProof));
+    }
+
+    [Fact]
     public void OneVerifiedEventCannotCreateAnotherLinkAndTheFirstOwnerCannotBeReplaced()
     {
         var first = Intent(50, Sa, Tg);

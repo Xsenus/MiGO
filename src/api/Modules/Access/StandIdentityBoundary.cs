@@ -38,7 +38,7 @@ internal sealed class StandIdentityBoundary(TimeProvider clock, IEnumerable<Stan
     internal bool IsSessionCurrent(StandSessionSelection selection)
     {
         lock (gate)
-            return IsSessionCurrentUnderLock(selection, clock.GetUtcNow());
+            return CurrentSessionUnderLock(selection, clock.GetUtcNow()) is not null;
     }
 
     internal void RevokeSession(Guid sessionId)
@@ -59,9 +59,11 @@ internal sealed class StandIdentityBoundary(TimeProvider clock, IEnumerable<Stan
         {
             // Время и актуальность перечитываются после захвата: ожидание не продлевает срок.
             var now = clock.GetUtcNow();
-            if (!IsSessionCurrentUnderLock(selection, now) || intentId == Guid.Empty || verified is null ||
+            if (CurrentSessionUnderLock(selection, now) is not { } session || intentId == Guid.Empty || verified is null ||
                 !pendingIntents.TryGetValue(intentId, out var intent) || intent.Selection != selection ||
-                !intent.Identity.Valid || !InWindow(intent.StartsAt, intent.ExpiresAt, now) ||
+                // Даже действительное сейчас намерение не может предшествовать сессии, к которой оно привязано.
+                !intent.Identity.Valid || intent.StartsAt < session.StartsAt ||
+                !InWindow(intent.StartsAt, intent.ExpiresAt, now) ||
                 verified.EventId == Guid.Empty || verified.IntentId != intentId || verified.Identity != intent.Identity ||
                 verified.OccurredAt < intent.StartsAt || !InWindow(verified.OccurredAt, verified.ExpiresAt, now))
                 return false;
@@ -80,14 +82,14 @@ internal sealed class StandIdentityBoundary(TimeProvider clock, IEnumerable<Stan
     internal bool HasConfirmedLink(StandSessionSelection selection, StandExternalIdentity identity)
     {
         lock (gate)
-            return IsSessionCurrentUnderLock(selection, clock.GetUtcNow()) && identity.Valid &&
+            return CurrentSessionUnderLock(selection, clock.GetUtcNow()) is not null && identity.Valid &&
                 linkedAccounts.TryGetValue(identity, out var accountId) && accountId == selection.Scope.AccountId;
     }
 
-    private bool IsSessionCurrentUnderLock(StandSessionSelection selection, DateTimeOffset now) =>
+    private StandSessionFact? CurrentSessionUnderLock(StandSessionSelection selection, DateTimeOffset now) =>
         selection.SessionId != Guid.Empty && selection.Scope.Valid && currentMemberships.Contains(selection.Scope) &&
         currentSessions.TryGetValue(selection.SessionId, out var current) && current.Selection == selection &&
-        InWindow(current.StartsAt, current.ExpiresAt, now);
+        InWindow(current.StartsAt, current.ExpiresAt, now) ? current : null;
 
     private static bool InWindow(DateTimeOffset start, DateTimeOffset end, DateTimeOffset now) =>
         start != default && end != default && now != default && start <= now && now < end;
