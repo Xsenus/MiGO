@@ -2,6 +2,9 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args.Length == 2 && args[0] == "--booking-rls-read")
+    return await BookingRlsReadProof.RunAsync(args[1]);
+
 var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
 if (socket is null || !Console.IsInputRedirected)
 {
