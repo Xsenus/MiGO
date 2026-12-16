@@ -187,7 +187,7 @@ const catalogue = [
    [
     "list",
     "Список / действия строки",
-    "<ul class='rows'><li>Запись A <button type='button'>Открыть</button></li><li>Запись B <button type='button'>Открыть</button></li></ul>",
+    "<ul class='rows'><li>Запись A <button type='button' aria-label='Открыть запись A'>Открыть</button></li><li>Запись B <button type='button' aria-label='Открыть запись B'>Открыть</button></li></ul>",
     "Задать уникальные доступные имена кнопок в production."
    ],
    [

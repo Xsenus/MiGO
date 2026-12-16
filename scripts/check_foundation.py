@@ -1,6 +1,7 @@
 """Checks intentionally limited to the public project foundation."""
 import re
 import subprocess
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,43 @@ REF = re.compile(r"\x60(MIGO-(?:D\d{2}|\d{3}))\x60")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 BLOCKED_EXT = {".key", ".pem", ".pfx", ".p12", ".jks", ".dump", ".bak", ".docx", ".xlsx"}
-TEXT_EXT = {".md", ".yml", ".yaml", ".json", ".py", ".txt", ".ts", ".tsx", ".cs", ".sql"}
+TEXT_EXT = {".md", ".yml", ".yaml", ".json", ".py", ".txt", ".ts", ".tsx", ".cs", ".sql", ".html", ".css", ".js"}
+
+
+class PreviewParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.refs = []
+        self.ids = []
+        self.labels = []
+
+    def handle_starttag(self, tag, pairs):
+        attrs = dict(pairs)
+        if attrs.get("id"):
+            self.ids.append(attrs["id"])
+        if tag == "label" and attrs.get("for"):
+            self.labels.append(attrs["for"])
+        self.refs.extend(attrs[key] for key in ("src", "href", "action") if attrs.get(key))
+
+
+def check_preview(root, path, content, tracked):
+    parser = PreviewParser()
+    parser.feed(content)
+    errors = []
+    if len(set(parser.ids)) != len(parser.ids):
+        errors.append(f"Duplicate element ID: {path.name}")
+    if set(parser.labels) - set(parser.ids):
+        errors.append(f"Unknown label target: {path.name}")
+    for ref in parser.refs:
+        if ref.startswith("#"):
+            continue
+        if ref.startswith("/") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", ref):
+            errors.append(f"External reference in offline preview: {path.name}")
+            continue
+        target = (path.parent / ref.split("#", 1)[0]).resolve()
+        if not target.is_relative_to(root.resolve()) or target.relative_to(root.resolve()).as_posix() not in tracked:
+            errors.append(f"Missing tracked preview resource: {path.name} -> {ref}")
+    return errors
 
 
 def tracked_paths(root):
@@ -55,6 +92,8 @@ def check(root, tracked):
             continue
         if PRIVATE_KEY.search(value):
             errors.append(f"Private key marker in: {name}")
+        if rel.suffix.lower() == ".html" and rel.parent.as_posix() in ("docs/design-preview", "docs/component-lab"):
+            errors.extend(check_preview(root, path, value, tracked))
         if rel.suffix.lower() != ".md":
             continue
         for ref in LINK.findall(value):
@@ -87,25 +126,31 @@ def check_roadmap(roadmap, progress):
     for pad, mark, task, title, deps in tasks:
         marks[task] = mark.lower()
         if pad:
-            if len(pad) != 2 or task.rsplit("-", 1)[0] != parent:
+            if len(pad) != 2 or task.count("-") != 2 or task.rsplit("-", 1)[0] != parent:
                 errors.append(f"Child task is not under its declared parent: {task}")
             child_parent[task] = parent
             suffixes = re.findall(r"\[после: ([^\]\n]+)\]", title)
-            if "[после:" in title and len(suffixes) != 1:
+            markers = re.findall(r"\[\s*после\b", title, re.I)
+            if len(markers) != len(suffixes) or len(markers) > 1 or (suffixes and not title.strip().endswith("[после: " + suffixes[0] + "]")):
                 errors.append(f"Malformed child dependencies: {task}")
             values = [item.strip() for item in suffixes[0].split(",")] if suffixes else []
             if any(not ID.fullmatch(item) for item in values) or len(values) != len(set(values)):
                 errors.append(f"Malformed child dependencies: {task}")
             explicit[task] = values
+            prose = re.sub(r"\[после: [^\]\n]+\]$", "", title.strip())
+            if not re.fullmatch(r"·\s+.+?\.\s+Доказательство:\s+\S.*", prose.strip()):
+                errors.append(f"Child task needs a title and evidence: {task}")
         else:
+            if task.count("-") != 1 or not title.strip().startswith("· "):
+                errors.append(f"Invalid top-level roadmap task: {task}")
             parent = task
             needs = REF.findall(deps)
             normalized = ", ".join(chr(96) + item + chr(96) for item in needs) + "."
             if deps.strip() not in (normalized if needs else "—.",):
                 errors.append(f"Parent dependency line is missing or malformed: {task}")
             explicit[task] = needs
-        if marks[task] == "x" and not re.search(r"^\|\s*" + task + r"\s*\|", progress, re.M):
-            errors.append(f"Closed roadmap task has no progress record: {task}")
+        if marks[task] == "x" and not re.search(r"^\|\s*" + task + r"\s*\|\s*принято\s*\|[^|\n]+\|\s*[^|\n\s][^|\n]*\|", progress, re.M | re.I):
+            errors.append(f"Closed roadmap task has no accepted evidence: {task}")
 
     for task in ids:
         owner = child_parent.get(task)
