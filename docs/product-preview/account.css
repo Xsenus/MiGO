@@ -38,8 +38,6 @@ h2{margin:0;font-size:clamp(1.16rem,2vw,1.4rem);line-height:1.2}
 .record-states div,.details-grid div{display:grid;grid-template-columns:minmax(78px,.77fr) minmax(0,1fr);gap:4px 8px;align-items:baseline;font-size:.88rem}
 dt{color:var(--muted)}
 dd{margin:0;overflow-wrap:anywhere;font-weight:650}
-dd[data-tone=good]{color:var(--good)}
-dd[data-tone=warn]{color:var(--warn)}
 dd[data-tone=danger]{color:var(--danger)}
 .record-end{display:grid;justify-items:end;gap:4px}
 .price{white-space:nowrap;font-variant-numeric:tabular-nums}

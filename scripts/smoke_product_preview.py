@@ -58,6 +58,55 @@ def check_layout(page, screen, theme, width):
         assert contrast(*colors) >= 4.5, (theme,a,b,colors)
 
 
+def verify_keyboard_scroll(page, theme, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(ui_url("player", "?theme=" + theme))
+    slots = page.locator("input[data-slot]:enabled")
+    slots.first.press("Space")
+    visited = set()
+    for _ in range(slots.count()):
+        focused = page.locator("input[data-slot]:focus")
+        expect(focused).to_be_checked()
+        visited.add(focused.input_value())
+        assert focused.evaluate("""input => {
+          const r = input.getBoundingClientRect(), bar = document.querySelector('.summary').getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= Math.min(innerHeight, bar.top) + 1;
+        }"""), (theme, width, focused.input_value())
+        page.keyboard.press("ArrowRight")
+    assert len(visited) == slots.count(), (theme, width, visited)
+
+    page.goto(ui_url("admin", "?theme=" + theme))
+    page.locator('#views [data-view="grid"]').press("Enter")
+    page.locator("#board [data-slot]").first.press("ArrowRight")
+    for key, court, time in (
+        ("ArrowRight", 3, "10:00"), ("ArrowDown", 3, "11:00"),
+        ("ArrowLeft", 2, "11:00"), ("ArrowLeft", 1, "11:00"),
+        ("ArrowDown", 1, "12:00"), ("Tab", 2, "12:00"),
+        ("Tab", 3, "12:00"), ("Shift+Tab", 2, "12:00"),
+    ):
+        page.keyboard.press(key)
+        cell = page.locator(f'#board [data-slot="2026-12-19/court-{court}/{time}"]')
+        expect(cell).to_be_focused()
+        assert cell.evaluate("""button => {
+          const r = button.getBoundingClientRect();
+          const board = document.querySelector('#board').getBoundingClientRect();
+          const time = button.closest('tr').querySelector('th').getBoundingClientRect();
+          return r.left >= time.right - 1 && r.right <= board.right + 1 &&
+                 r.top >= 0 && r.bottom <= innerHeight + 1;
+        }"""), (theme, width, court, time)
+
+
+def verify_receipt_canvas(page, theme):
+    page.set_viewport_size({"width": 1440, "height": 920})
+    page.goto(ui_url("player", "?theme=" + theme + "&demoBooking=2026-12-19/court-1/10:00"))
+    expect(page.locator("#receipt-stamp use")).to_have_attribute("href", "#check")
+    canvas, body, short_page = page.evaluate("""() => [
+      getComputedStyle(document.documentElement).backgroundColor, getComputedStyle(document.body).backgroundColor,
+      document.body.getBoundingClientRect().bottom < innerHeight,
+    ]""")
+    assert short_page and canvas == body, (theme, canvas, body)
+
+
 def run(screenshots=None):
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -77,6 +126,11 @@ def run(screenshots=None):
                 if picker.count():
                     setup_select(picker,"soft")
                     expect(page.locator("html")).to_have_attribute("data-theme", "soft")
+
+        for theme in THEMES:
+            for width, height in ((320, 568), (390, 844), (820, 920)):
+                verify_keyboard_scroll(page, theme, width, height)
+            verify_receipt_canvas(page, theme)
 
         page.set_viewport_size({"width": 390, "height": 844})
         page.goto(ui_url("player", "?theme=court&host=telegram"))
@@ -267,7 +321,7 @@ def run(screenshots=None):
         assert not errors, errors
         browser.close()
 
-    print("Product preview: 24 screen/theme/width layouts, host simulations, explicit choice, conflict, changed-price consent, stable time axis and identical admin receipt passed.")
+    print("Product preview: 24 screen/theme/width layouts, 9 keyboard scroll paths, 3 receipt canvases, host simulations, explicit choice, conflict, changed-price consent, stable time axis and identical admin receipt passed.")
 
 
 if __name__ == "__main__":

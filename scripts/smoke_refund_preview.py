@@ -33,6 +33,9 @@ def from_admin_to_account(page, *, booking_state, refund_state):
     expect(page.locator("#receipt-summary")).to_contain_text(PRICE)
     expect(page.locator("#admin-payment-state")).to_have_text(PAYMENT)
     expect(page.locator("#admin-refund-state")).to_have_text(refund_state)
+    tone = "good" if refund_state == CONFIRMED else "" if refund_state == "Нет" else "warn"
+    if tone:
+        expect(page.locator("#admin-refund-state")).to_have_attribute("data-tone", tone)
     expect(page.locator("#admin-check-state")).to_have_text(CHECK)
     snapshot = state(page)
     link = page.get_by_role("link", name="Для игрока").first
@@ -42,6 +45,11 @@ def from_admin_to_account(page, *, booking_state, refund_state):
     expect(page.locator("#receipt-details")).to_contain_text("10:00–11:00")
     expect(page.locator("#receipt-payment")).to_have_text(PAYMENT)
     expect(page.locator("#receipt-refund")).to_have_text(refund_state)
+    expect(page.locator(".receipt .stamp use")).to_have_attribute(
+        "href", "#cancel" if booking_state == "Отменена в демо" else "#check",
+    )
+    if tone:
+        expect(page.locator("#receipt-refund")).to_have_attribute("data-tone", tone)
     expect(page.locator("#receipt-check")).to_have_text(CHECK)
     expect(page.locator(".receipt-facts").get_by_text("0 ₽", exact=True)).to_be_visible()
     assert state(page) == snapshot
@@ -54,6 +62,7 @@ def from_admin_to_account(page, *, booking_state, refund_state):
     expect(card.locator(".time")).to_have_text("19 декабря · 10:00–11:00")
     expect(card.locator(".price")).to_have_text(PRICE)
     expect(card.locator("dd")).to_have_text([booking_state, PAYMENT, refund_state])
+    expect(card.locator("dd").last).to_have_attribute("data-tone", tone)
     assert state(page) == snapshot
     return card
 

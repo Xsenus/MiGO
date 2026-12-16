@@ -101,7 +101,11 @@
     schedule.hidden = true;
     document.querySelector(".summary").hidden = true;
     document.querySelector(".receipt").hidden = false;
-    get("receipt-title").textContent = item.state === "cancelled" ? "Запись отменена в демо"
+    const cancelled = item.state === "cancelled";
+    const stamp = get("receipt-stamp");
+    stamp.dataset.state = item.state;
+    stamp.querySelector("use").setAttribute("href", cancelled ? "#cancel" : "#check");
+    get("receipt-title").textContent = cancelled ? "Запись отменена в демо"
       : item.id !== item.originalId ? "Запись перенесена в демо" : "Запись создана в демо";
     get("receipt-details").textContent = [
       day(item.dayId).date, item.time + "–" + item.end, duration(item), court(item.courtId).name
@@ -113,6 +117,7 @@
       get("receipt-test-" + key).hidden = !item.paid;
       get("receipt-" + key).textContent = value;
     }
+    get("receipt-refund").dataset.tone = values.refundTone;
     if (moveFocus) get("receipt-title").focus();
   }
 
@@ -280,6 +285,7 @@
         get("summary-test-refund").hidden = !saved.paid;
         get("summary-payment").textContent = values.payment;
         get("summary-refund").textContent = values.refund;
+        get("summary-refund").dataset.tone = values.refundTone;
       }
       account.showModal();
     });
