@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -76,13 +77,26 @@ def child(command, env, label, directory, log, exit_signal=signal.SIGTERM):
                 raise RuntimeError(f"{label} не завершился штатно.")
 
 
+def private_socket_path(path):
+    # libpq и postgres трактуют запятую в путях как разделитель списка. Не передаём им неоднозначный Host.
+    full = str(path)
+    if not re.fullmatch(r"/[A-Za-z0-9/._-]+", full) or len(full + "/.s.PGSQL.5432") >= 108:
+        raise ValueError("Нужен однозначный абсолютный путь частного Unix-сокета (лимит Linux).")
+    if path != path.resolve(strict=True):
+        raise ValueError("Путь частного Unix-сокета не должен содержать симлинки.")
+    metadata = path.stat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
+        raise ValueError("Каталог Unix-сокета должен принадлежать текущему пользователю и иметь режим 0700.")
+    return path
+
+
 class Database:
     """Не использует pg_ctl/PGDATA чужой установки; жизненный цикл только своего процесса."""
 
     def __init__(self, binary_directory, temp, env):
         self.bin = binary_directory
-        self.socket = temp
-        self.data = temp / "pg"
+        self.socket = private_socket_path(temp)
+        self.data = self.socket / "pg"
         self.env = env
         self.owner_password = secrets.token_hex(24)
         self.app_password = secrets.token_hex(24)
@@ -116,7 +130,7 @@ class Database:
             wait_for(ready, "PostgreSQL на собственном Unix-сокете", (process,))
             yield process
 
-    def psql(self, role, database, *args, sql=None):
+    def psql(self, role, database, *args, sql=None, timeout=4):
         # Пароли конфигурации не передаются в argv и не выводятся, в том числе при ошибке bootstrap.
         var = {"PGPASSWORD": self.owner_password} if role == "migo_bootstrap" else {"PGPASSWORD": self.app_password}
         if role == "migo_bootstrap":
@@ -125,7 +139,7 @@ class Database:
             [self.bin / "psql", "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
              "--host", self.socket, "--port", "5432", "--username", role, "--dbname", database, *args],
             env={**self.env, **var, "PGCONNECT_TIMEOUT": "2"}, text=True, capture_output=True,
-            timeout=4, **({"input": sql} if sql is not None else {"stdin": subprocess.DEVNULL}),
+            timeout=timeout, **({"input": sql} if sql is not None else {"stdin": subprocess.DEVNULL}),
         )
 
     def bootstrap(self):
@@ -366,7 +380,7 @@ def main():
     except KeyboardInterrupt:
         if args.mode == "smoke":
             raise SystemExit(130)
-    except (RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from None
 
     if temp_path is None or temp_path.exists():

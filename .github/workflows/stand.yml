@@ -12,6 +12,8 @@ on:
       - 'tests/api/**'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
+      - 'scripts/bench_seed.py'
+      - 'scripts/seed_fixture.py'
       - 'scripts/smoke_api_contract.py'
 
 permissions:
@@ -82,3 +84,6 @@ jobs:
           npm run typecheck
       - name: Start isolated stack, stop database and verify recovery
         run: python3 scripts/run_stand.py --mode smoke --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Verify deterministic synthetic PostgreSQL seed and query shapes
+        run: python3 scripts/bench_seed.py --pg-bin /usr/lib/postgresql/18/bin
