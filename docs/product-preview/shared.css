@@ -1,0 +1,15 @@
+/* Prototype palette: one contract with deliberately different editorial treatments. */
+:root{color-scheme:light;--paper:#f3f5ef;--surface:#fff;--ink:#293236;--muted:#535c54;--line:#dce2d6;--accent:#b7e53a;--accent-ink:#293236;--strong:#22362a;--strong-ink:#f6f9ef;--good:#285b3d;--warn:#744617;--danger:#962f28;--ring:#245c43}
+:root[data-theme=night]{color-scheme:dark;--paper:#101522;--surface:#1a2233;--ink:#f2f5ff;--muted:#b9c3dc;--line:#374461;--accent:#8fa8ff;--accent-ink:#131a2b;--strong:#202d49;--strong-ink:#f2f5ff;--good:#aee6c5;--warn:#ffdc99;--danger:#ffc1bd;--ring:#adc0ff}
+:root[data-theme=soft]{--paper:#f8f2e9;--surface:#fff;--ink:#20382f;--muted:#4b6053;--line:#e5dbce;--accent:#17684e;--accent-ink:#fff;--strong:#e4ecde;--strong-ink:#20382f;--good:#176044;--warn:#7b4614;--danger:#9b322b;--ring:#17684e}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;color:var(--ink);background:var(--paper);font:400 16px/1.48 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:inherit;text-underline-offset:.19em}
+button,input,select,textarea{font:inherit;color:inherit}
+button:not(:disabled),select{cursor:pointer}
+svg{display:block}
+:focus-visible{outline:2px solid var(--ring);outline-offset:3px}
+dialog{color:var(--ink);background:var(--surface);border:1px solid var(--line);max-inline-size:calc(100% - 24px)}
+dialog::backdrop{background:#141d26a8}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}

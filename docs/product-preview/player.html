@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="ru" data-theme="court" data-host="web">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Запись на корт · MiGO</title>
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="../ui-controls/tokens.css">
+  <link rel="stylesheet" href="../ui-controls/pickers.css">
+  <link rel="stylesheet" href="../ui-controls/feedback.css">
+  <link rel="stylesheet" href="player.css">
+  <script defer src="../ui-controls/pickers.js"></script>
+  <script defer src="../ui-controls/feedback.js"></script>
+  <script defer src="shared.js"></script>
+  <script defer src="player.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" class="symbols">
+    <defs>
+      <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+      <symbol id="go" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+      <symbol id="calendar" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/>
+      </symbol>
+    </defs>
+  </svg>
+  <header class="masthead">
+    <div class="wordmark">
+      <svg aria-hidden="true" viewBox="0 0 36 32" width="36" height="32">
+        <path d="M9 2H36L27 30H0Z" fill="var(--accent)"/>
+        <path d="M7 8H34M2 24H29M18 8L13 24M4 16H32" fill="none" stroke="var(--accent-ink)" stroke-width="1.5"/>
+        <circle cx="24" cy="12" r="2.4" fill="var(--accent-ink)"/>
+      </svg>
+      MiGO
+    </div>
+    <span class="demo">Демо</span>
+    <button id="my-bookings-link" type="button" class="account-link" aria-haspopup="dialog">Мои брони</button>
+  </header>
+
+  <main class="booking">
+    <div class="poster">
+      <div class="headline">
+        <span>Пиклбол <span aria-hidden="true">/</span> 60 минут</span>
+        <h1>Запись<br>на корт</h1>
+      </div>
+      <svg class="sport" viewBox="0 0 400 300" fill="none" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="sideline" x1="0" y1="0" x2=".85" y2=".65">
+            <stop offset=".22" stop-color="white" stop-opacity="0"/>
+            <stop offset=".66" stop-color="white"/>
+          </linearGradient>
+          <mask id="fade"><rect width="400" height="300" fill="url(#sideline)"/></mask>
+          <radialGradient id="rubber" cx=".28" cy=".23" r=".82">
+            <stop stop-color="var(--ball-light)"/>
+            <stop offset=".43" stop-color="var(--accent)"/>
+            <stop offset=".78" stop-color="var(--ball-shadow)"/>
+            <stop offset=".96" stop-color="var(--ball-floor)"/>
+            <stop offset="1" stop-color="var(--ball-shadow)"/>
+          </radialGradient>
+          <radialGradient id="ground">
+            <stop stop-color="var(--shadow)" stop-opacity=".7"/>
+            <stop offset="1" stop-color="var(--shadow)" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="cut" x2=".3" y2="1">
+            <stop stop-color="var(--hole-rim)"/>
+            <stop offset=".3" stop-color="var(--hole)"/>
+            <stop offset="1" stop-color="var(--ball-floor)"/>
+          </linearGradient>
+          <g id="perforation">
+            <circle r="11" cy=".8" fill="var(--ball-light)" opacity=".72"/>
+            <circle r="10.5" fill="url(#cut)"/>
+          </g>
+        </defs>
+        <g mask="url(#fade)"><g transform="rotate(-28 200 150)">
+          <path d="M-145 123H560V420H-145Z" fill="var(--accent)" opacity=".09"/>
+          <path d="M-170 126H560M-75 224H177M176-50V430M337-60V485" stroke="var(--strong-ink)" stroke-width="3.5" opacity=".62"/>
+          <path d="M-170 234H166V370H-170Z" fill="var(--accent)" opacity=".1"/>
+        </g></g>
+        <ellipse cx="286" cy="221" rx="135" ry="46" transform="rotate(-12 286 221)" fill="url(#ground)"/>
+        <g transform="translate(270 142) rotate(-18)">
+          <circle r="103" fill="url(#rubber)"/>
+          <use href="#perforation" transform="translate(-60 -72) rotate(-40) scale(.9 .39)"/>
+          <use href="#perforation" transform="translate(-19 -88) rotate(-10) scale(.91 .5)"/>
+          <use href="#perforation" transform="translate(28 -83) rotate(21) scale(.96 .58)"/>
+          <use href="#perforation" transform="translate(68 -58) rotate(47) scale(.94 .52)"/>
+          <use href="#perforation" transform="translate(-86 -31) rotate(-69) scale(.93 .45)"/>
+          <use href="#perforation" transform="translate(-41 -38) rotate(-43) scale(1 .84)"/>
+          <use href="#perforation" transform="translate(9 -43) scale(1 .91)"/>
+          <use href="#perforation" transform="translate(52 -20) rotate(67) scale(1 .86)"/>
+          <use href="#perforation" transform="translate(91 -14) rotate(77) scale(.9 .42)"/>
+          <use href="#perforation" transform="translate(-92 15) rotate(82) scale(.95 .41)"/>
+          <use href="#perforation" transform="translate(-54 10) rotate(77) scale(1 .85)"/>
+          <use href="#perforation" transform="translate(-5 3) scale(1.03)"/>
+          <use href="#perforation" transform="translate(38 28) rotate(-54) scale(1 .88)"/>
+          <use href="#perforation" transform="translate(84 32) rotate(-63) scale(.95 .49)"/>
+          <use href="#perforation" transform="translate(-66 56) rotate(50) scale(.98 .55)"/>
+          <use href="#perforation" transform="translate(-24 51) rotate(31) scale(1 .83)"/>
+          <use href="#perforation" transform="translate(19 73) rotate(-15) scale(.98 .7)"/>
+          <use href="#perforation" transform="translate(56 75) rotate(-41) scale(.92 .4)"/>
+          <use href="#perforation" transform="translate(-26 91) rotate(18) scale(.93 .37)"/>
+        </g>
+      </svg>
+    </div>
+
+    <section id="schedule" aria-label="Расписание кортов">
+      <div class="section-heading">
+        <h2 id="date-heading">День игры</h2>
+        <span class="month"><svg class="icon" aria-hidden="true"><use href="#calendar"/></svg>Декабрь 2026</span>
+      </div>
+      <div id="day-options" role="radiogroup" aria-labelledby="date-heading"></div>
+      <div class="section-heading availability">
+        <h2 id="time-heading">Доступное время</h2>
+        <div class="picker court">
+          <label class="sr" for="court-filter">Фильтр по корту</label>
+          <select id="court-filter" data-migo-select><option value="">Все корты</option></select>
+        </div>
+      </div>
+      <div class="slot-controls">
+        <p id="slot-count" role="status"></p>
+        <label class="unavailable-toggle"><input id="show-unavailable" type="checkbox"> Показать недоступные</label>
+      </div>
+      <div id="conflict" role="region" tabindex="-1" aria-labelledby="conflict-title" aria-describedby="conflict-copy" hidden>
+        <div id="conflict-notice">
+          <p id="conflict-title"><strong>Это время уже заняли</strong></p>
+          <p id="conflict-copy"></p>
+        </div>
+        <button id="choose-alternative" type="button" hidden></button>
+      </div>
+      <p id="slots-empty" hidden>Нет свободных слотов. Выберите другой день или корт.</p>
+      <div id="slot-options" role="radiogroup" aria-labelledby="time-heading"></div>
+      <p class="footnote">Время местное. Сумма указана за час аренды корта.</p>
+    </section>
+
+    <section class="summary" aria-label="Твой выбор">
+      <div class="summary-inner">
+        <div class="summary-info" aria-live="polite" aria-atomic="true">
+          <div class="selection-date"><svg class="icon" aria-hidden="true"><use href="#calendar"/></svg>
+            <span id="chosen-day"></span>
+          </div>
+          <div class="chosen">
+            <span id="chosen-time"></span>
+            <strong id="chosen-price"></strong>
+          </div>
+        </div>
+        <button id="book" type="button" class="primary" aria-haspopup="dialog" disabled>
+          К проверке <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <section class="receipt" aria-labelledby="receipt-title" hidden>
+      <div class="stamp"><svg class="icon" aria-hidden="true"><use href="#check"/></svg></div>
+      <h2 id="receipt-title" tabindex="-1">Запись создана в демо</h2>
+      <p id="receipt-details"></p>
+      <dl class="receipt-facts">
+        <div><dt>Номер демозаписи</dt><dd id="receipt-reference"></dd></div>
+        <div><dt>Итого по демо</dt><dd id="receipt-price"></dd></div>
+        <div><dt>Списано</dt><dd>0 ₽</dd></div>
+      </dl>
+      <p>Настоящий корт не занят. В «Моих бронях» можно ещё раз посмотреть дату, корт и время.</p>
+      <button id="open-bookings" type="button" class="primary" aria-haspopup="dialog">Открыть «Мои брони» <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+      <div class="receipt-links">
+        <a href="admin.html" data-surface-link>Запись в демо-расписании клуба <svg class="icon" aria-hidden="true"><use href="#go"/></svg></a>
+        <a id="new-demo" href="player.html">Начать демо заново</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span id="scope">Демонстрация без реальных бронирований</span>
+    <details class="demo-tools">
+      <summary>Режимы демонстрации</summary>
+      <div class="demo-options">
+        <div class="picker theme">
+          <label for="demo-theme">Тема</label>
+          <select id="demo-theme" data-theme-picker data-migo-select>
+            <option value="court">Club Court</option>
+            <option value="night">Urban Night</option>
+            <option value="soft">Soft Arena</option>
+          </select>
+        </div>
+        <div class="picker host">
+          <label for="demo-host">Режим просмотра</label>
+          <select id="demo-host" data-host-picker data-migo-select>
+            <option value="web">В браузере</option>
+            <option value="telegram">Telegram · демо</option>
+            <option value="max">MAX · демо</option>
+          </select>
+        </div>
+        <a class="to-admin" href="admin.html" data-surface-link>Демо для клуба <svg class="icon" aria-hidden="true"><use href="#go"/></svg></a>
+      </div>
+    </details>
+  </footer>
+
+  <dialog id="my-bookings-dialog" aria-labelledby="my-bookings-title" aria-describedby="my-bookings-note">
+    <div class="dialog-heading">
+      <h2 id="my-bookings-title">Мои брони</h2>
+      <form method="dialog">
+        <button type="submit" class="dialog-close" autofocus aria-label="Закрыть «Мои брони»">
+          <svg class="icon" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </form>
+    </div>
+    <p id="my-bookings-note" class="dialog-note">Демо-кабинет игрока. Вход не нужен.</p>
+    <p id="my-bookings-empty">Пока нет записей. Выберите время в расписании.</p>
+    <dl id="my-bookings-record" hidden>
+      <div><dt>Дата</dt><dd id="my-bookings-date"></dd></div>
+      <div><dt>Время</dt><dd id="my-bookings-time"></dd></div>
+      <div><dt>Корт</dt><dd id="my-bookings-court"></dd></div>
+      <div><dt>Длительность</dt><dd id="my-bookings-duration"></dd></div>
+      <div><dt>Номер демозаписи</dt><dd id="my-bookings-reference"></dd></div>
+      <div><dt>Итого по демо</dt><dd id="my-bookings-price"></dd></div>
+      <div><dt>Списано</dt><dd>0 ₽</dd></div>
+    </dl>
+  </dialog>
+
+  <dialog id="booking-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-note">
+    <div class="dialog-heading">
+      <h2 id="confirm-title" tabindex="-1">Проверьте запись</h2>
+      <button id="dismiss" type="button" aria-label="Закрыть и вернуться к выбору">
+        <svg class="icon" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <p id="confirm-note">Демонстрация. Мы не занимаем корт и не списываем деньги.</p>
+    <dl class="review-facts">
+      <div><dt>Дата</dt><dd id="confirm-date"></dd></div>
+      <div><dt>Время</dt><dd id="confirm-time"></dd></div>
+      <div><dt>Длительность</dt><dd id="confirm-duration"></dd></div>
+      <div><dt>Корт</dt><dd id="confirm-court"></dd></div>
+    </dl>
+    <dl class="review-total">
+      <div><dt>Итого за аренду</dt><dd id="confirm-price"></dd></div>
+    </dl>
+    <section id="quote-warning" class="review-warning" role="region" tabindex="-1" aria-labelledby="quote-warning-title" aria-describedby="quote-warning-copy" hidden>
+      <h3 id="quote-warning-title">Цена изменилась</h3>
+      <dl class="quote-diff">
+        <div><dt>Было</dt><dd id="quote-old-price"></dd></div>
+        <div><dt>Стало</dt><dd id="quote-new-price"></dd></div>
+      </dl>
+      <p id="quote-warning-copy">Запись ещё не создана. Подтвердите новую сумму или вернитесь к выбору.</p>
+    </section>
+    <details class="review-rules">
+      <summary>Условия отмены · пример</summary>
+      <p>До подтверждения можно вернуться и изменить выбор. Это пример для демо, а не правила клуба: настоящая бронь и оплата здесь не создаются.</p>
+    </details>
+    <div class="review-actions">
+      <button id="confirm" type="button" class="primary">Подтвердить демозапись</button>
+      <button id="review-back" type="button">Вернуться к выбору</button>
+    </div>
+    <div class="review-scenarios" role="group" aria-label="Сценарии демонстрации">
+      <p>Сценарии демо</p>
+      <button id="simulate-price-change" type="button">Показать изменение цены</button>
+      <button id="simulate-conflict" type="button">Показать конфликт времени</button>
+    </div>
+  </dialog>
+</body>
+</html>

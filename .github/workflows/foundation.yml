@@ -1,0 +1,28 @@
+name: Foundation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foundation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  foundation:
+    name: foundation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 at repository setup
+        with:
+          persist-credentials: false
+      - name: Validate project foundation
+        run: |
+          python3 scripts/check_foundation.py
+          python3 -m unittest discover -s scripts -p 'test_*.py'

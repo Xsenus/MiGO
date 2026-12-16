@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru" data-theme="court" data-mode="auto">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>Компоненты MiGO</title>
+<link rel="stylesheet" href="../design-preview/preview.css"><link rel="stylesheet" href="lab.css">
+<link rel="stylesheet" href="../ui-controls/tokens.css">
+<link rel="stylesheet" href="../ui-controls/pickers.css">
+<link rel="stylesheet" href="../ui-controls/feedback.css">
+<script defer src="../ui-controls/pickers.js"></script>
+<script defer src="../ui-controls/feedback.js"></script>
+<script defer src="catalog.js"></script>
+</head>
+<body><svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4m0 3v.1"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19 7v5h-5M19 12a7 7 0 1 0-1.5 4.5"/></symbol>
+</defs></svg>
+<a class="skip" href="#catalog">К образцам</a>
+<header class="mast"><div class="mast-inner"><a href="#demo" class="wordmark">MiGO<span>Пиклбол</span></a><a class="back-link" href="../product-preview/player.html">Бронирование и CRM <span aria-hidden="true">↗</span></a></div></header>
+<main class="lab" id="demo">
+<div class="headline">
+<div><p class="kicker">Библиотека интерфейса</p><h1>Компоненты MiGO</h1><p class="lead">Один набор для записи на корт, календаря и работы клуба.</p></div>
+<svg class="court-mark" width="168" height="84" viewBox="0 0 168 84" aria-hidden="true"><path d="M5 5h158v74H5zM60 5v74M108 5v74M5 42h55m48 0h55M84 5v74" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="129" cy="27" r="4"/></svg>
+</div>
+<div class="layout">
+<aside class="rail" aria-label="Настройки и разделы">
+<h2 class="rail-title">Параметры просмотра</h2>
+<div class="toolbar">
+<label class="field">Тема <select id="theme"><option value="court">Club Court</option><option value="night">Urban Night</option><option value="soft">Soft Arena</option></select></label>
+<label class="field">Режим <select id="mode"><option value="auto">Авто</option><option value="phone">Телефон</option><option value="tablet">Планшет</option><option value="desktop">ПК</option><option value="telegram">Telegram Mini App</option><option value="max">MAX Mini App</option></select></label>
+<label class="field">Состояние уведомления <select id="state"><option value="default">Обычное</option><option value="loading">Загрузка</option><option value="empty">Пусто</option><option value="error">Ошибка</option><option value="offline">Офлайн</option><option value="readonly">Только чтение</option><option value="disabled">Недоступно</option><option value="success">Успех</option></select></label>
+</div>
+<nav class="section-nav" aria-label="Разделы компонентов">
+<a href="#actions">Действия и навигация <span>08</span></a><a href="#fields">Поля и выбор <span>15</span></a><a href="#records">Карточки и данные <span>09</span></a><a href="#calendar">Расписание <span>06</span></a><a href="#feedback">Состояния и слои <span>12</span></a>
+</nav>
+</aside>
+<div class="stage">
+<div class="stage-head"><div><p class="kicker">Активная тема</p><h2 id="theme-heading">Club Court</h2></div><label class="field search">Найти компонент <input id="component-filter" type="search" placeholder="Календарь, таблица…"></label></div>
+<div class="callout" id="state-preview" hidden role="status"><strong id="state-copy"></strong></div>
+<p class="count" id="count" aria-live="polite">50 компонентов</p>
+<noscript><p>Для переключения тем и примеров нужен JavaScript. Спецификация находится в документации проекта.</p></noscript>
+<div id="catalog"></div>
+</div>
+</div>
+<footer>Образцы с условными данными, без API, платежей и передачи введённых значений.</footer>
+</main>
+<dialog id="demo-dialog" aria-labelledby="demo-title" aria-describedby="demo-detail"><div class="dialog-head"><span class="dialog-symbol" aria-hidden="true"><svg class="glyph"><use href="#i-clock"></use></svg></span><p class="kicker">Демонстрация · Бронь</p><h2 id="demo-title">Перенести занятие?</h2><p id="demo-detail">Корт А · сегодня в 16:00. Занятие не изменится.</p></div><form method="dialog" class="dialog-actions"><button id="demo-back" value="cancel" autofocus type="submit">Отмена</button><button id="demo-confirm" value="confirm" class="primary" type="submit">Готово</button></form></dialog>
+</body></html>
