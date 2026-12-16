@@ -2,6 +2,9 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args.Length == 2 && args[0] == "--booking-rls-write")
+    return await BookingRlsWriteProof.RunAsync(args[1]);
+
 if (args.Length == 2 && args[0] is "--booking-rls-read" or "--booking-rls-transport")
     return await BookingRlsReadProof.RunAsync(args[1], withTransport: args[0] == "--booking-rls-transport");
 

@@ -10,6 +10,7 @@ import tempfile
 from run_stand import BASELINE_ID, Database, ROOT, clean_env
 from catalog_time_proof import verify_catalog_time
 from availability_ledger_proof import verify_availability_ledger
+from booking_write_isolation import verify_booking_write_isolation
 
 CATALOG_ID = "20261216000200_CatalogBaseline"
 POOL_PROBE = ROOT / "tests/catalog-pool/bin/Release/net10.0/MiGO.Catalog.PoolProbe.dll"
@@ -341,6 +342,8 @@ def main():
                         help="Проверить внутреннее чтение A1/A2/B через ядро API и PG18 RLS.")
     parser.add_argument("--with-booking-rls-transport", action="store_true",
                         help="Дополнить пробу чтения тестовым loopback HTTP и сверкой EF/raw.")
+    parser.add_argument("--with-booking-rls-write", action="store_true",
+                        help="Проверить узкую запись и составную связь под отдельным LOGIN стенда.")
     args = parser.parse_args()
     if args.with_booking_rls_transport and not args.with_booking_rls_read:
         parser.error("--with-booking-rls-transport требует --with-booking-rls-read.")
@@ -349,7 +352,7 @@ def main():
 
     if args.with_pool and not POOL_PROBE.is_file():
         parser.error("Нужна Release сборка Catalog.PoolProbe.")
-    if (args.with_schedule_read or args.with_booking_rls_read) and not SCHEDULE_READ_PROBE.is_file():
+    if (args.with_schedule_read or args.with_booking_rls_read or args.with_booking_rls_write) and not SCHEDULE_READ_PROBE.is_file():
         parser.error("Нужна Release сборка Schedule.ReadProbe.")
     if args.with_booking_race and not BOOKING_RACE_PROBE.is_file():
         parser.error("Нужна Release сборка Booking.RaceProbe.")
@@ -379,6 +382,8 @@ def main():
                     verify_schedule_read(db, args.dotnet)
                 if args.with_booking_rls_read:
                     verify_booking_rls_read(db, args.dotnet, with_transport=args.with_booking_rls_transport)
+                if args.with_booking_rls_write:
+                    verify_booking_write_isolation(db, args.dotnet, SCHEDULE_READ_PROBE)
                 if args.with_booking_race:
                     verify_booking_race(db, args.dotnet)
         require(not location.exists(), "Частный кластер каталога не удалён.")
