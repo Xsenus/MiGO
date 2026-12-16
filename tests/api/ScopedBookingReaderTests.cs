@@ -45,6 +45,53 @@ public sealed class ScopedBookingReaderTests
     }
 
     [Fact]
+    public async Task SerializedWholePageWithInternalCursorDoesNotExposeAuthorityFacts()
+    {
+        const long accessRevision = 739416;
+        const long dataRevision = 941357;
+        var source = new Fixture(Here, StandRole.Client, Row(A1, 10, 100, Actor), Row(A1, 20, 110, Actor));
+        source.Set(Here, StandRole.Client, access: accessRevision, data: dataRevision);
+        var reader = new ScopedBookingReader(source);
+        var page = Page(await reader.ReadListAsync(Here, Own, 1, null, null, default));
+        var cursor = Assert.IsType<BookingCursor>(page.Next);
+        Assert.Equal(Here, cursor.Selection);
+        Assert.Equal(accessRevision, cursor.AccessRevision);
+        Assert.Equal(dataRevision, cursor.DataRevision);
+
+        var json = JsonSerializer.Serialize(page);
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(["Rows"], document.RootElement.EnumerateObject().Select(property => property.Name));
+        var row = Assert.Single(document.RootElement.GetProperty("Rows").EnumerateArray());
+        Assert.Equal(["Id", "Window", "State"], row.EnumerateObject().Select(property => property.Name));
+        foreach (var fragment in new[]
+        {
+            ClubA.ToString(), Venue1.ToString(), Actor.ToString(), "739416", "941357",
+            "Selection", "SubjectId", "AccessRevision", "DataRevision"
+        })
+            Assert.DoesNotContain(fragment, json);
+    }
+
+    [Fact]
+    public async Task SyntheticSourceAppliesScopeBeforeItsLimitEvenWithForeignRowsAhead()
+    {
+        var source = new Fixture(Here, StandRole.Client);
+        // Каждый вид чужих строк превышает Take; при фильтрации после .Take() свои строки потеряются.
+        source.Rows.AddRange(Enumerable.Range(1, 260).Select(n => Row(A1, n, n, Other)));
+        source.Rows.AddRange(Enumerable.Range(261, 260).Select(n => Row(B1, n, n, Actor)));
+        source.Rows.Add(Row(A1, 601, 120, Actor));
+        source.Rows.Add(Row(A1, 600, 90, Actor));
+
+        var reader = new ScopedBookingReader(source);
+        var page = Page(await reader.ReadListAsync(Here, Own, 2, null, null, default));
+        Assert.Equal([Id(600), Id(601)], page.Rows.Select(row => row.Id));
+        Assert.Null(page.Next);
+        var demand = Assert.Single(source.Demands);
+        Assert.Equal(Here, demand.Selection);
+        Assert.Equal(257, demand.Take);
+        Assert.Equal(["authority", "bookings", "authority"], source.Trace);
+    }
+
+    [Fact]
     public async Task SwitchesScopeAndReadsSameLocalIdOnlyFromNewAuthorizedVenue()
     {
         var scopeA2 = new BookingSelection(A2, Actor);

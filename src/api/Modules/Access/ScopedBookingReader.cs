@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MiGO.Api.Modules.Schedule;
 
 namespace MiGO.Api.Modules.Access;
@@ -36,7 +37,8 @@ internal interface IBookingReadFacts
 internal readonly record struct BookingReadRow(Guid Id, ScheduleWindow Window, ReadBookingState State);
 internal readonly record struct BookingCursor(BookingSelection Selection, BookingReadView View, long AccessRevision,
     long DataRevision, ReadBookingState? Filter, DateTimeOffset AfterStart, Guid AfterId);
-internal sealed record BookingReadPage(IReadOnlyList<BookingReadRow> Rows, BookingCursor? Next);
+// Курсор используют только доверенные внутренние вызовы; он не часть JSON страницы.
+internal sealed record BookingReadPage(IReadOnlyList<BookingReadRow> Rows, [property: JsonIgnore] BookingCursor? Next);
 internal readonly record struct BookingObjectRead(ScopedReadStatus Status, BookingReadRow? Row = null);
 internal readonly record struct BookingListRead(ScopedReadStatus Status, BookingReadPage? Page = null);
 
