@@ -1,10 +1,11 @@
 """Сохранённая квитанция C3, loopback C4, отдельный joined EF + raw процесс C5."""
 
 import json
+import secrets
 import subprocess
 
 from run_stand import ROOT
-from persistent_move_restore_proof import verify_joined_restore
+from persistent_move_restore_proof import verify_joined_restore, with_effect_snapshot
 
 SEED = ROOT / "infra/stand/c3-receipt-fixture.sql"
 
@@ -41,7 +42,13 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
                                                      resulting_revision,operation,command_key,octet_length(fingerprint))
               FROM migo_c3_receipt.move_receipt WHERE booking_id='40000000-0000-0000-0000-000000000007'
               ORDER BY tenant_id,venue_id,principal_id,command_key COLLATE "C"),
-          'all_receipts', (SELECT count(*) FROM migo_c3_receipt.move_receipt)
+          'all_receipts', (SELECT count(*) FROM migo_c3_receipt.move_receipt),
+          'audit', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,booking_id::text,
+                                                 booking_revision,event_kind,event_version)
+              FROM migo_c7_effect.audit_transition ORDER BY tenant_id,venue_id,booking_id,booking_revision),
+          'outbox', ARRAY(SELECT json_build_array(tenant_id::text,venue_id::text,booking_id::text,
+                                                 booking_revision,event_kind,event_version)
+              FROM migo_c7_effect.outbox_event ORDER BY tenant_id,venue_id,booking_id,booking_revision)
         );
         """
 
@@ -58,7 +65,7 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
         "receipts": [[*scope(t, 1), principal, item(i), 2, "move_booking_item", "MiGO_fixture_Move", 32]
                      for t, i in [(1, 2), (2, 5)]],
     }
-    if json.loads(db.bootstrap_sql(snapshot)) != expected:
+    if json.loads(db.bootstrap_sql(snapshot)) != with_effect_snapshot(expected):
         raise RuntimeError("Независимый итог C3 не подтвердил ровно две сохранённые операции и неизменность A2.")
     print(commit, flush=True)
     print(replay, flush=True)
@@ -68,7 +75,7 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
     expected["bookings"][-1] = [*scope(2, 1), item(4), 3]
     expected["receipts"].append([*scope(2, 1), principal, item(4), 3, "move_booking_item", "fixture-request-abort", 32])
     expected["all_receipts"] = 4  # C2 + обе C3 + одна явная C4, несмотря на прерванный первый POST
-    if json.loads(db.bootstrap_sql(snapshot)) != expected:
+    if json.loads(db.bootstrap_sql(snapshot)) != with_effect_snapshot(expected):
         raise RuntimeError("Независимый итог C4 не подтвердил ровно один явный POST и сохранение C3.")
     print(aborted, flush=True)
     print("Persistent receipt 105-05C4: independent snapshot: one additional receipt and revision only after explicit POST.",
@@ -84,10 +91,33 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
     ])
     expected["receipts"].sort(key=lambda row: (row[0], row[1], row[2], row[6]))
     expected["all_receipts"] = 6  # C2 + 2 C3 + C4 + 2 C5; stale, FK и rejected COMMIT ничего не добавляют
-    if json.loads(db.bootstrap_sql(snapshot)) != expected:
+    if json.loads(db.bootstrap_sql(snapshot)) != with_effect_snapshot(expected):
         raise RuntimeError("Независимый итог C5 не подтвердил два EF CAS/квитанции, неизменность A2 и отсутствие частичных записей.")
     print(joined, flush=True)
     print("Persistent receipt 105-05C5: independent snapshot: two new durable receipts only; no stale, FK or rejected-commit rows.",
           flush=True)
 
     verify_joined_restore(db, dotnet, probe, snapshot, expected)
+
+    # C6 уже независимо подтвердил, что после записи в копии этот source не изменился.
+    password = secrets.token_hex(24)
+    try:
+        db.bootstrap_sql(f"ALTER ROLE migo_c7_reader LOGIN PASSWORD '{password}';")
+        c7 = run("--joined-move-effects", "Persistent receipt 105-05C7: four rows share one PostgreSQL PID/XID",
+                 [*credentials, password])
+        expected["bookings"][-1] = [*scope(2, 1), item(4), 5]
+        expected["receipts"].append([*scope(2, 1), principal, item(4), 5, "move_booking_item", "fixture-c7-b", 32])
+        expected["receipts"].sort(key=lambda row: (row[0], row[1], row[2], row[6]))
+        expected["all_receipts"] += 1
+        if json.loads(db.bootstrap_sql(snapshot)) != with_effect_snapshot(expected):
+            raise RuntimeError("Независимый итог C7 не подтвердил точную пару audit/outbox для каждого committed перехода.")
+        print(c7, flush=True)
+    finally:
+        db.bootstrap_sql("ALTER ROLE migo_c7_reader NOLOGIN PASSWORD NULL;")
+        if db.bootstrap_sql("""
+            SELECT EXISTS (SELECT FROM pg_authid WHERE rolname='migo_c7_reader' AND NOT rolcanlogin AND rolpassword IS NULL)
+               AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename='migo_c7_reader');
+            """) != "t":
+            raise RuntimeError("Не закрыт временный читатель C7.")
+    print("Persistent receipt 105-05C7: independent exact audit/outbox tuples for all committed transitions; reader LOGIN removed.",
+          flush=True)
