@@ -145,9 +145,21 @@ def run_path(page, theme, *, touch, screenshots):
     cancellation = page.get_by_role("dialog", name="Отмена демо-брони")
     expect(cancellation).to_be_visible()
     expect(cancellation.get_by_role("button", name="Назад")).to_be_focused()
-    cancellation.get_by_role("button", name="Назад").click()
+    # Оба close отложены: проверяем фокус после доставки обоих, а не между ними.
+    cancellation.evaluate("""dialog => {
+        window.cancelCloseCount = 0;
+        dialog.addEventListener('close', function count() {
+            if (++window.cancelCloseCount === 2) dialog.removeEventListener('close', count);
+        });
+        dialog.querySelector('#operation-close').click();
+        document.querySelector('#cancel-booking').click();
+        dialog.querySelector('#operation-close').click();
+    }""")
+    page.wait_for_function("window.cancelCloseCount === 2")
+    expect(cancellation).to_be_hidden()
     expect(cancel).to_be_focused()
     assert state_of(page, DESTINATION) == "booked"
+    assert page.evaluate("MiGO.receipt()") == moved_record
 
     if touch:
         cancel.tap()

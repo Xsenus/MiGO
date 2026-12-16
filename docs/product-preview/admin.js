@@ -226,9 +226,9 @@
   operationConfirm.addEventListener("click", commitOperation);
   get("operation-close").addEventListener("click", () => operationDialog.close());
   operationDialog.addEventListener("close", () => {
-    // close доставляется позже: при быстром повторном открытии это событие старого окна.
-    if (operationDialog.open) return;
-    const trigger = operation?.trigger;
+    // close доставляется позже: событие старого или уже обработанного окна ничего не меняет.
+    if (operationDialog.open || !operation) return;
+    const trigger = operation.trigger;
     operation = null;
     if (trigger?.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus();
     else get("receipt-strip").focus();
