@@ -19,6 +19,7 @@ WEB = ROOT / "src/web"
 OPENER = build_opener(ProxyHandler({}))
 PG_BOOTSTRAP = ROOT / "infra/stand/bootstrap-roles.sql"
 HTTP_TIMEOUT = 5
+BASELINE_ID = "20261216000100_StandBaseline"
 
 
 def clean_env():
@@ -106,7 +107,8 @@ class Database:
     @contextmanager
     def start(self):
         with child([self.bin / "postgres", "-D", self.data, "-h", "", "-p", "5432", "-k", self.socket,
-                    "-c", "unix_socket_permissions=0700", "-c", "log_min_error_statement=panic"],
+                    "-c", "unix_socket_permissions=0700", "-c", "log_min_error_statement=panic",
+                    "-c", f"migo.stand_run={self.socket.name}"],
                    self.env, "PostgreSQL", ROOT, self.socket / "postgres.log", signal.SIGINT) as process:
             def ready():
                 return self.psql("migo_bootstrap", "postgres", "-c", "SELECT 1").returncode == 0
@@ -114,7 +116,7 @@ class Database:
             wait_for(ready, "PostgreSQL на собственном Unix-сокете", (process,))
             yield process
 
-    def psql(self, role, database, *args):
+    def psql(self, role, database, *args, sql=None):
         # Пароли конфигурации не передаются в argv и не выводятся, в том числе при ошибке bootstrap.
         var = {"PGPASSWORD": self.owner_password} if role == "migo_bootstrap" else {"PGPASSWORD": self.app_password}
         if role == "migo_bootstrap":
@@ -123,7 +125,7 @@ class Database:
             [self.bin / "psql", "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
              "--host", self.socket, "--port", "5432", "--username", role, "--dbname", database, *args],
             env={**self.env, **var, "PGCONNECT_TIMEOUT": "2"}, text=True, capture_output=True,
-            stdin=subprocess.DEVNULL, timeout=4,
+            timeout=4, **({"input": sql} if sql is not None else {"stdin": subprocess.DEVNULL}),
         )
 
     def bootstrap(self):
@@ -131,23 +133,110 @@ class Database:
         if result.returncode != 0:
             raise RuntimeError("Не удалось создать синтетические роли и чистую БД. Bootstrap отменён.")
 
+    def bootstrap_sql(self, sql):
+        result = self.psql("migo_bootstrap", "migo_stand", sql=sql)
+        if result.returncode != 0:
+            raise RuntimeError("Операция подготовки миграционной роли не выполнена.")
+        return result.stdout.strip()
+
+    @contextmanager
+    def migrator_lease(self):
+        password = secrets.token_hex(24)
+        try:
+            # Одноразовый hex формируем сами, передаём в psql по stdin, а не в argv/env.
+            self.bootstrap_sql(
+                "BEGIN; "
+                f"ALTER ROLE migo_migrator LOGIN PASSWORD '{password}'; "
+                "GRANT CONNECT ON DATABASE migo_stand TO migo_migrator; COMMIT;"
+            )
+            yield password
+        finally:
+            # NOLOGIN сам по себе не отзывает уже открытые соединения.
+            self.bootstrap_sql(
+                "ALTER ROLE migo_migrator NOLOGIN PASSWORD NULL; "
+                "REVOKE CONNECT ON DATABASE migo_stand FROM migo_migrator; "
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'migo_migrator';"
+            )
+
+    def assert_migrator_revoked(self):
+        if self.bootstrap_sql("""
+            SELECT NOT rolcanlogin AND rolpassword IS NULL
+               AND NOT has_database_privilege('migo_migrator', 'migo_stand', 'CONNECT')
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename = 'migo_migrator')
+            FROM pg_authid WHERE rolname = 'migo_migrator';
+            """) != "t":
+            raise RuntimeError("Одноразовый миграционный доступ не отозван.")
+
+    def migrate(self, dotnet, assembly, prove_failure):
+        def invoke(password):
+            # Только stdin короткоживущего процесса; в окружение API/Web пароль не попадает.
+            return subprocess.run(
+                [dotnet, assembly, self.socket], input=password + "\n", env=self.env,
+                text=True, capture_output=True, timeout=15, cwd=ROOT,
+            )
+
+        if prove_failure:
+            with self.migrator_lease() as password:
+                self.bootstrap_sql("REVOKE migo_owner FROM migo_migrator;")
+                try:
+                    rejected = invoke(password)
+                    if rejected.returncode == 0 or "этап «переключение на владельца»" not in rejected.stderr:
+                        raise RuntimeError("Испытание не доказало отказ мигратора без SET.")
+                finally:
+                    self.bootstrap_sql(
+                        "GRANT migo_owner TO migo_migrator WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;"
+                    )
+            self.assert_migrator_revoked()
+            if self.bootstrap_sql(
+                """SELECT to_regclass('migo_meta."__EFMigrationsHistory"') IS NULL;"""
+            ) != "t":
+                raise RuntimeError("После отказа неожиданно появилась служебная таблица.")
+
+        with self.migrator_lease() as password:
+            for _ in range(2):
+                applied = invoke(password)
+                if applied.returncode != 0:
+                    # CLI сообщает только номер результата и название этапа, не строку подключения.
+                    stage = re.search(r"этап «[^»]+»", applied.stderr)
+                    suffix = f" ({stage.group(0)})" if stage else ""
+                    raise RuntimeError(f"Не пройдена техническая миграция EF{suffix}.")
+
+        self.assert_migrator_revoked()
+        history = self.bootstrap_sql('SELECT "MigrationId" FROM migo_meta."__EFMigrationsHistory";')
+        if history != BASELINE_ID:
+            raise RuntimeError("После двух запусков ожидается ровно одна версия технической baseline.")
+        if self.bootstrap_sql("""
+            SELECT pg_get_userbyid(n.nspowner) = 'migo_owner'
+               AND pg_get_userbyid(c.relowner) = 'migo_owner'
+               AND NOT has_schema_privilege('migo_api', 'migo_meta', 'USAGE')
+               AND NOT has_schema_privilege('migo_api', 'migo_meta', 'CREATE')
+               AND NOT has_table_privilege('migo_api', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
+            FROM pg_namespace n JOIN pg_class c ON c.relnamespace = n.oid
+            WHERE n.nspname = 'migo_meta' AND c.relname = '__EFMigrationsHistory';
+            """) != "t":
+            raise RuntimeError("Владельцы или ACL технической истории не соответствуют контракту.")
+        print("EF baseline: ровно одна версия при двух применениях; миграционная роль отозвана.", flush=True)
+
     def assert_role(self):
         result = self.psql("migo_api", "migo_stand", "-c", "SELECT current_user")
         if result.returncode != 0 or result.stdout.strip() != "migo_api":
             raise RuntimeError("Положительная проверка app LOGIN не прошла.")
         for operation in ("CREATE SCHEMA migo_probe", "CREATE TABLE public.migo_probe (id integer)",
                           "CREATE TEMP TABLE migo_probe (id integer)", "SET ROLE migo_owner",
-                          "SET ROLE migo_migrator"):
+                          "SET ROLE migo_migrator", 'SELECT * FROM migo_meta."__EFMigrationsHistory"'):
             result = self.psql("migo_api", "migo_stand", "-c", f"BEGIN; {operation}; ROLLBACK;")
             if result.returncode == 0 or "42501" not in result.stderr:
                 raise RuntimeError("Ожидаемый отказ DDL/TEMP/SET ROLE под migo_api не получен.")
         unrelated = self.psql("migo_api", "postgres", "-c", "SELECT 1")
         if unrelated.returncode == 0:
             raise RuntimeError("App LOGIN неожиданно допущен к базе bootstrap.")
-        tables = self.psql("migo_bootstrap", "migo_stand", "-c",
-                           "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")
-        if tables.returncode != 0 or tables.stdout.strip() != "0":
-            raise RuntimeError("Обнаружены неожиданные таблицы. Первый продуктовый DDL запрещён.")
+        objects = self.bootstrap_sql("""
+            SELECT schemaname || '.' || tablename FROM pg_tables
+            WHERE schemaname NOT IN ('pg_catalog','information_schema')
+            ORDER BY schemaname, tablename;
+            """)
+        if objects != "migo_meta.__EFMigrationsHistory":
+            raise RuntimeError("Разрешена только техническая EF-история. Первый продуктовый DDL запрещён.")
         network = self.psql("migo_bootstrap", "migo_stand", "-c", "SHOW listen_addresses")
         if network.returncode != 0 or network.stdout.strip():
             raise RuntimeError("PostgreSQL должен быть доступен только через Unix-сокет.")
@@ -212,8 +301,10 @@ def main():
     pg_bin = next((candidate.resolve() for candidate in candidates if candidate and
                    all((candidate / program).is_file() for program in ("postgres", "psql", "initdb"))), None)
     assembly = ROOT / "src/api/bin/Release/net10.0/MiGO.Api.dll"
+    migrations = ROOT / "src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll"
     next_cli = WEB / "node_modules/next/dist/bin/next"
-    if pg_bin is None or not assembly.is_file() or not next_cli.is_file() or not (WEB / ".next/BUILD_ID").is_file():
+    if (pg_bin is None or not assembly.is_file() or not migrations.is_file() or
+            not next_cli.is_file() or not (WEB / ".next/BUILD_ID").is_file()):
         parser.error("Сначала подготовьте PostgreSQL 18, .NET Release и Next.js production build (docs/INTERNAL_STAND.md).")
     env = clean_env()
 
@@ -232,6 +323,7 @@ def main():
             apps.callback(active.close)
             active.enter_context(database.start())
             database.bootstrap()
+            database.migrate(args.dotnet, migrations, prove_failure=args.mode == "smoke")
 
             api_log = temp_path / "api.log"
             api_env = {
@@ -282,7 +374,7 @@ def main():
     if args.mode == "smoke":
         print("PostgreSQL 18 private socket + API + Next.js: ready → DB stop → ready 503 / live 200 / Web unavailable "
               "→ DB restart → ready 200 / Web ready, без перезапуска API/Web. "
-              "DDL/TEMP/SET ROLE denied, продуктовых таблиц нет, окружение удалено.")
+              "DDL/TEMP/SET ROLE/чтение истории denied, продуктовых таблиц нет, окружение удалено.")
     else:
         print("Синтетический стенд остановлен, временная БД удалена.")
 

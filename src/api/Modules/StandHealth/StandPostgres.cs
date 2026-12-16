@@ -1,4 +1,5 @@
 using Npgsql;
+using MiGO.Stand;
 
 namespace MiGO.Api.Modules.StandHealth;
 
@@ -7,6 +8,7 @@ internal sealed class StandPostgres : IAsyncDisposable
     private const string Probe = """
         SELECT current_database() = 'migo_stand'
            AND current_user = 'migo_api'
+           AND current_setting('migo.stand_run', true) = @run
            AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
            AND NOT has_database_privilege(current_user, current_database(), 'TEMPORARY')
            AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
@@ -19,24 +21,24 @@ internal sealed class StandPostgres : IAsyncDisposable
         """;
 
     private readonly NpgsqlDataSource? _source;
+    private readonly string? _run;
 
     internal StandPostgres(IConfiguration configuration)
     {
-        var directory = configuration["MiGO:Stand:SocketDirectory"];
+        var socket = StandSocket.Find(configuration["MiGO:Stand:SocketDirectory"]);
         var password = configuration["MiGO:Stand:DatabasePassword"];
 
         // Только одноразовый Unix-сокет и фиксированная роль. Здесь нет клиентского DSN или TCP.
-        if (!IsPrivateStandPath(directory) ||
-            password is null || password.Length != 48 || !password.All(char.IsAsciiHexDigitLower))
+        if (socket is null || !StandSocket.IsPassword(password))
         {
             return;
         }
 
         var connection = new NpgsqlConnectionStringBuilder
         {
-            Host = directory,
-            Port = 5432,
-            Database = "migo_stand",
+            Host = socket.Path,
+            Port = StandSocket.Port,
+            Database = StandSocket.Database,
             Username = "migo_api",
             Password = password,
             SslMode = SslMode.Disable,
@@ -46,11 +48,12 @@ internal sealed class StandPostgres : IAsyncDisposable
             IncludeErrorDetail = false,
         };
         _source = NpgsqlDataSource.Create(connection.ConnectionString);
+        _run = socket.Run;
     }
 
     internal async Task<bool> IsReady(CancellationToken request)
     {
-        if (_source is null)
+        if (_source is null || _run is null)
         {
             return false;
         }
@@ -61,6 +64,7 @@ internal sealed class StandPostgres : IAsyncDisposable
         {
             await using var connection = await _source.OpenConnectionAsync(deadline.Token);
             await using var probe = new NpgsqlCommand(Probe, connection);
+            probe.Parameters.AddWithValue("run", _run);
             return await probe.ExecuteScalarAsync(deadline.Token) is true;
         }
         catch (NpgsqlException)
@@ -73,32 +77,6 @@ internal sealed class StandPostgres : IAsyncDisposable
             return false;
         }
         catch (TimeoutException)
-        {
-            return false;
-        }
-    }
-
-    private static bool IsPrivateStandPath(string? path)
-    {
-        if (!OperatingSystem.IsLinux() || path is null || !Path.IsPathFullyQualified(path))
-        {
-            return false;
-        }
-
-        try
-        {
-            var info = new DirectoryInfo(path);
-            var suffix = info.Name.StartsWith("migo-stand-", StringComparison.Ordinal)
-                ? info.Name["migo-stand-".Length..] : "";
-            return suffix.Length > 0 && suffix.All(character => char.IsAsciiLetterOrDigit(character) ||
-                       character is '-' or '_') &&
-                   string.Equals(info.Parent?.FullName, Path.TrimEndingDirectorySeparator(Path.GetTempPath()),
-                       StringComparison.Ordinal) &&
-                   info.Exists && info.LinkTarget is null &&
-                   File.GetUnixFileMode(info.FullName) == (UnixFileMode.UserRead |
-                       UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return false;
         }
