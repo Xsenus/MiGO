@@ -20,7 +20,8 @@ def verify_availability_ledger(db, *, club_a, club_b, site_a1, site_a2, court_a1
         site_a1=site_a1, site_a2=site_a2, court_a1=court_a1, court_a2=court_a2, coach=coach).splitlines()
     if len(lines) != 3 or lines[0] != "1" or lines[2] != "t":
         raise RuntimeError("Не подтверждены маркер своего кластера и rollback объектов учебной книги.")
-    check_evidence(json.loads(lines[1]), {"ledger_a": [10, 11, 20, 21, 30, 31], "ledger_b": [10, 11],
-        "snapshots": 3, "closures": 1, "closure_targets": 2}, "точные результаты единой книги")
+    check_evidence(json.loads(lines[1]), {"ledger_a": [10, 11, 20, 21, 30, 31, 40], "ledger_b": [10, 11],
+        "snapshots": 3, "closures": 3, "closure_targets": 3, "empty_headers": [5],
+        "exact_pair_set": True, "exact_repair_set": True}, "точные результаты единой книги")
     print("Availability ledger: one TEMP exclusion for booking and closure; canonical coach overlap across venues denied.")
-    print("Availability ledger: partial court+coach and incomplete closure rolled back; tenant/venue/snapshot/XOR rejected; no persistent objects.")
+    print("Availability ledger: partial and extra active allocations rejected; exact booking/repair sets, empty header is not occupied; tenant/venue/snapshot/XOR rejected; no persistent objects.")
