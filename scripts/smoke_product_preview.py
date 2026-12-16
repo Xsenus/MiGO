@@ -1,5 +1,6 @@
 """Offline player/administrator scenario: optional Playwright + Chromium."""
 import argparse
+import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -25,6 +26,12 @@ def contrast(a, b):
 
 def ui_url(screen, query=""):
     return (ROOT / (screen + ".html")).as_uri() + query
+
+
+def follow_surface_link(page, link, screen):
+    link.click()
+    # URL меняется раньше выполнения defer-скриптов новой страницы.
+    page.wait_for_url(re.compile(re.escape(ui_url(screen)) + r"\?.*$"), wait_until="domcontentloaded")
 
 
 def setup_select(locator, value):
@@ -116,7 +123,7 @@ def run(screenshots=None):
         expect(page.locator("#my-bookings-record")).to_be_visible()
         page.keyboard.press("Escape")
         expect(page.locator("#open-bookings")).to_be_focused()
-        page.locator('.receipt a[data-surface-link][href*="admin.html"]').click()
+        follow_surface_link(page, page.locator('.receipt a[data-surface-link][href*="admin.html"]'), "admin")
         assert parse_qs(urlparse(page.url).query)["demoBooking"] == [first]
         expect(page.locator("html")).to_have_attribute("data-theme", "soft")
         expect(page.get_by_text("Игрок (демо)", exact=True).first).to_be_visible()
@@ -220,7 +227,7 @@ def run(screenshots=None):
         page.keyboard.press("Escape")
         page.reload()
         assert page.evaluate("MiGO.receipt()") == receipt
-        page.locator('.receipt a[data-surface-link][href*="admin.html"]').click()
+        follow_surface_link(page, page.locator('.receipt a[data-surface-link][href*="admin.html"]'), "admin")
         assert parse_qs(urlparse(page.url).query)["demoQuote"] == ["v2"]
         assert page.evaluate("MiGO.receipt()") == receipt
         page.set_viewport_size({"width": 1440, "height": 920})
@@ -253,7 +260,7 @@ def run(screenshots=None):
         expect(cell).to_have_count(0)
         page.locator("#receipt-open").click()
         expect(page.locator("#inspector")).to_contain_text(admin_receipt["reference"])
-        page.locator('a[data-surface-link][href*="player.html"]').first.click()
+        follow_surface_link(page, page.locator('a[data-surface-link][href*="player.html"]').first, "player")
         assert page.evaluate("MiGO.receipt()") == admin_receipt
         expect(page.locator("#receipt-reference")).to_have_text(admin_receipt["reference"])
         assert not external, external

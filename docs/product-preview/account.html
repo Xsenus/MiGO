@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru" data-theme="court">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Мои брони · MiGO</title>
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="account.css">
+  <script defer src="account.js"></script>
+</head>
+<body>
+  <a class="skip" href="#bookings">К списку броней</a>
+  <header class="top">
+    <div class="bound top-inner">
+      <span class="brand">
+        <svg aria-hidden="true" viewBox="0 0 36 32" width="32" height="28">
+          <path d="M9 2H36L27 30H0Z" fill="var(--accent)"/>
+          <path d="M7 8H34M2 24H29M18 8L13 24M4 16H32" fill="none" stroke="var(--accent-ink)" stroke-width="1.5"/>
+          <circle cx="24" cy="12" r="2.4" fill="var(--accent-ink)"/>
+        </svg>
+        MiGO
+      </span>
+      <nav aria-label="Экраны прототипа">
+        <a href="player.html" data-with-theme>Запись на корт</a>
+        <span aria-current="page">Мои брони</span>
+      </nav>
+      <div class="theme">
+        <label for="theme">Тема</label>
+        <select id="theme">
+          <option value="court">Club Court</option>
+          <option value="night">Urban Night</option>
+          <option value="soft">Soft Arena</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="bound">
+    <header class="intro">
+      <p class="eyebrow">Кабинет игрока <span>Прототип</span></p>
+      <h1>Мои брони</h1>
+      <p>Предстоящие игры, история и состояние оплаты.</p>
+    </header>
+    <div class="account-grid">
+      <section id="bookings" class="board" aria-labelledby="board-title" tabindex="-1">
+        <div class="board-head">
+          <h2 id="board-title">Брони</h2>
+          <fieldset class="views">
+            <legend class="visually-hidden">Период</legend>
+            <label><input type="radio" name="view" value="upcoming" checked><span>Предстоящие</span></label>
+            <label><input type="radio" name="view" value="history"><span>История</span></label>
+          </fieldset>
+        </div>
+        <div id="notice" role="status" aria-atomic="true" class="notice"></div>
+        <div id="records" class="records"></div>
+        <noscript>Включите JavaScript, чтобы посмотреть состояния прототипа.</noscript>
+      </section>
+
+      <aside class="scenario" aria-labelledby="scenario-title">
+        <p class="eyebrow">Сравнение тем</p>
+        <h2 id="scenario-title">Состояние списка</h2>
+        <label class="visually-hidden" for="example">Состояние списка</label>
+        <select id="example" aria-describedby="scenario-hint">
+          <option value="normal">Есть брони</option>
+          <option value="empty">Нет записей</option>
+          <option value="unavailable">Не удалось загрузить</option>
+        </select>
+        <p id="scenario-hint">Один набор вымышленных записей для всех трёх тем. Переключатели ничего не отправляют.</p>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="details" aria-labelledby="details-title">
+    <form method="dialog">
+      <button type="submit" class="return" autofocus>Закрыть<span class="visually-hidden"> детали брони</span></button>
+    </form>
+    <p class="eyebrow">Карточка брони</p>
+    <h2 id="details-title"></h2>
+    <p id="details-time"></p>
+    <dl class="details-grid" id="details-data"></dl>
+    <p class="detail-note">Сумма, факт оплаты и возврат показаны раздельно. Действия с настоящим заказом в прототипе недоступны.</p>
+  </dialog>
+
+  <template id="record-template">
+    <article class="record">
+      <div class="record-summary">
+        <p class="reference"></p>
+        <h3></h3>
+        <p class="time"></p>
+      </div>
+      <dl class="record-states"></dl>
+      <div class="record-end">
+        <strong class="price"></strong>
+        <button type="button" class="details-button">Подробнее</button>
+      </div>
+    </article>
+  </template>
+</body>
+</html>
