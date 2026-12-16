@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/g0.yml'
       - 'scripts/probe_organizations.sh'
+      - 'scripts/run_g0.py'
+      - 'scripts/test_run_g0.py'
       - 'tests/g0/**'
       - 'docs/ORGANIZATIONS.md'
       - 'docs/adr/**'
@@ -23,9 +25,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify disposable PostgreSQL 18 model and restore
-        run: |
-          docker run --rm --network none --user postgres --cap-drop ALL \
-            --security-opt no-new-privileges --entrypoint bash \
-            -v "$PWD/scripts:/work/scripts:ro" -v "$PWD/tests/g0:/work/tests/g0:ro" \
-            postgres:18.7-bookworm@sha256:d61945156bb80d74caf2b77220d826eca2c1bc4e28fc8d9a4b3b7addd490ad3d \
-            /work/scripts/probe_organizations.sh
+        run: python3 scripts/run_g0.py

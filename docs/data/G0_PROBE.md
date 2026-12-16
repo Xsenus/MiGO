@@ -39,7 +39,11 @@
 bash scripts/probe_organizations.sh
 ```
 
-Для воспроизведения в Docker из корня репозитория выполните команду из [job organization-probe](../../.github/workflows/g0.yml). Выбран [официальный образ PostgreSQL](https://hub.docker.com/_/postgres) с закреплённым digest. Внутри контейнера нет сети, исходники теста доступны только для чтения. [PostgreSQL License](https://www.postgresql.org/about/licence/).
+В Docker на Linux x86-64 с локальным демоном по умолчанию: `python3 scripts/run_g0.py` из корня репозитория, как в [organization-probe](../../.github/workflows/g0.yml). Внутри контейнера нет сети, исходники только для чтения. [PostgreSQL License](https://www.postgresql.org/about/licence/).
+
+[Загрузчик](../../scripts/run_g0.py) проверяет локальные ссылки по digest. Если их нет, он делает анонимный pull из [Docker Hub](https://hub.docker.com/_/postgres) и только при недоступности источника обращается к [Docker в Public ECR](https://gallery.ecr.aws/docker/library/postgres). По одному вызову до 90 с на источник, без логина и пользовательского конфига. Обе ссылки выбирают один и тот же образ: [индекс 18.7-bookworm, дочерний манифест linux/amd64 и ID конфигурации](https://github.com/docker-library/repo-info/blob/9a7e27f33c10906ed8c4347ae75a3768c49b9f35/repos/postgres/remote/18.7-bookworm.md#L1-L33). Обновлять эти три значения только вместе, сверив оба реестра.
+
+До запуска сверяются платформа и ID: конфигурация или [digest цели containerd](https://github.com/moby/moby/blob/v28.0.4/daemon/containerd/image_inspect.go) (индекс допустим только для Hub). Несовпадение, неудачная проверка после pull или ошибка теста завершают job. Запуск по проверенной ссылке с `--pull=never` один. [Тесты без Docker](../../scripts/test_run_g0.py) проверяют выбор источника, изоляцию и передачу ошибок, но не доступность реестров и не результат SQL.
 
 [Скрипт](../../scripts/probe_organizations.sh) создаёт новый кластер через initdb, только приватный Unix-сокет, без TCP. Учебные таблицы [probe_org, probe_site, probe_claim](../../tests/g0/fixture.sql) проверяют механизм, а не структуру продуктовой миграции. Роль probe_app открывает отдельное соединение. На нём [проверки](../../tests/g0/assertions.sql) требуют:
 
