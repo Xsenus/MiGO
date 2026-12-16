@@ -168,12 +168,35 @@ def verify_malformed_selection(page):
         [("demoPick", "2026-12-19/court-2/17:00")],  # Закрыт.
         [("demoPick", free_id), ("demoPick", free_id)],
     ]
+    feedback = page.locator("#entry-feedback")
+    review = page.get_by_role("button", name="К проверке")
     for params in invalid:
         page.goto(ui_url("player", "?" + urlencode(params)))
-        expect(page.locator("#entry-feedback")).to_be_visible()
-        expect(page.get_by_role("button", name="К проверке")).to_be_disabled()
+        expect(feedback).to_have_attribute("role", "status")
+        expect(feedback).to_have_text("Этот слот сейчас недоступен. Выберите другое время.")
+        expect(review).to_be_disabled()
         expect(page.locator('input[name="slot"]:checked')).to_have_count(0)
         assert page.evaluate("MiGO.receipt()") is None
+
+        # Ошибка пришла из ссылки, а не относится к новому доступному слоту.
+        slot = page.locator('input[name="slot"][value="' + free_id + '"]')
+        slot.press("Space")
+        expect(slot).to_be_checked()
+        expect(slot).to_be_focused()
+        expect(review).to_be_enabled()
+        expect(feedback).to_be_empty()
+        expect(feedback).to_have_attribute("role", "status")
+        assert page.evaluate("MiGO.receipt()") is None
+
+    page.goto(ui_url("player", "?demoPick=invalid"))
+    expect(feedback).to_contain_text("слот сейчас недоступен")
+    next_day = page.locator('input[name="day"][value="2026-12-20"]')
+    next_day.press("Space")
+    expect(next_day).to_be_focused()
+    expect(next_day).to_be_checked()
+    expect(review).to_be_disabled()
+    expect(feedback).to_be_empty()
+    expect(feedback).to_have_attribute("role", "status")
     page.goto(ui_url("player", "?" + urlencode({"demoPick": free_id, "price": "1", "paid": "true"})))
     expect(page.locator("#chosen-price")).to_have_text("1 800 ₽")
     assert page.evaluate("MiGO.receipt()") is None
@@ -205,7 +228,7 @@ def run(screenshots):
         assert not errors, errors
         assert not network, network
         browser.close()
-    print("Visitor: 12 theme/width states, Retry and day recovery, 6 full linked journeys, 5 deep-link boundaries; no network.")
+    print("Visitor: 12 theme/width states, Retry and day recovery, 6 full linked journeys, 5 deep-link boundaries and recovery without stale errors; no network.")
 
 
 if __name__ == "__main__":

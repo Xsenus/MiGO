@@ -349,3 +349,4 @@ body { container: player / inline-size; }
 }
 
 #entry-feedback { margin:8px 0; color:var(--warn); font-weight:650; }
+#entry-feedback:empty { margin:0; }
