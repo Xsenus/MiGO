@@ -208,16 +208,24 @@ def verify_move_provenance(page, *, pay_first):
 
 def verify_invalid_refund_links(page):
     base = {"demoBooking": SLOT, "demoFrom": "player", "demoQuote": "v2"}
-    cases = [
-        {**base, "demoPaid": "1", "demoRefund": "1"},
-        {**base, "demoCancel": "1", "demoRefund": "1"},
-        {**base, "demoCancel": "1", "demoPaid": "1", "demoRefund": "plausible"},
-        [*base.items(), ("demoCancel", "1"), ("demoPaid", "1"), ("demoRefund", "1"), ("demoRefund", "1")],
-    ]
-    for case in cases:
+    cases = {
+        "возврат без отмены": {**base, "demoPaid": "1", "demoRefund": "1"},
+        "возврат без оплаты": {**base, "demoCancel": "1", "demoRefund": "1"},
+        "неизвестное состояние возврата": {**base, "demoCancel": "1", "demoPaid": "1", "demoRefund": "plausible"},
+        "дублированное подтверждение возврата": [
+            *base.items(), ("demoCancel", "1"), ("demoPaid", "1"), ("demoRefund", "1"), ("demoRefund", "1"),
+        ],
+        "версия переноса без слота": {**base, "demoPaid": "1", "demoMoveAt": "1"},
+        "перенос на второй версии без оплаты": {**base, "demoMove": DESTINATION, "demoMoveAt": "2"},
+        "дублированная версия переноса": [
+            *base.items(), ("demoPaid", "1"), ("demoMove", DESTINATION), ("demoMoveAt", "1"), ("demoMoveAt", "2"),
+        ],
+    }
+    for name, case in cases.items():
         page.goto(ui_url("admin", "?" + urlencode(case)))
-        assert state(page) is None
+        assert state(page) is None, name
         expect(page.locator("#receipt-strip")).to_be_hidden()
+    return len(cases)
 
 
 def run(screenshots=None):
@@ -236,14 +244,16 @@ def run(screenshots=None):
             page.on("pageerror", lambda error: errors.append(str(error)))
             verify(page, theme, touch=touch, width=width, screenshots=screenshots)
             if theme == "court":
-                verify_invalid_refund_links(page)
+                invalid_links = verify_invalid_refund_links(page)
                 verify_move_provenance(page, pay_first=False)
                 verify_move_provenance(page, pay_first=True)
             context.close()
         assert not external, external
         assert not errors, errors
         browser.close()
-    print("Refund preview: three themes/desktop-touch flows, pending vs separate event, stable receipt, replay, reload both move/payment orders and legacy reload; 7 invalid links, no network.")
+    print("Refund preview: three themes/desktop-touch flows, pending vs separate event, stable receipt, "
+          "replay, reload both move/payment orders and legacy reload; "
+          f"{invalid_links} invalid links, no network.")
 
 
 if __name__ == "__main__":
