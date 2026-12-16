@@ -16,6 +16,8 @@ on:
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
+      - 'scripts/probe_resolver_acl.py'
+      - 'scripts/test_probe_resolver_acl.py'
       - 'scripts/catalog_time_proof.py'
       - 'scripts/availability_ledger_proof.py'
       - 'scripts/test_catalog_time_proof.py'
@@ -98,3 +100,6 @@ jobs:
 
       - name: Prove catalog, pool, schedule and the synthetic booking race
         run: python3 scripts/check_catalog.py --pg-bin /usr/lib/postgresql/18/bin --with-pool --with-time --with-rules --with-schedule-read --with-booking-race
+
+      - name: Prove disposable pre-tenant resolver and effective ACL
+        run: python3 scripts/probe_resolver_acl.py --pg-bin /usr/lib/postgresql/18/bin
