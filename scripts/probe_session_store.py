@@ -48,7 +48,6 @@ def fixture_roles(db):
     bootstrap(db, "закрытые actors D1", f"""
         CREATE ROLE {READER} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
         CREATE ROLE {REVOKER} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-        GRANT CONNECT ON DATABASE migo_stand TO {READER},{REVOKER};
         """, database="postgres")
 
 
@@ -69,8 +68,10 @@ def apply_sessions(db, dotnet, *, rejection=None):
 def assert_session_acl(db):
     require(bootstrap(db, "effective D1 ACL и отдельные owners", f"""
         SELECT (SELECT count(*)=2 AND bool_and(NOT (rolsuper OR rolbypassrls OR rolcreatedb OR
-                                                    rolcreaterole OR rolreplication OR rolinherit))
-                FROM pg_roles WHERE rolname IN ('{READER}','{REVOKER}'))
+                                                    rolcreaterole OR rolreplication OR rolinherit OR rolcanlogin)
+                                          AND rolpassword IS NULL
+                                          AND NOT has_database_privilege(rolname,'migo_stand','CONNECT,TEMPORARY,CREATE'))
+                FROM pg_authid WHERE rolname IN ('{READER}','{REVOKER}'))
            AND NOT EXISTS (SELECT FROM pg_auth_members x JOIN pg_roles r ON r.oid=x.member OR r.oid=x.roleid
                            WHERE r.rolname IN ('{READER}','{REVOKER}'))
            AND (SELECT count(*)=2 AND bool_and(relforcerowsecurity AND relrowsecurity
@@ -78,6 +79,9 @@ def assert_session_acl(db):
                 FROM pg_class WHERE relnamespace='migo_session_store'::regnamespace AND relkind='r')
            AND (SELECT pg_get_userbyid(nspowner)='migo_owner'
                 FROM pg_namespace WHERE nspname='migo_session_store')
+           AND (SELECT pg_get_userbyid(datdba)='migo_owner' FROM pg_database WHERE datname=current_database())
+           AND NOT has_schema_privilege('{READER}','migo_session_store','CREATE')
+           AND NOT has_schema_privilege('{REVOKER}','migo_session_store','CREATE')
            AND NOT has_schema_privilege('{READER}','migo_catalog','USAGE')
            AND NOT has_schema_privilege('{REVOKER}','migo_catalog','USAGE')
            AND NOT has_schema_privilege('migo_api','migo_session_store','USAGE')
@@ -104,13 +108,14 @@ def assert_session_acl(db):
         """) == "t", "Effective grants/ownership/RLS D1 не совпали с fixture контрактом.")
 
 
-def check_constraints(db):
+def check_constraints(db, *, restored=False):
     unknown_tenant = "10000000-0000-0000-0000-000000000009"
     actor = "30000000-0000-0000-0000-000000000001"
     known_a_only = "30000000-0000-0000-0000-000000000002"
     admission = "70000000-0000-0000-0000-000000000001"
     known_a_admission = "70000000-0000-0000-0000-000000000002"
     id_one = "50000000-0000-0000-0000-000000000001"
+    live_a = "50000000-0000-0000-0000-000000000006" if restored else id_one
     extraneous = "50000000-0000-0000-0000-000000000099"
 
     def denied(scope, label, statement, code):
@@ -140,20 +145,21 @@ def check_constraints(db):
         """, "23514")
     denied(A, "нельзя продлить окно вместе с revoke", f"""
         UPDATE migo_session_store.verified_session SET expires_at=expires_at+interval '1 hour', revoked_at=clock_timestamp()
-        WHERE session_id='{id_one}';
+        WHERE session_id='{live_a}';
         """, "23514")
     denied(A, "нельзя заменить аккаунт даже при подходящем FK", f"""
         UPDATE migo_session_store.verified_session SET account_id='{known_a_only}', admission_id='{known_a_admission}',
-            revoked_at=clock_timestamp() WHERE session_id='{id_one}';
+            revoked_at=clock_timestamp() WHERE session_id='{live_a}';
         """, "23514")
 
 
 def verify_runtime(db, dotnet, *, restored=False):
-    active_roles = [READER] if restored else [READER, REVOKER]
+    active_roles = [READER, REVOKER]
     passwords = [secrets.token_hex(24) for _ in active_roles]
     try:
         bootstrap(db, "выдача ограниченных D1 LOGIN", "BEGIN;" + "".join(
-            f"ALTER ROLE {name} LOGIN PASSWORD '{password}';" for name, password in zip(active_roles, passwords, strict=True)
+            f"ALTER ROLE {name} LOGIN PASSWORD '{password}'; GRANT CONNECT ON DATABASE migo_stand TO {name};"
+            for name, password in zip(active_roles, passwords, strict=True)
         ) + "COMMIT;")
         marker = "Durable session D1: new process" if restored else "Durable session D1: distinct scoped reader"
         result = subprocess.run(
@@ -168,11 +174,13 @@ def verify_runtime(db, dotnet, *, restored=False):
         print(line, flush=True)
     finally:
         bootstrap(db, "отзыв временных D1 LOGIN", f"""
-            BEGIN; ALTER ROLE {READER} NOLOGIN PASSWORD NULL; ALTER ROLE {REVOKER} NOLOGIN PASSWORD NULL; COMMIT;
+            BEGIN; ALTER ROLE {READER} NOLOGIN PASSWORD NULL; ALTER ROLE {REVOKER} NOLOGIN PASSWORD NULL;
+            REVOKE CONNECT ON DATABASE migo_stand FROM {READER},{REVOKER}; COMMIT;
             """)
         require(bootstrap(db, "подтверждение закрытия D1 actors", f"""
             SELECT NOT EXISTS (SELECT FROM pg_authid
-               WHERE rolname IN ('{READER}','{REVOKER}') AND (rolcanlogin OR rolpassword IS NOT NULL))
+               WHERE rolname IN ('{READER}','{REVOKER}') AND (rolcanlogin OR rolpassword IS NOT NULL
+                  OR has_database_privilege(rolname,'migo_stand','CONNECT')))
                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ('{READER}','{REVOKER}'));
             """) == "t", "После D1 остались actor LOGIN или сессии.")
 
@@ -208,12 +216,14 @@ def verify_restore(source, dotnet):
             assert_session_acl(target)
             require(json.loads(bootstrap(target, "восстановленный снимок D1", SESSION_SNAPSHOT)) == expected,
                     "Точный снимок срока, отзыва и инкарнаций после restore не совпал.")
+            # Тот же активный набор отрицаний после restore: не полагаемся на успешно прочитанные строки.
+            check_constraints(target, restored=True)
             verify_runtime(target, dotnet, restored=True)
             require(json.loads(bootstrap(target, "read-only restored D1", SESSION_SNAPSHOT)) == expected and
                     json.loads(bootstrap(source, "source D1 неизменён", SESSION_SNAPSHOT)) == expected,
                     "Восстановление или сверка изменила исходные авторизационные факты.")
     require(not target_path.exists(), "Временные кластер и архив D1 не удалены.")
-    print("Durable session D1: custom restore into empty PostgreSQL cluster, exact rows/ACL, source unchanged and target removed.")
+    print("Durable session D1: custom restore into empty PostgreSQL cluster, exact rows/ACL, active FK and immutable constraints, source unchanged and target removed.")
 
 
 def main():

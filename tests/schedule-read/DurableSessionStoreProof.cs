@@ -11,6 +11,7 @@ internal static class DurableSessionStoreProof
     private static readonly Guid Actor = Guid.Parse("30000000-0000-0000-0000-000000000001");
     private static readonly Guid Other = Guid.Parse("30000000-0000-0000-0000-000000000002");
     private static readonly Guid OriginalAdmission = Guid.Parse("70000000-0000-0000-0000-000000000001");
+    private static readonly Guid OtherAdmission = Guid.Parse("70000000-0000-0000-0000-000000000002");
     private static readonly Guid NewAdmission = Guid.Parse("70000000-0000-0000-0000-000000000003");
 
     internal static async Task<int> RunAsync(string path, bool restored)
@@ -18,7 +19,7 @@ internal static class DurableSessionStoreProof
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
             return 2;
-        var credentials = new string?[restored ? 1 : 3];
+        var credentials = new string?[restored ? 2 : 3];
         for (var i = 0; i < credentials.Length; i++)
         {
             credentials[i] = await Console.In.ReadLineAsync();
@@ -33,6 +34,7 @@ internal static class DurableSessionStoreProof
             await using var reader = PersistentBookingMoveProof.Source(socket, "migo_session_probe_reader", credentials[0]!, proveNoReset: true);
             var api = new PostgresVerifiedSessionStore(reader);
             var pid = await CheckReaderAsync(reader, socket.Run, ct);
+            await VerifyRawScopesAsync(reader, pid, restored, ct);
             await ExpectAsync(Session(A, 1), !restored);
             await ExpectAsync(Session(A, 2), !restored);
             await ExpectAsync(Session(A, 3), false);
@@ -43,20 +45,23 @@ internal static class DurableSessionStoreProof
             await ExpectAsync(Session(A, 1, Other), false);
             await ExpectAsync(default, false);
 
+            await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_session_probe_revoker", credentials[1]!);
+            await using var revoke = await revoker.OpenConnectionAsync(ct);
+            await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_session_probe_revoker", ct);
+            Require(pid != revoke.ProcessID, "Нужны отдельные reader и revoker PostgreSQL backend.");
+
             if (restored)
             {
+                await ExpectReopenDeniedAsync(revoke, ct);
                 await ExpectAsync(Session(A, 6), true);
                 Require(await CheckReaderAsync(reader, socket.Run, ct) == pid, "Restore не вернул тот же чистый reader backend.");
                 Console.WriteLine("Durable session D1: new process in restored cluster confirms durable revocations, " +
-                    "new admission only, expired/future denial, matching tenant/account and clean scope.");
+                    "new admission only, raw tenant/account RLS and one-way trigger denial, clean scope.");
                 return 0;
             }
 
-            await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_session_probe_revoker", credentials[1]!);
             await using var owner = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", credentials[2]!);
-            await using var revoke = await revoker.OpenConnectionAsync(ct);
             await using var control = await owner.OpenConnectionAsync(ct);
-            await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_session_probe_revoker", ct);
             await PersistentBookingMoveProof.IdentityAsync(control, socket.Run, "migo_bootstrap", ct);
             Require(new[] { pid, revoke.ProcessID, control.ProcessID }.Distinct().Count() == 3,
                 "Нужны раздельные reader, revoker и управляющий backend.");
@@ -93,15 +98,7 @@ internal static class DurableSessionStoreProof
                     "42501", ct);
                 await denied.RollbackAsync(ct);
             }
-            await using (var reopen = await revoke.BeginTransactionAsync(ct))
-            {
-                await BindAsync(revoke, reopen, A, ct);
-                await ExpectDeniedSqlAsync(revoke, reopen, """
-                    UPDATE migo_session_store.verified_session SET revoked_at=NULL
-                    WHERE session_id='50000000-0000-0000-0000-000000000001'
-                    """, "23514", ct);
-                await reopen.RollbackAsync(ct);
-            }
+            await ExpectReopenDeniedAsync(revoke, ct);
 
             await using (var remove = await revoke.BeginTransactionAsync(ct))
             {
@@ -119,7 +116,7 @@ internal static class DurableSessionStoreProof
             Require(await CheckReaderAsync(reader, socket.Run, ct) == pid,
                 "После многократной проверки другой scope загрязнил тот же физический reader backend.");
             Console.WriteLine("Durable session D1: distinct scoped reader and revoker, real PostgreSQL clock, " +
-                "fresh snapshot before/after revoke, foreign revoker denied, immutable scope/lifespan and no admission ABA.");
+                "raw tenant/account RLS, fresh snapshot before/after revoke, foreign revoker denied, immutable scope/lifespan and no admission ABA.");
             return 0;
 
             async Task ExpectAsync(StandSessionSelection selection, bool allowed)
@@ -163,13 +160,71 @@ internal static class DurableSessionStoreProof
         return c.ProcessID;
     }
 
-    private static async Task BindAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid tenant, CancellationToken ct)
+    private static async Task VerifyRawScopesAsync(NpgsqlDataSource reader, int pid, bool restored, CancellationToken ct)
+    {
+        await Cases(null, null, [], []);
+        await Cases(A, null, [], []);
+        await Cases(null, Actor, [], []);
+        await Cases(A, Other, [OtherAdmission], []);
+        await Cases(B, Other, [], []);
+        await Cases(B, Actor, [OriginalAdmission], [SessionId(5)]);
+        await Cases(A, Actor, restored ? [OriginalAdmission, NewAdmission] : [OriginalAdmission],
+            restored ? [SessionId(1), SessionId(2), SessionId(3), SessionId(4), SessionId(6)]
+                     : [SessionId(1), SessionId(2), SessionId(3), SessionId(4)]);
+
+        async Task Cases(Guid? tenant, Guid? subject, Guid[] admissions, Guid[] sessions)
+        {
+            await using var c = await reader.OpenConnectionAsync(ct);
+            Require(c.ProcessID == pid, "Raw RLS проверка должна пройти на том же reader backend.");
+            await using var tx = await c.BeginTransactionAsync(ct);
+            await BindScopeAsync(c, tx, tenant, subject, ct);
+            // Без WHERE из приложения: набор строк ограничивается самой RLS, даже при подмене/неполном scope.
+            await using var q = new NpgsqlCommand("""
+                SELECT kind, ids, own_scope FROM (
+                    SELECT 1 AS kind, COALESCE(array_agg(admission_id ORDER BY admission_id), '{}'::uuid[]) AS ids,
+                        COALESCE(bool_and(tenant_id=@tenant AND account_id=@subject), true) AS own_scope
+                    FROM migo_session_store.membership_admission
+                    UNION ALL
+                    SELECT 2, COALESCE(array_agg(session_id ORDER BY session_id), '{}'::uuid[]),
+                        COALESCE(bool_and(tenant_id=@tenant AND account_id=@subject), true)
+                    FROM migo_session_store.verified_session
+                ) visible ORDER BY kind
+                """, c, tx);
+            q.Parameters.AddWithValue("tenant", tenant ?? Guid.Empty);
+            q.Parameters.AddWithValue("subject", subject ?? Guid.Empty);
+            await using (var rows = await q.ExecuteReaderAsync(ct))
+            {
+                foreach (var expected in new[] { admissions, sessions })
+                    Require(await rows.ReadAsync(ct) && rows.GetFieldValue<Guid[]>(1).SequenceEqual(expected) &&
+                            rows.GetBoolean(2), "Reader raw RLS не подтвердила точный tenant/account scope.");
+                Require(!await rows.ReadAsync(ct), "Неожиданный набор raw RLS проверки.");
+            }
+            await tx.CommitAsync(ct);
+        }
+    }
+
+    private static async Task ExpectReopenDeniedAsync(NpgsqlConnection revoke, CancellationToken ct)
+    {
+        await using var tx = await revoke.BeginTransactionAsync(ct);
+        await BindAsync(revoke, tx, A, ct);
+        await ExpectDeniedSqlAsync(revoke, tx, """
+            UPDATE migo_session_store.verified_session SET revoked_at=NULL
+            WHERE session_id='50000000-0000-0000-0000-000000000001'
+            """, "23514", ct);
+        await tx.RollbackAsync(ct);
+    }
+
+    private static Task BindAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid tenant, CancellationToken ct) =>
+        BindScopeAsync(c, tx, tenant, Actor, ct);
+
+    private static async Task BindScopeAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid? tenant, Guid? subject,
+        CancellationToken ct)
     {
         await using var bind = new NpgsqlCommand("""
             SELECT set_config('migo.tenant_id',@tenant,true), set_config('migo.session_subject_id',@subject,true)
             """, c, tx);
-        bind.Parameters.AddWithValue("tenant", tenant.ToString("D"));
-        bind.Parameters.AddWithValue("subject", Actor.ToString("D"));
+        bind.Parameters.AddWithValue("tenant", tenant?.ToString("D") ?? "");
+        bind.Parameters.AddWithValue("subject", subject?.ToString("D") ?? "");
         await bind.ExecuteNonQueryAsync(ct);
     }
 
