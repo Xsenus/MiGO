@@ -289,19 +289,21 @@ def verify_schedule_read(db, dotnet):
     print(proof.stdout.strip(), flush=True)
 
 
-def verify_booking_rls_read(db, dotnet):
+def verify_booking_rls_read(db, dotnet, *, with_transport=False):
     fixture = ROOT / "infra/stand/booking-rls-read.sql"
     require(db.bootstrap_sql("SELECT to_regnamespace('booking_read_probe') IS NULL;") == "t",
             "Фикстура пробы чтения уже существует.")
     owner_sql(db, "одноразовая фикстура чтения с FORCE RLS", fixture.read_text(encoding="utf-8"))
     try:
         # Только app пароль через stdin, на приватном Unix-сокете. HTTP не запускается.
+        mode = "--booking-rls-transport" if with_transport else "--booking-rls-read"
         proof = subprocess.run(
-            [dotnet, SCHEDULE_READ_PROBE, "--booking-rls-read", db.socket],
+            [dotnet, SCHEDULE_READ_PROBE, mode, db.socket],
             cwd=ROOT, env=db.env, input=db.app_password + "\n",
-            text=True, capture_output=True, timeout=22,
+            text=True, capture_output=True, timeout=38 if with_transport else 22,
         )
-        require(proof.returncode == 0 and "Booking RLS read 105-05B1: app LOGIN and one backend" in proof.stdout,
+        require(proof.returncode == 0 and "Booking RLS read 105-05B1: app LOGIN and one backend" in proof.stdout
+                and (not with_transport or "Booking RLS HTTP 105-05B2: loopback only" in proof.stdout),
                 f"Проба чтения через ядро API и RLS не прошла: {proof.stderr.strip()}")
     finally:
         owner_sql(db, "удаление схемы пробы чтения", "DROP SCHEMA booking_read_probe CASCADE;")
@@ -337,7 +339,11 @@ def main():
     parser.add_argument("--with-booking-race", action="store_true", help="Проверить гонку, состояния и повтор команды на синтетике.")
     parser.add_argument("--with-booking-rls-read", action="store_true",
                         help="Проверить внутреннее чтение A1/A2/B через ядро API и PG18 RLS.")
+    parser.add_argument("--with-booking-rls-transport", action="store_true",
+                        help="Дополнить пробу чтения тестовым loopback HTTP и сверкой EF/raw.")
     args = parser.parse_args()
+    if args.with_booking_rls_transport and not args.with_booking_rls_read:
+        parser.error("--with-booking-rls-transport требует --with-booking-rls-read.")
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
 
@@ -372,7 +378,7 @@ def main():
                 if args.with_schedule_read:
                     verify_schedule_read(db, args.dotnet)
                 if args.with_booking_rls_read:
-                    verify_booking_rls_read(db, args.dotnet)
+                    verify_booking_rls_read(db, args.dotnet, with_transport=args.with_booking_rls_transport)
                 if args.with_booking_race:
                     verify_booking_race(db, args.dotnet)
         require(not location.exists(), "Частный кластер каталога не удалён.")

@@ -1,11 +1,13 @@
 using MiGO.Api.Modules.Access;
 using MiGO.Stand;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
 // Доказывает только чтение ядром API; приложение не запускается, HTTP и записи нет.
-internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
+internal sealed partial class BookingRlsReadProof(NpgsqlDataSource source, string run)
 {
     private static readonly Guid A = Guid.Parse("10000000-0000-0000-0000-000000000001");
     private static readonly Guid B = Guid.Parse("10000000-0000-0000-0000-000000000002");
@@ -48,7 +50,7 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
     private readonly HashSet<string> transactionIds = [];
     private int? physicalBackend;
 
-    internal static async Task<int> RunAsync(string path)
+    internal static async Task<int> RunAsync(string path, bool withTransport)
     {
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected ||
@@ -68,8 +70,11 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
         try
         {
             await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await new BookingRlsReadProof(source, socket.Run).RunCasesAsync(deadline.Token);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(withTransport ? 30 : 15));
+            var probe = new BookingRlsReadProof(source, socket.Run);
+            await probe.RunCasesAsync(deadline.Token);
+            if (withTransport)
+                await probe.RunTransportAsync(deadline.Token);
             return 0;
         }
         catch (PostgresException error)
@@ -249,16 +254,30 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
+    private sealed class ReadContext(DbContextOptions<ReadContext> options) : DbContext(options);
+    // Один тип snapshot для EF SQL и raw. Отдельно сверяются backend и XID, а не только данные выдачи.
+    private sealed record QueryRow
+    {
+        public Guid Tenant { get; init; }
+        public Guid Venue { get; init; }
+        public Guid Id { get; init; }
+        public DateTimeOffset StartsAt { get; init; }
+        public DateTimeOffset EndsAt { get; init; }
+        public int Backend { get; init; }
+        public string Xid { get; init; } = "";
+    }
+
     private sealed class FixtureFacts(NpgsqlConnection connection, NpgsqlTransaction tx,
         StandIdentityBoundary identity, IReadOnlyDictionary<Guid, RoleAssignment> grants,
         StandSessionSelection? session, int expectedBackend, ISet<string> transactions,
-        Action? afterRows, bool fault) : IBookingReadFacts
+        Action? afterRows, bool fault, bool verifyEf = false) : IBookingReadFacts
     {
         // Данные фикстуры неизменяемы, назначение и сессия перечитываются при каждом обращении.
         private BookingReadAuthority? lastAuthority;
         internal int AuthorityReads { get; private set; }
         internal int BookingReads { get; private set; }
         internal int? LastRows { get; private set; }
+        internal bool MatchedEfAndRaw { get; private set; }
 
         public ValueTask<BookingReadAuthority?> ReadAuthorityAsync(BookingSelection selection, CancellationToken ct)
         {
@@ -296,6 +315,7 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
                     "Отказ установки локальной области в текущей транзакции.");
             }
 
+            string xid;
             // Намеренно без SQL-предиката tenant/venue: доказываем независимость RLS от фильтра адаптера.
             await using (var measure = new NpgsqlCommand("""
                 SELECT pg_backend_pid(), pg_current_xact_id()::text,
@@ -306,35 +326,54 @@ internal sealed class BookingRlsReadProof(NpgsqlDataSource source, string run)
                 measure.Parameters.AddWithValue("tenant", tenant);
                 await using var row = await measure.ExecuteReaderAsync(ct);
                 Require(await row.ReadAsync(ct) && row.GetInt32(0) == expectedBackend &&
-                        transactions.Add(row.GetString(1)) &&
                         row.GetInt32(2) == (tenant == A ? 260 : 2) && row.GetInt32(3) == 0,
-                    "RLS без фильтра выдал чужие строки либо не подтверждена новая транзакция.");
+                    "RLS без фильтра выдал чужие строки или использован другой backend.");
+                xid = row.GetString(1);
+                Require(transactions.Add(xid), "Повторно использована та же транзакция.");
             }
 
-            var rows = new List<BookingReadFact>();
-            await using (var command = new NpgsqlCommand("""
-                SELECT tenant_id, venue_id, id, starts_at, ends_at
+            const string sql = """
+                SELECT tenant_id AS "Tenant", venue_id AS "Venue", id AS "Id", starts_at AS "StartsAt",
+                       ends_at AS "EndsAt", pg_backend_pid() AS "Backend", pg_current_xact_id()::text AS "Xid"
                 FROM booking_read_probe.booking
                 WHERE tenant_id = @tenant AND venue_id = @venue AND (NOT @one OR id = @id)
                 ORDER BY starts_at, id
                 LIMIT @take
-                """, connection, tx))
+                """;
+            NpgsqlParameter[] Parameters() =>
+                [new("tenant", tenant), new("venue", venue), new("one", demand.BookingId.HasValue),
+                 new("id", demand.BookingId ?? Guid.Empty), new("take", demand.Take)];
+            var raw = new List<QueryRow>();
+            await using (var command = new NpgsqlCommand(sql, connection, tx))
             {
-                command.Parameters.AddWithValue("tenant", tenant);
-                command.Parameters.AddWithValue("venue", venue);
-                command.Parameters.AddWithValue("one", demand.BookingId.HasValue);
-                command.Parameters.AddWithValue("id", demand.BookingId ?? Guid.Empty);
-                command.Parameters.AddWithValue("take", demand.Take);
+                command.Parameters.AddRange(Parameters());
                 await using var values = await command.ExecuteReaderAsync(ct);
                 while (await values.ReadAsync(ct))
-                {
-                    rows.Add(new(new(values.GetGuid(0), RoleScopeKind.Venue, values.GetGuid(1)),
-                        values.GetGuid(2), Subject, null,
-                        new(values.GetFieldValue<DateTimeOffset>(3), values.GetFieldValue<DateTimeOffset>(4)),
-                        ReadBookingState.Confirmed, ReadFreshness.Current));
-                }
+                    raw.Add(new() { Tenant = values.GetGuid(0), Venue = values.GetGuid(1), Id = values.GetGuid(2),
+                        StartsAt = values.GetFieldValue<DateTimeOffset>(3), EndsAt = values.GetFieldValue<DateTimeOffset>(4),
+                        Backend = values.GetInt32(5), Xid = values.GetString(6) });
+            }
+            Require(raw.All(row => row.Backend == expectedBackend && row.Xid == xid),
+                "Raw SQL не использовал транзакцию установки области.");
+
+            if (verifyEf)
+            {
+                // Новый контекст на попытку, без tracking и без отдельного подключения EF.
+                await using var ef = new ReadContext(new DbContextOptionsBuilder<ReadContext>()
+                    .UseNpgsql(connection).UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking).Options);
+                await ef.Database.UseTransactionAsync(tx, ct);
+                Require(ReferenceEquals(ef.Database.GetDbConnection(), connection) &&
+                        ReferenceEquals(ef.Database.CurrentTransaction?.GetDbTransaction(), tx),
+                    "EF использовал другой lease или транзакцию.");
+                var efRows = await ef.Database.SqlQueryRaw<QueryRow>(sql, Parameters()).ToListAsync(ct);
+                Require(raw.SequenceEqual(efRows) && !ef.ChangeTracker.Entries().Any(),
+                    "EF/raw разошлись по строкам, backend/XID либо EF сохранил сущность.");
+                MatchedEfAndRaw = true;
             }
 
+            var rows = raw.Select(row => new BookingReadFact(new(row.Tenant, RoleScopeKind.Venue, row.Venue),
+                row.Id, Subject, null, new(row.StartsAt, row.EndsAt),
+                ReadBookingState.Confirmed, ReadFreshness.Current)).ToList();
             LastRows = rows.Count;
             afterRows?.Invoke(); // Не кешируем уже прочитанный материал после отзыва на повторной проверке.
             if (fault)
