@@ -9,6 +9,7 @@ import tempfile
 
 from run_stand import BASELINE_ID, Database, ROOT, clean_env
 from catalog_time_proof import verify_catalog_time
+from availability_ledger_proof import verify_availability_ledger
 
 CATALOG_ID = "20261216000200_CatalogBaseline"
 POOL_PROBE = ROOT / "tests/catalog-pool/bin/Release/net10.0/MiGO.Catalog.PoolProbe.dll"
@@ -281,6 +282,7 @@ def main():
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--with-pool", action="store_true", help="Проверить также реальный Npgsql/EF пул под app LOGIN.")
     parser.add_argument("--with-time", action="store_true", help="Проверить IANA/DST, границы суток и временные диапазоны.")
+    parser.add_argument("--with-rules", action="store_true", help="Проверить учебные инварианты единой книги.")
     args = parser.parse_args()
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
@@ -306,6 +308,9 @@ def main():
                     verify_npgsql_pool(db, args.dotnet)
                 if args.with_time:
                     verify_catalog_time(db, club_a=A, club_b=B, site_a1=A1, site_a2=A2, trainer=COACH, court_a2=COURT2)
+                if args.with_rules:
+                    verify_availability_ledger(db, club_a=A, club_b=B, site_a1=A1, site_a2=A2,
+                                               court_a1=COURT, court_a2=COURT2, coach=COACH)
         require(not location.exists(), "Частный кластер каталога не удалён.")
     except KeyboardInterrupt:
         raise SystemExit(130) from None
