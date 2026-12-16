@@ -106,7 +106,7 @@ internal sealed partial class BookingRlsReadProof
 
             async Task Check(string label, RoleScope scope, Guid id, StandSessionSelection? session = null,
                 BookingReadRow? expected = null, int? sqlRows = null, End end = End.Commit,
-                Action? afterRows = null, bool forward = false, (string Ticket, TransportCase Case)? prepared = null)
+                Action? afterRows = null, (string Ticket, TransportCase Case)? prepared = null)
             {
                 using var query = new HttpRequestMessage(HttpMethod.Get, PathFor(scope, id));
                 var scenario = prepared?.Case ?? (session is { } current ? new TransportCase(current, end, afterRows) : null);
@@ -116,8 +116,6 @@ internal sealed partial class BookingRlsReadProof
                 var ticket = prepared?.Ticket ?? (scenario is not null ? IssueTicket(scenario) : null);
                 if (ticket is not null)
                     query.Headers.Add(TicketHeader, ticket);
-                if (forward)
-                    query.Headers.Add("X-Forwarded-For", "127.0.0.1");
 
                 try
                 {
@@ -149,7 +147,7 @@ internal sealed partial class BookingRlsReadProof
                     }
 
                     var facts = scenario?.Facts;
-                    if (scenario is null || forward)
+                    if (scenario is null)
                     {
                         Require(facts is null, $"Запрос без надежного транспорта/ticket дошёл до хранилища ({label}).");
                     }
@@ -161,6 +159,9 @@ internal sealed partial class BookingRlsReadProof
                                 scenario.VerifiedSqlFault == (end == End.SqlFault),
                             $"Неверное число запросов или не сверены EF/raw ({label}).");
                     }
+                    // До локальной уборки: повторная попытка не должна пройти именно из-за погашения на сервере.
+                    Require(ticket is null || !tickets.ContainsKey(ticket),
+                        $"Сервер не погасил использованный ticket ({label}).");
                 }
                 finally
                 {
@@ -176,7 +177,8 @@ internal sealed partial class BookingRlsReadProof
                 return ticket;
             }
 
-            async Task RejectWithoutScopedAccess(HttpMethod method, string path, string ticket, bool stillPending)
+            async Task RejectWithoutScopedAccess(HttpMethod method, string path, string ticket, bool stillPending,
+                string? host = null, string? proxyHeader = null)
             {
                 TransportCase? pending = null;
                 if (stillPending)
@@ -184,38 +186,48 @@ internal sealed partial class BookingRlsReadProof
                         "Подготовленный ticket уже обращался к fixture.");
                 using var query = new HttpRequestMessage(method, path);
                 query.Headers.Add(TicketHeader, ticket);
+                // Host подменяется только в заголовке, адрес соединения остаётся 127.0.0.1.
+                if (host is not null)
+                    query.Headers.Host = host;
+                if (proxyHeader is not null)
+                    query.Headers.Add(proxyHeader, proxyHeader == "Forwarded" ? "for=127.0.0.1" : "127.0.0.1");
                 using var denied = await client.SendAsync(query, ct);
                 Require(denied.StatusCode == HttpStatusCode.NotFound && denied.Headers.CacheControl?.NoStore is true &&
                         await denied.Content.ReadAsStringAsync(ct) ==
                             (method == HttpMethod.Head ? "" : """{"code":"booking_unavailable"}"""),
-                    "Неподдерживаемый метод, маршрут или повтор ticket не отклонён безопасно.");
+                    "Неподдерживаемый метод, маршрут, заголовок или повтор ticket не отклонён безопасно.");
                 if (stillPending)
                     Require(tickets.TryGetValue(ticket, out var untouched) && ReferenceEquals(untouched, pending) &&
                             untouched.Facts is null,
-                        "Неподдерживаемый метод/маршрут потратил ticket или дошёл до fixture.");
+                        "Неподдерживаемый метод, маршрут или заголовок потратил ticket или дошёл до fixture.");
                 else
                     Require(!tickets.ContainsKey(ticket), "Погашенный ticket неожиданно стал действительным.");
             }
 
             var untouchedCase = new TransportCase(SessionA1, End.Commit, afterRows: null);
-            var reusedTicket = IssueTicket(untouchedCase);
+            var transportTicket = IssueTicket(untouchedCase);
             var objectPath = PathFor(A1, Common);
             foreach (var method in new[] { HttpMethod.Head, HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch,
                                           HttpMethod.Delete, HttpMethod.Options })
-                await RejectWithoutScopedAccess(method, objectPath, reusedTicket, stillPending: true);
+                await RejectWithoutScopedAccess(method, objectPath, transportTicket, stillPending: true);
 
-            await RejectWithoutScopedAccess(HttpMethod.Get, "/_proof/unknown", reusedTicket, stillPending: true);
-            await RejectWithoutScopedAccess(HttpMethod.Get, "/health/ready", reusedTicket, stillPending: true);
-            await RejectWithoutScopedAccess(HttpMethod.Get, "/api/v1/stand", reusedTicket, stillPending: true);
-            await Check("GET после неверных методов/маршрутов", A1, Common, expected: Row(Common, 10), sqlRows: 1,
-                prepared: (reusedTicket, untouchedCase));
-            await RejectWithoutScopedAccess(HttpMethod.Get, objectPath, reusedTicket, stillPending: false);
+            await RejectWithoutScopedAccess(HttpMethod.Get, "/_proof/unknown", transportTicket, stillPending: true);
+            await RejectWithoutScopedAccess(HttpMethod.Get, "/health/ready", transportTicket, stillPending: true);
+            await RejectWithoutScopedAccess(HttpMethod.Get, "/api/v1/stand", transportTicket, stillPending: true);
+            await RejectWithoutScopedAccess(HttpMethod.Get, objectPath, transportTicket, stillPending: true,
+                host: "migo-proof.invalid");
+            await RejectWithoutScopedAccess(HttpMethod.Get, objectPath, transportTicket, stillPending: true,
+                proxyHeader: "Forwarded");
+            await RejectWithoutScopedAccess(HttpMethod.Get, objectPath, transportTicket, stillPending: true,
+                proxyHeader: "X-Forwarded-For");
+            await Check("GET после неверных методов, маршрутов и заголовков", A1, Common, expected: Row(Common, 10), sqlRows: 1,
+                prepared: (transportTicket, untouchedCase));
+            await RejectWithoutScopedAccess(HttpMethod.Get, objectPath, transportTicket, stillPending: false);
 
             await Check("A1", A1, Common, SessionA1, Row(Common, 10), 1);
             await Check("B1/rollback", B1, Common, SessionB1, Row(Common, 14), 1, End.Rollback);
             await Check("A2", A2, A2Only, SessionA2, Row(A2Only, 8), 1);
             await Check("без ticket", A1, Common);
-            await Check("заголовок прокси", A1, Common, SessionA1, forward: true);
             await Check("чужой клуб", B1, Common, SessionA1);
             await Check("чужая площадка", A2, A2Only, SessionA1);
             await Check("чужой объект", A1, A2Only, SessionA1, sqlRows: 0);
@@ -236,7 +248,7 @@ internal sealed partial class BookingRlsReadProof
             await app.StopAsync(close.Token);
         }
 
-        Console.WriteLine("Booking RLS HTTP 105-05B2: loopback only, opaque 404/503, GET-only ticket use, no-store; " +
+        Console.WriteLine("Booking RLS HTTP 105-05B2: loopback only, opaque 404/503, method/path/Host/forwarding checks, no-store; " +
             "app LOGIN, one Npgsql backend and transaction for no-tracking EF/raw; revoked/expired context denied.");
     }
 
