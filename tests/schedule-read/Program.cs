@@ -8,6 +8,9 @@ if (args.Length == 2 && args[0] is "--booking-rls-write" or "--booking-rls-write
 if (args.Length == 2 && args[0] is "--booking-rls-read" or "--booking-rls-transport")
     return await BookingRlsReadProof.RunAsync(args[1], withTransport: args[0] == "--booking-rls-transport");
 
+if (args.Length == 2 && args[0] is "--persistent-booking-read" or "--persistent-booking-reopened")
+    return await PersistentAuthorityProof.RunAsync(args[1], reopened: args[0] == "--persistent-booking-reopened");
+
 var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
 if (socket is null || !Console.IsInputRedirected)
 {

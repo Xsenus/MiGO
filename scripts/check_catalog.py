@@ -11,6 +11,7 @@ from run_stand import BASELINE_ID, Database, ROOT, clean_env
 from catalog_time_proof import verify_catalog_time
 from availability_ledger_proof import verify_availability_ledger
 from booking_write_isolation import verify_booking_write_isolation
+from persistent_authority_proof import verify_persistent_authority
 
 CATALOG_ID = "20261216000200_CatalogBaseline"
 POOL_PROBE = ROOT / "tests/catalog-pool/bin/Release/net10.0/MiGO.Catalog.PoolProbe.dll"
@@ -346,6 +347,8 @@ def main():
                         help="Проверить узкую запись и составную связь под отдельным LOGIN стенда.")
     parser.add_argument("--with-booking-rls-write-lifecycle", action="store_true",
                         help="Дополнить пробу записи отзывом до COMMIT и известным предкоммитным откатом через POST loopback.")
+    parser.add_argument("--with-persistent-booking-read", action="store_true",
+                        help="Проверить соединённый resolver/auth/RLS путь карточки и сохранение отзыва после перезапуска.")
     args = parser.parse_args()
     if args.with_booking_rls_write_lifecycle and not args.with_booking_rls_write:
         parser.error("--with-booking-rls-write-lifecycle требует --with-booking-rls-write.")
@@ -356,7 +359,8 @@ def main():
 
     if args.with_pool and not POOL_PROBE.is_file():
         parser.error("Нужна Release сборка Catalog.PoolProbe.")
-    if (args.with_schedule_read or args.with_booking_rls_read or args.with_booking_rls_write) and not SCHEDULE_READ_PROBE.is_file():
+    if (args.with_schedule_read or args.with_booking_rls_read or args.with_booking_rls_write
+            or args.with_persistent_booking_read) and not SCHEDULE_READ_PROBE.is_file():
         parser.error("Нужна Release сборка Schedule.ReadProbe.")
     if args.with_booking_race and not BOOKING_RACE_PROBE.is_file():
         parser.error("Нужна Release сборка Booking.RaceProbe.")
@@ -391,6 +395,8 @@ def main():
                                                    with_lifecycle=args.with_booking_rls_write_lifecycle)
                 if args.with_booking_race:
                     verify_booking_race(db, args.dotnet)
+                if args.with_persistent_booking_read:
+                    verify_persistent_authority(db, args.dotnet, SCHEDULE_READ_PROBE)
         require(not location.exists(), "Частный кластер каталога не удалён.")
     except KeyboardInterrupt:
         raise SystemExit(130) from None
