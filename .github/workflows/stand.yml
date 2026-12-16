@@ -1,0 +1,76 @@
+name: Stand
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/stand.yml'
+      - '.node-version'
+      - 'global.json'
+      - 'MiGO.slnx'
+      - 'src/**'
+      - 'tests/api/**'
+      - 'infra/stand/**'
+      - 'scripts/run_stand.py'
+      - 'scripts/smoke_api_contract.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stand-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  stand:
+    name: product-stand
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: '.node-version'
+          package-manager-cache: false
+      - name: Install signed PostgreSQL binaries on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/migo-pgdg.asc"
+          curl --fail --silent --show-error --location --max-time 30 \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc --output "$key"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" && !seen++ { print $10 }')
+          test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          sudo install -m 0644 "$key" /usr/share/keyrings/migo-pgdg.asc
+          printf '%s\n' 'deb [signed-by=/usr/share/keyrings/migo-pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' \
+            | sudo tee /etc/apt/sources.list.d/migo-pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-common
+          # Нужны бинарники, не системный демон или его кластер.
+          sudo install -d /etc/postgresql-common
+          printf '%s\n' 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf >/dev/null
+          version=18.7-1.pgdg24.04+5
+          sudo apt-get install -y --no-install-recommends "postgresql-18=$version" "postgresql-client-18=$version"
+          /usr/lib/postgresql/18/bin/postgres --version
+      - name: Restore, build and test API
+        run: |
+          dotnet restore MiGO.slnx --locked-mode -m:1
+          dotnet build MiGO.slnx -c Release --no-restore --warnaserror -m:1
+          dotnet test MiGO.slnx -c Release --no-build --no-restore -m:1
+          python3 scripts/smoke_api_contract.py
+      - name: Build and typecheck Web
+        working-directory: src/web
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+      - name: Start isolated stack, stop database and verify recovery
+        run: python3 scripts/run_stand.py --mode smoke --pg-bin /usr/lib/postgresql/18/bin

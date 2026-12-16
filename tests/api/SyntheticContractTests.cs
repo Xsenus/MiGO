@@ -139,6 +139,19 @@ public sealed class SyntheticContractTests : IClassFixture<WebApplicationFactory
         }
     }
 
+    [Fact]
+    public async Task InternalStandLivenessDoesNotRequirePostgresAndReadinessFailsClosedWithoutSocket()
+    {
+        using var app = InEnvironment("InternalStand");
+        using var client = app.CreateClient();
+        using var live = await client.GetAsync("/health/live");
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+        Assert.Equal("{\"status\":\"alive\"}", await live.Content.ReadAsStringAsync());
+        Assert.True(live.Headers.CacheControl?.NoStore);
+        using var ready = await client.GetAsync("/health/ready");
+        await AssertProblem(ready, 503, "stand_not_ready");
+    }
+
     [Theory]
     [InlineData("Production")]
     [InlineData("Staging")]
@@ -150,6 +163,10 @@ public sealed class SyntheticContractTests : IClassFixture<WebApplicationFactory
         using var schema = await client.GetAsync("/openapi/v1.json");
         await AssertProblem(stand, 404, "not_found");
         await AssertProblem(schema, 404, "not_found");
+        using var live = await client.GetAsync("/health/live");
+        using var ready = await client.GetAsync("/health/ready");
+        await AssertProblem(live, 404, "not_found");
+        await AssertProblem(ready, 404, "not_found");
     }
 
     [Theory]
