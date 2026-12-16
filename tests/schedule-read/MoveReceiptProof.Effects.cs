@@ -91,23 +91,37 @@ internal static partial class MoveReceiptProof
                 "Отклонённый COMMIT повторён или lease не очищен.");
             await VerifyIndependentAsync(b1, expectsB);
 
+            // Отдельная сессия истекает после всех четырёх записей, но до финального auth SQL.
+            // Никакой writer не меняет уже используемую сессию в обход advisory lock.
+            var expiring = Context("fixture-b", B, Account, 10);
+            var expiresAt = await CreateExpiringSessionAsync(observe, expiring.Session.SessionId, ct);
+            var expire = command with { Key = "fixture-c7-expires" };
+            var (lateDeny, expired) = await ObserveNewAsync(expire, expiring, expiresAt);
+            Expect(lateDeny, VenueBookingMoveStatus.Unavailable, VenueBookingMovePhase.PostWriteAccessDenied);
+            await UnknownAsync(move, b, expire, ct);
+            Require(expired.Xid != aborted.Xid && expired.BackendPid == aborted.BackendPid &&
+                    effect.Started == 4 && await PersistentBookingMoveProof.CleanWriterAsync(writer, socket.Run, ct) == writePid,
+                "Истечение после записей не подтвердило новый XID, отсутствие повторного эффекта и чистый lease.");
+            await VerifyIndependentAsync(b1, expectsB);
+
             // Это новая команда под явным ключом, не автоматическая перепосылка неизвестного исхода.
             var (applied, succeeded) = await ObserveNewAsync(command);
             var receipt = new VenueBookingMoveReceipt(Booking, B1Old, 5);
             Expect(applied, VenueBookingMoveStatus.Committed, VenueBookingMovePhase.Committed, receipt);
-            Require(succeeded.Xid != aborted.Xid && succeeded.BackendPid == aborted.BackendPid,
+            Require(succeeded.Xid != aborted.Xid && succeeded.Xid != expired.Xid && succeeded.BackendPid == aborted.BackendPid,
                 "Новая команда не получила новый XID на том же физическом backend.");
             Expect(await move.ReconcileObservedAsync(b, command, ct),
                 VenueBookingMoveStatus.Committed, VenueBookingMovePhase.Reconciled, receipt);
             Expect(await move.MoveObservedAsync(b, command, ct),
                 VenueBookingMoveStatus.Committed, VenueBookingMovePhase.Replayed, receipt);
-            Require(effect.Started == 4 &&
+            Require(effect.Started == 5 &&
                     await PersistentBookingMoveProof.CleanWriterAsync(writer, socket.Run, ct) == writePid,
                 "После единственного COMMIT сверка/replay запустили новую EF запись либо scope не снят.");
             await VerifyIndependentAsync(Applied(b1, B1Old), laterB);
 
             Console.WriteLine("Persistent receipt 105-05C7: four rows share one PostgreSQL PID/XID; " +
                 "pending invisible to independent scoped LOGIN, server rejected COMMIT rolls back all, " +
+                "actual session expiry after all four writes yields PostWriteAccessDenied and full rollback, " +
                 "one fresh COMMIT, no effect on replay/reconcile/stale/FK/revocation, RLS and durable dedup verified.");
             return 0;
 
@@ -123,17 +137,19 @@ internal static partial class MoveReceiptProof
             }
 
             async Task<(ObservedVenueBookingMove, VenueBookingPendingAttempt)> ObserveNewAsync(
-                VenueBookingMoveCommand intent)
+                VenueBookingMoveCommand intent, VerifiedVenueCalendarContext? context = null, DateTime? expires = null)
             {
                 VenueBookingPendingAttempt? observed = null;
-                var result = await move.MoveObservedAsync(b, intent, ct, async (pending, _) =>
+                var result = await move.MoveObservedAsync(context ?? b, intent, ct, async (pending, gateCt) =>
                 {
                     Require(observed is null && pending.BackendPid == writePid &&
                             effect.LastEvidence is { Affected: 1 } ef && pending == ef.Server,
                         "EF CAS, receipt, audit и outbox не подтверждены в одном XID.");
                     observed = pending;
                     await VerifyIndependentAsync(b1, expectsB);
-                });
+                    if (expires is { } cutoff)
+                        await ObserveActualExpiryAsync(observe, cutoff, gateCt);
+                }, beforeFinalAuthority: expires is not null);
                 Require(observed is not null, "Нет предкоммитного наблюдения четырёх строк.");
                 return (result, observed!.Value);
             }
@@ -149,6 +165,35 @@ internal static partial class MoveReceiptProof
             Console.Error.WriteLine($"Persistent receipt: {(error is ProofFailure failure ? failure.Message : error.GetType().Name)}.");
             return 1;
         }
+    }
+
+    private static async Task<DateTime> CreateExpiringSessionAsync(NpgsqlConnection observe, Guid session, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand("""
+            WITH time_at_setup AS MATERIALIZED (SELECT clock_timestamp() AS now)
+            INSERT INTO migo_c1_read.session (tenant_id,account_id,session_id,starts_at,expires_at)
+            SELECT @tenant,@account,@session,now-interval '1 minute',now+interval '2 seconds'
+            FROM time_at_setup
+            RETURNING expires_at
+            """, observe);
+        insert.Parameters.AddWithValue("tenant", B);
+        insert.Parameters.AddWithValue("account", Account);
+        insert.Parameters.AddWithValue("session", session);
+        return await insert.ExecuteScalarAsync(ct) is DateTime expiry
+            ? expiry : throw new ProofFailure("Не установлено время истечения отдельной сессии C7.");
+    }
+
+    private static async Task ObserveActualExpiryAsync(NpgsqlConnection observe, DateTime cutoff, CancellationToken ct)
+    {
+        await using var expired = new NpgsqlCommand("SELECT clock_timestamp() >= @cutoff", observe);
+        expired.Parameters.AddWithValue("cutoff", cutoff);
+        Require(await expired.ExecuteScalarAsync(ct) is false, "C7 не наблюдал четыре записи до истечения сессии.");
+        using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(15));
+        // Барьер открывает только факт на PostgreSQL clock; интервал опроса ничего не доказывает.
+        do
+        {
+            await poll.WaitForNextTickAsync(ct);
+        } while (await expired.ExecuteScalarAsync(ct) is not true);
     }
 
     private static async Task RequireReaderScopeAsync(NpgsqlConnection read, Guid? tenant, Guid venue,

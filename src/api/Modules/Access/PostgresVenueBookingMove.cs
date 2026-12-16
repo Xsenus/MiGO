@@ -53,8 +53,9 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
 
     internal ValueTask<ObservedVenueBookingMove> MoveObservedAsync(VerifiedVenueCalendarContext context,
         VenueBookingMoveCommand command, CancellationToken cancellation,
-        Func<VenueBookingPendingAttempt, CancellationToken, ValueTask>? observePending = null) =>
-        RunAsync(context, command, reconcile: false, cancellation, observePending);
+        Func<VenueBookingPendingAttempt, CancellationToken, ValueTask>? observePending = null,
+        bool beforeFinalAuthority = false) =>
+        RunAsync(context, command, reconcile: false, cancellation, observePending, beforeFinalAuthority);
 
     internal ValueTask<ObservedVenueBookingMove> ReconcileObservedAsync(VerifiedVenueCalendarContext context,
         VenueBookingMoveCommand command, CancellationToken cancellation) =>
@@ -62,7 +63,8 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
 
     private async ValueTask<ObservedVenueBookingMove> RunAsync(VerifiedVenueCalendarContext context,
         VenueBookingMoveCommand command, bool reconcile, CancellationToken cancellation,
-        Func<VenueBookingPendingAttempt, CancellationToken, ValueTask>? observePending = null)
+        Func<VenueBookingPendingAttempt, CancellationToken, ValueTask>? observePending = null,
+        bool beforeFinalAuthority = false)
     {
         cancellation.ThrowIfCancellationRequested();
         if (ReferenceEquals(resolver, writer) || !command.Valid ||
@@ -133,12 +135,14 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
                 phase = VenueBookingMovePhase.Committed;
             }
 
+            if (phase == VenueBookingMovePhase.Committed && observePending is not null && beforeFinalAuthority)
+                await observePending(await ObservePendingAsync(c, tx, selected, command, receipt, fingerprint, ct), ct);
             // Свежее время и полномочия после всех четырёх записей, под тем же lock.
             // Изменение Data своей командой не меняет auth tuple.
             var last = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, ct);
             if (last is null || !first.SameAccess(last) || !Allowed(last, selected))
                 return Denied(VenueBookingMovePhase.PostWriteAccessDenied);
-            if (phase == VenueBookingMovePhase.Committed && observePending is not null)
+            if (phase == VenueBookingMovePhase.Committed && observePending is not null && !beforeFinalAuthority)
                 await observePending(await ObservePendingAsync(c, tx, selected, command, receipt, fingerprint, ct), ct);
             ct.ThrowIfCancellationRequested();
             committingWrite = phase == VenueBookingMovePhase.Committed;
