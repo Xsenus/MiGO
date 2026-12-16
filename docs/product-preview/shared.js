@@ -23,12 +23,22 @@
   // Одна подтверждённая запись в памяти. Ссылка несёт лишь синтетический слот и вариант цены.
   function receiptFor(slot, version, source) {
     return Object.freeze({
-      id:slot.id, price:slot.basePrice + (version === "v2" ? priceIncrease : 0),
+      id:slot.id, originalId:slot.id, state:"confirmed", revision:1, price:slot.basePrice + (version === "v2" ? priceIncrease : 0),
       reference:"MG-" + slot.dayId.slice(-2) + "-" + slot.courtId.slice(-1) + "-" + slot.time.replace(":",""),
       source, version, dayId:slot.dayId, courtId:slot.courtId,
       time:slot.time, end:slot.end, duration:slot.duration, paid:false
     });
   }
+  function moveRecord(record, slot) {
+    // Снимок цены и номер относятся к исходной записи, а не к новому часу.
+    return Object.freeze({
+      ...record, id:slot.id, dayId:slot.dayId, courtId:slot.courtId,
+      time:slot.time, end:slot.end, duration:slot.duration, revision:record.revision + 1,
+    });
+  }
+  const cancelRecord = record => Object.freeze({
+    ...record, state:"cancelled", revision:record.revision + 1,
+  });
   function slots(dayId) {
     const d = days.findIndex(day => day.id === dayId);
     if (d < 0) return [];
@@ -37,7 +47,8 @@
       courts.forEach((court,c) => {
         const type = examples[c][(h + d) % 8];
         const id = dayId + "/" + court.id + "/" + timeAt(h+10);
-        const isDemo = id === booked?.id, isClaimed = claimedElsewhere.has(id);
+        const isDemo = booked?.state === "confirmed" && id === booked.id;
+        const isClaimed = claimedElsewhere.has(id);
         const basePrice = (h >= 5 ? 1900 : 1500) + (c === 0 ? 300 : 0);
         const status = isDemo || isClaimed ? "booked" : ["free","booked","blocked"][type];
         result.push(Object.freeze({
@@ -65,32 +76,66 @@
   }
   const handoff = findSlot(params.get("demoBooking")), encodedVersion = params.get("demoQuote");
   const encodedSource = params.get("demoFrom");
-  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom"];
+  const movedId = params.get("demoMove"), cancellation = params.get("demoCancel");
+  const destination = movedId === null ? null : findSlot(movedId);
+  const handoffKeys = ["demoBooking", "demoQuote", "demoFrom", "demoMove", "demoCancel"];
   if (handoffKeys.every(key => params.getAll(key).length <= 1) &&
       handoff?.status === "free" &&
       (encodedVersion === null || encodedVersion === "v1" || encodedVersion === "v2") &&
-      (encodedSource === null || encodedSource === "player" || encodedSource === "admin")) {
+      (encodedSource === null || encodedSource === "player" || encodedSource === "admin") &&
+      (movedId === null || destination?.status === "free" && destination.id !== handoff.id) &&
+      (cancellation === null || cancellation === "1")) {
     booked = receiptFor(handoff, encodedVersion || "v1", encodedSource || "player");
+    if (destination) booked = moveRecord(booked, destination);
+    if (cancellation) booked = cancelRecord(booked);
   }
+
+  function writeHandoff(url) {
+    for (const key of handoffKeys) url.searchParams.delete(key);
+    if (!booked) return url;
+    url.searchParams.set("demoBooking", booked.originalId);
+    url.searchParams.set("demoQuote", booked.version);
+    url.searchParams.set("demoFrom", booked.source);
+    if (booked.id !== booked.originalId) url.searchParams.set("demoMove", booked.id);
+    if (booked.state === "cancelled") url.searchParams.set("demoCancel", "1");
+    return url;
+  }
+
   function updateLinks() {
     const theme = document.documentElement.dataset.theme || "court";
     document.querySelectorAll("a[data-surface-link]").forEach(link => {
       const url = new URL(link.getAttribute("href"), location.href);
       url.searchParams.set("theme",theme);
-      if (booked) {
-        url.searchParams.set("demoBooking",booked.id);
-        url.searchParams.set("demoQuote",booked.version);
-        url.searchParams.set("demoFrom",booked.source);
-      } else {
-        for (const key of handoffKeys) url.searchParams.delete(key);
-      }
-      link.href = url.href;
+      link.href = writeHandoff(url).href;
     });
+  }
+
+  // В демо один перенос и одна отмена; номер и версия команды отличают повтор от устаревшей операции.
+  function changeBooking(reference, revision, targetId, { conflict = false } = {}) {
+    if (!booked || reference !== booked.reference) return {outcome:"unavailable"};
+    const cancel = targetId === null;
+    const transferred = booked.id !== booked.originalId;
+    const repeatsMove = !cancel && booked.state === "confirmed" && transferred && booked.id === targetId;
+    const repeatsCancellation = cancel && booked.state === "cancelled";
+    if ((repeatsMove || repeatsCancellation) && revision === booked.revision - 1) return {outcome:"repeat", booking:booked};
+    if (booked.revision !== revision || booked.state !== "confirmed") return {outcome:"stale"};
+    if (cancel) {
+      booked = cancelRecord(booked);
+    } else {
+      if (transferred || targetId === booked.id) return {outcome:"unavailable"};
+      const target = findSlot(targetId);
+      if (!target || target.status === "blocked") return {outcome:"unavailable"};
+      if (target.status !== "free" || conflict) return {outcome:"conflict"};
+      booked = moveRecord(booked, target);
+    }
+    updateLinks();
+    return {outcome:cancel ? "cancelled" : "transferred", booking:booked};
   }
   window.MiGO = Object.freeze({
     days,courts,slots,money:value => format.format(value)+" ₽",
     booking:() => booked?.id || null,
     receipt:() => booked,
+    changeBooking, writeHandoff,
     entryChoice() {
       const choices = params.getAll("demoPick");
       const slot = choices.length === 1 ? findSlot(choices[0]) : null;

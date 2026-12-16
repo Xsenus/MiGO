@@ -19,6 +19,12 @@
   let sheetTrigger;
   let review = null;
   let notice = "";
+  let calendarPhase = "ready";
+  let operation = null;
+  const operationDialog = get("booking-operation");
+  const operationConfirm = get("operation-confirm");
+  const operationFeedback = get("operation-feedback");
+  const retryCalendar = get("retry-calendar");
   const tests = {
     all: () => true,
     booked: slot => slot.status === "booked",
@@ -122,7 +128,111 @@
     if (!slot) return;
     get("receipt-reference").textContent = record.reference;
     get("receipt-summary").textContent = [dayFor(slot).date, interval(slot), courtFor(slot).name, money(record.price)].join(" · ");
+    const cancelled = record.state === "cancelled";
+    const transferred = record.id !== record.originalId;
+    get("receipt-state").textContent = cancelled ? "Отменена · Не оплачено, возврат не нужен"
+      : transferred ? "Перенесена · Не оплачено" : "Подтверждена в демо · Не оплачено";
+    get("receipt-open").hidden = cancelled;
+    get("move-booking").hidden = cancelled || transferred;
+    get("cancel-booking").hidden = cancelled;
+    for (const id of ["receipt-open", "move-booking", "cancel-booking"]) get(id).disabled = calendarPhase !== "ready";
   }
+
+  function fillTargetSlots() {
+    const field = get("operation-slot");
+    field.replaceChildren(new Option("Выберите время", ""));
+    const dayId = get("operation-day").value;
+    const courtId = get("operation-court").value;
+    for (const slot of slots(dayId).filter(slot => slot.courtId === courtId)) {
+      const rejected = slot.id === operation?.rejected;
+      const allowed = slot.status === "free" && !rejected;
+      const option = new Option(interval(slot) + (rejected ? " · занято" : allowed ? "" : " · " + state(slot)), slot.id);
+      option.disabled = !allowed;
+      field.add(option);
+    }
+    operationFeedback.textContent = "";
+    operationConfirm.disabled = true;
+  }
+
+  function startOperation(kind, trigger) {
+    const record = receipt();
+    if (!record || record.state === "cancelled" || calendarPhase !== "ready" || operationDialog.open) return;
+    operation = { kind, trigger, reference:record.reference, revision:record.revision, rejected:null };
+    const move = kind === "move";
+    get("operation-title").textContent = move ? "Перенос демо-брони" : "Отмена демо-брони";
+    get("operation-description").textContent = move
+      ? "Проверьте новое время. Номер и согласованная стоимость не изменятся. Если новый слот занят, прежнее время останется за записью."
+      : "Подтвердите отмену: слот освободится, а номер и сведения о записи останутся в истории. Оплата не проводилась.";
+    get("operation-current").textContent = record.reference + " · " + get("receipt-summary").textContent;
+    get("operation-target").hidden = !move;
+    operationFeedback.textContent = "";
+    get("operation-race").checked = false;
+    operationConfirm.textContent = move ? "Подтвердить перенос" : "Подтвердить отмену";
+    if (move) {
+      get("operation-day").value = record.dayId;
+      get("operation-court").value = record.courtId;
+      fillTargetSlots();
+    } else operationConfirm.disabled = false;
+    operationDialog.showModal();
+  }
+
+  function commitOperation() {
+    if (!operation || operationConfirm.disabled || calendarPhase !== "ready") return;
+    const move = operation.kind === "move";
+    const target = move ? get("operation-slot").value : null;
+    operationConfirm.disabled = true;
+    const result = demo.changeBooking(operation.reference, operation.revision, target, {
+      conflict: move && get("operation-race").checked,
+    });
+    if (result.outcome === "conflict") {
+      operation.rejected = target;
+      operationFeedback.textContent = "Новое время уже заняли. Прежняя бронь сохранена. Выберите другой слот.";
+      get("operation-race").checked = false;
+      const field = get("operation-slot");
+      const option = field.selectedOptions[0];
+      option.text += " · занято";
+      option.disabled = true;
+      field.focus();
+      return;
+    }
+    if (!["transferred", "cancelled", "repeat"].includes(result.outcome)) {
+      operationFeedback.textContent = "Не удалось изменить демо-бронь. Вернитесь и откройте её заново.";
+      get("operation-close").focus();
+      return;
+    }
+    get("receipt-operation-status").textContent = result.outcome === "transferred"
+      ? "Демо-бронь перенесена. День и фильтр календаря сохранены."
+      : result.outcome === "cancelled"
+        ? "Демо-бронь отменена, слот свободен. Запись осталась в истории."
+        : "Эта команда уже выполнена.";
+    const url = demo.writeHandoff(new URL(location.href));
+    try { history.replaceState(null, "", url.href); } catch { /* ссылки сохраняют демо даже без History API */ }
+    operationDialog.close();
+    render();
+    window.MiGOPickers?.refresh?.(filter);
+  }
+
+  for (const item of days) get("operation-day").add(new Option(item.label + ", " + item.date, item.id));
+  for (const item of courts) get("operation-court").add(new Option(item.name, item.id));
+  for (const id of ["operation-day", "operation-court"]) get(id).addEventListener("change", fillTargetSlots);
+  get("operation-slot").addEventListener("change", event => {
+    const chosen = event.target.value;
+    operationConfirm.disabled = !chosen || chosen === operation?.rejected;
+    if (!operationConfirm.disabled) operationFeedback.textContent = "";
+  });
+  for (const kind of ["move", "cancel"]) {
+    get(kind + "-booking").addEventListener("click", event => startOperation(kind, event.currentTarget));
+  }
+  operationConfirm.addEventListener("click", commitOperation);
+  get("operation-close").addEventListener("click", () => operationDialog.close());
+  operationDialog.addEventListener("close", () => {
+    // close доставляется позже: событие старого или уже обработанного окна ничего не меняет.
+    if (operationDialog.open || !operation) return;
+    const trigger = operation.trigger;
+    operation = null;
+    if (trigger?.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus();
+    else get("receipt-strip").focus();
+  });
 
   function submitReview(slot) {
     if (!supportsBooking || review?.id !== slot.id || receipt()) return;
@@ -277,8 +387,21 @@
     for (const button of get("views").children) {
       button.setAttribute("aria-pressed",String(button.dataset.view === view));
     }
+    board.hidden = calendarPhase !== "ready";
+    board.setAttribute("aria-busy", String(calendarPhase === "loading"));
+    get("calendar-recovery").hidden = calendarPhase === "ready";
+    retryCalendar.setAttribute("aria-disabled", String(calendarPhase === "loading"));
     for (const option of filter.options) {
-      option.text = filterNames[option.index] + " · " + data.filter(tests[option.value]).length;
+      option.text = filterNames[option.index] + (board.hidden ? "" : " · " + data.filter(tests[option.value]).length);
+    }
+    if (board.hidden) {
+      inspector.hidden = true;
+      board.replaceChildren();
+      visible = [];
+      get("board-count").textContent = calendarPhase === "loading" ? "Загружаем расписание…"
+        : "Расписание не загрузилось. Свободные слоты неизвестны.";
+      get("board-guide").textContent = "День и фильтр сохранены. Изменение демо-брони пока недоступно.";
+      return;
     }
     visible = data.filter(tests[filter.value]);
     const scrollLeft = board.scrollLeft;
@@ -337,6 +460,26 @@
     button.addEventListener("click", () => { view = button.dataset.view; render(findSlot(selected)); });
   }
   filter.addEventListener("change", () => { clearReview(); render(); });
+  get("simulate-calendar-error").addEventListener("click", () => {
+    if (calendarPhase !== "ready") return;
+    calendarPhase = "error";
+    clearReview();
+    render();
+    window.MiGOPickers?.refresh?.(filter);
+    retryCalendar.focus();
+  });
+  retryCalendar.addEventListener("click", () => {
+    if (calendarPhase !== "error") return;
+    calendarPhase = "loading";
+    render();
+    // Здесь только новый проход по локальной фикстуре, без сетевого запроса.
+    setTimeout(() => {
+      calendarPhase = "ready";
+      if (document.activeElement === retryCalendar) get("schedule").focus();
+      render();
+      window.MiGOPickers?.refresh?.(filter);
+    }, 180);
+  });
   get("receipt-open").addEventListener("click", event => {
     const slot = findSlot(receipt()?.id);
     if (slot) openSlot(slot, event.currentTarget, false);
