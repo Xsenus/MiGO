@@ -14,6 +14,11 @@ REQUIRED = {
     "docs/component-lab/lab.css", "docs/component-lab/catalog.js",
     "docs/design-preview/index.html", "docs/design-preview/preview.css",
     "docs/design-preview/preview.js",
+    "docs/product-preview/README.md", "docs/product-preview/player.html",
+    "docs/product-preview/admin.html", "docs/product-preview/shared.css",
+    "docs/product-preview/shared.js", "docs/product-preview/player.css",
+    "docs/product-preview/player.js", "docs/product-preview/admin.css",
+    "docs/product-preview/admin.js", "scripts/smoke_product_preview.py",
     "docs/DESIGN.md", "docs/QUALITY.md", str(ROADMAP.as_posix()),
     str(PROGRESS.as_posix()), "docs/SKILLS.md", "docs/adr/TEMPLATE.md",
     ".agents/skills/migo-delivery/SKILL.md", ".agents/skills/migo-ui-quality/SKILL.md",
@@ -92,7 +97,7 @@ def check(root, tracked):
             continue
         if PRIVATE_KEY.search(value):
             errors.append(f"Private key marker in: {name}")
-        if rel.suffix.lower() == ".html" and rel.parent.as_posix() in ("docs/design-preview", "docs/component-lab"):
+        if rel.suffix.lower() == ".html" and rel.parent.as_posix() in ("docs/design-preview", "docs/component-lab", "docs/product-preview"):
             errors.extend(check_preview(root, path, value, tracked))
         if rel.suffix.lower() != ".md":
             continue

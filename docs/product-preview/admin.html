@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru" data-theme="court">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Расписание клуба · MiGO</title>
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="admin.css">
+  <script defer src="shared.js"></script>
+  <script defer src="admin.js"></script>
+</head>
+<body>
+  <a class="skip" href="#schedule">К расписанию</a>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs>
+      <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6 18 12-12"/></symbol>
+      <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="court" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="1"/><path d="M9 5v14m6 0V5M2 12h7m6 0h7"/></symbol>
+      <symbol id="filter-icon" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+    </defs>
+  </svg>
+  <header class="mast">
+    <div class="bound top">
+      <div class="brand">
+        <svg aria-hidden="true" viewBox="0 0 36 32" width="36" height="32"><path d="M9 2H36L27 30H0Z" fill="var(--accent)"/><path d="M7 8H34M2 24H29M18 8L13 24M4 16H32" fill="none" stroke="var(--accent-ink)" stroke-width="1.5"/><circle cx="24" cy="12" r="2.4" fill="var(--accent-ink)"/></svg>
+        MiGO
+      </div>
+      <span class="role">Администратор</span>
+      <span class="demo">Демо</span>
+      <a class="player" href="player.html" data-surface-link>Для игрока <span aria-hidden="true">↗</span></a>
+      <label class="picker">
+        <select data-theme-picker aria-label="Тема">
+          <option value="court">Club Court</option>
+          <option value="night">Urban Night</option>
+          <option value="soft">Soft Arena</option>
+        </select>
+        <svg aria-hidden="true"><use href="#down"/></svg>
+      </label>
+    </div>
+  </header>
+
+  <main class="bound">
+    <div class="title">
+      <div>
+        <h1>Расписание</h1>
+        <p id="day-copy"></p>
+      </div>
+      <div id="days" role="group" aria-label="День расписания"></div>
+    </div>
+    <div class="desk">
+      <section id="schedule" tabindex="-1" aria-label="Расписание кортов">
+        <div class="toolbar">
+          <div id="views" role="group" aria-label="Вид расписания">
+            <button data-view="grid"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 11h18M9 4v16"/></svg>Сетка</button>
+            <button data-view="list"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></svg>Список</button>
+          </div>
+          <label class="picker filter">
+            <svg aria-hidden="true"><use href="#filter-icon"/></svg>
+            <select id="filter" aria-label="Состояние слотов">
+              <option value="all">Все слоты</option>
+              <option value="booked">Брони</option>
+              <option value="unpaid">Без оплаты</option>
+              <option value="free">Свободные</option>
+              <option value="blocked">Недоступные</option>
+            </select>
+            <svg aria-hidden="true"><use href="#down"/></svg>
+          </label>
+        </div>
+        <p class="sr" id="announce" role="status"></p>
+        <div id="board"></div>
+        <noscript>Для просмотра расписания включите JavaScript.</noscript>
+      </section>
+      <aside id="rail" aria-label="Сведения о времени">
+        <section id="inspector" aria-labelledby="detail-title">
+          <div class="face">
+            <svg aria-hidden="true" viewBox="0 0 180 180" width="180" height="180"><g fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(-26 90 90)">
+              <path d="M42 0h87v180H42ZM42 62h87m0 28H42m0 28h87M85.5 0v62m0 56v62"/>
+              <circle cx="110" cy="28" r="8" fill="var(--accent)" stroke="none"/>
+            </g></svg>
+            <h2 id="detail-title"></h2>
+            <p id="hour"></p>
+            <p id="court-and-date"></p>
+            <button id="dismiss" aria-label="Закрыть детали"><svg aria-hidden="true"><use href="#close"/></svg></button>
+          </div>
+          <div id="information"></div>
+          <div class="stepper">
+            <button id="prev" aria-label="Предыдущий слот"><svg aria-hidden="true"><use href="#right"/></svg></button>
+            <span id="position"></span>
+            <button id="next" aria-label="Следующий слот"><svg aria-hidden="true"><use href="#right"/></svg></button>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <footer>
+      <span>Демонстрационные данные · Без реальных броней и платежей</span>
+      <a href="player.html" data-surface-link>Для игрока <span aria-hidden="true">↗</span></a>
+    </footer>
+  </main>
+  <dialog id="sheet" aria-label="Детали слота"></dialog>
+</body>
+</html>

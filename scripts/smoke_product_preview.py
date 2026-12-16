@@ -1,0 +1,163 @@
+"""Offline player/administrator scenario: optional Playwright + Chromium."""
+import argparse
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1] / "docs/product-preview"
+THEMES = ("court", "night", "soft")
+WIDTHS = (320, 390, 820, 1440)
+
+
+def luminance(color):
+    if len(color) == 4:
+        color = '#' + ''.join(ch * 2 for ch in color[1:])
+    rgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    lin = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in rgb]
+    return sum(x * w for x, w in zip(lin, (0.2126, 0.7152, 0.0722)))
+
+
+def contrast(a, b):
+    dark, light = sorted((luminance(a), luminance(b)))
+    return (light + 0.05) / (dark + 0.05)
+
+
+def ui_url(screen, query=""):
+    return (ROOT / (screen + ".html")).as_uri() + query
+
+
+def check_layout(page, screen, theme, width):
+    page.set_viewport_size({"width": width, "height": 920})
+    page.goto(ui_url(screen, "?theme=" + theme), wait_until="load")
+    expect(page.locator("h1")).to_be_visible()
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (
+        screen, theme, width
+    )
+    assert page.evaluate("MiGO.slots(MiGO.days[0].id).length") == 24
+    for a, b in (("ink","paper"), ("muted","paper"), ("muted","surface"),
+                 ("accent-ink","accent"), ("strong-ink","strong"),
+                 ("good","surface"), ("warn","surface"), ("danger","surface")):
+        colors = page.evaluate("""keys => keys.map(key =>
+          getComputedStyle(document.documentElement).getPropertyValue("--"+key).trim()
+        )""", [a,b])
+        assert contrast(*colors) >= 4.5, (theme,a,b,colors)
+
+
+def run(screenshots=None):
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        context = browser.new_context(reduced_motion="reduce")
+        page = context.new_page()
+        external, errors = [], []
+        context.on("request", lambda request: external.append(request.url)
+                   if urlparse(request.url).scheme in {"http", "https", "ws", "wss"} else None)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        for screen in ("player", "admin"):
+            for theme in THEMES:
+                for width in WIDTHS:
+                    check_layout(page, screen, theme, width)
+                    if screenshots and width == (390 if screen == "player" else 1440):
+                        page.screenshot(path=str(screenshots / f"{screen}-{theme}.png"))
+                picker = page.locator("[data-theme-picker]")
+                if picker.count():
+                    picker.select_option("soft")
+                    expect(page.locator("html")).to_have_attribute("data-theme", "soft")
+
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(ui_url("player", "?theme=court&host=telegram"))
+        expect(page.locator("html")).to_have_attribute("data-host", "telegram")
+        picker = page.locator("select[data-host-picker]")
+        if picker.count():
+            picker.select_option("max")
+            expect(page.locator("html")).to_have_attribute("data-host", "max")
+        page.goto(ui_url("player", "?theme=soft&host=max"))
+        expect(page.locator("html")).to_have_attribute("data-host", "max")
+        expect(page.locator("html")).to_have_attribute("data-theme", "soft")
+
+        # Validate fixture invariants before interacting with the visible booking form.
+        first = page.evaluate("""() => {
+          const slots = MiGO.slots(MiGO.days[0].id);
+          if (MiGO.book("bad") || MiGO.book(slots.find(s=>s.status==="blocked").id))
+            throw Error("non-bookable slots were accepted");
+          return slots.find(s=>s.status==="free").id;
+        }""")
+        slot = page.locator('input[data-slot][value="' + first + '"]')
+        if not slot.count():
+            slot = page.locator('[data-slot="' + first + '"]')
+        slot.focus()
+        slot.press("Space")
+        begin = page.locator("#book")
+        expect(begin).to_be_enabled()
+        begin.click()
+        dialog = page.locator("#booking-dialog")
+        expect(dialog).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        expect(begin).to_be_focused()
+        begin.click()
+        page.locator("#confirm").click()
+        result = page.evaluate("id => MiGO.slots(MiGO.days[0].id).find(s => s.id === id)", first)
+        assert result["status"] == "booked" and not result["paid"]
+        assert not page.evaluate("id => MiGO.book(id)", first)
+
+        page.locator('a[data-surface-link][href*="admin.html"]').first.click()
+        assert parse_qs(urlparse(page.url).query)["demoBooking"] == [first]
+        expect(page.locator("html")).to_have_attribute("data-theme", "soft")
+        expect(page.get_by_text("Игрок (демо)", exact=True).first).to_be_visible()
+        assert page.evaluate("MiGO.booking()") == first
+        if screenshots:
+            page.set_viewport_size({"width": 1440, "height": 920})
+            page.screenshot(path=str(screenshots / "admin-received-booking.png"))
+            page.set_viewport_size({"width": 390, "height": 844})
+        chosen = page.locator('button[data-slot="' + first + '"]')
+        expect(chosen).to_have_attribute("aria-pressed", "true")
+        chosen.press("Enter")
+        sheet = page.locator("#sheet")
+        expect(sheet).to_be_visible()
+        expect(sheet.get_by_text("Не оплачено", exact=True)).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(sheet).not_to_be_visible()
+        expect(chosen).to_be_focused()
+        page.locator("#filter").select_option("free")
+        expect(chosen).to_have_count(0)
+        expect(page.locator('button[data-slot]:not([data-status="free"])')).to_have_count(0)
+        page.locator("#filter").select_option("all")
+        page.locator('button[data-day="2026-12-20"]').click()
+        expect(page.locator('button[data-day="2026-12-20"]')).to_have_attribute("aria-pressed","true")
+        expect(page.locator('button[data-slot^="2026-12-20/"]')).to_have_count(24)
+
+        page.goto(ui_url("player", "?theme=court"))
+        slot = page.locator('input[data-slot][value="' + first + '"]')
+        if not slot.count():
+            slot = page.locator('[data-slot="' + first + '"]')
+        slot.focus()
+        slot.press("Space")
+        page.locator("#book").click()
+        page.locator("#simulate-conflict").click()
+        expect(page.locator("#booking-dialog")).not_to_be_visible()
+        expect(slot).to_be_disabled()
+        assert page.evaluate("MiGO.booking()") is None
+        alternative = page.locator('input[data-slot]:checked').input_value()
+        assert alternative != first and alternative.split("/")[0] == first.split("/")[0]
+        page.locator("#book").click()
+        page.locator("#confirm").click()
+        assert page.evaluate("MiGO.booking()") == alternative
+
+        page.goto(ui_url("admin", "?demoBooking=invalid"))
+        assert page.evaluate("MiGO.booking()") is None
+        assert not external, external
+        assert not errors, errors
+        browser.close()
+
+    print("Product preview: 24 screen/theme/width layouts, host simulations, keyboard, conflict, booking and admin hand-off passed.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    if args.screenshots:
+        args.screenshots.mkdir(exist_ok=True, parents=True)
+    run(args.screenshots)
