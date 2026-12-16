@@ -70,6 +70,33 @@ CREATE TABLE booking_race.fixture_payment_outcome (
     FOREIGN KEY (tenant_id,booking_id,snapshot_id) REFERENCES booking_race.snapshot(tenant_id,booking_id,id)
 );
 
+-- Отдельная пара claim/receipt только для проверки идемпотентности. Claim без результата нельзя закоммитить.
+CREATE SEQUENCE booking_race.fixture_command_booking_id AS integer START WITH 1000;
+CREATE TABLE booking_race.fixture_command_claim (
+    tenant_id uuid NOT NULL, actor_id uuid NOT NULL, operation text NOT NULL,
+    command_key text COLLATE "C" NOT NULL CHECK (command_key ~ '^[A-Za-z0-9_-]{1,64}$'),
+    fingerprint bytea NOT NULL CHECK (octet_length(fingerprint)=32),
+    PRIMARY KEY (tenant_id,actor_id,operation,command_key),
+    FOREIGN KEY (tenant_id) REFERENCES migo_catalog.tenant(id),
+    CHECK (operation IN ('confirm_pair','fixture_other'))
+);
+
+CREATE TABLE booking_race.fixture_command_receipt (
+    tenant_id uuid NOT NULL, actor_id uuid NOT NULL, operation text NOT NULL,
+    command_key text COLLATE "C" NOT NULL,
+    outcome text NOT NULL, booking_id integer, snapshot_id integer,
+    PRIMARY KEY (tenant_id,actor_id,operation,command_key),
+    CONSTRAINT fixture_claim_required FOREIGN KEY (tenant_id,actor_id,operation,command_key)
+        REFERENCES booking_race.fixture_command_claim(tenant_id,actor_id,operation,command_key),
+    FOREIGN KEY (tenant_id,booking_id,snapshot_id) REFERENCES booking_race.snapshot(tenant_id,booking_id,id),
+    CHECK ((outcome='confirmed' AND booking_id IS NOT NULL AND snapshot_id IS NOT NULL)
+        OR (outcome='busy' AND booking_id IS NULL AND snapshot_id IS NULL))
+);
+
+ALTER TABLE booking_race.fixture_command_claim ADD CONSTRAINT fixture_terminal_required
+    FOREIGN KEY (tenant_id,actor_id,operation,command_key)
+    REFERENCES booking_race.fixture_command_receipt(tenant_id,actor_id,operation,command_key) DEFERRABLE INITIALLY DEFERRED;
+
 ALTER TABLE booking_race.booking
     ADD CONSTRAINT race_current_snapshot FOREIGN KEY (tenant_id,id,current_snapshot)
         REFERENCES booking_race.snapshot(tenant_id,booking_id,id) DEFERRABLE INITIALLY DEFERRED,

@@ -298,6 +298,7 @@ def verify_booking_race(db, dotnet):
     require(proof.returncode == 0 and "99 concurrent waiters" in proof.stdout
             and "live PG clock crosses locked expiry" in proof.stdout
             and "real second-resource collision" in proof.stdout and "pre-COMMIT deadline" in proof.stdout
+            and "99 unique-key waiters, one effect" in proof.stdout and "rollback handoff" in proof.stdout
             and "fixture schema removed" in proof.stdout,
             f"Конкурентная проба бронирования не прошла: {proof.stderr.strip()}")
     print(proof.stdout.strip(), flush=True)
@@ -311,7 +312,7 @@ def main():
     parser.add_argument("--with-time", action="store_true", help="Проверить IANA/DST, границы суток и временные диапазоны.")
     parser.add_argument("--with-rules", action="store_true", help="Проверить учебные инварианты единой книги.")
     parser.add_argument("--with-schedule-read", action="store_true", help="Проверить SQL-фикстуру чтения расписания.")
-    parser.add_argument("--with-booking-race", action="store_true", help="Проверить гонку, удержание, перенос и отмену на синтетике.")
+    parser.add_argument("--with-booking-race", action="store_true", help="Проверить гонку, состояния и повтор команды на синтетике.")
     args = parser.parse_args()
     if os.name != "posix" or os.uname().sysname != "Linux" or os.geteuid() == 0 or not MIGRATOR.is_file():
         parser.error("Нужны непривилегированный пользователь Linux, PostgreSQL 18 и Release мигратора.")
