@@ -101,6 +101,8 @@
     schedule.hidden = true;
     document.querySelector(".summary").hidden = true;
     document.querySelector(".receipt").hidden = false;
+    get("receipt-title").textContent = item.state === "cancelled" ? "Запись отменена в демо"
+      : item.id !== item.originalId ? "Запись перенесена в демо" : "Запись создана в демо";
     get("receipt-details").textContent = [
       day(item.dayId).date, item.time + "–" + item.end, duration(item), court(item.courtId).name
     ].join(" · ");
@@ -286,10 +288,7 @@
     get("new-demo").href = reset.href;
     const saved = model.receipt();
     if (saved) {
-      reset.searchParams.set("demoBooking", saved.id);
-      reset.searchParams.set("demoQuote", saved.version);
-      reset.searchParams.set("demoFrom", saved.source);
-      try { history.replaceState(null, "", reset.href); } catch { /* file/WebView: адрес не нужен для локального режима */ }
+      try { history.replaceState(null, "", model.writeHandoff(reset).href); } catch { /* file/WebView: адрес не нужен для локального режима */ }
     }
   }
   for (const picker of document.querySelectorAll("[data-theme-picker], [data-host-picker]")) {

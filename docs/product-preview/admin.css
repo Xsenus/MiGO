@@ -175,3 +175,29 @@ footer a { white-space: nowrap; }
 .picker:has(.mp-control) > svg, .top .picker:has(.mp-control)::before { display: none; }
 @media (max-width: 400px) { .filter .mp-control { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { #sheet[open] { animation: none; } }
+
+.receipt-actions { display:flex; flex-wrap:wrap; gap:4px 8px; }
+.receipt-actions button,.operation-actions button,.calendar-recovery button,.calendar-tools button {
+  padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface);
+}
+.receipt-actions button:disabled,.operation-actions button:disabled { opacity:.65; }
+#receipt-state { margin-top:4px; font-size:.88rem; font-weight:650; }
+.operation-status,.calendar-recovery { padding:0 16px 10px; color:var(--muted); }
+.operation-status:empty { padding:0; }
+.calendar-tools { margin:4px 16px 0; padding-block:4px 10px; border-top:1px solid var(--line); }
+.calendar-tools summary { min-height:44px; padding-block:10px; font-size:.86rem; cursor:pointer; }
+#booking-operation { width:min(100% - 24px,470px); max-block-size:calc(100dvh - 24px); padding:16px; border-radius:14px; overflow:auto; }
+#booking-operation h2 { font-size:clamp(1.2rem,4vw,1.5rem); line-height:1.2; margin-block-end:8px; }
+#booking-operation p { margin-block:4px 8px; color:var(--muted); }
+#booking-operation .operation-current { padding:10px; border:1px solid var(--line); border-radius:8px; font-size:.88rem; color:var(--ink); }
+#operation-target { min-inline-size:0; margin:8px 0; padding:8px; border:1px solid var(--line); border-radius:8px; display:grid; gap:4px; }
+#operation-target label { font-weight:650; font-size:.85rem; }
+#operation-target select { inline-size:100%; padding-inline:8px; border:1px solid var(--line); border-radius:8px; }
+#operation-target option { background:var(--surface); color:var(--ink); }
+.operation-race { display:flex; align-items:center; gap:6px; min-height:44px; }
+#booking-operation #operation-feedback { color:var(--warn); font-weight:650; }
+#booking-operation #operation-feedback:empty { margin:0; }
+.operation-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-block-start:12px; }
+#operation-confirm { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+@media (max-width:400px) { .receipt-actions { inline-size:100%; } }
+@media (prefers-reduced-motion: reduce) { #booking-operation { animation:none; } }

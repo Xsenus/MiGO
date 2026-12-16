@@ -5,11 +5,12 @@
   const saved = model.receipt();
   // Не создаём вторую бронь: кабинет читает тот же снимок демозаписи.
   const fromReceipt = saved && Object.freeze({
-    group: "upcoming", id: saved.reference, fromReceipt: true,
+    group: saved.state === "cancelled" ? "history" : "upcoming", id: saved.reference, fromReceipt: true,
     court: model.courts.find(court => court.id === saved.courtId).name,
     time: model.days.find(day => day.id === saved.dayId).date + " · " + saved.time + "–" + saved.end,
     duration: saved.duration, amount: saved.price,
-    booking: ["Подтверждена в демо", "good"],
+    booking: saved.state === "cancelled" ? ["Отменена в демо", ""]
+      : saved.id !== saved.originalId ? ["Перенесена в демо", "good"] : ["Подтверждена в демо", "good"],
     payment: ["Не оплачено", "warn"],
     refund: ["Нет", ""],
     receipt: "Не выпущен",
@@ -133,5 +134,6 @@
     if (viewState.kind === "error") load({ fromRetry: true });
   });
   document.querySelector(".views").addEventListener("change", render);
+  if (fromReceipt?.group === "history") document.querySelector('input[name=view][value=history]').checked = true;
   load();
 })();

@@ -75,19 +75,32 @@
             <svg aria-hidden="true"><use href="#down"/></svg>
           </label>
         </div>
-        <section id="receipt-strip" class="receipt-strip" aria-label="Демо-бронь" hidden>
+        <section id="receipt-strip" class="receipt-strip" aria-label="Демо-бронь" tabindex="-1" hidden>
           <div>
             <p><strong>Демо-бронь <span id="receipt-reference"></span></strong></p>
             <p id="receipt-summary"></p>
+            <p id="receipt-state"></p>
           </div>
-          <button id="receipt-open" type="button">Показать детали</button>
+          <div class="receipt-actions">
+            <button id="receipt-open" type="button">Показать детали</button>
+            <button id="move-booking" type="button" aria-haspopup="dialog">Перенести</button>
+            <button id="cancel-booking" type="button" aria-haspopup="dialog">Отменить бронь</button>
+          </div>
         </section>
+        <p id="receipt-operation-status" role="status" aria-atomic="true" class="operation-status"></p>
         <div class="board-context">
           <p id="board-count" role="status"></p>
           <p id="board-guide"></p>
         </div>
         <p class="sr" id="announce" role="status"></p>
-        <div id="board"></div>
+        <div id="calendar-recovery" class="calendar-recovery" hidden>
+          <button id="retry-calendar" type="button">Повторить загрузку</button>
+        </div>
+        <div id="board" aria-busy="false"></div>
+        <details class="calendar-tools">
+          <summary>Демонстрация сбоя</summary>
+          <button id="simulate-calendar-error" type="button">Показать сбой календаря</button>
+        </details>
         <noscript>Для просмотра расписания включите JavaScript.</noscript>
       </section>
       <aside id="rail" aria-label="Сведения о времени">
@@ -119,5 +132,25 @@
     </footer>
   </main>
   <dialog id="sheet" aria-labelledby="detail-title"></dialog>
+  <dialog id="booking-operation" aria-labelledby="operation-title" aria-describedby="operation-description">
+    <h2 id="operation-title"></h2>
+    <p id="operation-description"></p>
+    <p id="operation-current" class="operation-current"></p>
+    <fieldset id="operation-target">
+      <legend>Новое время</legend>
+      <label for="operation-day">Дата</label>
+      <select id="operation-day"></select>
+      <label for="operation-court">Корт</label>
+      <select id="operation-court"></select>
+      <label for="operation-slot">Время</label>
+      <select id="operation-slot"></select>
+      <label class="operation-race"><input id="operation-race" type="checkbox"> Показать конфликт в момент переноса</label>
+    </fieldset>
+    <p id="operation-feedback" role="status" aria-atomic="true"></p>
+    <div class="operation-actions">
+      <button id="operation-close" type="button" autofocus>Назад</button>
+      <button id="operation-confirm" type="button"></button>
+    </div>
+  </dialog>
 </body>
 </html>
