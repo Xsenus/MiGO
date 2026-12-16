@@ -44,6 +44,7 @@ internal static partial class MoveReceiptProof
                 return 2;
         }
 
+        var stage = "open-fresh-backends";
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(18));
@@ -136,6 +137,7 @@ internal static partial class MoveReceiptProof
                 }
             });
             app.MapFallback(() => Reject());
+            stage = "start-loopback";
             await app.StartAsync(ct);
             try
             {
@@ -151,7 +153,7 @@ internal static partial class MoveReceiptProof
                 {
                     var interrupted = new AckTicket(context, command, AckOperation.DropAfterCommit);
                     var token = Issue(interrupted);
-                    Task<int> receive;
+                    stage = "send-complete-post";
                     using (var clientSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
                     {
                         await clientSocket.ConnectAsync(IPAddress.Loopback, address.Port, ct);
@@ -159,30 +161,27 @@ internal static partial class MoveReceiptProof
                         var payload = Encoding.ASCII.GetBytes($"POST {AbortPath} HTTP/1.1\r\nHost: 127.0.0.1:{address.Port}\r\n" +
                             $"{ProofHeader}: {token}\r\nContent-Length: 2\r\n\r\n{{}}");
                         await stream.WriteAsync(payload, ct);
-                        receive = stream.ReadAsync(new byte[1], ct).AsTask();
+                        stage = "wait-postcommit-before-response";
                         var first = await Task.WhenAny(interrupted.PostCommit.Task, interrupted.Finished.Task).WaitAsync(ct);
                         Require(ReferenceEquals(first, interrupted.PostCommit.Task), "POST не дошёл до барьера после COMMIT.");
+                        stage = "independent-durable-snapshot";
                         await RequireAckSnapshotAsync(observe, a1, a2, Applied(b1, B1New), ct);
-                        Require(!receive.IsCompleted && clientSocket.Available == 0 &&
+                        stage = "client-rst-before-readable-response";
+                        // Никакого pending client read при закрытии: проверяем ноль байтов и отсутствие EOF неблокирующим опросом.
+                        Require(clientSocket.Available == 0 && !clientSocket.Poll(0, SelectMode.SelectRead) &&
                                 !interrupted.Finished.Task.IsCompleted && !interrupted.RequestAborted.Task.IsCompleted,
-                            "До закрытия клиента уже появился HTTP байт либо обработчик завершился.");
+                            "До закрытия клиента появился читаемый ответ/EOF либо обработчик завершился.");
                         clientSocket.LingerState = new(true, 0);
                         clientSocket.Dispose();
                     }
-                    try
-                    {
-                        Require(await receive.WaitAsync(ct) == 0, "Клиент получил байты ответа до закрытия.");
-                    }
-                    catch (Exception error) when (error is IOException or SocketException or ObjectDisposedException)
-                    {
-                        // На входе не было байтов HTTP. TCP сокет закрыт самим fixture-клиентом.
-                    }
-
+                    stage = "wait-native-request-aborted";
+                    await interrupted.RequestAborted.Task.WaitAsync(ct);
+                    stage = "wait-handler-after-native-abort";
                     Require(await interrupted.Finished.Task.WaitAsync(ct) is { Aborted: true, ResponseStarted: false } completed &&
                             completed.Move == new ObservedVenueBookingMove(new(VenueBookingMoveStatus.Committed, receipt),
                                 VenueBookingMovePhase.Committed),
                         "Нет нативного отменённого HTTP без начала ответа после реального COMMIT.");
-                    await interrupted.RequestAborted.Task.WaitAsync(ct);
+                    stage = "independent-snapshot-after-rst";
                     await RequireAckSnapshotAsync(observe, a1, a2, Applied(b1, B1New), ct);
                     Require(effects.Started == 1 && await PersistentBookingMoveProof.CleanWriterAsync(writer, socket.Run, ct) == pid,
                         "Оборванный HTTP не оставил ровно одну запись и чистое соединение.");
@@ -196,6 +195,7 @@ internal static partial class MoveReceiptProof
                     return 0;
                 }
 
+                stage = "fresh-http-reconcile";
                 using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
                 {
                     BaseAddress = address, Timeout = TimeSpan.FromSeconds(6),
@@ -236,6 +236,7 @@ internal static partial class MoveReceiptProof
                     VenueBookingMoveStatus.Indeterminate, VenueBookingMovePhase.NoReceipt);
                 await RequireAckSnapshotAsync(observe, a1, a2, b1, ct);
 
+                stage = "durable-revoke-and-http-denial";
                 await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_c2_revoker_b", credentials[3]!);
                 await using (var revoke = await revoker.OpenConnectionAsync(ct))
                 {
@@ -264,13 +265,13 @@ internal static partial class MoveReceiptProof
         }
         catch (PostgresException error)
         {
-            Console.Error.WriteLine($"Persistent receipt: неожиданный SQLSTATE {error.SqlState}.");
+            Console.Error.WriteLine($"Persistent receipt: C8 {stage}: неожиданный SQLSTATE {error.SqlState}.");
             return 1;
         }
         catch (Exception error) when (error is NpgsqlException or InvalidOperationException or
                                       TimeoutException or OperationCanceledException or IOException or SocketException or HttpRequestException)
         {
-            Console.Error.WriteLine($"Persistent receipt: {(error is ProofFailure failure ? failure.Message : error.GetType().Name)}.");
+            Console.Error.WriteLine($"Persistent receipt: C8 {stage}: {(error is ProofFailure failure ? failure.Message : error.GetType().Name)}.");
             return 1;
         }
     }
