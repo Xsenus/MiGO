@@ -18,7 +18,7 @@ internal static class EnrolledHoldAvailabilityProof
     {
         var socket=StandSocket.Find(path);
         if(socket is null||!Console.IsInputRedirected) return 2;
-        var passwords=new string[6];
+        var passwords=new string[7];
         for(var i=0;i<passwords.Length;i++)
         {
             var value=await Console.In.ReadLineAsync();
@@ -35,7 +35,8 @@ internal static class EnrolledHoldAvailabilityProof
             await using var sb=PersistentBookingMoveProof.Source(socket,"migo_d6b3_b",passwords[2],proveNoReset:true);
             await using var d4=PersistentBookingMoveProof.Source(socket,"migo_d4_writer",passwords[3]);
             await using var revoke=PersistentBookingMoveProof.Source(socket,"migo_d2_revoker_a",passwords[4]);
-            await using var admin=PersistentBookingMoveProof.Source(socket,"migo_bootstrap",passwords[5],maxPool:2);
+            await using var holder=PersistentBookingMoveProof.Source(socket,"migo_d6b2_holder_a",passwords[5],proveNoReset:true);
+            await using var admin=PersistentBookingMoveProof.Source(socket,"migo_bootstrap",passwords[6],maxPool:2);
             await using var observer=await admin.OpenConnectionAsync(ct);
             await using var owner=await admin.OpenConnectionAsync(ct);
             await PersistentBookingMoveProof.IdentityAsync(observer,socket.Run,"migo_bootstrap",ct);
@@ -176,6 +177,10 @@ internal static class EnrolledHoldAvailabilityProof
                     Availability:AvailabilityDecision.Occupied,Result.Receipt:null},
                 "Даже истёкший hold без release по-прежнему блокирует обычный D5.");
             Console.WriteLine("Enrolled availability D6B3: live hold becomes ineligible on actual PG clock while waiting on native resource lock; no release, ordinary D5 remains busy.");
+
+            stage="D6C1 independent D5 Busy and fresh Hold permit on read-only lease";
+            await EnrolledRecheckReadProof.RunAsync(socket.Run,resolver,d4,holder,observer,owner,other,b,
+                OtherAdmission,shortHold,same with {Start=shortStart,End=shortStart.AddMinutes(20)},ct);
 
             stage="durable grant and current admission loss plus clean physical lease";
             await RequireDirectOccupancyAsync(sa,a,adjacent,"coach",1,ct,expected:0,court:SecondCourt);
