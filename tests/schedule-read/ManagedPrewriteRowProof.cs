@@ -14,7 +14,8 @@ internal static partial class PendingHoldWitnessProof
         internal bool Live=>D1&&D2&&Hold;
     }
 
-    private readonly record struct FenceObservation(bool Reached,string Xid,int Pid);
+    private enum FencePhase { ReadBoundary,D1ExpiredAfterResource,D1ExpiredAfterRow }
+    private readonly record struct FenceObservation(FencePhase Phase,string Xid,int Pid,int ResourcesStarted,int RowsStarted);
 
     internal static async Task<int> RunManagedPrewriteRowAsync(string path)
     {
@@ -86,7 +87,8 @@ internal static partial class PendingHoldWitnessProof
                     blockerReleased=true;
                     stage="post-row-fence";
                     late=await work;
-                    Need(!late.Reached,"Нельзя достичь предзаписной границы с истёкшей исходной сессией.");
+                    Need(late.Phase==FencePhase.D1ExpiredAfterRow&&late.RowsStarted==1,
+                         "После native row wait нужен именно отказ D1 на предзаписной границе.");
                 }
                 finally
                 {
@@ -113,7 +115,8 @@ internal static partial class PendingHoldWitnessProof
             {
                 await PersistentBookingMoveProof.IdentityAsync(fresh,socket.Run,"migo_bootstrap",ct);
                 var positive=await ObservePrewriteAsync(fresh,Session,oldTtl,ct);
-                Need(positive.Reached&&positive.Xid!=late.Xid&&positive.Pid==late.Pid,
+                Need(positive.Phase==FencePhase.ReadBoundary&&positive.RowsStarted==1
+                     &&positive.Xid!=late.Xid&&positive.Pid==late.Pid,
                      "Новый lease на том же чистом PID должен повторно наблюдать факты с действующей сессией в новом XID.");
             }
             await AssertGateAsync(observer,held:false,ct);
@@ -148,33 +151,29 @@ internal static partial class PendingHoldWitnessProof
             Need(await ScalarBoolAsync(c,tx,"SELECT migo_c2_gate.lock_current_tenant()",ct),"Нет canonical tenant gate.");
             await NeedLiveAsync();
             Need(await ExactPrewritePairAsync(c,tx,oldTtl,ct),"До resource locks не подтверждена исходная exact пара.");
-            int[] ordered;
-            await using(var map=new NpgsqlCommand("""
-                SELECT array_agg(pg_catalog.hashtext(@tenant||':'||r.id::text))
-                FROM unnest(@resources::uuid[]) AS r(id)
-                """,c,tx))
-            {
-                map.Parameters.AddWithValue("tenant",Tenant.ToString("D"));
-                map.Parameters.AddWithValue("resources",Resources);
-                ordered=await map.ExecuteScalarAsync(ct)is int[] {Length:2} raw?PostgresLedgerInsert.OrderedKeys(raw):
-                    throw new ProofFailure("Нет двух resource keys исходной пары.");
-            }
+            var ordered=await PrewriteResourceKeysAsync(c,tx,ct);
+            var resourceStarts=0;
+            var rowStarts=0;
             foreach(var key in ordered)
             {
-                await using var gate=new NpgsqlCommand("SELECT pg_catalog.pg_advisory_xact_lock(184161053,@key)",c,tx);
-                gate.Parameters.AddWithValue("key",key);
-                await gate.ExecuteNonQueryAsync(ct);
-                await NeedLiveAsync();
+                resourceStarts++;
+                await LockPrewriteResourceAsync(c,tx,key,ct);
+                var afterKey=await ReadPrewriteFactsAsync(c,tx,session,ct);
+                Need(afterKey.D2&&afterKey.Hold&&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),
+                     "После resource wait нужны отдельно действующие D2/Hold и исходный lease.");
+                if(!afterKey.D1)
+                    return new(FencePhase.D1ExpiredAfterResource,xid,pid,resourceStarts,rowStarts);
             }
             Need(await ExactPrewritePairAsync(c,tx,oldTtl,ct),"До row wait не подтверждена исходная exact пара.");
             await NeedLiveAsync();
+            rowStarts++;
             Need(await LockHeldRootAsync(c,tx,oldTtl,ct),"Native row lock не вернул ту же held row после ожидания.");
             Need(await SameLeaseAsync(c,tx,xid,ct)&&c.ProcessID==pid&&await ExactPrewritePairAsync(c,tx,oldTtl,ct),
                  "После row wait нужны тот же lease и та же exact pair.");
             var facts=await ReadPrewriteFactsAsync(c,tx,session,ct);
             Need(facts.D2&&facts.Hold,"После row wait нужны отдельно действующие D2/Hold.");
             // Это предзаписная граница: выхода в DML, candidate или receipt у пробы нет.
-            return new(facts.Live,xid,pid);
+            return new(facts.Live?FencePhase.ReadBoundary:FencePhase.D1ExpiredAfterRow,xid,pid,resourceStarts,rowStarts);
 
             async Task NeedLiveAsync()=>Need((await ReadPrewriteFactsAsync(c,tx,session,ct)).Live
                  &&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),"До очередного lock требуются fresh exact D1/D2/Hold на том же lease.");
@@ -183,6 +182,25 @@ internal static partial class PendingHoldWitnessProof
         {
             await RollbackAndCheckManagedLeaseAsync(c,tx,pid);
         }
+    }
+
+    private static async Task<int[]> PrewriteResourceKeysAsync(NpgsqlConnection c,NpgsqlTransaction? tx,CancellationToken ct)
+    {
+        await using var map=new NpgsqlCommand("""
+            SELECT array_agg(pg_catalog.hashtext(@tenant||':'||r.id::text))
+            FROM unnest(@resources::uuid[]) AS r(id)
+            """,c,tx);
+        map.Parameters.AddWithValue("tenant",Tenant.ToString("D"));
+        map.Parameters.AddWithValue("resources",Resources);
+        return await map.ExecuteScalarAsync(ct)is int[] {Length:2} raw?PostgresLedgerInsert.OrderedKeys(raw):
+            throw new ProofFailure("Нет двух resource keys исходной пары.");
+    }
+
+    private static async Task LockPrewriteResourceAsync(NpgsqlConnection c,NpgsqlTransaction tx,int key,CancellationToken ct)
+    {
+        await using var gate=new NpgsqlCommand("SELECT pg_catalog.pg_advisory_xact_lock(184161053,@key)",c,tx);
+        gate.Parameters.AddWithValue("key",key);
+        await gate.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task BindTrustedOwnerAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct)
@@ -234,9 +252,11 @@ internal static partial class PendingHoldWitnessProof
         AND b.state='held' AND b.expires_at=@until AND b.expires_at<=pg_catalog.clock_timestamp()
         """;
 
-    private static async Task<bool> LockHeldRootAsync(NpgsqlConnection c,NpgsqlTransaction tx,DateTimeOffset ttl,CancellationToken ct)
+    private static async Task<bool> LockHeldRootAsync(NpgsqlConnection c,NpgsqlTransaction tx,DateTimeOffset ttl,
+        CancellationToken ct,bool nowait=false)
     {
-        await using var q=new NpgsqlCommand("SELECT b.id FROM migo_booking.booking b WHERE "+PrewriteRoot+" FOR UPDATE OF b",c,tx);
+        await using var q=new NpgsqlCommand("SELECT b.id FROM migo_booking.booking b WHERE "+PrewriteRoot+
+            " FOR UPDATE OF b"+(nowait?" NOWAIT":""),c,tx);
         BindPrewriteRoot(q,ttl);
         return await q.ExecuteScalarAsync(ct)is Guid locked&&locked==Old.Booking;
     }
