@@ -41,7 +41,8 @@ internal interface IScopedVenueBookingCas
 }
 
 // Внутреннее изменение одной связи карточки. Нет привязки к route/DI, запасного DML или права на весь каталог.
-internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, NpgsqlDataSource writer, IScopedVenueBookingCas cas)
+internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, NpgsqlDataSource writer, IScopedVenueBookingCas cas,
+    VenueSessionAuthority sessionAuthority)
 {
     internal async ValueTask<VenueBookingMoveResult> MoveAsync(VerifiedVenueCalendarContext context,
         VenueBookingMoveCommand command, CancellationToken cancellation) =>
@@ -87,14 +88,14 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
             if (reconcile)
                 await ExecuteAsync(c, tx, "SET TRANSACTION READ ONLY", ct);
             await ExecuteAsync(c, tx, "SET LOCAL lock_timeout = '2500ms'", ct);
-            if (!await PostgresVenueAuthority.BindTenantAsync(c, tx, selected.Scope.TenantId, ct))
+            if (!await PostgresVenueAuthority.BindAccessScopeAsync(c, tx, session.Scope, sessionAuthority, ct))
                 return Denied(VenueBookingMovePhase.NoAccess);
 
             // Серверный revoke берёт тот же xact-lock до DML. Auth — отдельный SQL после ожидания.
             await using (var gate = new NpgsqlCommand("/* migo-c2-lock */ SELECT migo_c2_gate.lock_current_tenant()", c, tx))
                 if (await gate.ExecuteScalarAsync(ct) is not true)
                     return Denied(VenueBookingMovePhase.NoAccess);
-            var first = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, ct);
+            var first = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, sessionAuthority, ct);
             if (first is null || !Allowed(first, selected))
                 return Denied(VenueBookingMovePhase.FirstAccessDenied);
             await BindReceiptScopeAsync(c, tx, selected.SubjectId, command.Venue, ct);
@@ -139,7 +140,7 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
                 await observePending(await ObservePendingAsync(c, tx, selected, command, receipt, fingerprint, ct), ct);
             // Свежее время и полномочия после всех четырёх записей, под тем же lock.
             // Изменение Data своей командой не меняет auth tuple.
-            var last = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, ct);
+            var last = await PostgresVenueAuthority.ObserveAsync(c, tx, selected, session.SessionId, sessionAuthority, ct);
             if (last is null || !first.SameAccess(last) || !Allowed(last, selected))
                 return Denied(VenueBookingMovePhase.PostWriteAccessDenied);
             if (phase == VenueBookingMovePhase.Committed && observePending is not null && !beforeFinalAuthority)

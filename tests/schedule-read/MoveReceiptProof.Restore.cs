@@ -48,8 +48,8 @@ internal static partial class MoveReceiptProof
             await VerifyRestoredScopeAsync(writer, writerPid, ct);
 
             var effects = new StandEfBookingCas(collectEvidence: true);
-            var read = new PostgresVenueBookingRead(resolver, reader);
-            var move = new PostgresVenueBookingMove(resolver, writer, effects);
+            var read = new PostgresVenueBookingRead(resolver, reader, VenueSessionAuthority.LegacyFixture);
+            var move = new PostgresVenueBookingMove(resolver, writer, effects, VenueSessionAuthority.LegacyFixture);
             var a = Context("fixture-a", A, Other, 8);
             var a2Reader = Context("fixture-a", A, Guid.Parse("30000000-0000-0000-0000-000000000002"), 4);
             var revoked = Context("fixture-a", A, Account, 9);

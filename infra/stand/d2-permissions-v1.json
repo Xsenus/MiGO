@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "databaseOwner": "migo_owner",
+  "definer": {
+    "name": "migo_d2_control.revoke_current(text,uuid,uuid)",
+    "owner": "migo_d2_revoke_guard",
+    "search_path": "pg_catalog, pg_temp"
+  },
+  "roles": {
+    "migo_d2_reader": {
+      "usage": [
+        "migo_d2_scope",
+        "migo_session_store",
+        "migo_catalog",
+        "migo_c1_read"
+      ],
+      "execute": [
+        "migo_catalog.tenant_scope()",
+        "migo_session_store.scope_uuid(text)"
+      ],
+      "select": {
+        "migo_d2_scope.venue_admission": "tenant_id account_id admission_id venue_id",
+        "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+        "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at",
+        "migo_c1_read.tenant_state": "tenant_id enabled revision",
+        "migo_c1_read.venue_grant": "tenant_id account_id venue_id active move_allowed revision",
+        "migo_c1_read.venue_calendar_projection": "tenant_id venue_id data_revision",
+        "migo_c1_read.booking": "tenant_id venue_id id client_id starts_at ends_at state"
+      }
+    },
+    "migo_d2_writer": {
+      "usage": [
+        "migo_d2_scope",
+        "migo_session_store",
+        "migo_catalog",
+        "migo_c1_read",
+        "migo_c2_gate",
+        "migo_c3_receipt",
+        "migo_c7_effect"
+      ],
+      "execute": [
+        "migo_catalog.tenant_scope()",
+        "migo_session_store.scope_uuid(text)",
+        "migo_c2_gate.lock_current_tenant()",
+        "migo_c3_receipt.scope_uuid(text)"
+      ],
+      "select": {
+        "migo_d2_scope.venue_admission": "tenant_id account_id admission_id venue_id",
+        "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+        "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at",
+        "migo_c1_read.tenant_state": "tenant_id enabled revision",
+        "migo_c1_read.venue_grant": "tenant_id account_id venue_id active move_allowed revision",
+        "migo_c1_read.venue_calendar_projection": "tenant_id venue_id data_revision",
+        "migo_c1_read.booking": "tenant_id venue_id id item_id revision xmin",
+        "migo_c3_receipt.move_receipt": "tenant_id principal_id operation command_key venue_id fingerprint booking_id item_id resulting_revision xmin",
+        "migo_c7_effect.audit_transition": "tenant_id venue_id booking_id booking_revision event_kind event_version xmin",
+        "migo_c7_effect.outbox_event": "tenant_id venue_id booking_id booking_revision event_kind event_version xmin"
+      },
+      "insert": {
+        "migo_c3_receipt.move_receipt": "tenant_id principal_id operation command_key venue_id fingerprint booking_id item_id resulting_revision",
+        "migo_c7_effect.audit_transition": "tenant_id venue_id booking_id booking_revision",
+        "migo_c7_effect.outbox_event": "tenant_id venue_id booking_id booking_revision"
+      },
+      "update": {
+        "migo_c1_read.booking": "item_id"
+      }
+    },
+    "migo_d2_revoker_a": {
+      "usage": [
+        "migo_d2_control"
+      ],
+      "execute": [
+        "migo_d2_control.revoke_current(text,uuid,uuid)"
+      ]
+    },
+    "migo_d2_revoke_guard": {
+      "usage": [
+        "migo_session_store",
+        "migo_catalog",
+        "migo_c2_gate"
+      ],
+      "execute": [
+        "migo_catalog.tenant_scope()",
+        "migo_c2_gate.lock_current_tenant()",
+        "migo_d2_control.revoke_current(text,uuid,uuid)"
+      ],
+      "select": {
+        "migo_session_store.membership_admission": "tenant_id account_id admission_id revoked_at",
+        "migo_session_store.verified_session": "tenant_id account_id session_id revoked_at"
+      },
+      "update": {
+        "migo_session_store.membership_admission": "revoked_at",
+        "migo_session_store.verified_session": "revoked_at"
+      }
+    }
+  }
+}

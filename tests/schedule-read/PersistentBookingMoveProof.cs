@@ -56,7 +56,7 @@ internal static class PersistentBookingMoveProof
             Require(new[] { pid, observe.ProcessID, block.ProcessID, revokerA.ProcessID, revokerB.ProcessID }.Distinct().Count() == 5,
                 "Нужны раздельные наблюдаемые backend.");
             var effects = new StandEfBookingCas();
-            var move = new PostgresVenueBookingMove(resolver, writer, effects);
+            var move = new PostgresVenueBookingMove(resolver, writer, effects, VenueSessionAuthority.LegacyFixture);
             var a = Context("fixture-a", A);
             var b = Context("fixture-b", B);
 
