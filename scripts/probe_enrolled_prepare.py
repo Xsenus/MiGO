@@ -93,6 +93,16 @@ def live(db,dotnet):
         """)=="t","Остались D6B4A учетные данные, роли входа или backend.")
 
 
+def install_prepare(db):
+    bootstrap(db,"D6B4A all roles start NOLOGIN","".join(
+        f"CREATE ROLE {r} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
+        for r in ROLES),database="postgres")
+    bootstrap(db,"D6B4A separate prepare profile","BEGIN; SET LOCAL ROLE migo_owner;\n"+
+        render(prepare=True)+"\n"+ROW_SQL.read_text(encoding="utf-8")+"\nRESET ROLE;"+
+        "".join(f"ALTER FUNCTION {f} OWNER TO {READ_GUARD};" for f in signatures(prepare=True))+
+        f"ALTER FUNCTION {LOCK} OWNER TO {ROW_GUARD}; COMMIT;")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
@@ -120,13 +130,7 @@ def main():
             db.initialize()
             with db.start():
                 setup_profile(db,args.dotnet,d5)
-                bootstrap(db,"D6B4A all roles start NOLOGIN","".join(
-                    f"CREATE ROLE {r} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
-                    for r in ROLES),database="postgres")
-                bootstrap(db,"D6B4A separate prepare profile","BEGIN; SET LOCAL ROLE migo_owner;\n"+
-                    render(prepare=True)+"\n"+ROW_SQL.read_text(encoding="utf-8")+"\nRESET ROLE;"+
-                    "".join(f"ALTER FUNCTION {f} OWNER TO {READ_GUARD};" for f in signatures(prepare=True))+
-                    f"ALTER FUNCTION {LOCK} OWNER TO {ROW_GUARD}; COMMIT;")
+                install_prepare(db)
                 require(guarded_acl(db,read,spec) and not guarded_acl(db,read,spec,drift=
                     "GRANT UPDATE(state) ON migo_booking.booking TO migo_d6b4_a;")
                     and not guarded_acl(db,read,spec,drift=

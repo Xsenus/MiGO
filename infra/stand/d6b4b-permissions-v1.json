@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "baseAvailabilityManifest": "d6b3-permissions-v1.json",
+  "actors": ["migo_d6b4b_a", "migo_d6b4b_b"],
+  "writeGuard": "migo_d6b4b_write_guard",
+  "publicActorFunctions": ["lookup(text)", "apply(text,bigint)", "pending_valid(text)"],
+  "privateFunctions": [
+    "current_target()", "intent(uuid,uuid,uuid,uuid,uuid,uuid)", "policy_ok(bigint,text,boolean)",
+    "final_matches(uuid,uuid,text)", "session_mark(xid8)", "commit_guard()"
+  ],
+  "guardUsage": [
+    "migo_booking", "migo_c1_read", "migo_catalog", "migo_d2_scope", "migo_d4_confirm",
+    "migo_d5_availability", "migo_d6b4b_exec", "migo_d6b4b_gate", "migo_session_store"
+  ],
+  "guardSelect": {
+    "migo_booking.allocation": "tenant_id venue_id booking_id snapshot_id kind resource_id state during xmin",
+    "migo_booking.booking": "tenant_id id current_snapshot_id state expires_at holder_account_id holder_admission_id holder_venue_id promoted_at xmin",
+    "migo_booking.booking_snapshot": "tenant_id booking_id id venue_id coach_required",
+    "migo_c1_read.tenant_state": "tenant_id enabled",
+    "migo_c1_read.venue_grant": "tenant_id account_id venue_id active",
+    "migo_catalog.venue": "tenant_id id timezone_name",
+    "migo_d2_scope.venue_admission": "tenant_id venue_id account_id admission_id",
+    "migo_d4_confirm.receipt": "tenant_id principal_id operation command_key fingerprint venue_id booking_id snapshot_id enrolled_policy_revision xmin",
+    "migo_d4_confirm.venue_permission": "tenant_id venue_id principal_id admission_id revoked_at",
+    "migo_d5_availability.edition": "tenant_id venue_id revision zone_name horizon valid_from valid_until",
+    "migo_d5_availability.effective_window": "tenant_id venue_id revision resource_id kind ordinal span",
+    "migo_d5_availability.publication": "tenant_id venue_id revision",
+    "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id open_count break_count closed_count",
+    "migo_d6b4b_exec.pending_scope": "attempt_xid tenant_id venue_id booking_id snapshot_id principal_id policy_revision session_mark",
+    "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+    "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at"
+  },
+  "guardUpdate": {"migo_booking.booking": "state", "migo_booking.allocation": "state"},
+  "guardInsert": {
+    "migo_d4_confirm.receipt": "tenant_id principal_id operation command_key fingerprint venue_id booking_id snapshot_id enrolled_policy_revision",
+    "migo_d6b4b_exec.pending_scope": "attempt_xid tenant_id venue_id booking_id snapshot_id principal_id policy_revision session_mark"
+  },
+  "guardDelete": ["migo_d6b4b_exec.pending_scope"]
+}
