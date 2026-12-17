@@ -18,6 +18,7 @@ internal static partial class PendingHoldWitnessProof
         """;
     // Оба профиля закрыты в Stand runner; выбор SQL не зависит от внешнего ввода.
     private sealed record AvailabilityReaderScope(string PolicyRole,string OccupancyRole,string ExactScope);
+    private readonly record struct ReadObservation(AvailabilityDecision Decision,int Policies,int OccupancyReads);
     private static readonly AvailabilityReaderScope OriginalRead=new("migo_c2c_policy_read","migo_c2c_occupancy_read",ExactOriginalScope);
 
     internal static async Task<int> RunReleaseAvailabilityAsync(string path)
@@ -50,7 +51,7 @@ internal static partial class PendingHoldWitnessProof
                 Need(await DistinctTenantPairAsync(observer,exact,ct),
                      "В B нужны реальные held строки с теми же локальными IDs и padded диапазонами.");
                 var before=await CompareScopedAvailabilityAsync(owner,tx,xid,pin.Revision,exact,OriginalRead,ct);
-                Need(before==(AvailabilityDecision.Occupied,1),"До release тот же старый court должен быть Busy; coach не читаем.");
+                Need(before==new ReadObservation(AvailabilityDecision.Occupied,1,1),"До release тот же старый court должен быть Busy; coach не читаем.");
                 await ControlAsync(owner,tx,"SET LOCAL ROLE migo_c2c_occupancy_read",ct);
                 var shifted=exact[0] with {Window=exact[0].Window with {End=exact[0].Window.End.AddTicks(10)}};
                 Need(await ReadScopedCountAsync(owner,tx,Tenant,shifted,OriginalRead,ct) is null &&
@@ -71,7 +72,7 @@ internal static partial class PendingHoldWitnessProof
                 Need(exact.AsSpan().SequenceEqual(afterRelease),"Native immutable read demand changed after release.");
                 await UnchangedPolicyAsync(observer,baseline,ct);
                 var after=await CompareScopedAvailabilityAsync(owner,tx,xid,pin.Revision,exact,OriginalRead,ct);
-                Need(after==(AvailabilityDecision.Eligible,2),"После release оба точных ресурса должны пройти policy и native occupancy.");
+                Need(after==new ReadObservation(AvailabilityDecision.Eligible,2,2),"После release оба точных ресурса должны пройти policy и native occupancy.");
                 Need(await SameLeaseAsync(owner,tx,xid,ct),"Сравнение ушло с того же backend/full XID.");
                 await AssertGateAsync(observer,held:true,ct);
 
@@ -119,7 +120,7 @@ internal static partial class PendingHoldWitnessProof
         return [..result];
     }
 
-    private static async Task<(AvailabilityDecision,int)> CompareScopedAvailabilityAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+    private static async Task<ReadObservation> CompareScopedAvailabilityAsync(NpgsqlConnection c,NpgsqlTransaction tx,
         string xid,long revision,ReleaseResource[] original,AvailabilityReaderScope scope,CancellationToken ct)
     {
         Need(await SameLeaseAsync(c,tx,xid,ct),"Нужен тот же физический lease перед обоими чтениями.");
@@ -129,40 +130,44 @@ internal static partial class PendingHoldWitnessProof
         Need(sql==oracle&&await SameLeaseAsync(c,tx,xid,ct),"SQL и canonical AvailabilityGate не совпали на exact lease.");
         return sql;
 
-        async Task<(AvailabilityDecision,int)> ReadSqlAsync()
+        async Task<ReadObservation> ReadSqlAsync()
         {
             var reached=0;
+            var policies=0;
             foreach(var resource in original)
             {
                 await ControlAsync(c,tx,$"SET LOCAL ROLE {scope.PolicyRole}",ct);
+                policies++;
                 var policy=await D5DecisionParityProof.PolicyAsync(c,tx,Tenant,Venue,resource.Id,
                     resource.Window.Start,resource.Window.End,revision,ct);
                 if(policy.Decision!=AvailabilityDecision.Eligible)
-                    return (policy.Decision,reached);
+                    return new(policy.Decision,policies,reached);
                 await ControlAsync(c,tx,$"SET LOCAL ROLE {scope.OccupancyRole}",ct);
                 var count=await ReadScopedCountAsync(c,tx,Tenant,resource,scope,ct);
                 reached++;
                 var decision=count is long n?D5DecisionParityProof.DecisionFromCount(n):AvailabilityDecision.Unavailable;
                 if(decision!=AvailabilityDecision.Eligible)
-                    return (decision,reached);
+                    return new(decision,policies,reached);
             }
-            return (AvailabilityDecision.Eligible,reached);
+            return new(AvailabilityDecision.Eligible,policies,reached);
         }
 
-        async Task<(AvailabilityDecision,int)> ReadOracleAsync()
+        async Task<ReadObservation> ReadOracleAsync()
         {
             var reader=new ActualScopedLedger(c,tx,scope);
             var gate=new AvailabilityGate(reader);
+            var policies=0;
             foreach(var demand in original)
             {
+                policies++;
                 var found=await new PostgresEffectiveAvailability(c,tx).LoadAsync(Tenant,Venue,demand.Id,ct);
                 if(found is not { } f||f.Revision!=revision)
-                    return (AvailabilityDecision.Unavailable,reader.Calls);
+                    return new(AvailabilityDecision.Unavailable,policies,reader.Calls);
                 var decision=await gate.EvaluateAsync(f.Policy,new(Tenant,demand.Id),demand.Window,ct);
                 if(decision!=AvailabilityDecision.Eligible)
-                    return (decision,reader.Calls);
+                    return new(decision,policies,reader.Calls);
             }
-            return (AvailabilityDecision.Eligible,reader.Calls);
+            return new(AvailabilityDecision.Eligible,policies,reader.Calls);
         }
     }
 

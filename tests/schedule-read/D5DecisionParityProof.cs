@@ -244,6 +244,14 @@ internal static class D5DecisionParityProof
         await using var tx=await c.BeginTransactionAsync(ct);
         await OwnerGateAsync(c,tx,day.Tenant,ct);
         await PostgresLedgerInsert.LockAsync(c,tx,day.Tenant,[Court,Coach],ct);
+        await SeedCapacityRowsAsync(c,tx,day,day.Start,ScheduleReadLimits.LedgerEntries+1,ct);
+        await tx.CommitAsync(ct);
+    }
+
+    // Closed Stand fixtures only; original #68 still uses the same start and 257 rows.
+    internal static async Task SeedCapacityRowsAsync(NpgsqlConnection c,NpgsqlTransaction tx,LocalDay day,
+        DateTimeOffset start,int size,CancellationToken ct)
+    {
         await using var q=new NpgsqlCommand("""
             WITH inputs AS MATERIALIZED (
                 SELECT gen_random_uuid() booking,gen_random_uuid() snapshot,
@@ -277,11 +285,10 @@ internal static class D5DecisionParityProof
         q.Parameters.AddWithValue("venue",day.Venue);
         q.Parameters.AddWithValue("court",Court);
         q.Parameters.AddWithValue("coach",Coach);
-        q.Parameters.AddWithValue("lo",day.Start);
-        q.Parameters.AddWithValue("size",ScheduleReadLimits.LedgerEntries+1);
-        Check(await q.ExecuteNonQueryAsync(ct)==2*(ScheduleReadLimits.LedgerEntries+1),
+        q.Parameters.AddWithValue("lo",start);
+        q.Parameters.AddWithValue("size",size);
+        Check(await q.ExecuteNonQueryAsync(ct)==2*size,
             "Не создан полный отдельный синтетический capacity ledger.");
-        await tx.CommitAsync(ct);
     }
 
     private static async Task<long> CountActiveAsync(NpgsqlConnection c,Guid tenant,ConfirmBookingCommand request,

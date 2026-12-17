@@ -1,4 +1,4 @@
-"""C2C2: separate immutable A1 read demand and confirmed A2 shared coach in disposable PG18."""
+"""C2C2 shared coach / C2C3 capacity under the same narrow disposable PostgreSQL 18 read profile."""
 import argparse
 import json
 import os
@@ -95,13 +95,20 @@ def install(db,spec):
     print("C3B2C2C2 manifest: isolated native xid8 private pin, exact typed anchors and two disjoint NOLOGIN readers; no C1 or Confirm bridge, broader column/PUBLIC policy drift denied.",flush=True)
 
 
-def live(db,dotnet):
-    got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--prove-shared-coach-availability",db.socket],
-                       cwd=ROOT,env=db.env,input=db.owner_password+"\n",capture_output=True,text=True,timeout=23)
-    facts=[s for s in got.stdout.splitlines() if s.startswith(("C3B2C2C2 shared: ","C3B2C2C2 rollback: "))]
-    diagnostic=next((s for s in got.stderr.splitlines() if s.startswith("C3B2C2C2 runtime: ") and len(s)<=260),
-                    "no safe diagnostic")
-    require(got.returncode==0 and len(facts)==2,f"C2C2 exit {got.returncode}: {diagnostic}")
+def live(db,dotnet,capacity=False):
+    if capacity:
+        mode="--prove-scoped-capacity-availability"
+        markers=("C3B2C2C3 capacity: ","C3B2C2C3 short-circuit: ")
+        failure="C3B2C2C3 runtime: "
+    else:
+        mode="--prove-shared-coach-availability"
+        markers=("C3B2C2C2 shared: ","C3B2C2C2 rollback: ")
+        failure="C3B2C2C2 runtime: "
+    got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,mode,db.socket],cwd=ROOT,env=db.env,
+                       input=db.owner_password+"\n",capture_output=True,text=True,timeout=23)
+    facts=[s for s in got.stdout.splitlines() if s.startswith(markers)]
+    diagnostic=next((s for s in got.stderr.splitlines() if s.startswith(failure) and len(s)<=260),"no safe diagnostic")
+    require(got.returncode==0 and len(facts)==2,f"{mode} exit {got.returncode}: {diagnostic}")
     print("\n".join(facts),flush=True)
 
 
@@ -109,6 +116,7 @@ def main():
     arg=argparse.ArgumentParser(description=__doc__)
     arg.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
     arg.add_argument("--dotnet",default="dotnet")
+    arg.add_argument("--capacity",action="store_true",help="C2C3: same reader scope, separate capacity cluster.")
     a=arg.parse_args()
     if (os.name!="posix" or os.uname().sysname!="Linux" or os.geteuid()==0 or
             not all(p.is_file() for p in (MIGRATOR,SCHEDULE_READ_PROBE))):
@@ -136,15 +144,17 @@ def main():
                 apply_d5(db,a.dotnet)
                 require(d5_contract(db)==d5,"C2C2 original D5 seal mismatch.")
                 install(db,spec)
-                live(db,a.dotnet)
-                require(exact(db,spec) and d5_contract(db)==d5 and bootstrap(db,"C2C2 independent disposed fixture check",f"""
+                live(db,a.dotnet,capacity=a.capacity)
+                seeded=258 if a.capacity else 2
+                require(exact(db,spec) and d5_contract(db)==d5 and bootstrap(db,"Scoped read independent cleanup",f"""
                     SELECT NOT EXISTS(SELECT FROM {DEMAND}) AND NOT EXISTS(SELECT FROM migo_d4_confirm.receipt)
-                     AND (SELECT count(*)=2 AND bool_and(state='confirmed') FROM migo_booking.booking)
-                     AND (SELECT count(*)=4 AND bool_and(state='confirmed') FROM migo_booking.allocation)
+                     AND (SELECT count(*)={seeded} AND bool_and(state='confirmed') FROM migo_booking.booking)
+                     AND (SELECT count(*)={seeded*2} AND bool_and(state='confirmed') FROM migo_booking.allocation)
                      AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid());
                 """)=="t","C2C2 existing fixture or private rollback changed.")
         require(not folder.exists(),"C2C2 disposable cluster not removed.")
-        print("C3B2C2C2 cleanup: no reader LOGIN, persisted demand, receipt or backend; temporary PG18 removed.",flush=True)
+        stage="C3B2C2C3" if a.capacity else "C3B2C2C2"
+        print(f"{stage} cleanup: no reader LOGIN, persisted demand, receipt or backend; temporary PG18 removed.",flush=True)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except subprocess.TimeoutExpired:
