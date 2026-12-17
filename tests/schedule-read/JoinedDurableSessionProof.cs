@@ -315,8 +315,13 @@ internal static class JoinedDurableSessionProof
     {
         await using var q = new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@expiry", observe);
         q.Parameters.AddWithValue("expiry", expires);
-        while (await q.ExecuteScalarAsync(ct) is not true)
+        // В callback четыре записи уже проверены по xmin; первый свежий SQL обязан ещё видеть действующий срок.
+        Require(await q.ExecuteScalarAsync(ct) is false,
+            "Сессия должна быть действующей после наблюдения четырёх записей, до проверки истечения.");
+        do
+        {
             await Task.Delay(15, ct);
+        } while (await q.ExecuteScalarAsync(ct) is not true);
     }
 
     private static async Task<DateTime> IssueAsync(NpgsqlConnection control, Guid admission, Guid session,

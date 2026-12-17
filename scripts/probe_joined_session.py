@@ -178,7 +178,7 @@ def main():
                     GRANT SELECT (account_id) ON migo_c1_read.session TO migo_d2_writer;
                 """), "Manifest D2 не выявил избыточный legacy grant.")
                 require(manifest_matches(db, contract), "Лишний legacy grant остался после rollback.")
-                print("Joined session D2: exact stand-only role manifest v1; legacy grant drift rejected before LOGIN.",
+                print("Joined session D2: exact D2 actor/definer manifest v1 only; legacy grant drift rejected before LOGIN.",
                       flush=True)
                 run_proof(db, args.dotnet)
                 require(manifest_matches(db, contract), "D2 fixture ACL изменились после сценария.")
