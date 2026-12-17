@@ -321,7 +321,7 @@ internal static class EffectiveAvailabilityD5Proof
         throw new ProofFailure("D4 success receipt зафиксирован без confirmed снимка.");
     }
 
-    internal enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease }
+    internal enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease, SplitOpening }
     internal sealed record LocalDay(Guid Tenant,Guid Venue,string Zone,DateTimeOffset Start,DateTimeOffset End);
     internal sealed record Counts(long Booking,long Snapshots,long Requirements,long Allocations,long Receipts);
 
@@ -372,6 +372,8 @@ internal static class EffectiveAvailabilityD5Proof
         {
             var home=day.Tenant==A && day.Venue==Venue1;
             List<ScheduleWindow> openings=kind==Edition.EmptyCourt && resource==court?[]:
+                kind==Edition.SplitOpening ?
+                [new(day.Start,day.Start.AddHours(9.5)),new(day.Start.AddHours(9.5),day.End)] :
                 home?[new(day.Start.AddHours(8),day.Start.AddHours(18))]:[new(day.Start,day.End)];
             List<ScheduleWindow> breaks=home?resource==court?
                 [new(day.Start.AddHours(10.5),day.Start.AddHours(11)),new(day.Start.AddHours(12),day.Start.AddHours(12.25))]

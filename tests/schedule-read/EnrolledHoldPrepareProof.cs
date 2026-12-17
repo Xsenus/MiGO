@@ -260,7 +260,7 @@ internal static class EnrolledHoldPrepareProof
         }
     }
 
-    private static async Task WaitLockAsync(NpgsqlConnection observe,int waiter,int blocker,Guid tenant,Task pending,
+    internal static async Task WaitLockAsync(NpgsqlConnection observe,int waiter,int blocker,Guid tenant,Task pending,
         CancellationToken ct,bool rowWait)
     {
         using var timer=CancellationTokenSource.CreateLinkedTokenSource(ct);
