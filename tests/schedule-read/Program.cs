@@ -43,6 +43,9 @@ if (args is ["--prepare-enrolled-hold", var prepareEnrolledSocket])
 if (args is ["--observe-expired-enrolled-pair", var joinedObservationSocket])
     return await JoinedEnrolledRecheckProof.RunAsync(joinedObservationSocket);
 
+if (args is ["--abort-provisional-expiry", var abortExpirySocket])
+    return await ProvisionalExpiryAbortProof.RunAsync(abortExpirySocket);
+
 if (args is ["--enrolled-hold-availability", var enrolledAvailabilitySocket])
     return await EnrolledHoldAvailabilityProof.RunAsync(enrolledAvailabilitySocket);
 

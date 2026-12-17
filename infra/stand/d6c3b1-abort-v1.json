@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "actor": "migo_d6c3b1_a1",
+  "guard": "migo_d6c3b1_guard",
+  "actorExecute": "migo_d6c3b1_fixture.abort_expired_pair(uuid,uuid,uuid,tstzrange,tstzrange,uuid)",
+  "guardUsage": [
+    "migo_d6c3b1_fixture",
+    "migo_booking",
+    "migo_catalog",
+    "migo_session_store",
+    "migo_d2_scope",
+    "migo_c1_read",
+    "migo_d6b2_fixture"
+  ],
+  "guardExternalExecute": [
+    "migo_catalog.tenant_scope()",
+    "migo_session_store.scope_uuid(text)"
+  ],
+  "guardSelect": {
+    "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+    "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at",
+    "migo_d2_scope.venue_admission": "tenant_id account_id admission_id venue_id",
+    "migo_d6b2_fixture.permit": "tenant_id account_id admission_id venue_id",
+    "migo_c1_read.tenant_state": "tenant_id enabled",
+    "migo_c1_read.venue_grant": "tenant_id account_id venue_id active",
+    "migo_c1_read.venue_calendar_projection": "tenant_id venue_id",
+    "migo_booking.booking": "tenant_id id current_snapshot_id holder_venue_id holder_account_id holder_admission_id state expires_at expired_at xmin",
+    "migo_booking.booking_snapshot": "tenant_id booking_id id venue_id coach_required",
+    "migo_booking.allocation": "tenant_id venue_id booking_id snapshot_id kind resource_id during state xmin"
+  },
+  "guardUpdate": {
+    "migo_booking.booking": "state",
+    "migo_booking.allocation": "state"
+  },
+  "readShape": {
+    "migo_session_store.membership_admission": "subject",
+    "migo_session_store.verified_session": "subject",
+    "migo_d2_scope.venue_admission": "subjectVenue",
+    "migo_d6b2_fixture.permit": "subjectVenue",
+    "migo_c1_read.tenant_state": "tenant",
+    "migo_c1_read.venue_grant": "subjectVenue",
+    "migo_c1_read.venue_calendar_projection": "venue",
+    "migo_booking.booking": "holderVenue",
+    "migo_booking.booking_snapshot": "venue",
+    "migo_booking.allocation": "venue"
+  },
+  "writeShape": {
+    "migo_booking.booking": "expired",
+    "migo_booking.allocation": "released"
+  },
+  "routines": {
+    "migo_d6c3b1_fixture.tenant()": [
+      false,
+      "uuid",
+      "ccb4355b7dfd80858218844646d2fcc48e387d34fb1db78281ae73b96b88ff50"
+    ],
+    "migo_d6c3b1_fixture.venue()": [
+      false,
+      "uuid",
+      "dd95a2c8714ce6028349d4169a9418fcb08409a4f7ff65f7daeb1727d49a95e8"
+    ],
+    "migo_d6c3b1_fixture.live_hold(uuid,timestampwithtimezone)": [
+      false,
+      "boolean",
+      "1607d720a01de96d1b0db80a3d0bca24cab2b6cc8fd739953bec4e1a95cf8c00"
+    ],
+    "migo_d6c3b1_fixture.exact_pair(uuid,uuid,tstzrange,tstzrange)": [
+      false,
+      "record",
+      "c2d24e00ac0fb1ec13b629801334e1cf1cccc01455729697c6d6c2576b566787"
+    ],
+    "migo_d6c3b1_fixture.abort_expired_pair(uuid,uuid,uuid,tstzrange,tstzrange,uuid)": [
+      true,
+      "void",
+      "39ba873cdbb6d346c7815d1ffd8ef227db2d33e11c015f97ba1504875a2f1d67"
+    ]
+  }
+}
