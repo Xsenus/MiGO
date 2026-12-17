@@ -111,6 +111,39 @@ def run(db,dotnet,mode,keys,*,expected):
     print("\n".join(facts),flush=True)
 
 
+def reject_prerequisite_drift(db, ddl, prior):
+    # Оба штатных объекта существуют и совпадают по именам; меняем только их каталог в откатываемой транзакции.
+    shapes=(
+        """
+        ALTER TABLE migo_booking.booking DROP CONSTRAINT d6b4b_enrolled_receipt;
+        ALTER TABLE migo_booking.booking ADD CONSTRAINT d6b4b_enrolled_receipt
+            FOREIGN KEY (tenant_id,holder_account_id,enrolled_promotion_booking_id,enrolled_promotion_operation)
+            REFERENCES migo_d4_confirm.receipt(tenant_id,principal_id,booking_id,operation)
+            DEFERRABLE INITIALLY DEFERRED;
+        """,
+        """
+        DROP TRIGGER d6b4b_precommit ON migo_booking.booking;
+        CREATE FUNCTION migo_d6b4b_exec.d6b5_negative_fixture() RETURNS trigger
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END; $$;
+        ALTER FUNCTION migo_d6b4b_exec.d6b5_negative_fixture() OWNER TO migo_d6b4b_write_guard;
+        CREATE CONSTRAINT TRIGGER d6b4b_precommit AFTER UPDATE ON migo_booking.booking
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        WHEN (OLD.state='held' AND NEW.state='confirmed' AND NEW.holder_account_id IS NOT NULL)
+        EXECUTE FUNCTION migo_d6b4b_exec.d6b5_negative_fixture();
+        """,
+    )
+    for shape in shapes:
+        result=db.psql("migo_bootstrap","migo_stand",sql="BEGIN;\n"+shape+ddl+"\nCOMMIT;",timeout=12)
+        sql_result(result,"reject same-name D6B4B prerequisite drift",expected_failure="23514")
+        require("D6B5 requires the versioned D6B4B receipt and commit guard" in result.stderr
+            and bootstrap(db,"no D6B5 schema or generated FK column after prerequisite reject","""
+                SELECT to_regnamespace('migo_d6b5_effect') IS NULL AND NOT EXISTS
+                    (SELECT FROM pg_attribute WHERE attrelid='migo_d4_confirm.receipt'::regclass
+                      AND attname='enrolled_effect_booking_id' AND NOT attisdropped);
+            """)=="t" and prior_receipt(db)==prior,"D6B5 drift guard was late or left partial DDL/data.")
+    print("Enrolled effects D6B5: same-name reordered prior FK and replaced exact prior trigger function each reject before DDL, no partial schema or receipt edit.",flush=True)
+
+
 def prior_receipt(db):
     # Не выводим даже содержимое синтетического fingerprint/receipt; строка сравнивается внутри harness.
     return bootstrap(db,"preexisting ordinary receipt exact image","""
@@ -210,6 +243,7 @@ def main():
                 install_prepare(db)
                 install_executor(db,b4b)
                 before=add_prior(db)
+                reject_prerequisite_drift(db,VERSIONED.read_text(encoding="utf-8"),before)
                 bootstrap(db,"D6B5 one explicit versioned up",ddl)
                 require(prior_receipt(db)==before and bootstrap(db,"no product grant/backfill after Up",f"""
                     SELECT NOT EXISTS(SELECT FROM pg_roles WHERE rolname IN ({quoted_roles(ROLES)}))

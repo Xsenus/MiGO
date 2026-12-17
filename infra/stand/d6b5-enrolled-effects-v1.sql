@@ -1,5 +1,6 @@
 -- Version 1, закрытый opt-in DDL только для собственного одноразового Stand. Никаких LOGIN/GRANT/автозапуска.
 -- Глобальная проверка существующих записей не должна ложно пройти из-за FORCE RLS у migo_owner.
+SET LOCAL search_path=pg_catalog,pg_temp;
 DO $$
 BEGIN
     IF SESSION_USER<>'migo_bootstrap' OR CURRENT_USER<>SESSION_USER OR pg_catalog.current_database()<>'migo_stand'
@@ -8,12 +9,29 @@ BEGIN
           coalesce(pg_catalog.current_setting('migo.stand_run',true),'') NOT LIKE 'migo-stand-%' THEN
         RAISE insufficient_privilege USING MESSAGE='D6B5 requires own sealed disposable stand';
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_constraint
-            WHERE conrelid='migo_booking.booking'::regclass AND conname='d6b4b_enrolled_receipt'
-              AND convalidated AND condeferrable AND condeferred)
-       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger
-            WHERE tgrelid='migo_booking.booking'::regclass AND tgname='d6b4b_precommit'
-              AND tgdeferrable AND tginitdeferred AND tgenabled='O') THEN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_constraint c
+            WHERE c.conrelid='migo_booking.booking'::regclass AND c.confrelid='migo_d4_confirm.receipt'::regclass
+              AND c.conname='d6b4b_enrolled_receipt' AND c.contype='f' AND c.convalidated AND c.condeferrable AND c.condeferred
+              AND pg_catalog.pg_get_constraintdef(c.oid,false)=
+                   'FOREIGN KEY (tenant_id, enrolled_promotion_booking_id, holder_account_id, enrolled_promotion_operation) REFERENCES migo_d4_confirm.receipt(tenant_id, booking_id, principal_id, operation) DEFERRABLE INITIALLY DEFERRED')
+       OR NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+              JOIN pg_catalog.pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
+              WHERE a.attrelid='migo_booking.booking'::regclass AND a.attname='enrolled_promotion_operation'
+                AND a.attgenerated='s' AND pg_catalog.pg_get_expr(d.adbin,d.adrelid)=$kind$'promote_enrolled_hold'::text$kind$)
+       OR NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+              JOIN pg_catalog.pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
+              WHERE a.attrelid='migo_booking.booking'::regclass AND a.attname='enrolled_promotion_booking_id'
+                AND a.attgenerated='s' AND pg_catalog.regexp_replace(pg_catalog.pg_get_expr(d.adbin,d.adrelid),'[[:space:]]','','g')=
+                 'CASEWHEN((promoted_atISNOTNULL)AND(holder_account_idISNOTNULL))THENidELSENULL::uuidEND')
+       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+              WHERE t.tgrelid='migo_booking.booking'::regclass AND t.tgname='d6b4b_precommit'
+                AND t.tgtype=17 AND NOT t.tgisinternal AND t.tgconstraint<>0
+                AND t.tgdeferrable AND t.tginitdeferred AND t.tgenabled='O'
+                AND t.tgfoid=pg_catalog.to_regprocedure('migo_d6b4b_exec.commit_guard()')
+                AND p.prosecdef AND p.proowner=pg_catalog.to_regrole('migo_d6b4b_write_guard')
+                AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+                AND pg_catalog.pg_get_triggerdef(t.oid,false)=
+                 $definition$CREATE CONSTRAINT TRIGGER d6b4b_precommit AFTER UPDATE ON migo_booking.booking DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((old.state = 'held'::text) AND (new.state = 'confirmed'::text) AND (new.holder_account_id IS NOT NULL))) EXECUTE FUNCTION migo_d6b4b_exec.commit_guard()$definition$) THEN
         RAISE check_violation USING MESSAGE='D6B5 requires the versioned D6B4B receipt and commit guard',
             CONSTRAINT='d6b5_requires_d6b4b';
     END IF;

@@ -29,7 +29,7 @@ internal static class EnrolledHoldEffectsProof
             await using var writer=await actor.OpenConnectionAsync(ct);
             await PersistentBookingMoveProof.IdentityAsync(owner,socket.Run,"migo_bootstrap",ct);
             await PersistentBookingMoveProof.IdentityAsync(writer,socket.Run,"migo_d6b4b_a",ct);
-            var h=new HolderTarget(A2,Id(8,81),Id(9,81));
+            var h=RecoveredA2Target;
             var context=new VerifiedVenueCalendarContext("fixture-a",new(ASession,new(A,Account)));
             var day=await DayAsync(owner,A,A2,ct);
             await GrantAsync(owner,day,ct);
@@ -64,6 +64,8 @@ internal static class EnrolledHoldEffectsProof
             return 1;
         }
     }
+
+    internal static HolderTarget RecoveredA2Target=>new(A2,Id(8,81),Id(9,81));
 
     internal static async Task<(long Audit,long Outbox)> CountAsync(NpgsqlConnection observer,Guid tenant,HolderTarget h,
         CancellationToken ct)
@@ -102,6 +104,7 @@ internal static class EnrolledHoldEffectsProof
         Require(a.ProcessID!=b.ProcessID,"Нужны независимые backend scoped observer.");
         Require(await Aggregate(a,A,Venue,ct)==(1,1)&&await Aggregate(b,B,Venue,ct)==(1,1)&&
                 await Aggregate(a,B,Venue,ct)==(0,0)&&await Aggregate(b,A,Venue,ct)==(0,0)&&
+                await Aggregate(a,A,Venue,ct,A2)==(0,0)&&await Aggregate(a,A,Venue,ct,Venue)==(1,1)&&
                 await Aggregate(a,A,A2,ct)==(0,0)&&await Aggregate(a,null,null,ct)==(0,0),
             "Raw observer получает только свою A1/B1 типизированную metadata, не empty/чужую область.");
         await using var denied=new NpgsqlCommand("SELECT booking_id FROM migo_d6b5_effect.audit_transition",a);
@@ -110,7 +113,8 @@ internal static class EnrolledHoldEffectsProof
         throw new ProofFailure("У наблюдателя не должно быть сырых идентификаторов книги.");
     }
 
-    private static async Task<(long,long)> Aggregate(NpgsqlConnection reader,Guid? t,Guid? v,CancellationToken ct)
+    private static async Task<(long,long)> Aggregate(NpgsqlConnection reader,Guid? t,Guid? v,CancellationToken ct,
+        Guid? requestedVenue=null)
     {
         await using var tx=await reader.BeginTransactionAsync(ct);
         await using(var init=new NpgsqlCommand("SET TRANSACTION READ ONLY",reader,tx))
@@ -122,11 +126,14 @@ internal static class EnrolledHoldEffectsProof
             scope.Parameters.AddWithValue("v",venue.ToString("D"));
             await scope.ExecuteNonQueryAsync(ct);
         }
-        // Нет прикладного tenant/venue WHERE; live actor изолирован политикой PostgreSQL, а не параметром запроса.
+        // Основной запрос без предметного фильтра; отдельно намеренная raw попытка спросить уже существующую A2.
         await using var q=new NpgsqlCommand("""
-            SELECT (SELECT count(event_version) FROM migo_d6b5_effect.audit_transition),
-                   (SELECT count(event_version) FROM migo_d6b5_effect.outbox_event)
+            SELECT (SELECT count(event_version) FROM migo_d6b5_effect.audit_transition
+                       WHERE @request::uuid IS NULL OR venue_id=@request),
+                   (SELECT count(event_version) FROM migo_d6b5_effect.outbox_event
+                       WHERE @request::uuid IS NULL OR venue_id=@request)
             """,reader,tx);
+        q.Parameters.AddWithValue("request",NpgsqlTypes.NpgsqlDbType.Uuid,(object?)requestedVenue??DBNull.Value);
         await using var r=await q.ExecuteReaderAsync(ct);
         Require(await r.ReadAsync(ct),"Нет результата RLS счётчика.");
         return (r.GetInt64(0),r.GetInt64(1));

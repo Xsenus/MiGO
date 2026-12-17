@@ -128,16 +128,20 @@ internal static class EnrolledHoldExecutionProof
             Require(await eb.ExecuteAsync(b,first,FirstKey,ct)==EnrolledExecution.Committed &&
                     await OutcomeAsync(observer,B,first,ct)==new Outcome("confirmed",2,1,1),
                 "Клуб B может отдельно подтвердить совпадающие local IDs и ключ.");
-            var after=await ImageAsync(observer,ct);
-            var committedEffects=effects?await ImageEffectsAsync(observer,ct):"";
             if(effects)
             {
+                var a2=RecoveredA2Target; // Это настоящий still-held root, на котором до recorder совершился отказ 23503.
                 Require(await CountAsync(observer,A,first,ct)==(1,1)&&await CountAsync(observer,B,first,ct)==(1,1)&&
-                        await CountAsync(observer,A,other,ct)==(0,0)&&await CountAsync(observer,A,
-                            new HolderTarget(OtherVenue,Id(8,81),Id(9,81)),ct)==(0,0),
-                    "Требуется по exact audit/outbox на committed A/B и ноль на ещё held цели.");
-                Console.WriteLine("Enrolled effects D6B5: one exact audit/outbox in the existing same-XID confirmation witness; both invisible before commit; actual same-key waiter creates no duplicate and held rows have nothing.");
+                        await CountAsync(observer,A,other,ct)==(0,0)&&await CountAsync(observer,A,a2,ct)==(0,0),
+                    "Требуется по exact audit/outbox на committed A/B и ноль на ещё held целях.");
+                Require(await ea.ExecuteAsync(a,a2,"fixture-d6b5-confirm-a2",ct)==EnrolledExecution.Committed &&
+                        await OutcomeAsync(observer,A,a2,ct)==new Outcome("confirmed",2,1,1) &&
+                        await CountAsync(observer,A,a2,ct)==(1,1) && await NoWitnessAsync(observer,ct),
+                    "До A1 negative должен существовать реальный отдельно авторизованный A2 audit/outbox.");
+                Console.WriteLine("Enrolled effects D6B5: exact audit/outbox in existing same-XID witness; invisible before commit; actual same-key waiter creates no duplicate; independent live A2 promotion has one audit and one outbox, held target has none.");
             }
+            var after=await ImageAsync(observer,ct);
+            var committedEffects=effects?await ImageEffectsAsync(observer,ct):"";
             var alternativeSession=Id(5,78);
             _=await IssueSessionAsync(owner,alternativeSession,shortLived:false,ct);
             var alternative=a with {Session=new(alternativeSession,new(A,Account))};
@@ -162,7 +166,7 @@ internal static class EnrolledHoldExecutionProof
                 await VerifyObserversAsync(socket,keys[7],keys[8],ct);
                 Require(await ImageEffectsAsync(observer,ct)==committedEffects,
                     "Replay, reconcile и legitimate ordinary D4 не должны дописывать enrolled effects.");
-                Console.WriteLine("Enrolled effects D6B5: independent raw observers see only their A1/B1 narrow metadata, not cross-tenant/A2/empty or booking IDs; legacy D4 and replay leave both images unchanged.");
+                Console.WriteLine("Enrolled effects D6B5: independent raw observers see only their A1/B1 narrow metadata, not existing cross-tenant/A2 effects, empty scope or booking IDs; legacy D4 and replay leave both images unchanged.");
             }
 
             stage="late session authority and real deferred TTL rejection";
