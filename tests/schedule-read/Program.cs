@@ -43,6 +43,9 @@ if (args is ["--prepare-enrolled-hold", var prepareEnrolledSocket])
 if (args is ["--observe-expired-enrolled-pair", var joinedObservationSocket])
     return await JoinedEnrolledRecheckProof.RunAsync(joinedObservationSocket);
 
+if (args is ["--prove-shared-coach-availability", var sharedCoachAvailabilitySocket])
+    return await PendingHoldWitnessProof.RunSharedCoachAvailabilityAsync(sharedCoachAvailabilitySocket);
+
 if (args is ["--prove-pending-release-availability", var releaseAvailabilitySocket])
     return await PendingHoldWitnessProof.RunReleaseAvailabilityAsync(releaseAvailabilitySocket);
 
