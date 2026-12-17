@@ -418,3 +418,7 @@ D6C3A принят только на PG18 Stand в [#66](https://github.com/Xsen
 ## MIGO-103-02 · D6C3B2A: паритет D5 без новой write authority
 
 D6C3B1 принят только на PG18 Stand в [#67](https://github.com/Xsenus/MiGO/pull/67), main `7f33b72c4c510491f56d15c357818bfdc32b4be5`. [D6C3B2A](data/BOOKING_HOLD_D5_PARITY_D6C3B2A.md) на проверке: canonical AvailabilityGate и test-only SQL сравниваются на том же действующем D4/Confirm READ ONLY lease. Паритет adjacent/gap/padded/closed/horizon/latest/zone/missing completeness, shared coach, явные 256 Busy/257 Unavailable и Busy-court short-circuit при фактическом coach overflow. Нет новых grants, функций БД, пользовательского действия или записи. Fresh exact CI и независимое ревью у PR.
+
+## MIGO-103-02 · C3B2B1: канонический intent исторической квитанции
+
+D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xsenus/MiGO/pull/68), main `2d5e88f9961c574e183d1b277a1f6ad4798e88b1`. [C3B2B1](data/BOOKING_HOLD_RECEIPT_C3B2B.md) на проверке: только тестовый codec и независимые binary/hash vectors (domain+version, RFC UUID order, signed Unix µs, buffers, ключи без нормализации). Admission/venue входят в intent, не в уникальный key scope. Stand-only receipt/reconcile описан, но не реализован; ни DDL/грантов, ни запроса записи, ни права повторять неизвестный outcome. Точные проверки и независимое ревью относятся к отдельному PR.
