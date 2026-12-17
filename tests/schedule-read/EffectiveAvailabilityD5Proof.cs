@@ -244,6 +244,8 @@ internal static class EffectiveAvailabilityD5Proof
                 "Exact replay/reconcile не должны менять подтверждённый результат или expired историю.");
             Console.WriteLine("Availability D5: canonical D6A hold is busy before and after TTL until PostgreSQL releases it; " +
                 "authorized D4 raw receipt for exact held/expired snapshot is deferred-FK denied, live Confirm/replay/read-only reconcile succeeds after release.");
+            stage="D6C3B2A same-lease availability decision parity";
+            await D5DecisionParityProof.RunAsync(socket.Run,resolver,writer,publisher,observe,a,b,siteA1,siteA2,siteB,ct);
             return 0;
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)
@@ -321,7 +323,7 @@ internal static class EffectiveAvailabilityD5Proof
         throw new ProofFailure("D4 success receipt зафиксирован без confirmed снимка.");
     }
 
-    internal enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease, SplitOpening }
+    internal enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease, SplitOpening, GapOpening, OverPolicyCap }
     internal sealed record LocalDay(Guid Tenant,Guid Venue,string Zone,DateTimeOffset Start,DateTimeOffset End);
     internal sealed record Counts(long Booking,long Snapshots,long Requirements,long Allocations,long Receipts);
 
@@ -372,8 +374,8 @@ internal static class EffectiveAvailabilityD5Proof
         {
             var home=day.Tenant==A && day.Venue==Venue1;
             List<ScheduleWindow> openings=kind==Edition.EmptyCourt && resource==court?[]:
-                kind==Edition.SplitOpening ?
-                [new(day.Start,day.Start.AddHours(9.5)),new(day.Start.AddHours(9.5),day.End)] :
+                kind is Edition.SplitOpening or Edition.GapOpening ?
+                [new(day.Start,day.Start.AddHours(9.5)),new(day.Start.AddHours(9.5).AddSeconds(kind==Edition.GapOpening?1:0),day.End)] :
                 home?[new(day.Start.AddHours(8),day.Start.AddHours(18))]:[new(day.Start,day.End)];
             List<ScheduleWindow> breaks=home?resource==court?
                 [new(day.Start.AddHours(10.5),day.Start.AddHours(11)),new(day.Start.AddHours(12),day.Start.AddHours(12.25))]
@@ -386,7 +388,7 @@ internal static class EffectiveAvailabilityD5Proof
             {
                 Site(declare,day,version);
                 declare.Parameters.AddWithValue("resource",resource);
-                declare.Parameters.AddWithValue("open",openings.Count);
+                declare.Parameters.AddWithValue("open",kind==Edition.OverPolicyCap&&resource==court?256:openings.Count);
                 declare.Parameters.AddWithValue("break",breaks.Count+(kind==Edition.IncompleteCoach && resource==Coach?1:0));
                 declare.Parameters.AddWithValue("closed",closed.Count);
                 Require(await declare.ExecuteNonQueryAsync(ct)==1,"Не объявлен точный ресурс выпуска.");
@@ -409,6 +411,23 @@ internal static class EffectiveAvailabilityD5Proof
                     window.Parameters.AddWithValue("hi",span.End);
                     Require(await window.ExecuteNonQueryAsync(ct)==1,"Не записано exact effective window.");
                 }
+        }
+        // Намеренно некорректная, но запечатанная версия: объявлено 256 windows, реально 257.
+        // Никакого изменения D5 ограничений; лишняя строка другого kind использует свой ordinal.
+        if(kind==Edition.OverPolicyCap)
+        {
+            await using var over=new NpgsqlCommand("""
+                INSERT INTO migo_d5_availability.effective_window
+                SELECT @tenant,@venue,@revision,@resource,1,k,tstzrange(@lo,@hi,'[)')
+                FROM generate_series(2,256) row(k);
+                INSERT INTO migo_d5_availability.effective_window
+                VALUES (@tenant,@venue,@revision,@resource,2,1,tstzrange(@lo,@hi,'[)'));
+                """,c,tx);
+            Site(over,day,version);
+            over.Parameters.AddWithValue("resource",court);
+            over.Parameters.AddWithValue("lo",day.Start);
+            over.Parameters.AddWithValue("hi",day.End);
+            Require(await over.ExecuteNonQueryAsync(ct)==256,"Нет отдельной опубликованной overflow policy фикстуры.");
         }
         await using var publish=new NpgsqlCommand("INSERT INTO migo_d5_availability.publication VALUES (@tenant,@venue,@revision)",c,tx);
         Site(publish,day,version);

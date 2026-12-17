@@ -89,10 +89,11 @@ def run(db,dotnet,contract,d4):
                            cwd=ROOT,env=db.env,input="\n".join([*passwords,db.owner_password])+"\n",
                            text=True,capture_output=True,timeout=28)
         facts=[line for line in got.stdout.splitlines() if line.startswith("Availability D5: ")]
+        parity=[line for line in got.stdout.splitlines() if line.startswith("D5 parity C3B2A: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)==4,f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join(facts),flush=True)
+        require(got.returncode==0 and len(facts)==4 and len(parity)==1,f"D5 runtime не подтверждён (код {got.returncode}): {info}")
+        print("\n".join([*facts,*parity]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
