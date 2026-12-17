@@ -58,6 +58,9 @@ if (args is ["--prove-managed-full-graph-rollback", var managedFullGraphSocket])
 if (args is ["--prove-managed-prewrite-row", var managedPrewriteRowSocket])
     return await PendingHoldWitnessProof.RunManagedPrewriteRowAsync(managedPrewriteRowSocket);
 
+if (args is ["--prove-managed-prewrite-resource", var managedPrewriteResourceSocket])
+    return await PendingHoldWitnessProof.RunManagedPrewriteResourceAsync(managedPrewriteResourceSocket);
+
 if (args is ["--prove-pending-release-availability", var releaseAvailabilitySocket])
     return await PendingHoldWitnessProof.RunReleaseAvailabilityAsync(releaseAvailabilitySocket);
 
