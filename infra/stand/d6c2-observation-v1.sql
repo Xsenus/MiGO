@@ -80,6 +80,29 @@ LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
           AND j.starts_at<=p_now AND p_now<j.expires_at);
 $$;
 
+-- До locks отсеиваем несуществующую/чужую или неполную пару. FK allocation уже удостоверяет
+-- тип и размещение ресурса в этом venue. NULL только для внутреннего pre-lock снимка, не TTL-допуск.
+CREATE FUNCTION migo_d6c2_gate.exact_pair(p_venue uuid,p_court uuid,p_coach uuid,
+    p_court_span tstzrange,p_coach_span tstzrange,p_observed timestamptz) RETURNS boolean
+LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT EXISTS (
+        SELECT FROM migo_booking.allocation c
+        JOIN migo_booking.booking b ON (b.tenant_id,b.id,b.current_snapshot_id,b.holder_venue_id)=
+                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id)
+        JOIN migo_booking.booking_snapshot s ON (s.tenant_id,s.booking_id,s.id,s.venue_id)=
+                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id)
+        JOIN migo_booking.allocation h ON (h.tenant_id,h.booking_id,h.snapshot_id,h.venue_id)=
+                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id)
+        WHERE c.tenant_id=migo_d6c2_gate.actor_tenant() AND c.venue_id=p_venue AND s.coach_required
+          AND b.holder_account_id<>migo_session_store.scope_uuid('migo.session_subject_id') AND b.state='held'
+          AND (p_observed IS NULL OR b.expires_at<=p_observed)
+          AND (c.kind,c.resource_id,c.during,c.state)=('court',p_court,p_court_span,'held')
+          AND (h.kind,h.resource_id,h.during,h.state)=('coach',p_coach,p_coach_span,'held')
+          AND (SELECT count(*) FROM migo_booking.allocation a WHERE (a.tenant_id,a.booking_id,a.snapshot_id,a.venue_id)=
+                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id))=2
+    );
+$$;
+
 -- Один бит для доверенного fixture caller: true — факт точной чужой истёкшей пары при узком текущем
 -- D5 предикате. Нет права освобождать, доступности слота, сведения об иных филиалах или идентификаторов.
 CREATE FUNCTION migo_d6c2_gate.observe(p_venue uuid,p_court uuid,p_coach uuid,
@@ -106,9 +129,19 @@ BEGIN
         RETURN false;
     END IF;
 
+    -- Нельзя захватывать ключи из непроверенного request. TTL здесь намеренно ещё не критерий.
+    IF NOT migo_d6c2_gate.exact_pair(p_venue,p_court,p_coach,p_court_span,p_coach_span,NULL)
+        THEN RETURN false; END IF;
+
     -- Сами берём именно xact locks, не принимаем увиденный lock/pid от вызывающего за авторизацию.
     -- INTEGER keys совпадают с канонической книгой; сортируем и устраняем коллизии до захвата.
     PERFORM pg_catalog.pg_advisory_xact_lock(184161052,pg_catalog.hashtext(t::text));
+    -- Tenant wait может пережить отзыв/TTL claimant или изменение искомой пары. Ресурсы пока не трогаем.
+    observed:=pg_catalog.clock_timestamp();
+    IF NOT migo_d6c2_gate.live_hold(p_session,observed)
+       OR NOT migo_d6c2_gate.exact_pair(p_venue,p_court,p_coach,p_court_span,p_coach_span,NULL) THEN
+        RETURN false;
+    END IF;
     FOR resource_key IN SELECT DISTINCT pg_catalog.hashtext(t::text||':'||u.r::text) AS k
         FROM unnest(ARRAY[p_court,p_coach]) u(r) ORDER BY k LOOP
         PERFORM pg_catalog.pg_advisory_xact_lock(184161053,resource_key);
@@ -116,23 +149,8 @@ BEGIN
     observed:=pg_catalog.clock_timestamp();
     IF NOT migo_d6c2_gate.live_hold(p_session,observed) THEN RETURN false; END IF;
 
-    -- Court и coach должны принадлежать одному точному текущему snapshot прежнего чужого enrolled hold.
-    -- Проверяем только тот же филиал. Не фильтруем общую доступность, не исключаем ни одно назначение.
-    IF NOT EXISTS (
-        SELECT FROM migo_booking.allocation c
-        JOIN migo_booking.booking b ON (b.tenant_id,b.id,b.current_snapshot_id,b.holder_venue_id)=
-                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id)
-        JOIN migo_booking.booking_snapshot s ON (s.tenant_id,s.booking_id,s.id,s.venue_id)=
-                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id)
-        JOIN migo_booking.allocation h ON (h.tenant_id,h.booking_id,h.snapshot_id,h.venue_id)=
-                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id)
-        WHERE c.tenant_id=t AND c.venue_id=v AND s.coach_required
-          AND b.holder_account_id<>subject AND b.state='held' AND b.expires_at<=observed
-          AND (c.kind,c.resource_id,c.during,c.state)=('court',p_court,p_court_span,'held')
-          AND (h.kind,h.resource_id,h.during,h.state)=('coach',p_coach,p_coach_span,'held')
-          AND (SELECT count(*) FROM migo_booking.allocation a WHERE (a.tenant_id,a.booking_id,a.snapshot_id,a.venue_id)=
-                                       (c.tenant_id,c.booking_id,c.snapshot_id,c.venue_id))=2
-    ) THEN RETURN false; END IF;
+    IF NOT migo_d6c2_gate.exact_pair(p_venue,p_court,p_coach,p_court_span,p_coach_span,observed)
+        THEN RETURN false; END IF;
 
     -- Заведомо узкая, как в B4B, проверка одного opening на каждое padded окно. Не AvailabilityGate и не eligibility.
     RETURN (
@@ -168,6 +186,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION migo_d6c2_gate.actor_tenant(),migo_d6c2_gate.live_hold(uuid,timestamptz),
+    migo_d6c2_gate.exact_pair(uuid,uuid,uuid,tstzrange,tstzrange,timestamptz),
     migo_d6c2_gate.observe(uuid,uuid,uuid,tstzrange,tstzrange,uuid) FROM PUBLIC;
 GRANT USAGE ON SCHEMA migo_d6c2_gate TO migo_d6c2_a,migo_d6c2_b;
 GRANT EXECUTE ON FUNCTION migo_d6c2_gate.observe(uuid,uuid,uuid,tstzrange,tstzrange,uuid) TO migo_d6c2_a,migo_d6c2_b;

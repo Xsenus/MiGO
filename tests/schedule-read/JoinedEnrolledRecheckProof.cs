@@ -91,6 +91,10 @@ internal static class JoinedEnrolledRecheckProof
             };
             var stillLive=At(dayA,A1,15.5);
             await SeedAsync(owner,A,Target(A1,4),Court,stillLive.CourtLo.AddSeconds(Pad),stillLive.CourtHi.AddSeconds(-Pad),ct);
+            var sharedLive=At(dayA,A2,16.25,A2Court);
+            var sharedLiveTarget=Target(A2,5);
+            await SeedAsync(owner,A,sharedLiveTarget,A2Court,sharedLive.CourtLo.AddSeconds(Pad),
+                sharedLive.CourtHi.AddSeconds(-Pad),ct);
             var settled=At(dayA,A1,17);
             var legacyConfirm=new PostgresBookingConfirm(resolver,d4,ConfirmAvailabilityMode.Persisted);
             var booked=await legacyConfirm.ConfirmObservedAsync(confirmOnly.Context,AsConfirm(settled,"fixture-d6c2-settled"),ct);
@@ -110,10 +114,14 @@ internal static class JoinedEnrolledRecheckProof
                     !await ObserveAsync(ca,a.Context,old with {Venue=A2},ct) &&
                     !await ObserveAsync(ca,a.Context,shared with {Venue=A1,Court=Court},ct),
                 "Полностью допущенный A2 не может увидеть A1 pair, а A1 не должен принять один общий coach A2 за пару.");
-            // Это отдельное прежнее чтение без исключений: A1 court свободен на этом окне, реальный общий coach занят в A2.
+            await ForeignResourceDoesNotWaitAsync(owner,observer,ca,a.Context,shared with {Venue=A1},ct);
+            // Другое, ещё не истёкшее A2 удержание. A1 court свободен на этом окне, общий coach реально занят.
+            Require(await IsLiveAsync(observer,sharedLiveTarget,ct) && !await ObserveAsync(ca,a.Context,sharedLive,ct),
+                "У A2 должна существовать фактически не истёкшая отдельная пара; различающая проверка её отрицает.");
             _=await EnrolledRecheckReadProof.ObserveBusyAsync(d4,socket.Run,confirmOnly.Context,
-                AsConfirm(shared with {Venue=A1,Court=Court},"fixture-d6c2-shared"),ct);
-            Console.WriteLine("Enrolled observation D6C2: one read-only lease observed exact expired foreign-held pair for current Hold-only A and B, not Confirm-only/own/other tenant; permitted A2 cannot see A1 pair and its real shared coach still yields ordinary D5 Busy.");
+                AsConfirm(sharedLive with {Venue=A1,Court=Court},"fixture-d6c2-shared"),ct);
+            Require(await IsLiveAsync(observer,sharedLiveTarget,ct),"При D5 Busy А2 shared hold ещё обязан быть live.");
+            Console.WriteLine("Enrolled observation D6C2: exact expired foreign-held pair for current Hold-only A and B, not Confirm-only/own/other tenant. Permitted A2 cannot see A1 pair. A1 rejected A2-only resource while its real lock was still held, without taking advisory locks. Distinct verified unexpired A2 shared coach still yields ordinary D5 Busy.");
 
             stage="no partial/mixed/confirmed claim and latest D5 only";
             Require(!await ObserveAsync(ca,a.Context,old with {Coach=null},ct) &&
@@ -125,36 +133,56 @@ internal static class JoinedEnrolledRecheckProof
                 "Нельзя смешать две реальные пары, пропустить ресурс, сдвинуть границу, принять live/confirmed или использовать read-write lease.");
             await PublishAsync(owner,dayA,2,Edition.Closed,ct);
             Require(!await ObserveAsync(ca,a.Context,old,ct),"Новая closed publication обязана заменить ранее подходившую.");
-            await PublishAsync(owner,dayA,3,Edition.Stale,ct);
-            Require(!await ObserveAsync(ca,a.Context,old,ct),"Latest stale не разрешает старую открытую.");
-            await PublishAsync(owner,dayA,4,Edition.Normal,ct);
-            Require(await ObserveAsync(ca,a.Context,old,ct),"Свежая открытая публикация должна восстановить только наблюдение.");
+            await PublishAsync(owner,dayA,3,Edition.Normal,ct);
+            Require(await ObserveAsync(ca,a.Context,old,ct),"До stale должна действовать именно последняя открытая редакция.");
+            await PublishAsync(owner,dayA,4,Edition.Stale,ct);
+            Require(!await ObserveAsync(ca,a.Context,old,ct),"Latest stale не разрешает прежнюю ещё действующую открытую.");
+            await PublishAsync(owner,dayA,5,Edition.Normal,ct);
+            Require(await ObserveAsync(ca,a.Context,old,ct),"Новая открытая публикация должна восстановить только наблюдение.");
             await RequireAclDeniedAsync(ca,ct);
-            Console.WriteLine("Enrolled observation D6C2: partial/mixed/offset, live/confirmed and read-write denied; superseding closed/stale edition denies a previously observed pair; separate grants cannot SET ROLE, read old rows, call private helper or write.");
+            Console.WriteLine("Enrolled observation D6C2: partial/mixed/offset, live/confirmed and read-write denied; both closed and stale latest each supersede a separately observed still-valid open edition, no fallback; separate grants cannot SET ROLE, read old rows, call private helper or write.");
 
-            stage="PostgreSQL post-lock session expiry and cleanup";
-            var (shortSession,until)=await ShortSessionAsync(owner,a,ct);
-            var shortContext=a.Context with {Session=a.Context.Session with {SessionId=shortSession}};
-            Require(await ObserveAsync(ca,shortContext,old,ct),"Та же короткая сессия должна наблюдать пару до фактического ожидания.");
-            await using(var blocking=await owner.BeginTransactionAsync(ct))
+            stage="PostgreSQL tenant and resource wait session expiry and cleanup";
+            foreach(var tenantWait in new[]{true,false})
             {
-                // Синтетический legacy участник держит один resource lock, не меняя книгу.
-                await PostgresLedgerInsert.LockAsync(owner,blocking,A,[Coach],ct);
+                var (shortSession,until)=await ShortSessionAsync(owner,a,ct);
+                var shortContext=a.Context with {Session=a.Context.Session with {SessionId=shortSession}};
+                Require(await ObserveAsync(ca,shortContext,old,ct),"Та же короткая сессия должна наблюдать пару до фактического ожидания.");
+                await using var blocking=await owner.BeginTransactionAsync(ct);
+                if(tenantWait)
+                {
+                    await using var gate=new NpgsqlCommand("SELECT pg_advisory_xact_lock(184161052,hashtext(@tenant))",owner,blocking);
+                    gate.Parameters.AddWithValue("tenant",A.ToString("D"));
+                    await gate.ExecuteNonQueryAsync(ct);
+                }
+                else
+                {
+                    // Синтетический legacy участник держит ровно canonical coach lock, не меняя книгу.
+                    await PostgresLedgerInsert.LockAsync(owner,blocking,A,[Coach],ct);
+                }
                 await using var tx=await ca.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
                 await BindAsync(ca,tx,shortContext,old.Venue,true,ct);
                 var lease=await VirtualLeaseAsync(ca,tx,ct);
                 var pending=CallAsync(ca,tx,shortContext.Session.SessionId,old,ct);
-                await NativeWaitAsync(observer,ca.ProcessID,owner.ProcessID,lease,until,pending,ct);
+                await NativeWaitAsync(observer,ca.ProcessID,owner.ProcessID,lease,until,tenantWait,pending,ct);
                 await WaitExpiryAsync(observer,until,ct);
                 await blocking.RollbackAsync(ct);
                 Require(!await pending && await VirtualLeaseAsync(ca,tx,ct)==lease,
-                    "После native resource wait просроченная D1 сессия не должна пройти на той же virtual tx.");
+                    "После native lock wait просроченная D1 сессия должна получить отказ на той же virtual tx.");
+                if(tenantWait)
+                {
+                    await using var noResource=new NpgsqlCommand("""
+                        SELECT NOT EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND classid=184161053)
+                        """,ca,tx);
+                    Require(await noResource.ExecuteScalarAsync(ct)is true,
+                        "После истечения в tenant wait не должно быть resource locks даже до rollback.");
+                }
                 await tx.RollbackAsync(ct);
             }
             Require(await ObserveAsync(ca,a.Context,old,ct,expectLocks:true) && await ScopeCleanAsync(ca,ct) &&
                     await ScopeCleanAsync(cb,ct) && await ImageAsync(observer,ct)==baseline,
                 "После отказа должен работать тот же чистый backend; выбранные book/receipt rows не меняются.");
-            Console.WriteLine("Enrolled observation D6C2: own transaction locks match canonical integer keys; actual native resource wait spans session TTL, same physical virtual transaction denies after lock, fresh session on clean backend still observes; exact book/receipt image unchanged. No eligibility or action.");
+            Console.WriteLine("Enrolled observation D6C2: own transaction locks match canonical integer keys; distinct native tenant/resource waits span session TTL; after tenant wait no resource locks, after both the same physical virtual lease denies, fresh session on clean backend observes; exact book/receipt image unchanged. No eligibility or action.");
             return 0;
         }
         catch(Exception e)
@@ -284,8 +312,48 @@ internal static class JoinedEnrolledRecheckProof
         }
     }
 
+    private static async Task ForeignResourceDoesNotWaitAsync(NpgsqlConnection blocker,NpgsqlConnection observer,
+        NpgsqlConnection reader,VerifiedVenueCalendarContext context,Demand foreignCourt,CancellationToken ct)
+    {
+        await using(var placements=new NpgsqlCommand("""
+            SELECT EXISTS(SELECT FROM migo_catalog.resource_venue WHERE tenant_id=@tenant AND venue_id=@a2
+                                     AND resource_id=@foreign AND kind='court')
+               AND NOT EXISTS(SELECT FROM migo_catalog.resource_venue WHERE tenant_id=@tenant AND venue_id=@a1
+                                     AND resource_id=@foreign)
+               AND (SELECT count(*) FROM migo_catalog.resource_venue WHERE tenant_id=@tenant AND resource_id=@coach
+                    AND kind='coach' AND venue_id IN (@a1,@a2))=2
+            """,observer))
+        {
+            placements.Parameters.AddWithValue("tenant",A);placements.Parameters.AddWithValue("a1",A1);
+            placements.Parameters.AddWithValue("a2",A2);placements.Parameters.AddWithValue("foreign",A2Court);
+            placements.Parameters.AddWithValue("coach",Coach);
+            Require(await placements.ExecuteScalarAsync(ct)is true,"Нужны реальный A2-only court и canonical shared coach A1/A2.");
+        }
+
+        await using var held=await blocker.BeginTransactionAsync(ct);
+        await PostgresLedgerInsert.LockAsync(blocker,held,A,[A2Court],ct);
+        await using var rejected=await reader.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await BindAsync(reader,rejected,context,A1,true,ct);
+        var vx=await VirtualLeaseAsync(reader,rejected,ct);
+        Require(!await CallAsync(reader,rejected,context.Session.SessionId,foreignCourt,ct),
+            "A1 не должна обрабатывать A2-only пару даже с известными ресурсами.");
+        await using var verify=new NpgsqlCommand("""
+            SELECT EXISTS(SELECT FROM pg_locks WHERE pid=@blocker AND locktype='advisory' AND classid=184161053
+                    AND granted AND mode='ExclusiveLock' AND objsubid=2
+                    AND objid::bigint=(hashtext(@resource)::bigint & 4294967295))
+               AND NOT EXISTS(SELECT FROM pg_locks WHERE pid=@observer AND locktype='advisory' AND classid IN (184161052,184161053))
+            """,observer);
+        verify.Parameters.AddWithValue("blocker",blocker.ProcessID);
+        verify.Parameters.AddWithValue("observer",reader.ProcessID);
+        verify.Parameters.AddWithValue("resource",A.ToString("D")+":"+A2Court.ToString("D"));
+        Require(await verify.ExecuteScalarAsync(ct)is true && await VirtualLeaseAsync(reader,rejected,ct)==vx,
+            "Нужен быстрый отказ при всё ещё занятом A2 lock, без tenant/resource locks у A1.");
+        await rejected.RollbackAsync(ct);
+        await held.RollbackAsync(ct);
+    }
+
     private static async Task NativeWaitAsync(NpgsqlConnection observer,int waiting,int blocking,string virtualXid,DateTimeOffset until,
-        Task pending,CancellationToken ct)
+        bool tenantWait,Task pending,CancellationToken ct)
     {
         using var timer=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timer.CancelAfter(TimeSpan.FromSeconds(2));
@@ -297,13 +365,14 @@ internal static class JoinedEnrolledRecheckProof
             """,observer);
         q.Parameters.AddWithValue("block",blocking);q.Parameters.AddWithValue("wait",waiting);
         q.Parameters.AddWithValue("vx",virtualXid);q.Parameters.AddWithValue("until",until);
-        q.Parameters.AddWithValue("resource",A.ToString("D")+":"+Coach.ToString("D"));
+        q.Parameters.AddWithValue("class",tenantWait?184161052:184161053);
+        q.Parameters.AddWithValue("resource",tenantWait?A.ToString("D"):A.ToString("D")+":"+Coach.ToString("D"));
         while(!pending.IsCompleted)
         {
             if(await q.ExecuteScalarAsync(timer.Token)is true)return;
             await Task.Delay(10,timer.Token);
         }
-        throw new ProofFailure("Не обнаружено native ожидание canonical coach lock до TTL.");
+        throw new ProofFailure("Не обнаружено native ожидание запрошенного canonical tenant/coach lock до TTL.");
     }
 
     private static async Task<string> VirtualLeaseAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct)
@@ -313,6 +382,17 @@ internal static class JoinedEnrolledRecheckProof
               AND current_setting('transaction_read_only')='on' AND pg_current_xact_id_if_assigned() IS NULL
             """,c,tx);
         return await q.ExecuteScalarAsync(ct) as string??throw new ProofFailure("Нет PostgreSQL read-only virtual tx.");
+    }
+
+    private static async Task<bool> IsLiveAsync(NpgsqlConnection observer,HolderTarget h,CancellationToken ct)
+    {
+        await using var q=new NpgsqlCommand("""
+            SELECT state='held' AND clock_timestamp()<expires_at FROM migo_booking.booking
+            WHERE (tenant_id,id,current_snapshot_id,holder_venue_id)=(@tenant,@book,@snapshot,@venue)
+            """,observer);
+        q.Parameters.AddWithValue("tenant",A);q.Parameters.AddWithValue("book",h.Booking);
+        q.Parameters.AddWithValue("snapshot",h.Snapshot);q.Parameters.AddWithValue("venue",h.Venue);
+        return await q.ExecuteScalarAsync(ct)is true;
     }
 
     private static async Task PastAsync(NpgsqlConnection c,DateTimeOffset until,CancellationToken ct)

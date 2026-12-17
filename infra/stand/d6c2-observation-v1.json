@@ -10,7 +10,8 @@
   "observe": "migo_d6c2_gate.observe(uuid,uuid,uuid,tstzrange,tstzrange,uuid)",
   "private": [
     "migo_d6c2_gate.actor_tenant()",
-    "migo_d6c2_gate.live_hold(uuid,timestamp with time zone)"
+    "migo_d6c2_gate.live_hold(uuid,timestamp with time zone)",
+    "migo_d6c2_gate.exact_pair(uuid,uuid,uuid,tstzrange,tstzrange,timestamp with time zone)"
   ],
   "guardUsage": [
     "migo_booking",
@@ -27,7 +28,8 @@
     "migo_d6c2_gate.actor_tenant()",
     "migo_d6c2_gate.live_hold(uuid,timestampwithtimezone)",
     "migo_catalog.tenant_scope()",
-    "migo_session_store.scope_uuid(text)"
+    "migo_session_store.scope_uuid(text)",
+    "migo_d6c2_gate.exact_pair(uuid,uuid,uuid,tstzrange,tstzrange,timestampwithtimezone)"
   ],
   "guardSelect": {
     "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",

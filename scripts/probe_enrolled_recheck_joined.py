@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -33,15 +34,20 @@ def exact(db,spec,drift=""):
     actual=json.loads(bootstrap(db,"D6C2 exact effective read-only role profile",f"""
         BEGIN; {drift} {metadata(quoted_roles(ROLES))} ROLLBACK;
     """))
+    tables=tuple(spec["policyShape"])
+    require(set(tables)==set(spec["guardSelect"]) and all(re.fullmatch(r"migo_[a-z0-9_]+\.[a-z0-9_]+",t) for t in tables),
+            "D6C2: неверный набор relations для exact RLS.")
+    table_list=",".join(f"'{t}'" for t in tables)
     definitions=json.loads(bootstrap(db,"D6C2 exact narrow RLS and invoker/definer",f"""
         BEGIN; SET LOCAL search_path=pg_catalog,pg_temp; {drift}
         SELECT jsonb_build_object(
-            'policies',(SELECT jsonb_object_agg(n.nspname||'.'||c.relname,
-                      jsonb_build_array(pg_get_expr(p.polqual,p.polrelid,true),p.polcmd,p.polpermissive,
+            'policies',(SELECT jsonb_agg(jsonb_build_array(n.nspname||'.'||c.relname,p.polname,
+                         pg_get_expr(p.polqual,p.polrelid,true),p.polcmd,p.polpermissive,
                          p.polwithcheck IS NULL AND p.polroles=ARRAY['{GUARD}'::regrole::oid],
-                         c.relrowsecurity AND c.relforcerowsecurity))
+                         c.relrowsecurity AND c.relforcerowsecurity) ORDER BY n.nspname,c.relname,p.polname)
               FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-              WHERE p.polname='d6c2_observe'),
+              WHERE n.nspname||'.'||c.relname IN ({table_list}) AND p.polcmd IN ('r','*')
+                AND (0::oid=ANY(p.polroles) OR '{GUARD}'::regrole::oid=ANY(p.polroles))),
             'routines',(SELECT jsonb_object_agg(p.proname,jsonb_build_array(p.prosecdef,p.proconfig,
                    p.proowner='{GUARD}'::regrole, p.prorettype='boolean'::regtype,
                    NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) WHERE grantee=0)))
@@ -57,13 +63,16 @@ def exact(db,spec,drift=""):
     venue="migo_session_store.scope_uuid('migo.d6c2_venue_id'::text)"
     filters={"tenant":"","subject":f" AND {subj}","subjectVenue":f" AND {subj} AND venue_id = {venue}",
              "venue":f" AND venue_id = {venue}","venueId":f" AND id = {venue}","holderVenue":f" AND holder_venue_id = {venue}"}
-    policies={table:[tenant+filters[kind],"r",True,True,True] for table,kind in spec["policyShape"].items()}
+    # Нельзя группировать по имени ожидаемой policy: дополнительная PERMISSIVE работает через OR.
+    policies=sorted([table,"d6c2_observe",tenant+filters[kind],"r",True,True,True]
+                    for table,kind in spec["policyShape"].items())
     search="search_path=pg_catalog, pg_temp"
     return (set(map(tuple,actual["rights"]))==expected and actual["actors"]==dict.fromkeys(ROLES,True)
             and actual["owners"] and not actual["memberships"] and actual["databaseOwner"]=="migo_owner"
             and definitions=={"policies":policies,"otherProfilesClosed":True,"routines":{
                 "observe":[True,[search,"lock_timeout=2500ms"],True,True,True],
                 "live_hold":[False,[search],True,True,True],
+                "exact_pair":[False,[search],True,True,True],
                 "actor_tenant":[False,[search],True,False,True],
             }})
 
@@ -122,9 +131,13 @@ def main():
                 require(previous_profiles() and exact(db,spec)
                         and not exact(db,spec,"GRANT SELECT(id) ON migo_booking.allocation TO migo_d6c2_guard;")
                         and not exact(db,spec,"ALTER POLICY d6c2_observe ON migo_booking.allocation USING (true);")
+                        and not exact(db,spec,f"CREATE POLICY d6c2_extra ON migo_booking.allocation "
+                                             f"AS PERMISSIVE FOR SELECT TO {GUARD} USING (true);")
+                        and not exact(db,spec,"CREATE POLICY d6c2_extra ON migo_booking.allocation "
+                                             "AS PERMISSIVE FOR ALL TO PUBLIC USING (true);")
                         and not exact(db,spec,"GRANT EXECUTE ON FUNCTION "+spec["observe"]+" TO PUBLIC;")
                         and exact(db,spec),"D6C2 exact ACL/RLS before LOGIN, prior boundaries or drift mismatched.")
-                print("Enrolled observation D6C2: exact actor USAGE/EXECUTE, closed NOLOGIN column/RLS boundary; PUBLIC/excess ACL/predicate drift denied before LOGIN; previous profiles unchanged.",flush=True)
+                print("Enrolled observation D6C2: exact actor USAGE/EXECUTE, closed NOLOGIN column/RLS boundary; PUBLIC/excess ACL, changed predicate and extra guard/PUBLIC policy drift denied before LOGIN; previous profiles unchanged.",flush=True)
                 live(db,a.dotnet)
                 require(exact(db,spec) and previous_profiles(),"D6C2 effective role boundary changed after actual probe.")
         require(not folder.exists(),"Временный D6C2 кластер не удалён.")
