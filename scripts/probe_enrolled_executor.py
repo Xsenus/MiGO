@@ -42,12 +42,14 @@ def exact_acl(db, baseline, spec, *, drift=""):
         expected.update((who,p.upper(),x,"") for p in ("usage","execute") for x in role[p])
         expected.update((who,p.upper(),x,c) for p in ("select","insert","update")
                         for x,cols in role.get(p,{}).items() for c in cols.split())
+        if who==WRITE_GUARD:
+            expected.update((who,"TABLE DELETE",x,"") for x in spec["guardDelete"])
     actual=json.loads(bootstrap(db,"D6B4B actor/definer exact ACL",
                                f"BEGIN; {drift} {metadata(quoted_roles(ROLES))} ROLLBACK;"))
     secdef = "'lookup','apply','pending_valid','commit_guard'"
     exact = bootstrap(db,"D6B4B sealed operation/holder FK/precommit gate",f"""
         BEGIN; {drift}
-        SELECT (SELECT count(*)=8 AND bool_and(p.proowner='{WRITE_GUARD}'::regrole
+        SELECT (SELECT count(*)=9 AND bool_and(p.proowner='{WRITE_GUARD}'::regrole
                       AND p.prosecdef=(p.proname IN ({secdef}))
                       AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
                       AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
@@ -64,7 +66,8 @@ def exact_acl(db, baseline, spec, *, drift=""):
           AND (SELECT tgenabled='O' FROM pg_trigger WHERE tgname='d6b4b_receipt_operation'
                     AND tgrelid='migo_d4_confirm.receipt'::regclass)
           AND NOT EXISTS (SELECT FROM pg_class WHERE oid IN ('migo_booking.booking'::regclass,
-                    'migo_booking.allocation'::regclass,'migo_d4_confirm.receipt'::regclass)
+                    'migo_booking.allocation'::regclass,'migo_d4_confirm.receipt'::regclass,
+                    'migo_d6b4b_exec.pending_scope'::regclass)
                     AND NOT (relrowsecurity AND relforcerowsecurity));
         ROLLBACK;
     """)
@@ -152,7 +155,8 @@ def main():
                     "D6B4B role/drift, exact precommit boundary or older-profile ACL before LOGIN mismatch.")
                 print("Enrolled executor D6B4B: exact operation/holder FK, separate effective ACL and closed definer; actor UPDATE and disabled commit guard rejected.",flush=True)
                 live(db,args.dotnet)
-                require(exact_acl(db,baseline,spec) and guarded_acl(db,baseline,prepare)
+                require(bootstrap(db,"no retained session witness", "SELECT NOT EXISTS(SELECT FROM migo_d6b4b_exec.pending_scope);")=="t"
+                        and exact_acl(db,baseline,spec) and guarded_acl(db,baseline,prepare)
                         and contract_matches(db,baseline) and effective(db,d5,d4) and manifest_matches(db,d2),
                         "D6B4B effective boundaries changed after probe.")
         require(not location.exists(),"Временный D6B4B кластер не удалён.")

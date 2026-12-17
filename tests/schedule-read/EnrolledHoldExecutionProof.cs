@@ -78,35 +78,56 @@ internal static class EnrolledHoldExecutionProof
                 Require(!await StandEnrolledExecutor.ApplyAsync(c,tx,FirstKey,1,ct),
                     "Узкий SQL guard намеренно не принимает окно, покрытое двумя смежными openings.");
             }
-            await PublishAsync(owner,aDay,2,Edition.Closed,ct);
-            await RequireRawDenied(wa,a,first,FirstKey,2,ct);
-            await RequireRawDenied(wa,a,first,FirstKey,1,ct);
-            await RequireRawDenied(wa,a,first with {Venue=OtherVenue},FirstKey,2,ct);
+            await PublishAsync(owner,aDay,2,Edition.Normal,ct);
+            await using(var c=await wa.OpenConnectionAsync(ct))
+            await using(var tx=await c.BeginTransactionAsync(ct))
+            {
+                Require(await StandEnrolledExecutor.BindLeaseAsync(c,tx,a,first,false,ct),"Нет tenant lock для положительной ревизии.");
+                await PostgresLedgerInsert.LockAsync(c,tx,A,[Court,Coach],ct);
+                Require(await StandEnrolledExecutor.ApplyAsync(c,tx,FirstKey,2,ct)&&
+                        await StandEnrolledExecutor.PendingAsync(c,tx,FirstKey,ct)&&await ImageAsync(observer,ct)==before,
+                    "До supersession тот же raw scope/key на открытой ревизии должен получить фактический pending effect.");
+                await tx.RollbackAsync(ct);
+            }
+            Require(await NoWitnessAsync(observer,ct)&&await ImageAsync(observer,ct)==before,
+                "Контроль открытой ревизии должен целиком откатиться.");
+            await PublishAsync(owner,aDay,3,Edition.Closed,ct);
+            await RequireRawDenied(wa,a,first,FirstKey,3,ct);
+            await RequireRawDenied(wa,a,first,FirstKey,2,ct); // Был реальный SQL success, изменилось лишь опубликованное правило.
+            await RequireRawDenied(wa,a,first with {Venue=OtherVenue},FirstKey,3,ct);
             Require(await ea.ExecuteAsync(b,first,FirstKey,ct)==EnrolledExecution.Denied &&
                     await ea.ExecuteAsync(a,first,FirstKey,ct)==EnrolledExecution.PolicyDenied,"Closed или чужой клуб не должны записаться.");
             await RawPrivilegesAsync(wa,prep,d4,a,first,ct);
             Require(await ImageAsync(observer,ct)==before,"Нет эффектов закрытия, split openings или запрещённого raw.");
-            Console.WriteLine("Enrolled executor D6B4B: general D5 accepts contiguous split openings, the private DB write guard denies conservatively; closed/stale, wrong scope and raw DML/old roles cannot promote.");
+            Console.WriteLine("Enrolled executor D6B4B: general D5 accepts split openings, private DB guard denies conservatively; same raw open revision passes pending then cannot write once a newer closed edition is published; wrong scope and raw DML/old roles denied.");
 
             stage="exact in-place, same XID, authorized replay and reconcile";
-            await PublishAsync(owner,aDay,3,Edition.Normal,ct);
+            await PublishAsync(owner,aDay,4,Edition.Normal,ct);
             var pending=false;
+            Task<EnrolledExecution>? competing=null;
             var committed=await ea.ExecuteAsync(a,first,FirstKey,ct,async (attempt,token)=>
             {
                 Require(!pending&&attempt.BackendPid==writerPid&&await ImageAsync(observer,token)==before,
                     "Same-XID pending root/pair/receipt не должны быть видны независимому backend.");
                 pending=true;
+                competing=recover.ExecuteAsync(a,first,FirstKey,token);
+                await EnrolledHoldPrepareProof.WaitLockAsync(observer,reopenedPid,writerPid,A,competing,token,rowWait:false);
             });
-            Require(pending&&committed==EnrolledExecution.Committed &&
+            Require(pending&&committed==EnrolledExecution.Committed && competing is not null &&
+                    await competing==EnrolledExecution.Replayed && await NoWitnessAsync(observer,ct) &&
                     await ShapeAsync(observer,A,first,ct)==firstShape &&
-                    await OutcomeAsync(observer,A,first,ct)==new Outcome("confirmed",2,1,3),
+                    await OutcomeAsync(observer,A,first,ct)==new Outcome("confirmed",2,1,4),
                 "Только original IDs/snapshot pair и ровно одна durable квитанция в текущей policy.");
             Require(await eb.ExecuteAsync(b,first,FirstKey,ct)==EnrolledExecution.Committed &&
                     await OutcomeAsync(observer,B,first,ct)==new Outcome("confirmed",2,1,1),
                 "Клуб B может отдельно подтвердить совпадающие local IDs и ключ.");
             var after=await ImageAsync(observer,ct);
-            await PublishAsync(owner,aDay,4,Edition.Closed,ct);
+            var alternativeSession=Id(5,78);
+            _=await IssueSessionAsync(owner,alternativeSession,shortLived:false,ct);
+            var alternative=a with {Session=new(alternativeSession,new(A,Account))};
+            await PublishAsync(owner,aDay,5,Edition.Closed,ct);
             Require(await recover.ReconcileAsync(a,first,FirstKey,ct)==EnrolledExecution.Replayed &&
+                    await recover.ReconcileAsync(alternative,first,FirstKey,ct)==EnrolledExecution.Replayed &&
                     await ea.ExecuteAsync(a,first,FirstKey,ct)==EnrolledExecution.Replayed &&
                     await ea.ExecuteAsync(a,other,FirstKey,ct)==EnrolledExecution.Denied &&
                     await recover.ReconcileAsync(a,other,FirstKey,ct)==EnrolledExecution.Indeterminate &&
@@ -119,13 +140,17 @@ internal static class EnrolledHoldExecutionProof
             Require(await ordinary.ReconcileAsync(b,originalD4,ct) is {Phase:ConfirmBookingPhase.MissingReceipt} &&
                     await ordinary.ConfirmObservedAsync(b,originalD4,ct) is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null},
                 "Старый D4 на same key использует своё пространство, не enrolled receipt.");
-            Console.WriteLine("Enrolled executor D6B4B: exact in-place root and original pair with one same-XID durable holder/operation receipt; independent PG read-only reconcile and same-key replay no effect; B and ordinary D4 namespace separate.");
+            Console.WriteLine("Enrolled executor D6B4B: in-place exact pair/receipt in one XID; actual same-key contender waits on tenant then replays; independent PG reconciliation with another live session of same admission has no effect; B and ordinary D4 namespace separate.");
 
             stage="late session authority and real deferred TTL rejection";
-            await PublishAsync(owner,aDay,5,Edition.Normal,ct);
+            await PublishAsync(owner,aDay,6,Edition.Normal,ct);
             var later=await ImageAsync(observer,ct);
+            await RebindDeniedAsync(wa,observer,a,alternative,other,later,ct);
+            Require(await NoWitnessAsync(observer,ct) &&
+                    await recover.ReconcileAsync(alternative,other,"fixture-pending-rebind",ct)==EnrolledExecution.Indeterminate,
+                "Подмена незавершённой сессии не оставила квитанции или scoped witness.");
             var shortSession=Id(5,77);
-            var sessionDeadline=await ShortSessionAsync(owner,shortSession,ct);
+            var sessionDeadline=await IssueSessionAsync(owner,shortSession,shortLived:true,ct);
             var afterEffects=false;
             var late=await ea.ExecuteAsync(a with {Session=new(shortSession,new(A,Account))},other,"fixture-session-ttl",ct,
                 async (pendingWrite,token)=>
@@ -135,7 +160,7 @@ internal static class EnrolledHoldExecutionProof
                 afterEffects=true;
                 await WaitExpiryAsync(observer,sessionDeadline,token);
             });
-            Require(afterEffects&&late==EnrolledExecution.RolledBack&&await ImageAsync(observer,ct)==later&&
+            Require(afterEffects&&late==EnrolledExecution.RolledBack&&await NoWitnessAsync(observer,ct)&&await ImageAsync(observer,ct)==later&&
                     await recover.ReconcileAsync(a,other,"fixture-session-ttl",ct)==EnrolledExecution.Indeterminate,
                 "При поздней потере D1 сессии не должно остаться пары, receipt или смены state.");
             var shortHold=Target(3);
@@ -148,7 +173,7 @@ internal static class EnrolledHoldExecutionProof
             {
                 Require(await StandEnrolledExecutor.BindLeaseAsync(c,tx,a,shortHold,false,ct),"Нет raw tenant lock.");
                 await PostgresLedgerInsert.LockAsync(c,tx,A,[Court,Coach],ct);
-                Require(await StandEnrolledExecutor.ApplyAsync(c,tx,rawKey,5,ct) &&
+                Require(await StandEnrolledExecutor.ApplyAsync(c,tx,rawKey,6,ct) &&
                         await StandEnrolledExecutor.PendingAsync(c,tx,rawKey,ct) &&
                         await ImageAsync(observer,ct)==beforeRaw,"До позднего отказа должны существовать все pending SQL эффекты.");
                 await WaitExpiryAsync(observer,holdDeadline,ct);
@@ -159,10 +184,10 @@ internal static class EnrolledHoldExecutionProof
                 }
                 catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.CheckViolation&&ex.ConstraintName=="d6b4b_precommit") { }
             }
-            Require(await ImageAsync(observer,ct)==beforeRaw&&
+            Require(await ImageAsync(observer,ct)==beforeRaw&&await NoWitnessAsync(observer,ct)&&
                     await recover.ReconcileAsync(a,shortHold,rawKey,ct)==EnrolledExecution.Indeterminate,
                 "Подтверждённый отказ DB COMMIT не оставляет эффектов.");
-            Console.WriteLine("Enrolled executor D6B4B: live D1 expiry after all pending effects rolls back; real deferred DB COMMIT guard rejects late hold TTL even without the adapter final call, zero new receipt and original state preserved.");
+            Console.WriteLine("Enrolled executor D6B4B: pending DML cannot rebind to another live D1 session of same admission; explicit and deferred checks deny. Late session/hold TTL roll back all effects; no retained witness, receipt or history change.");
 
             stage="tenant ordered revoke and exact cleanup";
             await using(var c=await revoke.OpenConnectionAsync(ct))
@@ -180,7 +205,7 @@ internal static class EnrolledHoldExecutionProof
             Require(await recover.ReconcileAsync(a,first,FirstKey,ct)==EnrolledExecution.Indeterminate &&
                     await ea.ExecuteAsync(a,other,"fixture-after-revoke",ct)==EnrolledExecution.Denied &&
                     await eb.ReconcileAsync(b,first,FirstKey,ct)==EnrolledExecution.Replayed &&
-                    await ImageAsync(observer,ct)==beforeRaw&&
+                    await ImageAsync(observer,ct)==beforeRaw&&await NoWitnessAsync(observer,ct)&&
                     await CleanAsync(wa,socket.Run,"migo_d6b4b_a",ct)==writerPid &&
                     await CleanAsync(reopened,socket.Run,"migo_d6b4b_a",ct)==reopenedPid,
                 "Не раскрываем результат после отзыва, B независимо и прежние leases очищены.");
@@ -212,6 +237,7 @@ internal static class EnrolledHoldExecutionProof
         {
             await PrivilegeDenied(actor,"SET ROLE migo_d6b4b_write_guard",ct);
             await PrivilegeDenied(actor,"UPDATE migo_booking.booking SET state='confirmed' WHERE false",ct);
+            await PrivilegeDenied(actor,"SELECT session_mark FROM migo_d6b4b_exec.pending_scope",ct);
             await PrivilegeDenied(actor,"INSERT INTO migo_d4_confirm.receipt(tenant_id) SELECT NULL::uuid WHERE false",ct);
         }
         await using(var read=await prepare.OpenConnectionAsync(ct))
@@ -266,17 +292,49 @@ internal static class EnrolledHoldExecutionProof
         throw new ProofFailure("Raw actor получил неположенное право.");
     }
 
-    private static async Task<DateTimeOffset> ShortSessionAsync(NpgsqlConnection c,Guid session,CancellationToken ct)
+    private static async Task RebindDeniedAsync(NpgsqlDataSource source,NpgsqlConnection observer,
+        VerifiedVenueCalendarContext initial,VerifiedVenueCalendarContext alternative,HolderTarget target,
+        string before,CancellationToken ct)
+    {
+        const string key="fixture-pending-rebind";
+        await using var c=await source.OpenConnectionAsync(ct);
+        await using var tx=await c.BeginTransactionAsync(ct);
+        Require(await StandEnrolledExecutor.BindLeaseAsync(c,tx,initial,target,false,ct),"Нет scoped lease для rebind negative.");
+        await PostgresLedgerInsert.LockAsync(c,tx,A,[Court,Coach],ct);
+        Require(await StandEnrolledExecutor.ApplyAsync(c,tx,key,6,ct)&&await StandEnrolledExecutor.PendingAsync(c,tx,key,ct)&&
+            await ImageAsync(observer,ct)==before,"Нужны все действительные pending SQL эффекты исходной сессии.");
+        // Воспроизводим только разрешённую синтетическую смену тестового session selection в том же lease.
+        // Этот новый session допустим для независимого read-only Replay уже совершённой другой exact операции.
+        await StandEnrolledAvailability.BindTargetAsync(c,tx,alternative,target,ct,execute:true);
+        Require(!await StandEnrolledExecutor.PendingAsync(c,tx,key,ct),
+            "Нельзя заменить исходную текущую сессию во время незавершённого COMMIT.");
+        try
+        {
+            await tx.CommitAsync(ct);
+            throw new ProofFailure("Deferred guard позволил COMMIT после подмены живой сессии.");
+        }
+        catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.CheckViolation&&ex.ConstraintName=="d6b4b_precommit") { }
+        Require(await ImageAsync(observer,ct)==before,"Независимый снимок после смены сессии должен остаться неизменным.");
+    }
+
+    private static async Task<bool> NoWitnessAsync(NpgsqlConnection c,CancellationToken ct)
+    {
+        await using var q=new NpgsqlCommand("SELECT NOT EXISTS(SELECT FROM migo_d6b4b_exec.pending_scope)",c);
+        return await q.ExecuteScalarAsync(ct)is true;
+    }
+
+    private static async Task<DateTimeOffset> IssueSessionAsync(NpgsqlConnection c,Guid session,bool shortLived,CancellationToken ct)
     {
         await using var tx=await c.BeginTransactionAsync(ct);
         await OwnerGateAsync(c,tx,A,ct);
         await using var q=new NpgsqlCommand("""
             WITH n AS MATERIALIZED (SELECT pg_catalog.clock_timestamp() now)
             INSERT INTO migo_session_store.verified_session(tenant_id,account_id,admission_id,session_id,starts_at,expires_at)
-            SELECT @tenant,@account,@admission,@session,n.now,n.now+interval '1750 milliseconds' FROM n RETURNING expires_at
+            SELECT @tenant,@account,@admission,@session,n.now,n.now+@seconds*interval '1 millisecond' FROM n RETURNING expires_at
             """,c,tx);
         q.Parameters.AddWithValue("tenant",A);q.Parameters.AddWithValue("account",Account);
         q.Parameters.AddWithValue("admission",Admission);q.Parameters.AddWithValue("session",session);
+        q.Parameters.AddWithValue("seconds",shortLived?1750:3600000);
         var until=await q.ExecuteScalarAsync(ct) is DateTime db?new DateTimeOffset(db):throw new ProofFailure("Нет срока живой D1 сессии.");
         await tx.CommitAsync(ct);
         return until;

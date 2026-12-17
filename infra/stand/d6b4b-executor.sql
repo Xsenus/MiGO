@@ -118,6 +118,15 @@ END;
 $$;
 REVOKE ALL ON FUNCTION migo_d6b4b_exec.lookup(text) FROM PUBLIC;
 
+-- Commitment хранится только в этой попытке (не в receipt). Тот же holder может позже предъявить другую живую
+-- D1 session для чтения committed результата, но не перепривязать ещё незавершённый SQL эффект.
+CREATE FUNCTION migo_d6b4b_exec.session_mark(p_xid xid8) RETURNS bytea
+LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT pg_catalog.sha256(pg_catalog.convert_to('stand-enrolled-session:v1/'||p_xid::text||'/'||
+        migo_session_store.scope_uuid('migo.d6b4b_session_id')::text,'UTF8'));
+$$;
+REVOKE ALL ON FUNCTION migo_d6b4b_exec.session_mark(xid8) FROM PUBLIC;
+
 CREATE FUNCTION migo_d6b4b_exec.final_matches(p_booking uuid,p_snapshot uuid,p_key text DEFAULT NULL) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
     SELECT EXISTS (
@@ -125,7 +134,10 @@ LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
        JOIN migo_booking.booking b ON (b.tenant_id,b.id,b.current_snapshot_id)=(q.tenant_id,q.booking_id,q.snapshot_id)
        JOIN migo_d4_confirm.receipt r ON (r.tenant_id,r.venue_id,r.booking_id,r.snapshot_id,r.principal_id,r.operation)
                                         =(q.tenant_id,q.venue_id,q.booking_id,q.snapshot_id,q.principal_id,'promote_enrolled_hold')
+       JOIN migo_d6b4b_exec.pending_scope w ON (w.attempt_xid,w.tenant_id,w.venue_id,w.booking_id,w.snapshot_id,w.principal_id,w.policy_revision)
+           =(pg_catalog.pg_current_xact_id_if_assigned(),q.tenant_id,q.venue_id,q.booking_id,q.snapshot_id,q.principal_id,r.enrolled_policy_revision)
        WHERE (q.booking_id,q.snapshot_id)=(p_booking,p_snapshot) AND (p_key IS NULL OR r.command_key=p_key)
+         AND w.session_mark=migo_d6b4b_exec.session_mark(w.attempt_xid)
          AND q.phase='confirmed' AND b.promoted_at<q.deadline AND pg_catalog.clock_timestamp()<q.deadline
          AND b.xmin=pg_catalog.pg_current_xact_id_if_assigned()::xid AND r.xmin=b.xmin
          AND r.fingerprint=migo_d6b4b_exec.intent(q.tenant_id,q.venue_id,q.booking_id,q.snapshot_id,q.principal_id,q.admission_id)
@@ -137,6 +149,7 @@ CREATE FUNCTION migo_d6b4b_exec.apply(p_key text,p_revision bigint) RETURNS bool
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE q record;
         changed integer;
+        initiating_xid xid8;
 BEGIN
     IF pg_catalog.current_setting('transaction_read_only')<>'off'
        OR migo_d6b4b_exec.lookup(p_key)<>1 OR NOT migo_d6b4b_exec.policy_ok(p_revision,'held',false) THEN RETURN false; END IF;
@@ -148,6 +161,11 @@ BEGIN
     -- После row wait — новый snapshot authority/policy/TTL. Не доверяем результату Prepare или старому bool.
     IF NOT FOUND OR migo_d6b4b_exec.lookup(p_key)<>1
                  OR NOT migo_d6b4b_exec.policy_ok(p_revision,'held',false) THEN RETURN false; END IF;
+    initiating_xid:=pg_catalog.pg_current_xact_id();
+    INSERT INTO migo_d6b4b_exec.pending_scope
+        (attempt_xid,tenant_id,venue_id,booking_id,snapshot_id,principal_id,policy_revision,session_mark)
+    VALUES (initiating_xid,q.tenant_id,q.venue_id,q.booking_id,q.snapshot_id,q.principal_id,p_revision,
+            migo_d6b4b_exec.session_mark(initiating_xid));
     UPDATE migo_booking.booking b SET state='confirmed'
      WHERE (b.tenant_id,b.id,b.current_snapshot_id)=(q.tenant_id,q.booking_id,q.snapshot_id) AND b.state='held';
     GET DIAGNOSTICS changed=ROW_COUNT;
@@ -188,6 +206,12 @@ BEGIN
        OR migo_session_store.scope_uuid('migo.session_subject_id') IS DISTINCT FROM NEW.holder_account_id
        OR NOT migo_d6b4b_exec.final_matches(NEW.id,NEW.current_snapshot_id) THEN
         RAISE check_violation USING MESSAGE='D6B4B commit authority changed', CONSTRAINT='d6b4b_precommit';
+    END IF;
+    DELETE FROM migo_d6b4b_exec.pending_scope w
+    WHERE (w.attempt_xid,w.tenant_id,w.booking_id,w.snapshot_id)=
+          (pg_catalog.pg_current_xact_id_if_assigned(),NEW.tenant_id,NEW.id,NEW.current_snapshot_id);
+    IF NOT FOUND THEN
+        RAISE check_violation USING MESSAGE='D6B4B exact transaction evidence is missing', CONSTRAINT='d6b4b_precommit';
     END IF;
     RETURN NULL;
 END;

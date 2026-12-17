@@ -1,5 +1,33 @@
 CREATE SCHEMA migo_d6b4b_exec;
 REVOKE ALL ON SCHEMA migo_d6b4b_exec FROM PUBLIC;
+-- Временный свидетель внутри write XID. Открытый session id не записывается; после COMMIT/rollback строка отсутствует.
+CREATE TABLE migo_d6b4b_exec.pending_scope (
+    attempt_xid xid8 NOT NULL,
+    tenant_id uuid NOT NULL,
+    venue_id uuid NOT NULL,
+    booking_id uuid NOT NULL,
+    snapshot_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    policy_revision bigint NOT NULL CHECK (policy_revision>0),
+    session_mark bytea NOT NULL CHECK (octet_length(session_mark)=32),
+    PRIMARY KEY(attempt_xid,tenant_id,booking_id)
+);
+ALTER TABLE migo_d6b4b_exec.pending_scope ENABLE ROW LEVEL SECURITY;
+ALTER TABLE migo_d6b4b_exec.pending_scope FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE migo_d6b4b_exec.pending_scope FROM PUBLIC;
+GRANT SELECT (attempt_xid,tenant_id,venue_id,booking_id,snapshot_id,principal_id,policy_revision,session_mark),
+      INSERT (attempt_xid,tenant_id,venue_id,booking_id,snapshot_id,principal_id,policy_revision,session_mark),
+      DELETE ON migo_d6b4b_exec.pending_scope TO migo_d6b4b_write_guard;
+CREATE POLICY d6b4b_same_attempt ON migo_d6b4b_exec.pending_scope TO migo_d6b4b_write_guard
+    USING ((attempt_xid,tenant_id,venue_id,booking_id,snapshot_id,principal_id)=
+      (pg_catalog.pg_current_xact_id_if_assigned(),migo_catalog.tenant_scope(),
+       migo_session_store.scope_uuid('migo.d6b4b_venue_id'),migo_session_store.scope_uuid('migo.d6b4b_booking_id'),
+       migo_session_store.scope_uuid('migo.d6b4b_snapshot_id'),migo_session_store.scope_uuid('migo.session_subject_id')))
+    WITH CHECK ((attempt_xid,tenant_id,venue_id,booking_id,snapshot_id,principal_id)=
+      (pg_catalog.pg_current_xact_id_if_assigned(),migo_catalog.tenant_scope(),
+       migo_session_store.scope_uuid('migo.d6b4b_venue_id'),migo_session_store.scope_uuid('migo.d6b4b_booking_id'),
+       migo_session_store.scope_uuid('migo.d6b4b_snapshot_id'),migo_session_store.scope_uuid('migo.session_subject_id')));
+
 GRANT USAGE ON SCHEMA migo_d6b4b_exec TO migo_d6b4b_a,migo_d6b4b_b,migo_d6b4b_write_guard;
 GRANT USAGE ON SCHEMA migo_d6b4b_gate,migo_booking,migo_catalog,migo_session_store,
     migo_c1_read,migo_d2_scope,migo_d4_confirm,migo_d5_availability TO migo_d6b4b_write_guard;

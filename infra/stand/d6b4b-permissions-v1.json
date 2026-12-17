@@ -8,7 +8,7 @@
   "publicActorFunctions": ["lookup(text)", "apply(text,bigint)", "pending_valid(text)"],
   "privateFunctions": [
     "current_target()", "intent(uuid,uuid,uuid,uuid,uuid,uuid)", "policy_ok(bigint,text,boolean)",
-    "final_matches(uuid,uuid,text)", "commit_guard()"
+    "final_matches(uuid,uuid,text)", "session_mark(xid8)", "commit_guard()"
   ],
   "guardUsage": [
     "migo_booking", "migo_c1_read", "migo_catalog", "migo_d2_scope", "migo_d4_confirm",
@@ -28,11 +28,14 @@
     "migo_d5_availability.effective_window": "tenant_id venue_id revision resource_id kind ordinal span",
     "migo_d5_availability.publication": "tenant_id venue_id revision",
     "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id open_count break_count closed_count",
+    "migo_d6b4b_exec.pending_scope": "attempt_xid tenant_id venue_id booking_id snapshot_id principal_id policy_revision session_mark",
     "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
     "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at"
   },
   "guardUpdate": {"migo_booking.booking": "state", "migo_booking.allocation": "state"},
   "guardInsert": {
-    "migo_d4_confirm.receipt": "tenant_id principal_id operation command_key fingerprint venue_id booking_id snapshot_id enrolled_policy_revision"
-  }
+    "migo_d4_confirm.receipt": "tenant_id principal_id operation command_key fingerprint venue_id booking_id snapshot_id enrolled_policy_revision",
+    "migo_d6b4b_exec.pending_scope": "attempt_xid tenant_id venue_id booking_id snapshot_id principal_id policy_revision session_mark"
+  },
+  "guardDelete": ["migo_d6b4b_exec.pending_scope"]
 }
