@@ -92,9 +92,20 @@ def install(db,spec):
 def live(db,dotnet):
     runtime=("migo_probe_resolver",*ACTORS,"migo_d4_writer")
     with login_scope(db,runtime) as passwords:
-        result=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--observe-expired-enrolled-pair",db.socket],
-            cwd=ROOT,env=db.env,input="\n".join([*(passwords[r] for r in runtime),db.owner_password])+"\n",
-            text=True,capture_output=True,timeout=25)
+        try:
+            result=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--observe-expired-enrolled-pair",db.socket],
+                cwd=ROOT,env=db.env,input="\n".join([*(passwords[r] for r in runtime),db.owner_password])+"\n",
+                text=True,capture_output=True,timeout=25)
+        except subprocess.TimeoutExpired as error:
+            prefix="Enrolled observation D6C2 stage: "
+            allowed={"fixture/setup","scope-controls","foreign-resource","policy-controls",
+                     "tenant-wait","resource-wait","cleanup"}
+            safe=error.stderr or b""
+            if isinstance(safe,bytes):
+                safe=safe.decode("utf-8",errors="replace")
+            stage=next((line.removeprefix(prefix) for line in reversed(safe.splitlines())
+                        if line.startswith(prefix) and line.removeprefix(prefix) in allowed),"unobserved")
+            raise RuntimeError(f"D6C2 child timeout at fixture stage: {stage}.") from None
         output=[line for line in result.stdout.splitlines() if line.startswith("Enrolled observation D6C2: ")]
         safe=next((line for line in result.stderr.splitlines()
             if line.startswith("Enrolled observation D6C2 runtime: ") and len(line)<=250),"нет безопасной диагностики")

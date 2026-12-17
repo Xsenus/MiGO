@@ -30,9 +30,15 @@ internal static class JoinedEnrolledRecheckProof
             if(!StandSocket.IsPassword(s))return 2;
             passwords[i]=s!;
         }
-        var stage="exact isolated actors and native fixture";
+        var stage="fixture/setup";
+        void Mark(string name)
+        {
+            stage=name;
+            Console.Error.WriteLine($"Enrolled observation D6C2 stage: {name}");
+        }
         try
         {
+            Mark(stage);
             using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var ct=budget.Token;
             await using var resolver=PersistentBookingMoveProof.Source(socket,"migo_probe_resolver",passwords[0]);
@@ -102,7 +108,7 @@ internal static class JoinedEnrolledRecheckProof
             await PastAsync(observer,ends.Max(),ct);
             var baseline=await ImageAsync(observer,ct);
 
-            stage="new Hold-only account and real explicit foreign venue boundary";
+            Mark("scope-controls");
             Require(await ObserveAsync(ca,a.Context,old,ct,expectLocks:true) &&
                     await ObserveAsync(ca,a.Context,old2,ct) &&
                     await ObserveAsync(cb,b.Context,oldB,ct,expectLocks:true) &&
@@ -114,6 +120,7 @@ internal static class JoinedEnrolledRecheckProof
                     !await ObserveAsync(ca,a.Context,old with {Venue=A2},ct) &&
                     !await ObserveAsync(ca,a.Context,shared with {Venue=A1,Court=Court},ct),
                 "Полностью допущенный A2 не может увидеть A1 pair, а A1 не должен принять один общий coach A2 за пару.");
+            Mark("foreign-resource");
             await ForeignResourceDoesNotWaitAsync(owner,observer,ca,a.Context,shared with {Venue=A1},ct);
             // Другое, ещё не истёкшее A2 удержание. A1 court свободен на этом окне, общий coach реально занят.
             Require(await IsLiveAsync(observer,sharedLiveTarget,ct) && !await ObserveAsync(ca,a.Context,sharedLive,ct),
@@ -123,7 +130,7 @@ internal static class JoinedEnrolledRecheckProof
             Require(await IsLiveAsync(observer,sharedLiveTarget,ct),"При D5 Busy А2 shared hold ещё обязан быть live.");
             Console.WriteLine("Enrolled observation D6C2: exact expired foreign-held pair for current Hold-only A and B, not Confirm-only/own/other tenant. Permitted A2 cannot see A1 pair. A1 rejected A2-only resource while its real lock was still held, without taking advisory locks. Distinct verified unexpired A2 shared coach still yields ordinary D5 Busy.");
 
-            stage="no partial/mixed/confirmed claim and latest D5 only";
+            Mark("policy-controls");
             Require(!await ObserveAsync(ca,a.Context,old with {Coach=null},ct) &&
                     !await ObserveAsync(ca,a.Context,old with {CoachLo=old2.CoachLo,CoachHi=old2.CoachHi},ct) &&
                     !await ObserveAsync(ca,a.Context,old with {CourtLo=old.CourtLo.AddTicks(10)},ct) &&
@@ -142,12 +149,16 @@ internal static class JoinedEnrolledRecheckProof
             await RequireAclDeniedAsync(ca,ct);
             Console.WriteLine("Enrolled observation D6C2: partial/mixed/offset, live/confirmed and read-write denied; both closed and stale latest each supersede a separately observed still-valid open edition, no fallback; separate grants cannot SET ROLE, read old rows, call private helper or write.");
 
-            stage="PostgreSQL tenant and resource wait session expiry and cleanup";
             foreach(var tenantWait in new[]{true,false})
             {
+                Mark(tenantWait?"tenant-wait":"resource-wait");
                 var (shortSession,until)=await ShortSessionAsync(owner,a,ct);
                 var shortContext=a.Context with {Session=a.Context.Session with {SessionId=shortSession}};
                 Require(await ObserveAsync(ca,shortContext,old,ct),"Та же короткая сессия должна наблюдать пару до фактического ожидания.");
+                await using var tx=await ca.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+                await BindAsync(ca,tx,shortContext,old.Venue,true,ct);
+                var lease=await VirtualLeaseAsync(ca,tx,ct);
+                // Блокирующий lease объявлен позже reader; даже при исключении он закрывается первым.
                 await using var blocking=await owner.BeginTransactionAsync(ct);
                 if(tenantWait)
                 {
@@ -160,15 +171,22 @@ internal static class JoinedEnrolledRecheckProof
                     // Синтетический legacy участник держит ровно canonical coach lock, не меняя книгу.
                     await PostgresLedgerInsert.LockAsync(owner,blocking,A,[Coach],ct);
                 }
-                await using var tx=await ca.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
-                await BindAsync(ca,tx,shortContext,old.Venue,true,ct);
-                var lease=await VirtualLeaseAsync(ca,tx,ct);
-                var pending=CallAsync(ca,tx,shortContext.Session.SessionId,old,ct);
-                await NativeWaitAsync(observer,ca.ProcessID,owner.ProcessID,lease,until,tenantWait,pending,ct);
-                await WaitExpiryAsync(observer,until,ct);
-                await blocking.RollbackAsync(ct);
-                Require(!await pending && await VirtualLeaseAsync(ca,tx,ct)==lease,
-                    "После native lock wait просроченная D1 сессия должна получить отказ на той же virtual tx.");
+                using var pendingCancellation=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var pending=CallAsync(ca,tx,shortContext.Session.SessionId,old,pendingCancellation.Token);
+                var released=false;
+                try
+                {
+                    await NativeWaitAsync(observer,ca.ProcessID,owner.ProcessID,lease,until,tenantWait,pending,ct);
+                    await WaitExpiryAsync(observer,until,ct);
+                    await blocking.RollbackAsync(ct);
+                    released=true;
+                    Require(!await pending && await VirtualLeaseAsync(ca,tx,ct)==lease,
+                        "После native lock wait просроченная D1 сессия должна получить отказ на той же virtual tx.");
+                }
+                finally
+                {
+                    await SettlePendingAsync(blocking,released,pendingCancellation,pending);
+                }
                 if(tenantWait)
                 {
                     await using var noResource=new NpgsqlCommand("""
@@ -179,6 +197,7 @@ internal static class JoinedEnrolledRecheckProof
                 }
                 await tx.RollbackAsync(ct);
             }
+            Mark("cleanup");
             Require(await ObserveAsync(ca,a.Context,old,ct,expectLocks:true) && await ScopeCleanAsync(ca,ct) &&
                     await ScopeCleanAsync(cb,ct) && await ImageAsync(observer,ct)==baseline,
                 "После отказа должен работать тот же чистый backend; выбранные book/receipt rows не меняются.");
@@ -352,6 +371,33 @@ internal static class JoinedEnrolledRecheckProof
         await held.RollbackAsync(ct);
     }
 
+    private static async Task SettlePendingAsync(NpgsqlTransaction blocker,bool released,
+        CancellationTokenSource cancellation,Task pending)
+    {
+        // Очередность важна, если witness не подтвердился: освобождаем blocker до отмены/вычитки
+        // и до rollback/disposal reader. Teardown имеет отдельную границу, не продлевает окно witness.
+        using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try
+        {
+            if(!released)await blocker.RollbackAsync(cleanup.Token);
+        }
+        finally
+        {
+            try
+            {
+                if(!pending.IsCompleted) await cancellation.CancelAsync().WaitAsync(cleanup.Token);
+            }
+            finally
+            {
+                try { await pending.WaitAsync(cleanup.Token); }
+                catch(Exception e) when(pending.IsCompleted && (e is NpgsqlException or OperationCanceledException or TimeoutException))
+                {
+                    // Повторно наблюдаем завершившуюся команду; первичный отказ из try не заменяем её исключением.
+                }
+            }
+        }
+    }
+
     private static async Task NativeWaitAsync(NpgsqlConnection observer,int waiting,int blocking,string virtualXid,DateTimeOffset until,
         bool tenantWait,Task pending,CancellationToken ct)
     {
@@ -359,13 +405,15 @@ internal static class JoinedEnrolledRecheckProof
         timer.CancelAfter(TimeSpan.FromSeconds(2));
         await using var q=new NpgsqlCommand("""
             SELECT @block=ANY(pg_blocking_pids(@wait)) AND EXISTS(SELECT FROM pg_locks WHERE pid=@wait AND NOT granted
-                AND virtualtransaction=@vx AND locktype='advisory' AND classid=184161053
+                AND virtualtransaction=@vx AND locktype='advisory' AND classid=@lock_class
                 AND objsubid=2 AND objid::bigint=(hashtext(@resource)::bigint & 4294967295))
+                AND (@lock_class<>184161052::oid OR NOT EXISTS(SELECT FROM pg_locks WHERE pid=@wait AND locktype='advisory'
+                    AND classid=184161053))
                 AND clock_timestamp()<@until
             """,observer);
         q.Parameters.AddWithValue("block",blocking);q.Parameters.AddWithValue("wait",waiting);
         q.Parameters.AddWithValue("vx",virtualXid);q.Parameters.AddWithValue("until",until);
-        q.Parameters.AddWithValue("class",tenantWait?184161052:184161053);
+        q.Parameters.AddWithValue("lock_class",NpgsqlDbType.Oid,tenantWait?184161052u:184161053u);
         q.Parameters.AddWithValue("resource",tenantWait?A.ToString("D"):A.ToString("D")+":"+Coach.ToString("D"));
         while(!pending.IsCompleted)
         {
