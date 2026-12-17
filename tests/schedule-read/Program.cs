@@ -61,6 +61,9 @@ if (args is ["--prove-managed-prewrite-row", var managedPrewriteRowSocket])
 if (args is ["--prove-managed-prewrite-resource", var managedPrewriteResourceSocket])
     return await PendingHoldWitnessProof.RunManagedPrewriteResourceAsync(managedPrewriteResourceSocket);
 
+if (args is ["--prove-managed-prewrite-tenant", var managedPrewriteTenantSocket])
+    return await PendingHoldWitnessProof.RunManagedPrewriteTenantAsync(managedPrewriteTenantSocket);
+
 if (args is ["--prove-pending-release-availability", var releaseAvailabilitySocket])
     return await PendingHoldWitnessProof.RunReleaseAvailabilityAsync(releaseAvailabilitySocket);
 

@@ -101,8 +101,13 @@ def install(db, specs, spec):
     return previous
 
 
-def live(db,dotnet,managed_expiry=False,managed_full_graph=False,managed_prewrite_row=False,managed_prewrite_resource=False):
-    if managed_prewrite_resource:
+def live(db,dotnet,managed_expiry=False,managed_full_graph=False,managed_prewrite_row=False,
+         managed_prewrite_resource=False,managed_prewrite_tenant=False):
+    if managed_prewrite_tenant:
+        mode="--prove-managed-prewrite-tenant"
+        markers=("C3B2D1C3 read fence: ","C3B2D1C3 rollback: ")
+        error="C3B2D1C3 runtime: "
+    elif managed_prewrite_resource:
         mode="--prove-managed-prewrite-resource"
         markers=("C3B2D1C2 read fence: ","C3B2D1C2 rollback: ")
         error="C3B2D1C2 runtime: "
@@ -124,7 +129,7 @@ def live(db,dotnet,managed_expiry=False,managed_full_graph=False,managed_prewrit
         error="C3B2C2C runtime: "
     got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,mode,db.socket],
                        cwd=ROOT,env=db.env,input=db.owner_password+"\n",capture_output=True,text=True,
-                       timeout=25 if managed_expiry or managed_full_graph or managed_prewrite_row or managed_prewrite_resource else 23)
+                       timeout=25 if any((managed_expiry,managed_full_graph,managed_prewrite_row,managed_prewrite_resource,managed_prewrite_tenant)) else 23)
     facts=[s for s in got.stdout.splitlines() if s.startswith(markers)]
     diagnostic=next((s for s in got.stderr.splitlines() if s.startswith(error) and len(s)<=260),
                     "no safe diagnostic")
@@ -141,6 +146,7 @@ def main():
     managed.add_argument("--managed-full-graph",action="store_true",help="D1-B: same disposable profile, fixed fault after full pending graph.")
     managed.add_argument("--managed-prewrite-row",action="store_true",help="D1-C1: same disposable profile, read fence after actual row wait.")
     managed.add_argument("--managed-prewrite-resource",action="store_true",help="D1-C2: read fence distinguishes first and second resource waits.")
+    managed.add_argument("--managed-prewrite-tenant",action="store_true",help="D1-C3: read fence before pair after exact tenant wait.")
     a=arg.parse_args()
     if (os.name!="posix" or os.uname().sysname!="Linux" or os.geteuid()==0 or
             not all(p.is_file() for p in (MIGRATOR,SCHEDULE_READ_PROBE))):
@@ -171,7 +177,8 @@ def main():
                 previous=install(db,(c1,c2a,c2b),spec)
                 require(old_rights(db)==unchanged_roles,"C2C1 changed existing actor ACL.")
                 live(db,a.dotnet,managed_expiry=a.managed_expiry,managed_full_graph=a.managed_full_graph,
-                     managed_prewrite_row=a.managed_prewrite_row,managed_prewrite_resource=a.managed_prewrite_resource)
+                     managed_prewrite_row=a.managed_prewrite_row,managed_prewrite_resource=a.managed_prewrite_resource,
+                     managed_prewrite_tenant=a.managed_prewrite_tenant)
                 require(exact(db,spec) and previous_readers(db,(c1,c2a,c2b))==previous and old_rights(db)==unchanged_roles
                         and d5_contract(db)==c2b["d5"] and bootstrap(db,"C2C1 physical cleanup",f"""
                             SELECT NOT EXISTS(SELECT FROM {PIN}) AND NOT EXISTS(SELECT FROM {WITNESS})
@@ -180,7 +187,8 @@ def main():
                               AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid());
                         """)=="t","C2C1 inherited roles or disposable cleanup mismatch.")
         require(not folder.exists(),"C2C1 disposable PG18 cluster not removed.")
-        label=("C3B2D1C2" if a.managed_prewrite_resource else "C3B2D1C1" if a.managed_prewrite_row
+        label=("C3B2D1C3" if a.managed_prewrite_tenant else "C3B2D1C2" if a.managed_prewrite_resource
+               else "C3B2D1C1" if a.managed_prewrite_row
                else "C3B2D1B" if a.managed_full_graph
                else "C3B2D1A" if a.managed_expiry else "C3B2C2C")
         print(f"{label} cleanup: no writer LOGIN, private rows/extra receipt/backend; disposed PG18 removed.",flush=True)
