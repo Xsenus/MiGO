@@ -48,6 +48,7 @@ internal static class EnrolledRecheckReadProof
             Require(await StandHoldEnrollment.ObservePermitReadOnlyOnLeaseAsync(c,tx,bounded,request.Venue,ct),
                 "Новый точный Hold permit и действующая сессия действительно должны наблюдаться.");
             observed=await LeaseAsync(c,tx,ct);
+            await ProveRoleSeparationAsync(c,tx,FixtureReader.Hold,ct);
             await using(var q=new NpgsqlCommand("SELECT count(id) FROM migo_booking.booking WHERE id=@old",c,tx))
             {
                 q.Parameters.AddWithValue("old",occupied.Booking);
@@ -86,9 +87,10 @@ internal static class EnrolledRecheckReadProof
                 (await ObserveBusyAsync(d4,run,candidate,request,ct)).Revision==d5.Revision,
             "Read диагностик не должен менять старую пару, receipt, D5 revision или оставлять LOCAL.");
         Console.WriteLine("Enrolled recheck D6C1: explicit Hold permit was current then denied by database session expiry on the same READ ONLY PID/virtual transaction; old hold is not disclosed, D5 bridge schema access on Hold role denied, business image and ordinary D5 Busy unchanged. No action enabled.");
+        Console.WriteLine("Enrolled recheck D6C2: fixed existing roles cannot compose a shared authority: live D5/Confirm scope cannot query Hold permit, live Hold scope cannot query the D5 publication; both real SET LOCAL ROLE attempts are denied and leave the same authenticated READ ONLY virtual transactions. No grant or write path added.");
     }
 
-    private static async Task<(int Pid,long Revision)> ObserveBusyAsync(NpgsqlDataSource d4,string run,
+    internal static async Task<(int Pid,long Revision)> ObserveBusyAsync(NpgsqlDataSource d4,string run,
         VerifiedVenueCalendarContext context,ConfirmBookingCommand request,CancellationToken ct)
     {
         await using var c=await d4.OpenConnectionAsync(ct);
@@ -117,7 +119,45 @@ internal static class EnrolledRecheckReadProof
             "Обычное D5 read-only наблюдение должно вернуть Busy, а не менять hold.");
         var policy=await availability.LoadAsync(subject.TenantId,request.Venue,request.Court.Id,ct)
             ??throw new ProofFailure("Нужна фактическая текущая публикация D5.");
+        await ProveRoleSeparationAsync(c,tx,FixtureReader.Confirm,ct);
         return (c.ProcessID,policy.Revision);
+    }
+
+    private enum FixtureReader { Confirm, Hold }
+
+    private static async Task ProveRoleSeparationAsync(NpgsqlConnection c,NpgsqlTransaction tx,FixtureReader actor,
+        CancellationToken ct)
+    {
+        // Здесь не подставляются клиентские параметры: две фиксированные попытки на уже работающих synthetic ролях.
+        var (self,other,crossRead,changeRole)=actor switch
+        {
+            FixtureReader.Confirm=>("migo_d4_writer","migo_d6b2_holder_a",
+                "SELECT count(tenant_id) FROM migo_d6b2_fixture.permit","SET LOCAL ROLE migo_d6b2_holder_a"),
+            FixtureReader.Hold=>("migo_d6b2_holder_a","migo_d4_writer",
+                "SELECT count(revision) FROM migo_d5_availability.publication","SET LOCAL ROLE migo_d4_writer"),
+            _=>throw new InvalidOperationException("Неизвестная fixture роль.")
+        };
+        var before=await LeaseAsync(c,tx,ct);
+        foreach(var deniedSql in new[]{crossRead,changeRole})
+        {
+            await tx.SaveAsync("d6c2_expected_denial",ct);
+            await using var q=new NpgsqlCommand(deniedSql,c,tx);
+            try
+            {
+                await q.ExecuteNonQueryAsync(ct);
+                throw new ProofFailure("Доступ на другом actor path неожиданно разрешён.");
+            }
+            catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.InsufficientPrivilege) { }
+            await tx.RollbackAsync("d6c2_expected_denial",ct);
+            await tx.ReleaseAsync("d6c2_expected_denial",ct);
+            await using var identity=new NpgsqlCommand("""
+                SELECT session_user::text=@self AND current_user::text=@self AND NOT pg_has_role(@peer,'SET')
+                """,c,tx);
+            identity.Parameters.AddWithValue("self",self);
+            identity.Parameters.AddWithValue("peer",other);
+            Require(await identity.ExecuteScalarAsync(ct)is true && await LeaseAsync(c,tx,ct)==before,
+                "Отказ не должен менять authenticated identity, область либо virtual transaction.");
+        }
     }
 
     private static async Task<(Guid Session,DateTimeOffset Until)> IssueDiagnosticSessionAsync(NpgsqlConnection owner,

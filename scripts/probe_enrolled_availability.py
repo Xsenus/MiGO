@@ -70,13 +70,13 @@ def run(db, dotnet):
         got = subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--enrolled-hold-availability",db.socket],
                              cwd=ROOT,env=db.env,input="\n".join([*secrets_by_role.values(),db.owner_password])+"\n",
                              text=True,capture_output=True,timeout=27)
-        facts=[line for line in got.stdout.splitlines()
-               if line.startswith(("Enrolled availability D6B3: ","Enrolled recheck D6C1: "))]
-        recheck=sum(line.startswith("Enrolled recheck D6C1: ") for line in facts)
+        prefixes=("Enrolled availability D6B3: ","Enrolled recheck D6C1: ","Enrolled recheck D6C2: ")
+        facts=[line for line in got.stdout.splitlines() if line.startswith(prefixes)]
+        proof_counts=tuple(sum(line.startswith(prefix) for line in facts) for prefix in prefixes)
         safe=next((line for line in got.stderr.splitlines() if line.startswith("Enrolled availability D6B3 runtime: ")
                    and len(line)<=250),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)-recheck==5 and recheck==2,
-                f"D6B3/D6C1 exit {got.returncode}: {safe}")
+        require(got.returncode==0 and proof_counts==(5,2,1),
+                f"D6B3/D6C1/D6C2 exit {got.returncode}: {safe}")
         print("\n".join(facts),flush=True)
     finally:
         bootstrap(db,"D6B3 revoke disposable LOGIN","BEGIN;"+"".join(

@@ -402,3 +402,7 @@ D6B5 принят только на PG18 Stand в [#62](https://github.com/Xsenu
 ## MIGO-103-02 · D6C1: свежий допуск после Busy, без команды записи
 
 D6B6 принят на PG18 Stand в [#63](https://github.com/Xsenus/MiGO/pull/63), main `08cea9759d4df2fd33cfb2c13680c9eb9c59183b`. [D6C1](data/BOOKING_HOLD_RECHECK_D6C1.md) на проверке: использует уже существующую истёкшую пару D6B3, другой действующий аккаунт и прежний READ ONLY D5 Busy. Раздельный Hold lease сверяет точный permit и повторяет D1/D2 проверку после реального PostgreSQL TTL в том же read-only virtual transaction. Отдельные роли не объединены; нет раскрытия объекта, записи или пользовательского действия. Полный Attempt остаётся отдельной задачей из-за отсутствия узкой общей authority для D5 + expiry + enrolled INSERT. Свежий Stand и независимый review относятся к точному SHA PR. Внешний допуск и выкладка не меняются.
+
+## MIGO-103-02 · D6C2: exact expired pair на одном read-only lease
+
+D6C1 принят на PG18 Stand в [#64](https://github.com/Xsenus/MiGO/pull/64), main `1b2de7b21f96df5a62c461208aa0d88cb1cde535`. [D6C2](data/BOOKING_HOLD_RECHECK_D6C2.md) на проверке: отдельные read-only fixture actors и private NOLOGIN column/RLS guard, серверные canonical xact locks, свежие D1/D2/Hold, один bool для exact expired пары своего филиала при current D5. Conflicting roles, A1/A2/B, partial/mixed/live/confirmed, supersession и D1 TTL после native wait отдельно проверяются; release/записи/eligibility нет и старые роли не объединяются. Exact Stand и independent review у PR, внешние допуски и Attempt ещё открыты.
