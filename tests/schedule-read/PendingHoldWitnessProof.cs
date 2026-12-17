@@ -7,7 +7,7 @@ using static MiGO.Schedule.ReadProbe.EffectiveAvailabilityD5Proof;
 namespace MiGO.Schedule.ReadProbe;
 
 // Только доверенный bootstrap disposable PG18; ни одной writer LOGIN/API или успешного COMMIT.
-internal static class PendingHoldWitnessProof
+internal static partial class PendingHoldWitnessProof
 {
     private static readonly Guid Tenant=Id(1,1),OtherTenant=Id(1,2), Venue=Id(2,1), OtherVenue=Id(2,2),
         Court=Id(3,1),Coach=Id(3,3),Subject=Id(6,41),Admission=Id(7,41),Session=Id(5,41),

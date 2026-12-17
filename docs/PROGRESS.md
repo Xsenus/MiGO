@@ -434,3 +434,7 @@ D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xs
 ## MIGO-103-02 · C3B2C1: отдельная native проверка полноты и отката
 
 Предел конструкции принят в [#71](https://github.com/Xsenus/MiGO/pull/71), main `613e8faa8c3d0fb977dda287735ba1f6a9eae16b`. [C3B2C1 Stand](data/BOOKING_HOLD_WITNESS_C3B2C1.md) на проверке: separate disposable PG18, native witness и 10 stamps, closure после actual DML, named abort на неполноте/отсутствии receipt/позднем candidate TTL; положительная полная форма только privileged check + explicit rollback. Новый cleanup NOLOGIN без business DML; ни одной writer LOGIN, no successful replacement и no late D1/D5. Точные CI и независимое ревью относятся к этому отдельному PR.
+
+## MIGO-103-02 · C3B2C2A: исходная D1/D2/Hold перед неизменным C1 cleanup
+
+[C3B2C1](data/BOOKING_HOLD_WITNESS_C3B2C1.md) принят только в отдельном PG18 Stand в [#72](https://github.com/Xsenus/MiGO/pull/72), main `990dcf2a36512408d28dc7bce256ce49270f07b7`. [C3B2C2A](data/BOOKING_HOLD_LATE_AUTH_C3B2C2A.md) на проверке: exact pinned исходная D1 сессия/admission и новая SELECT-only NOLOGIN authority, native deferred event перед unchanged C1 cleanup. Различаем NULL/mismatch, actual late original, same-tx D2/Hold faults и старые C1 incomplete/candidate-only COMMIT отказ. Положительная полная форма только named immediate + ROLLBACK. C2B/D5 и успешный managed Attempt не реализованы; ни права приложения, ни C8, ни выкладка не меняются.

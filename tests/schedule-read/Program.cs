@@ -43,6 +43,9 @@ if (args is ["--prepare-enrolled-hold", var prepareEnrolledSocket])
 if (args is ["--observe-expired-enrolled-pair", var joinedObservationSocket])
     return await JoinedEnrolledRecheckProof.RunAsync(joinedObservationSocket);
 
+if (args is ["--prove-pending-hold-authority", var pendingAuthoritySocket])
+    return await PendingHoldWitnessProof.RunAuthorityAsync(pendingAuthoritySocket);
+
 if (args.Length == 2 && args[0] is "--seed-pending-hold-witness" or "--prove-pending-hold-witness")
     return await PendingHoldWitnessProof.RunAsync(args[1], seed: args[0] == "--seed-pending-hold-witness");
 
