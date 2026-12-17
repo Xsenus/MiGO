@@ -14,8 +14,9 @@ internal static partial class PendingHoldWitnessProof
         internal bool Live=>D1&&D2&&Hold;
     }
 
-    private enum FencePhase { ReadBoundary,D1ExpiredAfterResource,D1ExpiredAfterRow }
-    private readonly record struct FenceObservation(FencePhase Phase,string Xid,int Pid,int ResourcesStarted,int RowsStarted);
+    private enum FencePhase { ReadBoundary,D1ExpiredAfterTenant,D1ExpiredAfterResource,D1ExpiredAfterRow }
+    private readonly record struct FenceObservation(FencePhase Phase,string Xid,int Pid,
+        int PairsStarted,int ResourcesStarted,int RowsStarted);
 
     internal static async Task<int> RunManagedPrewriteRowAsync(string path)
     {
@@ -146,14 +147,23 @@ internal static partial class PendingHoldWitnessProof
             // Назначение top-level XID и SELECT FOR UPDATE не означают DML над предметными таблицами.
             await using var ownXid=new NpgsqlCommand("SELECT pg_current_xact_id()::text",c,tx);
             var xid=await ownXid.ExecuteScalarAsync(ct) as string??throw new ProofFailure("Нет исходного native xid8.");
+            var pairStarts=0;
+            var resourceStarts=0;
+            var rowStarts=0;
             await NeedLiveAsync();
             // Тот же арбитраж, который вызывает OwnerGateAsync после установки trusted LOCAL scope.
             Need(await ScalarBoolAsync(c,tx,"SELECT migo_c2_gate.lock_current_tenant()",ct),"Нет canonical tenant gate.");
-            await NeedLiveAsync();
-            Need(await ExactPrewritePairAsync(c,tx,oldTtl,ct),"До resource locks не подтверждена исходная exact пара.");
+            var afterTenant=await ReadPrewriteFactsAsync(c,tx,session,ct);
+            Need(afterTenant.D2&&afterTenant.Hold&&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),
+                 "После tenant gate нужны отдельно действующие D2/Hold и исходный lease.");
+            if(!afterTenant.D1)
+            {
+                Need(await TenantHeldBeforePairAsync(c,tx,ct),
+                     "D1 после tenant wait должен видеть выданный exact gate до любого чтения книги или resource lock.");
+                return new(FencePhase.D1ExpiredAfterTenant,xid,pid,pairStarts,resourceStarts,rowStarts);
+            }
+            Need(await ObservePairAsync(),"До resource locks не подтверждена исходная exact пара.");
             var ordered=await PrewriteResourceKeysAsync(c,tx,ct);
-            var resourceStarts=0;
-            var rowStarts=0;
             foreach(var key in ordered)
             {
                 resourceStarts++;
@@ -162,18 +172,24 @@ internal static partial class PendingHoldWitnessProof
                 Need(afterKey.D2&&afterKey.Hold&&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),
                      "После resource wait нужны отдельно действующие D2/Hold и исходный lease.");
                 if(!afterKey.D1)
-                    return new(FencePhase.D1ExpiredAfterResource,xid,pid,resourceStarts,rowStarts);
+                    return new(FencePhase.D1ExpiredAfterResource,xid,pid,pairStarts,resourceStarts,rowStarts);
             }
-            Need(await ExactPrewritePairAsync(c,tx,oldTtl,ct),"До row wait не подтверждена исходная exact пара.");
+            Need(await ObservePairAsync(),"До row wait не подтверждена исходная exact пара.");
             await NeedLiveAsync();
             rowStarts++;
             Need(await LockHeldRootAsync(c,tx,oldTtl,ct),"Native row lock не вернул ту же held row после ожидания.");
-            Need(await SameLeaseAsync(c,tx,xid,ct)&&c.ProcessID==pid&&await ExactPrewritePairAsync(c,tx,oldTtl,ct),
+            Need(await SameLeaseAsync(c,tx,xid,ct)&&c.ProcessID==pid&&await ObservePairAsync(),
                  "После row wait нужны тот же lease и та же exact pair.");
             var facts=await ReadPrewriteFactsAsync(c,tx,session,ct);
             Need(facts.D2&&facts.Hold,"После row wait нужны отдельно действующие D2/Hold.");
             // Это предзаписная граница: выхода в DML, candidate или receipt у пробы нет.
-            return new(facts.Live?FencePhase.ReadBoundary:FencePhase.D1ExpiredAfterRow,xid,pid,resourceStarts,rowStarts);
+            return new(facts.Live?FencePhase.ReadBoundary:FencePhase.D1ExpiredAfterRow,xid,pid,pairStarts,resourceStarts,rowStarts);
+
+            Task<bool> ObservePairAsync()
+            {
+                pairStarts++;
+                return ExactPrewritePairAsync(c,tx,oldTtl,ct);
+            }
 
             async Task NeedLiveAsync()=>Need((await ReadPrewriteFactsAsync(c,tx,session,ct)).Live
                  &&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),"До очередного lock требуются fresh exact D1/D2/Hold на том же lease.");

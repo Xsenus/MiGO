@@ -227,8 +227,7 @@ internal static partial class PendingHoldWitnessProof
         return await q.ExecuteScalarAsync(ct)is true;
     }
 
-    private static async Task AssertNextKeyAndRowStillHeldAsync(NpgsqlConnection observer,int nextOwner,int key,
-        DateTimeOffset ttl,CancellationToken ct)
+    private static async Task AssertPrewriteResourceHeldAsync(NpgsqlConnection observer,int owner,int key,CancellationToken ct)
     {
         await using(var held=new NpgsqlCommand("""
             SELECT EXISTS(SELECT FROM pg_locks WHERE pid=@blocker AND locktype='advisory'
@@ -236,10 +235,16 @@ internal static partial class PendingHoldWitnessProof
                AND objid::bigint=(@key::bigint & 4294967295))
             """,observer))
         {
-            held.Parameters.AddWithValue("blocker",nextOwner);
+            held.Parameters.AddWithValue("blocker",owner);
             held.Parameters.AddWithValue("key",key);
-            Need(await held.ExecuteScalarAsync(ct)is true,"Exact следующий resource key уже свободен.");
+            Need(await held.ExecuteScalarAsync(ct)is true,"Exact resource key уже свободен.");
         }
+    }
+
+    private static async Task AssertNextKeyAndRowStillHeldAsync(NpgsqlConnection observer,int nextOwner,int key,
+        DateTimeOffset ttl,CancellationToken ct)
+    {
+        await AssertPrewriteResourceHeldAsync(observer,nextOwner,key,ct);
         await using var tx=await observer.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
         try
         {
