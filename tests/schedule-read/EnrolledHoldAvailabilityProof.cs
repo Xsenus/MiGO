@@ -10,7 +10,8 @@ namespace MiGO.Schedule.ReadProbe;
 internal static class EnrolledHoldAvailabilityProof
 {
     private static readonly Guid A=Id(1,1),B=Id(1,2),A1=Id(2,1),A2=Id(2,2),Account=Id(3,6),Admission=Id(7,6),
-        Court=Id(3,1),SecondCourt=Id(3,2),Coach=Id(3,3),ASession=Id(5,6),BSession=Id(5,16);
+        Court=Id(3,1),SecondCourt=Id(3,2),Coach=Id(3,3),ASession=Id(5,6),BSession=Id(5,16),
+        OtherAccount=Id(3,1),OtherAdmission=Id(7,71),OtherSession=Id(5,71);
     private const int Pad=60;
 
     internal static async Task<int> RunAsync(string path)
@@ -94,8 +95,25 @@ internal static class EnrolledHoldAvailabilityProof
             Require(await ea.EvaluateAsync(a,adjacent,ct) is {Phase:EnrolledAvailabilityPhase.Eligible,Revision:1},
                 "A2 рядом может проверить только свой собственный exact target.");
             await VerifyBridgeAsync(sa,a,target,start.AddSeconds(-Pad),end.AddSeconds(Pad),ct);
+            var localMetadata=await RawMetadataAsync(sa,a,target,ct);
+            var foreignMetadata=await RawMetadataAsync(sb,b,target,ct);
+            Require(localMetadata is {Zone:"Europe/Berlin",VenueCount:1,PolicyCount:1}
+                    && foreignMetadata is {Zone:"UTC",VenueCount:1,PolicyCount:1}
+                    && await RawMetadataAsync(sa,b,target,ct)==new Metadata(null,0,0)
+                    && await RawMetadataAsync(sa,a,target with { Snapshot=Id(9,99) },ct)==new Metadata(null,0,0),
+                "Raw A/B catalog/policy должен видеть только собственную verified цель, не чужие locale/zone даже с полным binding.");
+            await IssueOtherConfirmAsync(owner,ct);
+            var other=a with { Session=new(OtherSession,new(A,OtherAccount)) };
+            var reconcile=new ConfirmBookingCommand(A1,new(Court,Pad,Pad),new ConfirmResource(Coach,Pad,Pad),start,end,
+                "fixture-d6b3-other-confirm-auth");
+            Require(await ordinary.ReconcileAsync(other,reconcile,ct) is { Phase:ConfirmBookingPhase.MissingReceipt },
+                "Второй аккаунт должен действительно иметь независимые актуальные D1/D2/Confirm права на A1.");
+            await NotQualified(ea,other,target);
+            Require(await RawMetadataAsync(sa,other,target,ct)==new Metadata(null,0,0),
+                "Та же venue с current Confirm не делает другого аккаунта держателем.");
+            await DirectDeniedAsync(sa,other,target,"coach",1,ct,lockResources:true);
             Require(await ImageAsync(observer,ct)==baseline,"Read-only scoped checks изменили D3/D4 state.");
-            Console.WriteLine("Enrolled availability D6B3: exact whole padded pair only under current D1/D2 and explicit Confirm; A1/A2/B identical local IDs, raw guard and released/legacy/foreign targets denied or isolated.");
+            Console.WriteLine("Enrolled availability D6B3: exact whole padded pair only under current D1/D2 and explicit Confirm; A1/A2/B identical local IDs; misbound raw catalog and other authorized same-venue account see no target; released/legacy denied.");
 
             stage="ordinary D4, real shared coach and no enrolled transition";
             ConfirmBookingCommand same=new(A1,new(Court,Pad,Pad),new ConfirmResource(Coach,Pad,Pad),start,end,"fixture-d6b3-ordinary");
@@ -160,8 +178,12 @@ internal static class EnrolledHoldAvailabilityProof
             Console.WriteLine("Enrolled availability D6B3: live hold becomes ineligible on actual PG clock while waiting on native resource lock; no release, ordinary D5 remains busy.");
 
             stage="durable grant and current admission loss plus clean physical lease";
+            await RequireDirectOccupancyAsync(sa,a,adjacent,"coach",1,ct,expected:0,court:SecondCourt);
             await ChangeGrantAsync(owner,da2,a2Permit,ct);
             await NotQualified(ea,a,adjacent);
+            await DirectDeniedAsync(sa,a,adjacent,"coach",1,ct,lockResources:true,court:SecondCourt);
+            Require(await RawMetadataAsync(sa,a,adjacent,ct)==new Metadata(null,0,0),
+                "У A2 после отзыва даже raw catalog/policy закрыты.");
             Require(await ea.EvaluateAsync(a,target,ct) is {Phase:EnrolledAvailabilityPhase.Eligible},
                 "Отзыв D4 права A2 не касается исходного A1 holder.");
             await using(var revoker=await revoke.OpenConnectionAsync(ct))
@@ -250,6 +272,30 @@ internal static class EnrolledHoldAvailabilityProof
         await tx.CommitAsync(ct);
     }
 
+    private static async Task IssueOtherConfirmAsync(NpgsqlConnection c,CancellationToken ct)
+    {
+        await using var tx=await c.BeginTransactionAsync(ct);
+        await OwnerGateAsync(c,tx,A,ct);
+        await using var q=new NpgsqlCommand("""
+            INSERT INTO migo_session_store.membership_admission (tenant_id,account_id,admission_id)
+            VALUES (@tenant,@account,@admission);
+            INSERT INTO migo_session_store.verified_session (tenant_id,account_id,admission_id,session_id,starts_at,expires_at)
+            VALUES (@tenant,@account,@admission,@session,clock_timestamp(),clock_timestamp()+interval '1 hour');
+            INSERT INTO migo_d2_scope.venue_admission (tenant_id,account_id,admission_id,venue_id)
+            VALUES (@tenant,@account,@admission,@venue);
+            INSERT INTO migo_d4_confirm.venue_permission (tenant_id,principal_id,admission_id,venue_id,permission_id)
+            VALUES (@tenant,@account,@admission,@venue,@permission)
+            """,c,tx);
+        q.Parameters.AddWithValue("tenant",A);
+        q.Parameters.AddWithValue("account",OtherAccount);
+        q.Parameters.AddWithValue("admission",OtherAdmission);
+        q.Parameters.AddWithValue("session",OtherSession);
+        q.Parameters.AddWithValue("venue",A1);
+        q.Parameters.AddWithValue("permission",Guid.NewGuid());
+        Require(await q.ExecuteNonQueryAsync(ct)==4,"Не созданы реальные scoped authority факты второго аккаунта.");
+        await tx.CommitAsync(ct);
+    }
+
     private static async Task ChangeGrantAsync(NpgsqlConnection c,LocalDay day,Guid permit,CancellationToken ct)
     {
         await using var tx=await c.BeginTransactionAsync(ct);
@@ -287,6 +333,7 @@ internal static class EnrolledHoldAvailabilityProof
             Require(await rows.ReadAsync(ct)&&rows.GetInt64(0)==2&&rows.GetBoolean(1),
                 "Нужны обе canonical exact padded строки после tenant gate.");
         }
+        await RequireDirectOccupancyAsync(source,context,target,"coach",1,ct,expected:0,court:Court);
         await DirectDeniedAsync(source,context,target,"coach",1,ct,lockResources:false);
         await DirectDeniedAsync(source,context,target,"coach",1,ct,lockResources:true,partial:true);
         await DirectDeniedAsync(source,context,target,"coach",2,ct,lockResources:true);
@@ -294,21 +341,59 @@ internal static class EnrolledHoldAvailabilityProof
         await DirectDeniedAsync(source,context,target with {Venue=A2},"coach",1,ct,lockResources:true);
     }
 
+    private sealed record Metadata(string? Zone,long VenueCount,long PolicyCount);
+
+    private static async Task<Metadata> RawMetadataAsync(NpgsqlDataSource source,VerifiedVenueCalendarContext context,
+        HolderTarget target,CancellationToken ct)
+    {
+        await using var c=await source.OpenConnectionAsync(ct);
+        await using var tx=await c.BeginTransactionAsync(ct);
+        await StandEnrolledAvailability.ConfigureAsync(c,tx,context,target,ct);
+        // Даже реальный PostgreSQL advisory lock неверного tenant не должен подменять обычную DB authority.
+        await using(var native=new NpgsqlCommand("SELECT pg_catalog.pg_advisory_xact_lock(184161052,pg_catalog.hashtext(@tenant))",c,tx))
+        {
+            native.Parameters.AddWithValue("tenant",context.Session.Scope.TenantId.ToString("D"));
+            await native.ExecuteNonQueryAsync(ct);
+        }
+        // Нет прикладного WHERE: выбранные строки/зона ограничиваются самими RLS политиками.
+        await using var q=new NpgsqlCommand("""
+            SELECT (SELECT min(timezone_name) FROM migo_catalog.venue),
+                   (SELECT count(tenant_id) FROM migo_catalog.venue),
+                   (SELECT count(revision) FROM migo_d5_availability.publication)
+            """,c,tx);
+        await using var rows=await q.ExecuteReaderAsync(ct);
+        Require(await rows.ReadAsync(ct),"Нет raw RLS результата.");
+        return new(rows.IsDBNull(0)?null:rows.GetString(0),rows.GetInt64(1),rows.GetInt64(2));
+    }
+
     private static async Task DirectDeniedAsync(NpgsqlDataSource source,VerifiedVenueCalendarContext context,HolderTarget target,
-        string kind,long revision,CancellationToken ct,bool lockResources,bool partial=false)
+        string kind,long revision,CancellationToken ct,bool lockResources,bool partial=false,Guid? court=null)
+    {
+        try { await DirectOccupancyAsync(source,context,target,kind,revision,ct,court??Court,lockResources,partial); }
+        catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.InsufficientPrivilege) { return; }
+        throw new ProofFailure("Raw bridge выдал occupancy при неподходящем lock/scope/выпуске.");
+    }
+
+    private static async Task RequireDirectOccupancyAsync(NpgsqlDataSource source,VerifiedVenueCalendarContext context,
+        HolderTarget target,string kind,long revision,CancellationToken ct,long expected,Guid court)
+    {
+        Require(await DirectOccupancyAsync(source,context,target,kind,revision,ct,court,true,false)==expected,
+            "Тот же raw actor с точными locks, живыми правами и полным scope должен получить свой bounded результат.");
+    }
+
+    private static async Task<long> DirectOccupancyAsync(NpgsqlDataSource source,VerifiedVenueCalendarContext context,
+        HolderTarget target,string kind,long revision,CancellationToken ct,Guid court,bool lockResources,bool partial)
     {
         await using var c=await source.OpenConnectionAsync(ct);
         await using var tx=await c.BeginTransactionAsync(ct);
         await StandEnrolledAvailability.ConfigureAsync(c,tx,context,target,ct);
         var tenant=context.Session.Scope.TenantId;
-        Require(await StandEnrolledAvailability.LockTenantAsync(c,tx,tenant,ct),"Нет fixture tenant gate в negative пробе.");
-        if(lockResources) await PostgresLedgerInsert.LockAsync(c,tx,tenant,partial?[Coach]:[Court,Coach],ct);
+        Require(await StandEnrolledAvailability.LockTenantAsync(c,tx,tenant,ct),"Нет fixture tenant gate в raw пробе.");
+        if(lockResources) await PostgresLedgerInsert.LockAsync(c,tx,tenant,partial?[Coach]:[court,Coach],ct);
         await using var q=new NpgsqlCommand("SELECT count(*) FROM migo_d6b3_gate.read_exact_occupancy(@kind,@revision,257)",c,tx);
         q.Parameters.AddWithValue("kind",kind);
         q.Parameters.AddWithValue("revision",revision);
-        try { await q.ExecuteScalarAsync(ct); }
-        catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.InsufficientPrivilege) { return; }
-        throw new ProofFailure("Raw bridge выдал occupancy при неподходящем lock/scope/выпуске.");
+        return await q.ExecuteScalarAsync(ct) is long n?n:throw new ProofFailure("Нет scoped occupancy результата.");
     }
 
     private static async Task<string> ImageAsync(NpgsqlConnection observer,CancellationToken ct)

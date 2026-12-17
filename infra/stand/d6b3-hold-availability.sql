@@ -126,8 +126,13 @@ CREATE POLICY d6b3_scoped ON migo_d5_availability.resource_scope FOR SELECT TO m
 CREATE POLICY d6b3_scoped ON migo_d5_availability.effective_window FOR SELECT TO migo_d6b3_a,migo_d6b3_b
     USING (tenant_id=migo_catalog.tenant_scope() AND venue_id=migo_session_store.scope_uuid('migo.d6b3_venue_id')
            AND resource_id IN (SELECT h.resource_id FROM migo_d6b3_gate.held_windows() h));
-CREATE POLICY d6b3_scoped ON migo_catalog.venue FOR SELECT TO migo_d6b3_a,migo_d6b3_b,migo_d6b3_guard
-    USING (tenant_id=migo_catalog.tenant_scope() AND id=migo_session_store.scope_uuid('migo.d6b3_venue_id'));
+CREATE POLICY d6b3_guard ON migo_catalog.venue FOR SELECT TO migo_d6b3_guard
+    USING (tenant_id=migo_catalog.tenant_scope() AND id=migo_session_store.scope_uuid('migo.d6b3_venue_id')
+           AND migo_d6b3_gate.allowed_org(tenant_id));
+CREATE POLICY d6b3_scoped ON migo_catalog.venue FOR SELECT TO migo_d6b3_a,migo_d6b3_b
+    USING (tenant_id=migo_catalog.tenant_scope() AND id=migo_session_store.scope_uuid('migo.d6b3_venue_id')
+           AND migo_d6b3_gate.allowed_org(tenant_id)
+           AND EXISTS (SELECT FROM migo_d6b3_gate.held_windows()));
 
 GRANT SELECT (tenant_id,id,timezone_name) ON migo_catalog.venue TO migo_d6b3_a,migo_d6b3_b,migo_d6b3_guard;
 GRANT SELECT (tenant_id,venue_id,revision,zone_name,horizon,valid_from,valid_until)
