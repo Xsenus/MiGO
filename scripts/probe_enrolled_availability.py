@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
+from enrolled_availability_profile import render, signatures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_confirm import verify_migrations, setup_d4_writer
 from probe_booking_hold import migrate as apply_hold
@@ -23,9 +24,8 @@ ACTORS = ("migo_d6b3_a", "migo_d6b3_b")
 GUARD = "migo_d6b3_guard"
 ROLES = (*ACTORS, GUARD)
 LOGIN = ("migo_probe_resolver", *ACTORS, "migo_d4_writer", "migo_d2_revoker_a")
-SCHEMA = ROOT / "infra/stand/d6b3-hold-availability.sql"
 MANIFEST = ROOT / "infra/stand/d6b3-permissions-v1.json"
-BRIDGES = ("migo_d6b3_gate.held_windows()", "migo_d6b3_gate.read_exact_occupancy(text,bigint,integer)")
+BRIDGES = signatures()
 
 
 def contract_matches(db, spec, *, drift=""):
@@ -86,6 +86,28 @@ def run(db, dotnet):
         """)=="t","Остались D6B3 fixture backend/доступ.")
 
 
+def setup_profile(db,dotnet,d5):
+    cluster_marker(db)
+    db.bootstrap()
+    db.migrate(dotnet,MIGRATOR,prove_failure=False)
+    apply_catalog(db,dotnet)
+    fixtures(db)
+    verify_migrations(db,dotnet)
+    apply_d5(db,dotnet)
+    apply_hold(db,dotnet)
+    apply_promotion(db,dotnet)
+    apply_holder(db,dotnet)
+    setup_d2(db)
+    setup_d4_writer(db)
+    install_bridge(db,d5)
+    bootstrap(db,"D6B3 isolation roles","".join(
+        f"CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
+        for role in (*ROLES,*HOLDERS)),database="postgres")
+    bootstrap(db,"D6B3 read-only fixture setup","BEGIN; SET LOCAL ROLE migo_owner;\n"+
+        HOLDER_ACL.read_text(encoding="utf-8")+"\n"+render()+"\nRESET ROLE;"+
+        "".join(f"ALTER FUNCTION {name} OWNER TO {GUARD};" for name in BRIDGES)+"COMMIT;")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
@@ -110,25 +132,7 @@ def main():
             db=Database(args.pg_bin.resolve(),location,clean_env())
             db.initialize()
             with db.start():
-                cluster_marker(db)
-                db.bootstrap()
-                db.migrate(args.dotnet,MIGRATOR,prove_failure=False)
-                apply_catalog(db,args.dotnet)
-                fixtures(db)
-                verify_migrations(db,args.dotnet)
-                apply_d5(db,args.dotnet)
-                apply_hold(db,args.dotnet)
-                apply_promotion(db,args.dotnet)
-                apply_holder(db,args.dotnet)
-                setup_d2(db)
-                setup_d4_writer(db)
-                install_bridge(db,d5)
-                bootstrap(db,"D6B3 isolation roles","".join(
-                    f"CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
-                    for role in (*ROLES,*HOLDERS)),database="postgres")
-                bootstrap(db,"D6B3 read-only fixture setup","BEGIN; SET LOCAL ROLE migo_owner;\n"+
-                    HOLDER_ACL.read_text(encoding="utf-8")+"\n"+SCHEMA.read_text(encoding="utf-8")+"\nRESET ROLE;"+
-                    "".join(f"ALTER FUNCTION {name} OWNER TO {GUARD};" for name in BRIDGES)+"COMMIT;")
+                setup_profile(db,args.dotnet,d5)
                 require(contract_matches(db,spec) and not contract_matches(db,spec,drift=
                     "GRANT SELECT (booking_id) ON migo_booking.allocation TO migo_d6b3_a;")
                     and contract_matches(db,spec) and effective(db,d5,d4) and manifest_matches(db,d2) and holder_contract(db),
