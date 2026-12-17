@@ -23,7 +23,7 @@ from run_stand import Database, ROOT, clean_env
 ACTORS = ("migo_d6b3_a", "migo_d6b3_b")
 GUARD = "migo_d6b3_guard"
 ROLES = (*ACTORS, GUARD)
-LOGIN = ("migo_probe_resolver", *ACTORS, "migo_d4_writer", "migo_d2_revoker_a")
+LOGIN = ("migo_probe_resolver", *ACTORS, "migo_d4_writer", "migo_d2_revoker_a", HOLDERS[0])
 MANIFEST = ROOT / "infra/stand/d6b3-permissions-v1.json"
 BRIDGES = signatures()
 
@@ -70,10 +70,13 @@ def run(db, dotnet):
         got = subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--enrolled-hold-availability",db.socket],
                              cwd=ROOT,env=db.env,input="\n".join([*secrets_by_role.values(),db.owner_password])+"\n",
                              text=True,capture_output=True,timeout=27)
-        facts=[line for line in got.stdout.splitlines() if line.startswith("Enrolled availability D6B3: ")]
+        facts=[line for line in got.stdout.splitlines()
+               if line.startswith(("Enrolled availability D6B3: ","Enrolled recheck D6C1: "))]
+        recheck=sum(line.startswith("Enrolled recheck D6C1: ") for line in facts)
         safe=next((line for line in got.stderr.splitlines() if line.startswith("Enrolled availability D6B3 runtime: ")
                    and len(line)<=250),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)==5,f"D6B3 exit {got.returncode}: {safe}")
+        require(got.returncode==0 and len(facts)-recheck==5 and recheck==2,
+                f"D6B3/D6C1 exit {got.returncode}: {safe}")
         print("\n".join(facts),flush=True)
     finally:
         bootstrap(db,"D6B3 revoke disposable LOGIN","BEGIN;"+"".join(

@@ -104,6 +104,29 @@ internal sealed class StandHoldEnrollment(NpgsqlDataSource resolver,NpgsqlDataSo
         }
     }
 
+    // Только диагностическое наблюдение на уже заимствованном Stand lease.
+    // Не возвращает stamp, идентификаторы, право на Attempt или сигнал для интерфейса.
+    internal static async Task<bool> ObservePermitReadOnlyOnLeaseAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        StandSessionSelection verifiedSession,Guid venue,CancellationToken ct)
+    {
+        if(tx.Connection!=c||!verifiedSession.Scope.Valid||verifiedSession.SessionId==Guid.Empty||venue==Guid.Empty)
+            return false;
+        await using(var mode=new NpgsqlCommand("""
+            SELECT current_setting('transaction_read_only')='on'
+               AND current_setting('transaction_isolation')='read committed'
+            """,c,tx))
+            if(await mode.ExecuteScalarAsync(ct)is not true)
+                return false;
+        var subject=verifiedSession.Scope;
+        var scope=new BookingSelection(new(subject.TenantId,RoleScopeKind.Venue,venue),subject.AccountId);
+        if(!await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,subject,VenueSessionAuthority.Durable,ct)||
+           !await BindVenueAndLockAsync(c,tx,scope,ct)||
+           (await ObserveAuthorizedAsync(c,tx,scope,verifiedSession.SessionId,ct))?.Admission is not { } admission)
+            return false;
+        await BindAdmissionAsync(c,tx,admission,ct); // Только LOCAL для точной независимой RLS negative.
+        return true;
+    }
+
     private static async Task<bool> BindVenueAndLockAsync(NpgsqlConnection c,NpgsqlTransaction tx,BookingSelection scope,CancellationToken ct)
     {
         await using(var q=new NpgsqlCommand("""
