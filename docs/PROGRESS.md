@@ -430,3 +430,7 @@ D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xs
 ## MIGO-103-02 · C3B2C: проект native witness перед joined Attempt
 
 [C3B2B2](data/BOOKING_HOLD_RECEIPT_C3B2B2.md) принят только в отдельном PG18 Stand в [#70](https://github.com/Xsenus/MiGO/pull/70), main `0b57faac2504b71ae4c57f2812a1649a1c6b3334`. [C3B2C: точный проект C1/C2](data/BOOKING_HOLD_JOINED_ATTEMPT_C3B2C.md) на проектной проверке: C1 предложен как early native witness/stamps, no-witness/partial/late candidate TTL и явный rollback полного графа на isolated bootstrap без actor и успешного replacement. D1/D5 late, отдельный managed writer и обычный commit/replay пока не реализованы. PR этого документа не меняет SQL, права, продуктовые маршруты или C8.
+
+## MIGO-103-02 · C3B2C1: отдельная native проверка полноты и отката
+
+Предел конструкции принят в [#71](https://github.com/Xsenus/MiGO/pull/71), main `613e8faa8c3d0fb977dda287735ba1f6a9eae16b`. [C3B2C1 Stand](data/BOOKING_HOLD_WITNESS_C3B2C1.md) на проверке: separate disposable PG18, native witness и 10 stamps, closure после actual DML, named abort на неполноте/отсутствии receipt/позднем candidate TTL; положительная полная форма только privileged check + explicit rollback. Новый cleanup NOLOGIN без business DML; ни одной writer LOGIN, no successful replacement и no late D1/D5. Точные CI и независимое ревью относятся к этому отдельному PR.
