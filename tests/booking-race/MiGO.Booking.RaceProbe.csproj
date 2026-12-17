@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/stand/StandSocket.cs" Link="StandSocket.cs" />
+    <Compile Include="../../src/api/Modules/Booking/PostgresLedgerInsert.cs" Link="PostgresLedgerInsert.cs" />
     <EmbeddedResource Include="../../infra/stand/booking-race-proof.sql" LogicalName="MiGO.Booking.RaceFixture.sql" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
   </ItemGroup>

@@ -102,12 +102,7 @@ def assert_no_ledger(db):
                 "Отказ D3 оставил успешную версию в EF history.")
 
 
-def migrate_and_check(db, dotnet):
-    before_catalog = json.loads(bootstrap(db, "снимок 102-01", CATALOG_SNAPSHOT))
-    before_sessions = json.loads(bootstrap(db, "снимок отдельной D1", SESSION_SNAPSHOT))
-    require(before_sessions["version"] == SESSION_ID, "D1 проверка сосуществования не подтверждена.")
-    migrate(db, dotnet, rejected=True)
-    assert_no_ledger(db)
+def install_extension(db):
     bootstrap(db, "выделенный bootstrap btree_gist 1.8", """
         BEGIN;
         CREATE SCHEMA migo_extensions AUTHORIZATION migo_bootstrap;
@@ -117,6 +112,15 @@ def migrate_and_check(db, dotnet):
         GRANT USAGE ON SCHEMA migo_extensions TO migo_owner;
         COMMIT;
         """)
+
+
+def migrate_and_check(db, dotnet):
+    before_catalog = json.loads(bootstrap(db, "снимок 102-01", CATALOG_SNAPSHOT))
+    before_sessions = json.loads(bootstrap(db, "снимок отдельной D1", SESSION_SNAPSHOT))
+    require(before_sessions["version"] == SESSION_ID, "D1 проверка сосуществования не подтверждена.")
+    migrate(db, dotnet, rejected=True)
+    assert_no_ledger(db)
+    install_extension(db)
     # Доказать fail-closed у того же Up, пока не выдан ни один LOGIN/грант D3.
     support = "migo_extensions.gbt_uuid_consistent(internal,uuid,smallint,oid,internal)"
     for grant,revoke in (

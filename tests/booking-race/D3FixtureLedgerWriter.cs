@@ -1,3 +1,4 @@
+using MiGO.Api.Modules.Booking;
 using Npgsql;
 
 namespace MiGO.Booking.RaceProbe;
@@ -48,39 +49,24 @@ internal static class D3FixtureLedgerWriter
             await bind.ExecuteNonQueryAsync(ct);
         }
 
-        // Хеши могут совпасть у разных UUID. Согласованный порядок задают именно PostgreSQL lock IDs,
-        // а не исходные строки. Не выдаём UPDATE на каталог ради блокировок одноразовой пробы.
         var ids = request.Coach is { } coach ? new[] { request.Court.Resource, coach.Resource } : [request.Court.Resource];
-        var rawKeys = new List<int>(ids.Length);
-        await using (var map = new NpgsqlCommand("""
-            SELECT pg_catalog.hashtext(@tenant||':'||r.id::text) FROM unnest(@resources::uuid[]) AS r(id)
-            """, c, tx))
-        {
-            map.Parameters.AddWithValue("tenant", scope.Tenant.ToString("D"));
-            map.Parameters.AddWithValue("resources", ids);
-            await using var rows = await map.ExecuteReaderAsync(ct);
-            while (await rows.ReadAsync(ct))
-                rawKeys.Add(rows.GetInt32(0));
-        }
-        if (rawKeys.Count != ids.Length)
-            throw new ProofFailure("Не получены PostgreSQL lock keys для всех выбранных ресурсов.");
-        await using var gate = new NpgsqlCommand("""
-            /* d3-resource-lock */
-            SELECT pg_catalog.pg_advisory_xact_lock(184161053,@resource_key)
-            """, c, tx);
-        var resource = gate.Parameters.Add("resource_key", NpgsqlTypes.NpgsqlDbType.Integer);
-        foreach (var key in OrderedLockKeys(rawKeys))
-        {
-            resource.Value = key;
-            await gate.ExecuteNonQueryAsync(ct);
-        }
+        await PostgresLedgerInsert.LockAsync(c, tx, scope.Tenant, ids, ct);
     }
 
-    internal static int[] OrderedLockKeys(IEnumerable<int> sources) => sources.Distinct().Order().ToArray();
+    internal static int[] OrderedLockKeys(IEnumerable<int> sources) => PostgresLedgerInsert.OrderedKeys(sources);
+
+    private static LedgerInsertHeader Header(FixtureScope scope, D3Request r) =>
+        new(scope.Tenant, scope.Venue, r.Booking, r.Snapshot, r.Start, r.End, r.Coach is not null);
 
     internal static async Task InsertRootAndSnapshotAsync(NpgsqlConnection c, NpgsqlTransaction tx, FixtureScope scope,
         D3Request request, CancellationToken ct, string gameBounds = "[)")
     {
+        if (gameBounds == "[)")
+        {
+            await PostgresLedgerInsert.InsertHeaderAsync(c, tx, Header(scope, request), ct);
+            return;
+        }
+        // Только намеренно неверная форма диапазона в отрицательной пробе.
         await using var q = new NpgsqlCommand("""
             INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state)
             VALUES (@tenant,@booking,@snapshot,'confirmed');
@@ -97,6 +83,14 @@ internal static class D3FixtureLedgerWriter
     internal static async Task InsertResourceAsync(NpgsqlConnection c, NpgsqlTransaction tx, FixtureScope scope,
         D3Request request, D3Resource resource, string kind, CancellationToken ct, bool wrongRange = false, bool requirementOnly = false)
     {
+        if (!wrongRange && !requirementOnly)
+        {
+            await PostgresLedgerInsert.InsertAllocationAsync(c, tx, Header(scope, request),
+                new(resource.Resource, resource.Requirement, resource.Allocation, resource.Before, resource.After),
+                kind == "coach", ct);
+            return;
+        }
+        // Намеренно неполное или искажённое назначение только для проверки SQL ограничений.
         await using var q = new NpgsqlCommand("""
             WITH required AS (
               INSERT INTO migo_booking.snapshot_requirement

@@ -22,6 +22,9 @@ if (args.Length == 2 && args[0] is "--commit-move-receipt" or "--reconcile-move-
 if (args.Length == 2 && args[0] == "--persistent-booking-move")
     return await PersistentBookingMoveProof.RunAsync(args[1]);
 
+if (args is ["--confirm-durable-booking", var confirmSocket])
+    return await DurableBookingConfirmProof.RunAsync(confirmSocket);
+
 if (args.Length == 2 && args[0] == "--joined-durable-session")
     return await JoinedDurableSessionProof.RunAsync(args[1]);
 
