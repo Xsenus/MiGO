@@ -79,7 +79,12 @@ CREATE POLICY d6b2_insert ON migo_booking.booking FOR INSERT TO migo_d6b2_holder
       AND holder_venue_id=migo_session_store.scope_uuid('migo.d6b2_venue_id')
       AND EXISTS (SELECT FROM migo_d6b2_fixture.permit p
           WHERE (p.tenant_id,p.account_id,p.admission_id,p.venue_id)=
-                (booking.tenant_id,booking.holder_account_id,booking.holder_admission_id,booking.holder_venue_id)));
+                (booking.tenant_id,booking.holder_account_id,booking.holder_admission_id,booking.holder_venue_id))
+      -- Дополнительный DB барьер для raw INSERT после отзыва. GUC этого service role не заменяет D1 session.
+      AND EXISTS (SELECT FROM migo_session_store.membership_admission m
+          WHERE (m.tenant_id,m.account_id,m.admission_id)=
+                (booking.tenant_id,booking.holder_account_id,booking.holder_admission_id)
+            AND m.revoked_at IS NULL AND m.admitted_at<=pg_catalog.clock_timestamp()));
 CREATE POLICY d6b2_read ON migo_booking.booking FOR SELECT TO migo_d6b2_holder_a,migo_d6b2_holder_b
     USING (tenant_id=migo_catalog.tenant_scope() AND migo_d6b2_fixture.allowed_org(tenant_id)
       AND holder_account_id=migo_session_store.scope_uuid('migo.session_subject_id')

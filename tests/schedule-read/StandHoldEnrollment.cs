@@ -14,22 +14,30 @@ internal readonly record struct EnrollmentCommand(Guid Venue,Guid Booking,Guid S
         End.UtcTicks<DateTime.MaxValue.Ticks-TimeSpan.TicksPerDay;
 }
 
-internal enum EnrollmentStatus { Created, Matches, NoMatchingHold, NoAccess, Conflict, StoreUnavailable, Indeterminate }
+internal readonly record struct HolderTarget(Guid Venue,Guid Booking,Guid Snapshot)
+{
+    internal bool Valid => Venue!=Guid.Empty && Booking!=Guid.Empty && Snapshot!=Guid.Empty;
+}
+internal readonly record struct EnrollmentPending(int BackendPid,string Xid);
+internal enum EnrollmentStatus { Created, CurrentHolder, NotCurrentHolder, NoAccess, FinalAccessDenied, Conflict, StoreUnavailable, Indeterminate }
 
 internal sealed class StandHoldEnrollment(NpgsqlDataSource resolver,NpgsqlDataSource writer)
 {
     internal Task<EnrollmentStatus> CreateAsync(VerifiedVenueCalendarContext context,EnrollmentCommand request,
-        CancellationToken ct,TimeSpan? witnessLifetime=null) =>
-        RunAsync(context,request,readOnly:false,witnessLifetime??TimeSpan.FromMinutes(5),ct);
+        CancellationToken ct,TimeSpan? witnessLifetime=null,
+        Func<EnrollmentPending,CancellationToken,Task>? afterWrites=null) =>
+        RunAsync(context,new(request.Venue,request.Booking,request.Snapshot),request,
+            witnessLifetime??TimeSpan.FromMinutes(5),afterWrites,ct);
 
-    internal Task<EnrollmentStatus> CheckAsync(VerifiedVenueCalendarContext context,EnrollmentCommand request,CancellationToken ct)
-        =>RunAsync(context,request,readOnly:true,TimeSpan.Zero,ct);
+    internal Task<EnrollmentStatus> CheckCurrentHolderAsync(VerifiedVenueCalendarContext context,HolderTarget target,CancellationToken ct)
+        =>RunAsync(context,target,null,TimeSpan.Zero,null,ct);
 
-    private async Task<EnrollmentStatus> RunAsync(VerifiedVenueCalendarContext context,EnrollmentCommand request,
-        bool readOnly,TimeSpan lifetime,CancellationToken cancellation)
+    private async Task<EnrollmentStatus> RunAsync(VerifiedVenueCalendarContext context,HolderTarget target,
+        EnrollmentCommand? create,TimeSpan lifetime,Func<EnrollmentPending,CancellationToken,Task>? afterWrites,
+        CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if(ReferenceEquals(resolver,writer)||!request.Valid||!PostgresVenueAuthority.ValidContext(context))
+        if(ReferenceEquals(resolver,writer)||!target.Valid||create is {Valid:false}||!PostgresVenueAuthority.ValidContext(context))
             return EnrollmentStatus.NoAccess;
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         budget.CancelAfter(TimeSpan.FromSeconds(6));
@@ -40,10 +48,10 @@ internal sealed class StandHoldEnrollment(NpgsqlDataSource resolver,NpgsqlDataSo
             if(!await PostgresVenueAuthority.MatchesRouteAsync(resolver,context,ct))
                 return EnrollmentStatus.NoAccess;
             var picked=context.Session;
-            var scope=new BookingSelection(new(picked.Scope.TenantId,RoleScopeKind.Venue,request.Venue),picked.Scope.AccountId);
+            var scope=new BookingSelection(new(picked.Scope.TenantId,RoleScopeKind.Venue,target.Venue),picked.Scope.AccountId);
             await using var c=await writer.OpenConnectionAsync(ct);
             await using var tx=await c.BeginTransactionAsync(ct);
-            if(readOnly)
+            if(create is null)
                 await ExecuteAsync(c,tx,"SET TRANSACTION READ ONLY",ct);
             await ExecuteAsync(c,tx,"SET LOCAL lock_timeout='2500ms'",ct);
             if(!await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,picked.Scope,VenueSessionAuthority.Durable,ct) ||
@@ -55,10 +63,10 @@ internal sealed class StandHoldEnrollment(NpgsqlDataSource resolver,NpgsqlDataSo
                 return EnrollmentStatus.NoAccess;
             // Admission не входит в EnrollmentCommand: сохраняем только исходный current D1 факт из той же tx.
             await BindAdmissionAsync(c,tx,issued,ct);
-            if(readOnly)
+            if(create is not { } request)
             {
-                var matches=await MatchHolderAsync(c,tx,scope,request,issued,ct);
-                return matches?EnrollmentStatus.Matches:EnrollmentStatus.NoMatchingHold; // Нет бронирования и auto-upgrade.
+                var current=await MatchHolderAsync(c,tx,scope,target,issued,ct);
+                return current?EnrollmentStatus.CurrentHolder:EnrollmentStatus.NotCurrentHolder;
             }
 
             await PostgresLedgerInsert.LockAsync(c,tx,scope.Scope.TenantId,
@@ -73,8 +81,10 @@ internal sealed class StandHoldEnrollment(NpgsqlDataSource resolver,NpgsqlDataSo
             await PostgresLedgerInsert.InsertAllocationAsync(c,tx,h,Allocation(request.Court),false,ct,held:true);
             if(request.Coach is { } promised)
                 await PostgresLedgerInsert.InsertAllocationAsync(c,tx,h,Allocation(promised),true,ct,held:true);
+            if(afterWrites is not null)
+                await afterWrites(await PendingAsync(c,tx,scope,target,issued,ct),ct);
             if(await ObserveAuthorizedAsync(c,tx,scope,picked.SessionId,ct) is not { } final || !first.SameAccess(final))
-                return EnrollmentStatus.NoAccess;
+                return EnrollmentStatus.FinalAccessDenied;
             ct.ThrowIfCancellationRequested();
             committing=true;
             await tx.CommitAsync(ct);
@@ -128,7 +138,7 @@ internal sealed class StandHoldEnrollment(NpgsqlDataSource resolver,NpgsqlDataSo
     }
 
     private static async Task<bool> MatchHolderAsync(NpgsqlConnection c,NpgsqlTransaction tx,BookingSelection scope,
-        EnrollmentCommand requested,Guid currentAdmission,CancellationToken ct)
+        HolderTarget requested,Guid currentAdmission,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
             SELECT true FROM migo_booking.booking
@@ -143,6 +153,26 @@ internal sealed class StandHoldEnrollment(NpgsqlDataSource resolver,NpgsqlDataSo
         q.Parameters.AddWithValue("account",scope.SubjectId);
         q.Parameters.AddWithValue("admission",currentAdmission);
         return await q.ExecuteScalarAsync(ct) is true;
+    }
+
+    private static async Task<EnrollmentPending> PendingAsync(NpgsqlConnection c,NpgsqlTransaction tx,BookingSelection scope,
+        HolderTarget target,Guid admission,CancellationToken ct)
+    {
+        // Вызывается только после успешных ExecuteNonQuery exact root/snapshot и обеих нужных allocation.
+        // Дополнительных SELECT прав на snapshot/allocations fixture actor не получает.
+        await using var q=new NpgsqlCommand("""
+            SELECT pg_catalog.pg_current_xact_id()::text FROM migo_booking.booking
+            WHERE (tenant_id,id,current_snapshot_id,holder_venue_id,holder_account_id,holder_admission_id)
+                =(@tenant,@booking,@snapshot,@venue,@account,@admission) AND state='held'
+            """,c,tx);
+        PostgresVenueAuthority.AddScope(q,scope);
+        q.Parameters.AddWithValue("booking",target.Booking);
+        q.Parameters.AddWithValue("snapshot",target.Snapshot);
+        q.Parameters.AddWithValue("account",scope.SubjectId);
+        q.Parameters.AddWithValue("admission",admission);
+        var xid=await q.ExecuteScalarAsync(ct) as string ??
+            throw new InvalidOperationException("Не виден exact pending enrolled hold в этом PostgreSQL XID.");
+        return new(c.ProcessID,xid);
     }
 
     private static async Task BindAdmissionAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid admission,CancellationToken ct)

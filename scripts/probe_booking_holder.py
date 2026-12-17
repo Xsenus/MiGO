@@ -75,7 +75,7 @@ def run(db,dotnet):
         bootstrap(db,"открыть только fixture LOGIN","BEGIN;"+"".join(
             f"ALTER ROLE {role} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {role};"
             for role,secret in passwords.items())+"COMMIT;")
-        groups=((SCHEDULE_READ_PROBE,"--enrolled-hold-holder",[*list(passwords.values())[:4],db.owner_password],2),
+        groups=((SCHEDULE_READ_PROBE,"--enrolled-hold-holder",[*list(passwords.values())[:4],db.owner_password],4),
                 (BOOKING_RACE_PROBE,"--replace-revoked-enrolled-hold",[passwords["migo_d6_hold_a"],db.owner_password],1))
         for tool,mode,credentials,count in groups:
             got=subprocess.run([dotnet,tool,mode,db.socket],cwd=ROOT,env=db.env,

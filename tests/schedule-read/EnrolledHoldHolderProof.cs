@@ -64,15 +64,15 @@ internal static class EnrolledHoldHolderProof
             var aImage=await ImageAsync(observer,A,original.Booking,ct);
             var bImage=await ImageAsync(observer,B,original.Booking,ct);
             Require(HolderIs(aImage,original,OriginalAdmission) && HolderIs(bImage,original,OriginalAdmission) &&
-                    await enroller.CheckAsync(a,original,ct)==EnrollmentStatus.Matches &&
-                    await other.CheckAsync(b,original,ct)==EnrollmentStatus.Matches,
+                    await enroller.CheckCurrentHolderAsync(a,Target(original),ct)==EnrollmentStatus.CurrentHolder &&
+                    await other.CheckCurrentHolderAsync(b,Target(original),ct)==EnrollmentStatus.CurrentHolder,
                 "Обе пары должны хранить исходное admission своего tenant, даже с одинаковыми локальными IDs.");
-            Require(await enroller.CheckAsync(a,original with {Snapshot=Id(5,94)},ct)==EnrollmentStatus.NoMatchingHold
-                    && await enroller.CheckAsync(a with {RegisteredPublicId="fixture-b"},original,ct)==EnrollmentStatus.NoAccess
-                    && await enroller.CheckAsync(b,original,ct)==EnrollmentStatus.NoAccess,
+            Require(await enroller.CheckCurrentHolderAsync(a,Target(original) with {Snapshot=Id(5,94)},ct)==EnrollmentStatus.NotCurrentHolder
+                    && await enroller.CheckCurrentHolderAsync(a with {RegisteredPublicId="fixture-b"},Target(original),ct)==EnrollmentStatus.NoAccess
+                    && await enroller.CheckCurrentHolderAsync(b,Target(original),ct)==EnrollmentStatus.NoAccess,
                 "Неверный snapshot/зарегистрированный route/tenant login не должны совпасть.");
             await GrantEnrollAsync(setup,A,OriginalAdmission,Venue2,ct);
-            Require(await enroller.CheckAsync(a,original with {Venue=Venue2},ct)==EnrollmentStatus.NoMatchingHold,
+            Require(await enroller.CheckCurrentHolderAsync(a,Target(original) with {Venue=Venue2},ct)==EnrollmentStatus.NotCurrentHolder,
                 "Даже отдельное A2 enrollment permission не совпадает с исходным A1 snapshot.");
             Require(await enroller.CreateAsync(a,a2,ct)==EnrollmentStatus.Created &&
                     HolderIs(await ImageAsync(observer,A,a2.Booking,ct),a2,OriginalAdmission),
@@ -83,7 +83,7 @@ internal static class EnrolledHoldHolderProof
             await SeedLegacyAsync(setup,legacy,ct);
             var old=await ImageAsync(observer,A,legacy.Booking,ct);
             Require(old is {State:"held",Account:null,Admission:null,HolderVenue:null,Allocations:2}
-                    && await enroller.CheckAsync(a,legacy,ct)==EnrollmentStatus.NoMatchingHold
+                    && await enroller.CheckCurrentHolderAsync(a,Target(legacy),ct)==EnrollmentStatus.NotCurrentHolder
                     && await enroller.CreateAsync(a,legacy,ct)==EnrollmentStatus.Conflict &&
                     await ImageAsync(observer,A,legacy.Booking,ct)==old,
                 "Авторизованный Create не должен превращать существующий legacy hold в enrolled.");
@@ -108,6 +108,29 @@ internal static class EnrolledHoldHolderProof
             Console.WriteLine("Booking holder D6B2: two tenant actors with identical local IDs and exact D1 admission; " +
                 "separate Hold enrollment, A1/A2 binding, no legacy upgrade, exact FK and closed older promotion.");
 
+            stage="actual server session expiry after pending complete pair";
+            var pendingAttempt=At(7,18,Venue1,Court1);
+            var shortSession=Id(5,72);
+            var shortUntil=await IssueShortSessionAsync(setup,shortSession,ct);
+            var sawPending=false;
+            var late=await enroller.CreateAsync(Context(A,shortSession),pendingAttempt,ct,afterWrites:async (attempt,token)=>
+            {
+                Require(!sawPending && attempt.BackendPid==aPid && attempt.Xid.Length>0 &&
+                        await CountsAsync(observer,A,pendingAttempt.Booking,token)==new PendingCounts(0,0,0,0),
+                    "Pending root/snapshot + pair должны быть в одном XID и невидимы другому PG backend.");
+                sawPending=true;
+                await using var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@until",observer);
+                clock.Parameters.AddWithValue("until",shortUntil);
+                Require(await clock.ExecuteScalarAsync(token)is false,"Сессия должна ещё действовать после всех pending DML.");
+                while(await clock.ExecuteScalarAsync(token)is not true)
+                    await Task.Delay(12,token); // Только частота опроса реального времени БД.
+            });
+            Require(sawPending && late==EnrollmentStatus.FinalAccessDenied &&
+                await CountsAsync(observer,A,pendingAttempt.Booking,ct)==new PendingCounts(0,0,0,0) &&
+                await CleanAsync(aSource,socket.Run,"migo_d6b2_holder_a",ct)==aPid,
+                "Actual D1 expiry до COMMIT должен целиком откатить временный Hold и очистить прежний backend.");
+            Console.WriteLine("Booking holder D6B2: actual still-valid D1 session after pending root/snapshot/pair in one PostgreSQL PID/XID; expiry before final check rolls back all four writes.");
+
             stage="revocation under existing gate and re-admission";
             var expires=At(90,21,Venue1,Court1);
             Require(await enroller.CreateAsync(a,expires,ct,TimeSpan.FromMilliseconds(1600))==EnrollmentStatus.Created,
@@ -131,24 +154,29 @@ internal static class EnrolledHoldHolderProof
                 await revoking.CommitAsync(ct);
                 Require(await stale==EnrollmentStatus.NoAccess,"После COMMIT отзыва D1 первоначальная авторизация должна отказать.");
             }
-            Require(await enroller.CheckAsync(a,original,ct)==EnrollmentStatus.NoAccess &&
+            Require(await enroller.CheckCurrentHolderAsync(a,Target(original),ct)==EnrollmentStatus.NoAccess &&
                     await enroller.CreateAsync(a,candidate,ct)==EnrollmentStatus.NoAccess &&
                     await ImageAsync(observer,A,candidate.Booking,ct)==Absent && await ImageAsync(observer,A,original.Booking,ct)==aImage,
                 "Отозванная инкарнация не может получить или изменить старое holder состояние.");
+            var rawRevoked=At(8,20,Venue1,Court1);
+            await RawRevokedDeniedAsync(aSource,rawRevoked,ct);
+            Require(await CountsAsync(observer,A,rawRevoked.Booking,ct)==new PendingCounts(0,0,0,0),
+                "Даже точный raw INSERT с историческим permit не должен записать отозванного держателя.");
+            Console.WriteLine("Booking holder D6B2: actual scoped actor sees historical permit and committed D1 revoke; exact raw INSERT denied by current-admission RLS (not raw session authentication).");
             var fresh=Context(A,FreshASession);
             await ReadmitAsync(setup,ct);
             Require(await enroller.CreateAsync(fresh,candidate,ct)==EnrollmentStatus.NoAccess &&
-                    await enroller.CheckAsync(fresh,original,ct)==EnrollmentStatus.NoAccess,
+                    await enroller.CheckCurrentHolderAsync(fresh,Target(original),ct)==EnrollmentStatus.NoAccess,
                 "Новая D1/D2 инкарнация не должна унаследовать старый Hold enrollment permit.");
             await GrantEnrollAsync(setup,A,Readmitted,Venue1,ct);
             Require(await enroller.CreateAsync(fresh,candidate,ct)==EnrollmentStatus.Created &&
-                    await enroller.CheckAsync(fresh,candidate,ct)==EnrollmentStatus.Matches &&
-                    await enroller.CheckAsync(fresh,original,ct)==EnrollmentStatus.NoMatchingHold &&
-                    await enroller.CheckAsync(a,candidate,ct)==EnrollmentStatus.NoAccess &&
+                    await enroller.CheckCurrentHolderAsync(fresh,Target(candidate),ct)==EnrollmentStatus.CurrentHolder &&
+                    await enroller.CheckCurrentHolderAsync(fresh,Target(original),ct)==EnrollmentStatus.NotCurrentHolder &&
+                    await enroller.CheckCurrentHolderAsync(a,Target(candidate),ct)==EnrollmentStatus.NoAccess &&
                     HolderIs(await ImageAsync(observer,A,candidate.Booking,ct),candidate,Readmitted) &&
                     await ImageAsync(observer,A,original.Booking,ct)==aImage &&
                     await ImageAsync(observer,B,original.Booking,ct)==bImage &&
-                    await other.CheckAsync(b,original,ct)==EnrollmentStatus.Matches,
+                    await other.CheckCurrentHolderAsync(b,Target(original),ct)==EnrollmentStatus.CurrentHolder,
                 "Новый stamp должен совпадать только с новой записью и не переписывать историческое admission.");
             await PastAsync(observer,filedExpiry.Deadline!.Value,ct);
             Require(await ImageAsync(observer,A,expires.Booking,ct)==filedExpiry,
@@ -166,6 +194,86 @@ internal static class EnrolledHoldHolderProof
             Console.Error.WriteLine($"Booking holder D6B2 runtime: {stage}: {why}");
             return 1;
         }
+    }
+
+    private static async Task<DateTimeOffset> IssueShortSessionAsync(NpgsqlConnection c,Guid session,CancellationToken ct)
+    {
+        await using var tx=await c.BeginTransactionAsync(ct);
+        await OwnerAsync(c,tx,A,ct);
+        await using var q=new NpgsqlCommand("""
+            WITH n AS MATERIALIZED(SELECT pg_catalog.clock_timestamp() AS observed)
+            INSERT INTO migo_session_store.verified_session(tenant_id,account_id,admission_id,session_id,starts_at,expires_at)
+            SELECT @tenant,@subject,@admission,@session,n.observed,n.observed+interval '2 seconds' FROM n
+            RETURNING expires_at
+            """,c,tx);
+        HolderParameters(q,A,OriginalAdmission,Venue1);
+        q.Parameters.AddWithValue("session",session);
+        DateTimeOffset until;
+        await using(var rows=await q.ExecuteReaderAsync(ct))
+        {
+            Require(await rows.ReadAsync(ct),"Не получен настоящий срок D1 из PG.");
+            until=rows.GetFieldValue<DateTimeOffset>(0);
+        }
+        await tx.CommitAsync(ct);
+        return until;
+    }
+
+    private static async Task RawRevokedDeniedAsync(NpgsqlDataSource source,EnrollmentCommand wanted,CancellationToken ct)
+    {
+        await using var c=await source.OpenConnectionAsync(ct);
+        await using var tx=await c.BeginTransactionAsync(ct);
+        await BindControlAsync(c,tx,A,ct);
+        await using(var scope=new NpgsqlCommand("""
+            SELECT pg_catalog.set_config('migo.session_subject_id',@subject,true),
+                   pg_catalog.set_config('migo.d6b2_admission_id',@admission,true),
+                   pg_catalog.set_config('migo.d6b2_venue_id',@venue,true)
+            """,c,tx))
+        {
+            scope.Parameters.AddWithValue("subject",Account.ToString("D"));
+            scope.Parameters.AddWithValue("admission",OriginalAdmission.ToString("D"));
+            scope.Parameters.AddWithValue("venue",wanted.Venue.ToString("D"));
+            await scope.ExecuteNonQueryAsync(ct);
+        }
+        await using(var gate=new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()",c,tx))
+            Require(await gate.ExecuteScalarAsync(ct)is true,"Raw witness берёт тот же закрытый tenant gate.");
+        await using(var facts=new NpgsqlCommand("""
+            SELECT pg_catalog.row_security_active('migo_booking.booking'::regclass)
+                AND EXISTS(SELECT FROM migo_d6b2_fixture.permit WHERE (tenant_id,account_id,admission_id,venue_id)=
+                             (@tenant,@subject,@admission,@venue)) AND EXISTS(
+                        SELECT FROM migo_session_store.membership_admission
+                        WHERE (tenant_id,account_id,admission_id)=(@tenant,@subject,@admission) AND revoked_at IS NOT NULL)
+            """,c,tx))
+        {
+            HolderParameters(facts,A,OriginalAdmission,wanted.Venue);
+            Require(await facts.ExecuteScalarAsync(ct)is true,"Raw actor должен видеть прежний точный permit и факт отзыва.");
+        }
+        await using var q=new NpgsqlCommand("""
+            INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state,expires_at,holder_account_id,holder_admission_id,holder_venue_id)
+            VALUES (@tenant,@booking,@snapshot,'held',pg_catalog.clock_timestamp()+interval '5 minutes',@subject,@admission,@venue)
+            """,c,tx);
+        HolderParameters(q,A,OriginalAdmission,wanted.Venue);
+        q.Parameters.AddWithValue("booking",wanted.Booking);
+        q.Parameters.AddWithValue("snapshot",wanted.Snapshot);
+        try { await q.ExecuteNonQueryAsync(ct); }
+        catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.InsufficientPrivilege) { return; }
+        throw new ProofFailure("Exact raw INSERT с прежним permit после отзыва не получил RLS 42501 до deferred FK.");
+    }
+
+    private sealed record PendingCounts(long Roots,long Snapshots,long Requirements,long Allocations);
+
+    private static async Task<PendingCounts> CountsAsync(NpgsqlConnection observer,Guid tenant,Guid booking,CancellationToken ct)
+    {
+        await using var q=new NpgsqlCommand("""
+            SELECT (SELECT count(*) FROM migo_booking.booking WHERE (tenant_id,id)=(@tenant,@booking)),
+                   (SELECT count(*) FROM migo_booking.booking_snapshot WHERE (tenant_id,booking_id)=(@tenant,@booking)),
+                   (SELECT count(*) FROM migo_booking.snapshot_requirement WHERE (tenant_id,booking_id)=(@tenant,@booking)),
+                   (SELECT count(*) FROM migo_booking.allocation WHERE (tenant_id,booking_id)=(@tenant,@booking))
+            """,observer);
+        q.Parameters.AddWithValue("tenant",tenant);
+        q.Parameters.AddWithValue("booking",booking);
+        await using var rows=await q.ExecuteReaderAsync(ct);
+        Require(await rows.ReadAsync(ct),"Нет независимого PostgreSQL снимка четырёх эффектов.");
+        return new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2),rows.GetInt64(3));
     }
 
     private static async Task GrantD4ForA2Async(NpgsqlConnection c,CancellationToken ct)
@@ -374,6 +482,7 @@ internal static class EnrolledHoldHolderProof
         new(tenant==A?"fixture-a":"fixture-b",new(session,new(tenant,Account)));
     private static EnrollmentCommand At(int id,int hour,Guid venue,Guid court)=>
         new(venue,Id(4,id),Id(5,id),Day.AddHours(hour),Day.AddHours(hour+1),new(court,0,0),new(Coach,0,0));
+    private static HolderTarget Target(EnrollmentCommand r)=>new(r.Venue,r.Booking,r.Snapshot);
     private static LedgerInsertHeader Header(Guid tenant,EnrollmentCommand r)=>
         new(tenant,r.Venue,r.Booking,r.Snapshot,r.Start,r.End,r.Coach is not null);
     private static LedgerResourceInsert Allocation(ConfirmResource r)=>new(r.Id,Guid.NewGuid(),Guid.NewGuid(),r.Before,r.After);
