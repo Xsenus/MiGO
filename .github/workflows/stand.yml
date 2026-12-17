@@ -28,6 +28,7 @@ on:
       - 'scripts/probe_booking_confirm.py'
       - 'scripts/probe_effective_availability.py'
       - 'scripts/probe_booking_hold.py'
+      - 'scripts/probe_booking_promotion.py'
       - 'scripts/test_probe_resolver_acl.py'
       - 'scripts/catalog_time_proof.py'
       - 'scripts/availability_ledger_proof.py'
@@ -100,6 +101,7 @@ jobs:
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-booking-confirm
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-effective-availability
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-booking-hold
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-promotion
           python3 scripts/smoke_api_contract.py
       - name: Test, build and typecheck Web
         working-directory: src/web
@@ -137,3 +139,6 @@ jobs:
 
       - name: Prove versioned expiry on canonical booking ledger D6A
         run: python3 scripts/probe_booking_hold.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B1 in-place hold promotion and reverse receipt FK
+        run: python3 scripts/probe_booking_promotion.py --pg-bin /usr/lib/postgresql/18/bin

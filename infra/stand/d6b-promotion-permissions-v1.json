@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "standOnly": true,
+  "roles": ["migo_d6b_promote_a1", "migo_d6b_promote_b1"],
+  "usage": ["migo_d6b_fixture", "migo_booking", "migo_catalog", "migo_d4_confirm"],
+  "execute": ["migo_catalog.tenant_scope()", "migo_d6b_fixture.allowed_venue(uuid,uuid)"],
+  "select": {
+    "migo_booking.booking": "tenant_id id current_snapshot_id state expires_at",
+    "migo_booking.booking_snapshot": "tenant_id booking_id id version venue_id game coach_required",
+    "migo_booking.allocation": "tenant_id id venue_id kind resource_id during state booking_id snapshot_id requirement_id",
+    "migo_d4_confirm.receipt": "tenant_id principal_id operation command_key fingerprint venue_id booking_id snapshot_id"
+  },
+  "insert": {
+    "migo_d4_confirm.receipt": "tenant_id principal_id operation command_key fingerprint venue_id booking_id snapshot_id"
+  },
+  "update": {
+    "migo_booking.booking": "state",
+    "migo_booking.allocation": "state"
+  }
+}
