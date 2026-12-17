@@ -6,7 +6,7 @@ using static MiGO.Schedule.ReadProbe.EffectiveAvailabilityD5Proof;
 
 namespace MiGO.Schedule.ReadProbe;
 
-// Только доверенный bootstrap disposable PG18; ни одной writer LOGIN/APl или успешного COMMIT.
+// Только доверенный bootstrap disposable PG18; ни одной writer LOGIN/API или успешного COMMIT.
 internal static class PendingHoldWitnessProof
 {
     private static readonly Guid Tenant=Id(1,1),OtherTenant=Id(1,2), Venue=Id(2,1), OtherVenue=Id(2,2),
@@ -17,15 +17,18 @@ internal static class PendingHoldWitnessProof
     private static readonly DateTimeOffset Game=new(2044,2,10,12,0,0,TimeSpan.Zero);
     private static readonly Demand Intent=new(new(Tenant,Subject,Venue,Admission),
         new(Court,Pads[0],Pads[1]),new(Coach,Pads[2],Pads[3]),Game,Game.AddMinutes(20));
-    private static readonly byte[] Key=KeyDigest("fixture-c1-pending")!, IntentDigest=Fingerprint(Intent)!;
+    private static readonly byte[] Key=KeyDigest("fixture-c1-pending")!, IntentDigest=Fingerprint(Intent)!,
+        PriorKey=KeyDigest("fixture-c1-prior")!;
+    private static readonly TimeSpan PriorOffset=TimeSpan.FromHours(2);
     private const string NamedImmediate="SET CONSTRAINTS migo_c3b2c1_guard.c3b2c1_witness_commit IMMEDIATE";
 
     private readonly record struct Pair(Guid Booking,Guid Snapshot,Guid[] Reqs,Guid[] Alloc)
     {
-        internal LedgerInsertHeader Header(Guid tenant)=>new(tenant,Venue,Booking,Snapshot,Intent.Start,Intent.End,true);
+        internal LedgerInsertHeader Header(Guid tenant,TimeSpan offset)=>new(tenant,Venue,Booking,Snapshot,Intent.Start+offset,Intent.End+offset,true);
     }
     private static readonly Pair Old=new(Id(8,41),Id(9,41),[Id(4,41),Id(4,42)],[Id(3,71),Id(3,72)]);
     private static readonly Pair New=new(Id(8,43),Id(9,43),[Id(4,43),Id(4,44)],[Id(3,73),Id(3,74)]);
+    private static readonly Pair Prior=new(Id(8,45),Id(9,45),[Id(4,45),Id(4,46)],[Id(3,75),Id(3,76)]);
 
     internal static async Task<int> RunAsync(string path,bool seed)
     {
@@ -50,7 +53,7 @@ internal static class PendingHoldWitnessProof
             if(seed)
             {
                 await SeedAsync(owner,ct);
-                Console.WriteLine("C3B2C1 witness: only existing A and B enrolled holds seeded before overlay, no historical receipt.");
+                Console.WriteLine("C3B2C1 witness: existing A/B enrolled holds and one unrelated same-subject history seeded before overlay; no candidate receipt.");
                 return 0;
             }
             await using var observe=await src.OpenConnectionAsync(ct);
@@ -124,20 +127,22 @@ internal static class PendingHoldWitnessProof
                 var xid=await CompleteAsync(owner,tx,oldTtl,longTtl,ct);
                 await PendingAsync(owner,tx,xid,10,true,longTtl,ct);
                 await UnchangedAsync(observe,baseline,ct);
+                await CleanupReadsAsync(owner,tx,ct);
                 // Только привилегированное наблюдение cleanup definer. НЕ успешный COMMIT.
                 await ControlAsync(owner,tx,NamedImmediate,ct);
                 await using var q=new NpgsqlCommand("""
                     SELECT pg_current_xact_id_if_assigned()::text=@xid
                        AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.witness)
                        AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.stamp)
-                       AND (SELECT count(*) FROM migo_hold_history.receipt)=1
+                       AND (SELECT count(*) FROM migo_hold_history.receipt WHERE key_digest=@key)=1
                     """,owner,tx);
                 q.Parameters.AddWithValue("xid",xid);
+                q.Parameters.AddWithValue("key",Key);
                 Need(await q.ExecuteScalarAsync(ct)is true,"Named guard должен удалить только private proof, не pending receipt.");
                 await tx.RollbackAsync(ct);
             }
             await UnchangedAsync(observe,baseline,ct);
-            Console.WriteLine("C3B2C1 witness: actual 10 distinct full-XID stamps, exact old/new edges and one pending receipt; separate backend still sees baseline. Privileged named IMMEDIATE cleans only stamps/witness, explicit rollback follows, no success COMMIT.");
+            Console.WriteLine("C3B2C1 witness: actual 10 distinct full-XID stamps, exact old/new edges and one pending receipt; cleanup role sees exact candidate, not prior same-subject history/foreign book, separate backend still sees baseline. Privileged named IMMEDIATE cleans only stamps/witness, explicit rollback follows, no success COMMIT.");
 
             Mark("candidate-late");
             await using(var tx=await BorrowAsync(owner,ct))
@@ -183,6 +188,14 @@ internal static class PendingHoldWitnessProof
             var now=await ClockAsync(owner,tx,ct);
             await CreateAsync(owner,tx,tenant,Old,new(Previous,PreviousAdmission),
                 now+(tenant==Tenant?TimeSpan.FromMilliseconds(200):TimeSpan.FromMinutes(10)),ct);
+            if(tenant==Tenant)
+            {
+                // Исторический положительный контроль уже существует в том же tenant/subject/venue/admission,
+                // но на отдельном valid hold, другом key и точном другом anchor; это не candidate.
+                await CreateAsync(owner,tx,tenant,Prior,new(Subject,Admission),now.AddMinutes(10),ct,PriorOffset);
+                var known=Intent with{Start=Intent.Start+PriorOffset,End=Intent.End+PriorOffset};
+                await ReceiptAsync(owner,tx,Prior,PriorKey,Fingerprint(known)!,ct);
+            }
             await tx.CommitAsync(ct);
         }
     }
@@ -297,9 +310,9 @@ internal static class PendingHoldWitnessProof
     }
 
     private static async Task CreateAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,Pair pair,LedgerHolder holder,
-        DateTimeOffset ttl,CancellationToken ct)
+        DateTimeOffset ttl,CancellationToken ct,TimeSpan offset=default)
     {
-        var header=pair.Header(tenant);
+        var header=pair.Header(tenant,offset);
         await PostgresLedgerInsert.InsertEnrolledHoldHeaderAsync(c,tx,header,ttl,holder,ct);
         for(var i=0;i<2;i++)
             await PostgresLedgerInsert.InsertAllocationAsync(c,tx,header,
@@ -312,14 +325,27 @@ internal static class PendingHoldWitnessProof
         var xid=await ArmAsync(c,tx,oldTtl,candidate,ct);
         await ReleaseAsync(c,tx,ct);
         await CreateAsync(c,tx,Tenant,New,new(Subject,Admission),candidate,ct);
+        await ReceiptAsync(c,tx,New,Key,IntentDigest,ct);
+        return xid;
+    }
+
+    private static async Task ReceiptAsync(NpgsqlConnection c,NpgsqlTransaction tx,Pair pair,
+        byte[] key,byte[] fingerprint,CancellationToken ct)
+    {
         await using var q=new NpgsqlCommand("""
             INSERT INTO migo_hold_history.receipt
              (tenant_id,subject_id,operation,key_digest,venue_id,admission_id,intent_version,intent_digest,booking_id,snapshot_id,outcome)
-            VALUES (@t,@subject,'hold_replace',@key,@v,@admission,1,@fingerprint,@new,@new_snapshot,'replacement_held')
+            VALUES (@t,@subject,'hold_replace',@key,@v,@admission,1,@fingerprint,@booking,@snapshot,'replacement_held')
             """,c,tx);
-        Common(q);
-        Need(await q.ExecuteNonQueryAsync(ct)==1,"Expected one actual pending historical receipt.");
-        return xid;
+        q.Parameters.AddWithValue("t",Tenant);
+        q.Parameters.AddWithValue("v",Venue);
+        q.Parameters.AddWithValue("subject",Subject);
+        q.Parameters.AddWithValue("admission",Admission);
+        q.Parameters.AddWithValue("key",key);
+        q.Parameters.AddWithValue("fingerprint",fingerprint);
+        q.Parameters.AddWithValue("booking",pair.Booking);
+        q.Parameters.AddWithValue("snapshot",pair.Snapshot);
+        Need(await q.ExecuteNonQueryAsync(ct)==1,"Expected one exact synthetic historical receipt.");
     }
 
     private static async Task PendingAsync(NpgsqlConnection c,NpgsqlTransaction tx,string xid,int count,bool full,
@@ -332,12 +358,13 @@ internal static class PendingHoldWitnessProof
                AND (SELECT count(*)=1 FROM migo_c3b2c1_guard.witness WHERE command_xid::text=@xid AND candidate_ttl=@candidate)
                AND (SELECT count(*)=@count AND bool_and(command_xid::text=@xid) FROM migo_c3b2c1_guard.stamp)
                AND migo_c3b2c1_guard.closed_graph(pg_current_xact_id_if_assigned())=@full
-               AND (SELECT count(*)=CASE WHEN @full THEN 1 ELSE 0 END FROM migo_hold_history.receipt)
+               AND (SELECT count(*)=CASE WHEN @full THEN 1 ELSE 0 END FROM migo_hold_history.receipt WHERE key_digest=@key)
                AND @candidate>clock_timestamp()
             """,c,tx);
         q.Parameters.AddWithValue("xid",xid);
         q.Parameters.AddWithValue("count",count);
         q.Parameters.AddWithValue("full",full);
+        q.Parameters.AddWithValue("key",Key);
         q.Parameters.AddWithValue("candidate",candidate);
         Need(await q.ExecuteScalarAsync(ct)is true,"Pending exact graph, native stamps, XID или живой TTL не подтверждены.");
     }
@@ -364,15 +391,52 @@ internal static class PendingHoldWitnessProof
         return ttl;
     }
 
+    private static async Task CleanupReadsAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct)
+    {
+        // SET ROLE используется только fixture bootstrap: у cleanup NOLOGIN, нет membership или
+        // разрешения на ручной вызов из продукта. Подтверждаем не просто форму policy в каталоге.
+        await ControlAsync(c,tx,"SET LOCAL ROLE migo_c3b2c1_cleanup",ct);
+        await using var q=new NpgsqlCommand("""
+            SELECT current_user='migo_c3b2c1_cleanup' AND session_user='migo_bootstrap'
+               AND row_security_active('migo_hold_history.receipt'::regclass)
+               AND row_security_active('migo_booking.allocation'::regclass)
+               AND (SELECT count(*)=1 FROM migo_hold_history.receipt)
+               AND EXISTS(SELECT FROM migo_hold_history.receipt WHERE (tenant_id,subject_id,venue_id,admission_id,key_digest,booking_id,snapshot_id)
+                    =(@t,@subject,@v,@admission,@key,@new,@new_snapshot))
+               AND NOT EXISTS(SELECT FROM migo_hold_history.receipt WHERE key_digest=@prior_key)
+               AND NOT EXISTS(SELECT FROM migo_booking.booking WHERE tenant_id=@other OR id=@prior_booking)
+               AND (SELECT count(*)=4 FROM migo_booking.snapshot_requirement)
+               AND (SELECT count(*)=4 FROM migo_booking.allocation)
+            """,c,tx);
+        Common(q);
+        q.Parameters.AddWithValue("prior_key",PriorKey);
+        q.Parameters.AddWithValue("prior_booking",Prior.Booking);
+        q.Parameters.AddWithValue("other",OtherTenant);
+        Need(await q.ExecuteScalarAsync(ct)is true,"Cleanup читает только exact candidate и child scope; prior A и B скрыты.");
+        await ControlAsync(c,tx,"RESET ROLE",ct);
+    }
+
     private static async Task<string> ImageAsync(NpgsqlConnection c,CancellationToken ct)
     {
-        await using var q=new NpgsqlCommand("""
-            SELECT NOT EXISTS(SELECT FROM migo_hold_history.receipt)
-              AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.witness)
-              AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.stamp)
+        await using(var q=new NpgsqlCommand("""
+            SELECT (SELECT count(*)=1 FROM migo_hold_history.receipt)
+               AND EXISTS(SELECT FROM migo_hold_history.receipt WHERE (tenant_id,subject_id,venue_id,admission_id,key_digest,booking_id,snapshot_id)
+                    =(@t,@subject,@v,@admission,@prior_key,@prior_booking,@prior_snapshot))
+               AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.witness)
+               AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.stamp)
+            """,c))
+        {
+            Common(q);
+            q.Parameters.AddWithValue("prior_key",PriorKey);
+            q.Parameters.AddWithValue("prior_booking",Prior.Booking);
+            q.Parameters.AddWithValue("prior_snapshot",Prior.Snapshot);
+            Need(await q.ExecuteScalarAsync(ct)is true,"Observer видит только ранее сохранённую unrelated history, без candidate/witness.");
+        }
+        await using var receipts=new NpgsqlCommand("""
+            SELECT jsonb_agg(to_jsonb(r) ORDER BY tenant_id,subject_id,key_digest)::text FROM migo_hold_history.receipt r
             """,c);
-        Need(await q.ExecuteScalarAsync(ct)is true,"Observer видит private rows или историческую квитанцию замены.");
-        return await EnrolledHoldAvailabilityProof.ImageAsync(c,ct);
+        var history=await receipts.ExecuteScalarAsync(ct) as string??throw new ProofFailure("Нет независимой history image.");
+        return await EnrolledHoldAvailabilityProof.ImageAsync(c,ct)+"|"+history;
     }
 
     private static async Task UnchangedAsync(NpgsqlConnection c,string baseline,CancellationToken ct)

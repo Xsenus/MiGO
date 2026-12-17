@@ -11,6 +11,28 @@ BEGIN
             AND conname='history_fixture_holder_key' AND convalidated AND NOT condeferrable) THEN
         RAISE check_violation USING MESSAGE='C3B2C1 requires its isolated baseline';
     END IF;
+    -- Exact child RLS не скрывает лишний допустимый child: native D3 допускает не более двух типов,
+    -- одну requirement на тип и одну allocation на requirement; NULL не обходит native FK.
+    IF (SELECT count(*) FROM pg_constraint c
+          WHERE (c.conrelid,pg_get_constraintdef(c.oid,false)) IN (
+             ('migo_booking.snapshot_requirement'::regclass,$d$CHECK ((kind = ANY (ARRAY['court'::text, 'coach'::text])))$d$),
+             ('migo_booking.snapshot_requirement'::regclass,'UNIQUE (tenant_id, booking_id, snapshot_id, kind)'),
+             ('migo_booking.snapshot_requirement'::regclass,
+              'FOREIGN KEY (tenant_id, booking_id, snapshot_id, venue_id, game) REFERENCES migo_booking.booking_snapshot(tenant_id, booking_id, id, venue_id, game) ON DELETE RESTRICT'),
+             ('migo_booking.allocation'::regclass,$d$CHECK ((kind = ANY (ARRAY['court'::text, 'coach'::text])))$d$),
+             ('migo_booking.allocation'::regclass,'UNIQUE (tenant_id, booking_id, snapshot_id, requirement_id)'),
+             ('migo_booking.allocation'::regclass,
+              'FOREIGN KEY (tenant_id, booking_id, snapshot_id, requirement_id, venue_id, kind, during) REFERENCES migo_booking.snapshot_requirement(tenant_id, booking_id, snapshot_id, id, venue_id, kind, during) ON DELETE RESTRICT'))
+            AND c.convalidated AND c.conenforced AND NOT c.condeferrable
+            AND (c.contype<>'f' OR (SELECT count(*)=4 AND bool_and(t.tgisinternal AND t.tgenabled IN ('O','A'))
+                                     FROM pg_trigger t WHERE t.tgconstraint=c.oid)))<>6
+       OR (SELECT count(*) FROM pg_attribute a WHERE a.attnotnull AND NOT a.attisdropped AND
+           ((a.attrelid='migo_booking.snapshot_requirement'::regclass
+             AND a.attname IN ('tenant_id','booking_id','snapshot_id','id','venue_id','kind','game','during'))
+           OR (a.attrelid='migo_booking.allocation'::regclass
+             AND a.attname IN ('tenant_id','booking_id','snapshot_id','requirement_id','venue_id','kind','during'))))<>15 THEN
+        RAISE check_violation USING MESSAGE='C3B2C1 requires exact closed native child edges';
+    END IF;
 END;
 $$;
 
@@ -262,15 +284,35 @@ CREATE POLICY c3b2c1_read ON migo_c3b2c1_guard.stamp FOR SELECT TO migo_c3b2c1_c
 GRANT DELETE ON migo_c3b2c1_guard.stamp TO migo_c3b2c1_cleanup;
 CREATE POLICY c3b2c1_cleanup ON migo_c3b2c1_guard.stamp FOR DELETE TO migo_c3b2c1_cleanup USING (command_xid = pg_current_xact_id_if_assigned());
 GRANT SELECT (tenant_id,id,current_snapshot_id,state,expires_at,expired_at,holder_account_id,holder_admission_id,holder_venue_id,xmin) ON migo_booking.booking TO migo_c3b2c1_cleanup;
-CREATE POLICY c3b2c1_read ON migo_booking.booking FOR SELECT TO migo_c3b2c1_cleanup USING (EXISTS(SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned() AND tenant_id=w.tenant AND holder_venue_id=w.venue AND id IN (w.old_booking,w.new_booking)));
+CREATE POLICY c3b2c1_read ON migo_booking.booking FOR SELECT TO migo_c3b2c1_cleanup
+    USING (EXISTS (SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned()
+      AND booking.tenant_id=w.tenant AND booking.holder_venue_id=w.venue AND
+         (booking.id,booking.current_snapshot_id) IN ((w.old_booking,w.old_snapshot),(w.new_booking,w.new_snapshot))));
 GRANT SELECT (tenant_id,booking_id,id,venue_id,game,coach_required,version,xmin) ON migo_booking.booking_snapshot TO migo_c3b2c1_cleanup;
-CREATE POLICY c3b2c1_read ON migo_booking.booking_snapshot FOR SELECT TO migo_c3b2c1_cleanup USING (EXISTS(SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned() AND tenant_id=w.tenant AND venue_id=w.venue AND (booking_id,id) IN ((w.old_booking,w.old_snapshot),(w.new_booking,w.new_snapshot))));
+CREATE POLICY c3b2c1_read ON migo_booking.booking_snapshot FOR SELECT TO migo_c3b2c1_cleanup
+    USING (EXISTS (SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned()
+      AND booking_snapshot.tenant_id=w.tenant AND booking_snapshot.venue_id=w.venue AND
+         (booking_snapshot.booking_id,booking_snapshot.id) IN ((w.old_booking,w.old_snapshot),(w.new_booking,w.new_snapshot))));
 GRANT SELECT (tenant_id,booking_id,snapshot_id,id,venue_id,kind,game,buffer_before_seconds,buffer_after_seconds,during,xmin) ON migo_booking.snapshot_requirement TO migo_c3b2c1_cleanup;
-CREATE POLICY c3b2c1_read ON migo_booking.snapshot_requirement FOR SELECT TO migo_c3b2c1_cleanup USING (EXISTS(SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned() AND tenant_id=w.tenant AND venue_id=w.venue AND ((booking_id,snapshot_id)=(w.old_booking,w.old_snapshot) OR (booking_id,snapshot_id)=(w.new_booking,w.new_snapshot))));
+CREATE POLICY c3b2c1_read ON migo_booking.snapshot_requirement FOR SELECT TO migo_c3b2c1_cleanup
+    USING (EXISTS (SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned()
+      AND snapshot_requirement.tenant_id=w.tenant AND snapshot_requirement.venue_id=w.venue AND
+         (((snapshot_requirement.booking_id,snapshot_requirement.snapshot_id)=(w.old_booking,w.old_snapshot)
+             AND snapshot_requirement.id=ANY(w.old_req))
+          OR ((snapshot_requirement.booking_id,snapshot_requirement.snapshot_id)=(w.new_booking,w.new_snapshot)
+             AND snapshot_requirement.id=ANY(w.new_req)))));
 GRANT SELECT (tenant_id,id,booking_id,snapshot_id,requirement_id,venue_id,kind,resource_id,during,state,xmin) ON migo_booking.allocation TO migo_c3b2c1_cleanup;
-CREATE POLICY c3b2c1_read ON migo_booking.allocation FOR SELECT TO migo_c3b2c1_cleanup USING (EXISTS(SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned() AND tenant_id=w.tenant AND venue_id=w.venue AND ((booking_id,snapshot_id)=(w.old_booking,w.old_snapshot) OR (booking_id,snapshot_id)=(w.new_booking,w.new_snapshot))));
+CREATE POLICY c3b2c1_read ON migo_booking.allocation FOR SELECT TO migo_c3b2c1_cleanup
+    USING (EXISTS (SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned()
+      AND allocation.tenant_id=w.tenant AND allocation.venue_id=w.venue AND
+         (((allocation.booking_id,allocation.snapshot_id)=(w.old_booking,w.old_snapshot) AND allocation.id=ANY(w.old_alloc))
+          OR ((allocation.booking_id,allocation.snapshot_id)=(w.new_booking,w.new_snapshot) AND allocation.id=ANY(w.new_alloc)))));
 GRANT SELECT (tenant_id,subject_id,venue_id,admission_id,operation,key_digest,intent_version,intent_digest,booking_id,snapshot_id,outcome,xmin) ON migo_hold_history.receipt TO migo_c3b2c1_cleanup;
-CREATE POLICY c3b2c1_read ON migo_hold_history.receipt FOR SELECT TO migo_c3b2c1_cleanup USING (EXISTS(SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned() AND (tenant_id,subject_id,operation,key_digest)=(w.tenant,w.subject,w.operation,w.key_digest)));
+CREATE POLICY c3b2c1_read ON migo_hold_history.receipt FOR SELECT TO migo_c3b2c1_cleanup
+    USING (EXISTS (SELECT FROM migo_c3b2c1_guard.witness w WHERE w.command_xid=pg_current_xact_id_if_assigned()
+      AND (receipt.tenant_id,receipt.subject_id,receipt.venue_id,receipt.admission_id,receipt.operation,
+          receipt.key_digest,receipt.booking_id,receipt.snapshot_id)=
+          (w.tenant,w.subject,w.venue,w.admission,w.operation,w.key_digest,w.new_booking,w.new_snapshot)));
 
 CREATE CONSTRAINT TRIGGER c3b2c1_witness_commit AFTER INSERT ON migo_c3b2c1_guard.witness
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION migo_c3b2c1_guard.commit_guard();

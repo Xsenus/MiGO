@@ -14,7 +14,7 @@ from probe_booking_holder import ACTORS as HOLDERS
 from probe_historical_hold_receipt import (MANIFEST as HISTORY_MANIFEST, ROLES as HISTORY_ROLES,
                                            exact as history_exact, prepare as history_baseline)
 from probe_joined_session import ACTORS as D2, metadata
-from probe_resolver_acl import RESOLVER, bootstrap, require
+from probe_resolver_acl import RESOLVER, bootstrap, require, sql_result
 from run_stand import Database, ROOT, clean_env
 
 SCHEMA = "migo_c3b2c1_guard"
@@ -113,16 +113,26 @@ def exact(db,spec,drift=""):
 
 def install(db):
     cluster_marker(db)
-    require(bootstrap(db,"C3B2C1 before overlay: old held A/B, no prior receipt",f"""
-          SELECT (SELECT count(*)=2 AND count(DISTINCT tenant_id)=2 AND bool_and(state='held') FROM migo_booking.booking)
-             AND (SELECT count(*)=4 AND bool_and(state='held') FROM migo_booking.allocation)
-             AND NOT EXISTS(SELECT FROM migo_hold_history.receipt) AND to_regnamespace('{SCHEMA}') IS NULL;
+    require(bootstrap(db,"C3B2C1 before overlay: old held A/B and distinct prior history, no candidate receipt",f"""
+          SELECT (SELECT count(*)=3 AND count(DISTINCT tenant_id)=2 AND bool_and(state='held') FROM migo_booking.booking)
+             AND (SELECT count(*)=6 AND bool_and(state='held') FROM migo_booking.allocation)
+             AND (SELECT count(*)=1 FROM migo_hold_history.receipt) AND to_regnamespace('{SCHEMA}') IS NULL;
         """)=="t","C3B2C1 invalid pre-overlay baseline.")
     bootstrap(db,"C3B2C1 only private NOLOGIN cleanup",f"""
         CREATE ROLE {GUARD} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
     """,database="postgres")
-    bootstrap(db,"C3B2C1 disposable overlay only","BEGIN; SET LOCAL ROLE migo_owner; SET LOCAL search_path=pg_catalog,pg_temp;\n"+
-              SQL.read_text(encoding="utf-8")+f"\nRESET ROLE; ALTER FUNCTION {SCHEMA}.commit_guard() OWNER TO {GUARD}; COMMIT;")
+    overlay=SQL.read_text(encoding="utf-8")
+    begin="BEGIN; SET LOCAL ROLE migo_owner; SET LOCAL search_path=pg_catalog,pg_temp;\n"
+    drift=db.psql("migo_bootstrap","migo_stand",sql=begin+
+        "ALTER TABLE migo_booking.allocation DROP CONSTRAINT allocation_kind_check;\n"+overlay+"\nCOMMIT;",timeout=12)
+    sql_result(drift,"C3B2C1 closed child contract drift before DDL",expected_failure="23514")
+    require("C3B2C1 requires exact closed native child edges" in drift.stderr
+            and bootstrap(db,"C3B2C1 rejected child drift is fully rolled back",f"""
+                SELECT to_regnamespace('{SCHEMA}') IS NULL AND EXISTS (SELECT FROM pg_constraint
+                   WHERE conrelid='migo_booking.allocation'::regclass AND conname='allocation_kind_check' AND convalidated);
+            """)=="t","Native child prerequisite drift not rejected before overlay.")
+    bootstrap(db,"C3B2C1 disposable overlay only",begin+overlay+
+              f"\nRESET ROLE; ALTER FUNCTION {SCHEMA}.commit_guard() OWNER TO {GUARD}; COMMIT;")
 
 
 def main():
@@ -162,16 +172,16 @@ def main():
                 ):
                     require(not exact(db,spec,drift),"C3B2C1 accepted synthetic ACL/RLS/constraint-trigger drift.")
                 require(exact(db,spec) and old_rights(db)==old,"C3B2C1 drift rollback or existing profile changed.")
-                print("C3B2C1 manifest: only scoped NOLOGIN SELECT/private DELETE, prior effective grants unchanged; no writer LOGIN. ACL/PUBLIC policy/deferred trigger drift rejected.",flush=True)
+                print("C3B2C1 manifest: only scoped NOLOGIN SELECT/private DELETE, prior effective grants unchanged; no writer LOGIN. ACL/PUBLIC policy/deferred trigger/native child prerequisite drift rejected.",flush=True)
                 probe(db,a.dotnet,seed=False)
                 require(exact(db,spec) and old_rights(db)==old,"C3B2C1 runtime changed effective access.")
-                require(bootstrap(db,"C3B2C1 no private rows, no historical outcome or extra fixture backend",f"""
+                require(bootstrap(db,"C3B2C1 no private rows/new historical outcome or extra fixture backend",f"""
                     SELECT NOT EXISTS(SELECT FROM {SCHEMA}.witness) AND NOT EXISTS(SELECT FROM {SCHEMA}.stamp)
-                       AND NOT EXISTS(SELECT FROM migo_hold_history.receipt)
+                       AND (SELECT count(*)=1 FROM migo_hold_history.receipt)
                        AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid())
                 """)=="t","C3B2C1 temporary rows/backend not clean.")
         require(not folder.exists(),"C3B2C1 disposable cluster not removed.")
-        print("C3B2C1 cleanup: no witness/stamp/history, no extra backend or writer LOGIN, disposable cluster removed.",flush=True)
+        print("C3B2C1 cleanup: no witness/stamp/new receipt, prior history unchanged, no extra backend or writer LOGIN, disposable cluster removed.",flush=True)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as error:
