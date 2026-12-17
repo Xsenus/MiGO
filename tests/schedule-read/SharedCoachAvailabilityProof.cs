@@ -64,7 +64,7 @@ internal static partial class PendingHoldWitnessProof
                     Need(await mutate.ExecuteNonQueryAsync(ct)==0,"FORCE RLS разрешил менять typed demand на том же XID.");
 
                 var result=await CompareScopedAvailabilityAsync(owner,tx,xid,revision,pair,SharedRead,ct);
-                Need(result==(AvailabilityDecision.Occupied,2),
+                Need(result==new ReadObservation(AvailabilityDecision.Occupied,2,2),
                     "На одном A1 demand обе реализации должны пройти свободный court и увидеть занятый shared coach.");
                 await ControlAsync(owner,tx,$"SET LOCAL ROLE {SharedRead.OccupancyRole}",ct);
                 var shifted=pair[0] with {Window=pair[0].Window with {End=pair[0].Window.End.AddTicks(10)}};
@@ -129,7 +129,12 @@ internal static partial class PendingHoldWitnessProof
         await tx.CommitAsync(ct);
     }
 
-    private static async Task<string> PinSharedDemandAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct)
+    private static Task<string> PinSharedDemandAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct)=>
+        PinScopedDemandAsync(c,tx,SharedGame,SharedGame.AddMinutes(20),Pads[0],Pads[1],Pads[2],Pads[3],ct);
+
+    // Единственная private запись current XID. Оба диапазона строятся PostgreSQL из фиксированного fixture case.
+    private static async Task<string> PinScopedDemandAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        DateTimeOffset start,DateTimeOffset end,int courtBefore,int courtAfter,int coachBefore,int coachAfter,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
             WITH latest AS MATERIALIZED (
@@ -149,10 +154,10 @@ internal static partial class PendingHoldWitnessProof
         Common(q);
         q.Parameters.AddWithValue("court",Court);
         q.Parameters.AddWithValue("coach",Coach);
-        q.Parameters.AddWithValue("start",SharedGame);
-        q.Parameters.AddWithValue("end",SharedGame.AddMinutes(20));
-        q.Parameters.AddWithValue("cb",Pads[0]); q.Parameters.AddWithValue("ca",Pads[1]);
-        q.Parameters.AddWithValue("hb",Pads[2]); q.Parameters.AddWithValue("ha",Pads[3]);
+        q.Parameters.AddWithValue("start",start);
+        q.Parameters.AddWithValue("end",end);
+        q.Parameters.AddWithValue("cb",courtBefore); q.Parameters.AddWithValue("ca",courtAfter);
+        q.Parameters.AddWithValue("hb",coachBefore); q.Parameters.AddWithValue("ha",coachAfter);
         return await q.ExecuteScalarAsync(ct) as string??throw new ProofFailure("Не закреплён exact typed demand по current D5.");
     }
 
