@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "recorder": "migo_d6b5_recorder",
+  "scopedReaders": ["migo_d6b5_reader_a", "migo_d6b5_reader_b"],
+  "event": "booking.enrolled_hold_confirmed",
+  "eventVersion": 1,
+  "relations": ["migo_d6b5_effect.audit_transition", "migo_d6b5_effect.outbox_event"],
+  "recorderUsage": ["migo_catalog", "migo_session_store", "migo_d6b4b_gate", "migo_d6b5_effect"],
+  "recorderExecute": [
+    "migo_catalog.tenant_scope()", "migo_session_store.scope_uuid(text)", "migo_d6b4b_gate.allowed_org(uuid)",
+    "migo_d6b5_effect.exact_target(uuid,uuid,uuid,uuid)", "migo_d6b5_effect.record_receipt()",
+    "migo_d6b5_effect.pending_same_xid()"
+  ],
+  "recorderSelect": "tenant_id venue_id booking_id snapshot_id event_kind event_version xmin",
+  "recorderInsert": "tenant_id venue_id booking_id snapshot_id",
+  "readerUsage": ["migo_catalog", "migo_session_store", "migo_d6b5_effect"],
+  "readerExecute": [
+    "migo_catalog.tenant_scope()", "migo_session_store.scope_uuid(text)", "migo_d6b5_effect.reader_scope(uuid,uuid)"
+  ],
+  "readerSelect": "tenant_id venue_id event_kind event_version recorded_at"
+}

@@ -28,7 +28,7 @@ SQL = ROOT / "infra/stand"
 EXEC = "migo_d6b4b_exec."
 
 
-def exact_acl(db, baseline, spec, *, drift=""):
+def exact_acl(db, baseline, spec, *, drift="", effects=False):
     expected = set()
     derivation = json.loads(json.dumps(baseline).replace("d6b3", "d6b4b"))
     derivation["reader"]["usage"].append(EXEC.rstrip("."))
@@ -37,6 +37,9 @@ def exact_acl(db, baseline, spec, *, drift=""):
                "execute": ["migo_catalog.tenant_scope()", "migo_session_store.scope_uuid(text)", "migo_d6b4b_gate.allowed_org(uuid)"]
                           +[EXEC+x for x in (*spec["publicActorFunctions"], *spec["privateFunctions"])],
                "select": spec["guardSelect"], "update": spec["guardUpdate"], "insert": spec["guardInsert"]}
+    if effects:
+        mutator["usage"] = [*mutator["usage"], "migo_d6b5_effect"]
+        mutator["execute"].append("migo_d6b5_effect.pending_same_xid()")
     for who, role in ((ACTORS[0],derivation["reader"]), (ACTORS[1],derivation["reader"]),
                       (READ_GUARD,derivation["guard"]), (WRITE_GUARD,mutator)):
         expected.update((who,p.upper(),x,"") for p in ("usage","execute") for x in role[p])
@@ -101,6 +104,25 @@ def live(db,dotnet):
         """)=="t","Остались D6B4B временные реквизиты/роль/backend.")
 
 
+def install_executor(db,spec):
+    bootstrap(db,"D6B4B narrow versioned invariants, no grants", "BEGIN; SET LOCAL ROLE migo_owner;\n"+
+        (SQL/"d6b4b-enrolled-invariants-v1.sql").read_text(encoding="utf-8")+"\nCOMMIT;")
+    require(bootstrap(db,"no actor by versioned DDL",f"""
+       SELECT to_regnamespace('migo_d6b4b_exec') IS NULL
+         AND NOT EXISTS(SELECT FROM pg_roles WHERE rolname IN ({quoted_roles(ROLES)}));
+    """)=="t","Версионированный DDL неожиданно создал actor или executor.")
+    bootstrap(db,"D6B4B distinct sealed fixture roles","".join(
+        f"CREATE ROLE {r} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
+        for r in ROLES),database="postgres")
+    bootstrap(db,"D6B4B synthetic-only executor closed in one transaction",
+        "BEGIN; SET LOCAL ROLE migo_owner;\n"+render(execute=True)+
+        (SQL/"d6b4b-executor-acl.sql").read_text(encoding="utf-8")+"\n"+
+        (SQL/"d6b4b-executor.sql").read_text(encoding="utf-8")+"\nRESET ROLE;"+
+        "".join(f"ALTER FUNCTION {f} OWNER TO {READ_GUARD};" for f in signatures(execute=True))+
+        "".join(f"ALTER FUNCTION {EXEC}{f} OWNER TO {WRITE_GUARD};"
+                for f in (*spec["publicActorFunctions"],*spec["privateFunctions"]))+"COMMIT;")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
@@ -131,22 +153,7 @@ def main():
             with db.start():
                 setup_profile(db,args.dotnet,d5)
                 install_prepare(db)
-                bootstrap(db,"D6B4B narrow versioned invariants, no grants", "BEGIN; SET LOCAL ROLE migo_owner;\n"+
-                    (SQL/"d6b4b-enrolled-invariants-v1.sql").read_text(encoding="utf-8")+"\nCOMMIT;")
-                require(bootstrap(db,"no actor by versioned DDL",f"""
-                   SELECT to_regnamespace('migo_d6b4b_exec') IS NULL
-                     AND NOT EXISTS(SELECT FROM pg_roles WHERE rolname IN ({quoted_roles(ROLES)}));
-                """)=="t","Версионированный DDL неожиданно создал actor или executor.")
-                bootstrap(db,"D6B4B distinct sealed fixture roles","".join(
-                    f"CREATE ROLE {r} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
-                    for r in ROLES),database="postgres")
-                bootstrap(db,"D6B4B synthetic-only executor closed in one transaction",
-                    "BEGIN; SET LOCAL ROLE migo_owner;\n"+render(execute=True)+
-                    (SQL/"d6b4b-executor-acl.sql").read_text(encoding="utf-8")+"\n"+
-                    (SQL/"d6b4b-executor.sql").read_text(encoding="utf-8")+"\nRESET ROLE;"+
-                    "".join(f"ALTER FUNCTION {f} OWNER TO {READ_GUARD};" for f in signatures(execute=True))+
-                    "".join(f"ALTER FUNCTION {EXEC}{f} OWNER TO {WRITE_GUARD};"
-                            for f in (*spec["publicActorFunctions"],*spec["privateFunctions"]))+"COMMIT;")
+                install_executor(db,spec)
                 require(exact_acl(db,baseline,spec) and not exact_acl(db,baseline,spec,drift=
                     "GRANT UPDATE(state) ON migo_booking.booking TO migo_d6b4b_a;") and not exact_acl(db,baseline,spec,drift=
                     "ALTER TABLE migo_booking.booking DISABLE TRIGGER d6b4b_precommit;")

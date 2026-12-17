@@ -4,6 +4,7 @@ using MiGO.Stand;
 using Npgsql;
 using static MiGO.Schedule.ReadProbe.EffectiveAvailabilityD5Proof;
 using static MiGO.Schedule.ReadProbe.EnrolledHoldAvailabilityProof;
+using static MiGO.Schedule.ReadProbe.EnrolledHoldEffectsProof;
 
 namespace MiGO.Schedule.ReadProbe;
 
@@ -13,11 +14,11 @@ internal static class EnrolledHoldExecutionProof
         Court=Id(3,1),Coach=Id(3,3),Admission=Id(7,6),ASession=Id(5,6),BSession=Id(5,16);
     private const string FirstKey="fixture-enrolled-confirm";
 
-    internal static async Task<int> RunAsync(string path)
+    internal static async Task<int> RunAsync(string path,bool effects=false)
     {
         var socket=StandSocket.Find(path);
         if(socket is null||!Console.IsInputRedirected)return 2;
-        var keys=new string[7];
+        var keys=new string[effects?9:7];
         for(var i=0;i<keys.Length;i++)
         {
             var input=await Console.In.ReadLineAsync();
@@ -55,14 +56,18 @@ internal static class EnrolledHoldExecutionProof
             var a2Day=await DayAsync(observer,A,OtherVenue,ct);
             var bDay=await DayAsync(observer,B,Venue,ct);
             await GrantAsync(owner,aDay,ct);
-            await GrantAsync(owner,a2Day,ct);
+            if(!effects) await GrantAsync(owner,a2Day,ct); // D6B5 pre-recorder proof already issued the exact same synthetic A2 grant.
             await GrantAsync(owner,bDay,ct);
             var first=Target(1);
             var other=Target(2);
+            var forcedFailure=Target(4);
             var start=aDay.Start.AddHours(9);
             await SeedAsync(owner,A,first,Court,start,start.AddHours(1),ct);
             await SeedAsync(owner,B,first,Court,start,start.AddHours(1),ct);
             await SeedAsync(owner,A,other,Court,start.AddHours(4),start.AddHours(4.5),ct);
+            if(effects)
+                await SeedAsync(owner,A,forcedFailure,Court,start.AddMinutes(335),start.AddMinutes(350),ct);
+            var initialEffectImage=effects?await ImageEffectsAsync(observer,ct):"";
 
             stage="conservative SQL barrier and actual actor isolation";
             await PublishAsync(owner,aDay,1,Edition.SplitOpening,ct);
@@ -97,8 +102,9 @@ internal static class EnrolledHoldExecutionProof
             await RequireRawDenied(wa,a,first with {Venue=OtherVenue},FirstKey,3,ct);
             Require(await ea.ExecuteAsync(b,first,FirstKey,ct)==EnrolledExecution.Denied &&
                     await ea.ExecuteAsync(a,first,FirstKey,ct)==EnrolledExecution.PolicyDenied,"Closed или чужой клуб не должны записаться.");
-            await RawPrivilegesAsync(wa,prep,d4,a,first,ct);
-            Require(await ImageAsync(observer,ct)==before,"Нет эффектов закрытия, split openings или запрещённого raw.");
+            await RawPrivilegesAsync(wa,prep,d4,a,first,ct,effects);
+            Require(await ImageAsync(observer,ct)==before&&(!effects||await ImageEffectsAsync(observer,ct)==initialEffectImage),
+                "Нет эффектов закрытия, split openings или запрещённого raw.");
             Console.WriteLine("Enrolled executor D6B4B: general D5 accepts split openings, private DB guard denies conservatively; same raw open revision passes pending then cannot write once a newer closed edition is published; wrong scope and raw DML/old roles denied.");
 
             stage="exact in-place, same XID, authorized replay and reconcile";
@@ -107,7 +113,8 @@ internal static class EnrolledHoldExecutionProof
             Task<EnrolledExecution>? competing=null;
             var committed=await ea.ExecuteAsync(a,first,FirstKey,ct,async (attempt,token)=>
             {
-                Require(!pending&&attempt.BackendPid==writerPid&&await ImageAsync(observer,token)==before,
+                Require(!pending&&attempt.BackendPid==writerPid&&await ImageAsync(observer,token)==before
+                        &&(!effects||await ImageEffectsAsync(observer,token)==initialEffectImage),
                     "Same-XID pending root/pair/receipt не должны быть видны независимому backend.");
                 pending=true;
                 competing=recover.ExecuteAsync(a,first,FirstKey,token);
@@ -122,6 +129,15 @@ internal static class EnrolledHoldExecutionProof
                     await OutcomeAsync(observer,B,first,ct)==new Outcome("confirmed",2,1,1),
                 "Клуб B может отдельно подтвердить совпадающие local IDs и ключ.");
             var after=await ImageAsync(observer,ct);
+            var committedEffects=effects?await ImageEffectsAsync(observer,ct):"";
+            if(effects)
+            {
+                Require(await CountAsync(observer,A,first,ct)==(1,1)&&await CountAsync(observer,B,first,ct)==(1,1)&&
+                        await CountAsync(observer,A,other,ct)==(0,0)&&await CountAsync(observer,A,
+                            new HolderTarget(OtherVenue,Id(8,81),Id(9,81)),ct)==(0,0),
+                    "Требуется по exact audit/outbox на committed A/B и ноль на ещё held цели.");
+                Console.WriteLine("Enrolled effects D6B5: one exact audit/outbox in the existing same-XID confirmation witness; both invisible before commit; actual same-key waiter creates no duplicate and held rows have nothing.");
+            }
             var alternativeSession=Id(5,78);
             _=await IssueSessionAsync(owner,alternativeSession,shortLived:false,ct);
             var alternative=a with {Session=new(alternativeSession,new(A,Account))};
@@ -141,11 +157,19 @@ internal static class EnrolledHoldExecutionProof
                     await ordinary.ConfirmObservedAsync(b,originalD4,ct) is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null},
                 "Старый D4 на same key использует своё пространство, не enrolled receipt.");
             Console.WriteLine("Enrolled executor D6B4B: in-place exact pair/receipt in one XID; actual same-key contender waits on tenant then replays; independent PG reconciliation with another live session of same admission has no effect; B and ordinary D4 namespace separate.");
+            if(effects)
+            {
+                await VerifyObserversAsync(socket,keys[7],keys[8],ct);
+                Require(await ImageEffectsAsync(observer,ct)==committedEffects,
+                    "Replay, reconcile и legitimate ordinary D4 не должны дописывать enrolled effects.");
+                Console.WriteLine("Enrolled effects D6B5: independent raw observers see only their A1/B1 narrow metadata, not cross-tenant/A2/empty or booking IDs; legacy D4 and replay leave both images unchanged.");
+            }
 
             stage="late session authority and real deferred TTL rejection";
             await PublishAsync(owner,aDay,6,Edition.Normal,ct);
             var later=await ImageAsync(observer,ct);
             await RebindDeniedAsync(wa,observer,a,alternative,other,later,ct);
+            if(effects) Require(await ImageEffectsAsync(observer,ct)==committedEffects,"Rebind rollback изменил effects.");
             Require(await NoWitnessAsync(observer,ct) &&
                     await recover.ReconcileAsync(alternative,other,"fixture-pending-rebind",ct)==EnrolledExecution.Indeterminate,
                 "Подмена незавершённой сессии не оставила квитанции или scoped witness.");
@@ -161,6 +185,7 @@ internal static class EnrolledHoldExecutionProof
                 await WaitExpiryAsync(observer,sessionDeadline,token);
             });
             Require(afterEffects&&late==EnrolledExecution.RolledBack&&await NoWitnessAsync(observer,ct)&&await ImageAsync(observer,ct)==later&&
+                    (!effects||await ImageEffectsAsync(observer,ct)==committedEffects)&&
                     await recover.ReconcileAsync(a,other,"fixture-session-ttl",ct)==EnrolledExecution.Indeterminate,
                 "При поздней потере D1 сессии не должно остаться пары, receipt или смены state.");
             var shortHold=Target(3);
@@ -185,9 +210,32 @@ internal static class EnrolledHoldExecutionProof
                 catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.CheckViolation&&ex.ConstraintName=="d6b4b_precommit") { }
             }
             Require(await ImageAsync(observer,ct)==beforeRaw&&await NoWitnessAsync(observer,ct)&&
-                    await recover.ReconcileAsync(a,shortHold,rawKey,ct)==EnrolledExecution.Indeterminate,
+                    (!effects||await ImageEffectsAsync(observer,ct)==committedEffects)&&await recover.ReconcileAsync(a,shortHold,rawKey,ct)==EnrolledExecution.Indeterminate,
                 "Подтверждённый отказ DB COMMIT не оставляет эффектов.");
             Console.WriteLine("Enrolled executor D6B4B: pending DML cannot rebind to another live D1 session of same admission; explicit and deferred checks deny. Late session/hold TTL roll back all effects; no retained witness, receipt or history change.");
+
+            if(effects)
+            {
+                stage="D6B5 deferred fixture constraint after all effects";
+                await using var c=await wa.OpenConnectionAsync(ct);
+                await using var tx=await c.BeginTransactionAsync(ct);
+                Require(await StandEnrolledExecutor.BindLeaseAsync(c,tx,a,forcedFailure,false,ct),"Нет tenant lock для deferred fixture.");
+                await PostgresLedgerInsert.LockAsync(c,tx,A,[Court,Coach],ct);
+                Require(await StandEnrolledExecutor.ApplyAsync(c,tx,"fixture-d6b5-fault",6,ct)&&
+                        await StandEnrolledExecutor.PendingAsync(c,tx,"fixture-d6b5-fault",ct)&&
+                        await ImageAsync(observer,ct)==beforeRaw&&await ImageEffectsAsync(observer,ct)==committedEffects,
+                    "Перед самим deferred fault должны существовать exact pending ledger, receipt, audit и outbox.");
+                try
+                {
+                    await tx.CommitAsync(ct);
+                    throw new ProofFailure("Не сработал отдельный fixture constraint после pending effects.");
+                }
+                catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.CheckViolation&&
+                                                   ex.ConstraintName=="d6b5_fixture_outbox_reject") { }
+                Require(await ImageAsync(observer,ct)==beforeRaw&&await ImageEffectsAsync(observer,ct)==committedEffects&&
+                        await NoWitnessAsync(observer,ct),"Deferred constraint оставил часть книги или след аудита/outbox.");
+                Console.WriteLine("Enrolled effects D6B5: rebind/session TTL/hold TTL and a distinct deferred outbox constraint after all same-XID pending effects leave exactly the previous immutable audit/outbox and ledger/receipt images.");
+            }
 
             stage="tenant ordered revoke and exact cleanup";
             await using(var c=await revoke.OpenConnectionAsync(ct))
@@ -206,10 +254,12 @@ internal static class EnrolledHoldExecutionProof
                     await ea.ExecuteAsync(a,other,"fixture-after-revoke",ct)==EnrolledExecution.Denied &&
                     await eb.ReconcileAsync(b,first,FirstKey,ct)==EnrolledExecution.Replayed &&
                     await ImageAsync(observer,ct)==beforeRaw&&await NoWitnessAsync(observer,ct)&&
+                    (!effects||await ImageEffectsAsync(observer,ct)==committedEffects)&&
                     await CleanAsync(wa,socket.Run,"migo_d6b4b_a",ct)==writerPid &&
                     await CleanAsync(reopened,socket.Run,"migo_d6b4b_a",ct)==reopenedPid,
                 "Не раскрываем результат после отзыва, B независимо и прежние leases очищены.");
             Console.WriteLine("Enrolled executor D6B4B: native revoke-first wait denies prior receipt and new effect under old admission; B remains authorized and same physical leases are clean.");
+            if(effects) Console.WriteLine("Enrolled effects D6B5: actual revoke-first and foreign held scope create no row; successful audit and outbox remain immutable and undispatched.");
             return 0;
         }
         catch(Exception e)
@@ -231,7 +281,7 @@ internal static class EnrolledHoldExecutionProof
     }
 
     private static async Task RawPrivilegesAsync(NpgsqlDataSource newSource,NpgsqlDataSource prepare,NpgsqlDataSource d4,
-        VerifiedVenueCalendarContext context,HolderTarget target,CancellationToken ct)
+        VerifiedVenueCalendarContext context,HolderTarget target,CancellationToken ct,bool effects)
     {
         await using(var actor=await newSource.OpenConnectionAsync(ct))
         {
@@ -239,6 +289,12 @@ internal static class EnrolledHoldExecutionProof
             await PrivilegeDenied(actor,"UPDATE migo_booking.booking SET state='confirmed' WHERE false",ct);
             await PrivilegeDenied(actor,"SELECT session_mark FROM migo_d6b4b_exec.pending_scope",ct);
             await PrivilegeDenied(actor,"INSERT INTO migo_d4_confirm.receipt(tenant_id) SELECT NULL::uuid WHERE false",ct);
+            if(effects)
+            {
+                await PrivilegeDenied(actor,"SELECT event_version FROM migo_d6b5_effect.audit_transition",ct);
+                await PrivilegeDenied(actor,"INSERT INTO migo_d6b5_effect.outbox_event(tenant_id) SELECT NULL::uuid WHERE false",ct);
+                await PrivilegeDenied(actor,"SELECT migo_d6b5_effect.pending_same_xid()",ct);
+            }
         }
         await using(var read=await prepare.OpenConnectionAsync(ct))
             await PrivilegeDenied(read,"SELECT migo_d6b4b_exec.apply('fixture-old-prepare',2)",ct);
