@@ -14,9 +14,11 @@ internal static partial class PendingHoldWitnessProof
         internal bool Live=>D1&&D2&&Hold;
     }
 
-    private enum FencePhase { ReadBoundary,D1ExpiredAfterTenant,D1ExpiredAfterResource,D1ExpiredAfterRow }
+    private readonly record struct PrewriteIdentity(Guid Subject,Guid Admission,Guid Session);
+    private enum FencePhase { ReadBoundary,D2InactiveBeforeTenant,HoldAbsentBeforeTenant,
+        D1ExpiredAfterTenant,D1ExpiredAfterResource,D1ExpiredAfterRow }
     private readonly record struct FenceObservation(FencePhase Phase,string Xid,int Pid,
-        int PairsStarted,int ResourcesStarted,int RowsStarted);
+        int TenantStarted,int PairsStarted,int ResourcesStarted,int RowsStarted);
 
     internal static async Task<int> RunManagedPrewriteRowAsync(string path)
     {
@@ -135,7 +137,10 @@ internal static partial class PendingHoldWitnessProof
         }
     }
 
-    private static async Task<FenceObservation> ObservePrewriteAsync(NpgsqlConnection c,Guid session,
+    private static Task<FenceObservation> ObservePrewriteAsync(NpgsqlConnection c,Guid session,
+        DateTimeOffset oldTtl,CancellationToken ct)=>ObservePrewriteAsync(c,new PrewriteIdentity(Subject,Admission,session),oldTtl,ct);
+
+    private static async Task<FenceObservation> ObservePrewriteAsync(NpgsqlConnection c,PrewriteIdentity identity,
         DateTimeOffset oldTtl,CancellationToken ct)
     {
         Need(System.Transactions.Transaction.Current is null,"Ambient transaction не входит в fixture.");
@@ -147,20 +152,31 @@ internal static partial class PendingHoldWitnessProof
             // Назначение top-level XID и SELECT FOR UPDATE не означают DML над предметными таблицами.
             await using var ownXid=new NpgsqlCommand("SELECT pg_current_xact_id()::text",c,tx);
             var xid=await ownXid.ExecuteScalarAsync(ct) as string??throw new ProofFailure("Нет исходного native xid8.");
+            var tenantStarts=0;
             var pairStarts=0;
             var resourceStarts=0;
             var rowStarts=0;
-            await NeedLiveAsync();
+            var initial=await ReadPrewriteFactsAsync(c,tx,identity,ct);
+            Need(c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),"До tenant gate нужен исходный lease.");
+            if(initial.D1&&(initial.D2!=initial.Hold))
+            {
+                Need(await NoManagedAdmissionDispatchAsync(c,tx,ct),
+                     "Ранний отказ не должен удерживать или ожидать tenant/resource/book lock.");
+                return new(initial.D2?FencePhase.HoldAbsentBeforeTenant:FencePhase.D2InactiveBeforeTenant,
+                    xid,pid,tenantStarts,pairStarts,resourceStarts,rowStarts);
+            }
+            Need(initial.Live,"До tenant gate требуются exact действующие D1/D2/Hold.");
             // Тот же арбитраж, который вызывает OwnerGateAsync после установки trusted LOCAL scope.
+            tenantStarts++;
             Need(await ScalarBoolAsync(c,tx,"SELECT migo_c2_gate.lock_current_tenant()",ct),"Нет canonical tenant gate.");
-            var afterTenant=await ReadPrewriteFactsAsync(c,tx,session,ct);
+            var afterTenant=await ReadPrewriteFactsAsync(c,tx,identity,ct);
             Need(afterTenant.D2&&afterTenant.Hold&&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),
                  "После tenant gate нужны отдельно действующие D2/Hold и исходный lease.");
             if(!afterTenant.D1)
             {
                 Need(await TenantHeldBeforePairAsync(c,tx,ct),
                      "D1 после tenant wait должен видеть выданный exact gate до любого чтения книги или resource lock.");
-                return new(FencePhase.D1ExpiredAfterTenant,xid,pid,pairStarts,resourceStarts,rowStarts);
+                return new(FencePhase.D1ExpiredAfterTenant,xid,pid,tenantStarts,pairStarts,resourceStarts,rowStarts);
             }
             Need(await ObservePairAsync(),"До resource locks не подтверждена исходная exact пара.");
             var ordered=await PrewriteResourceKeysAsync(c,tx,ct);
@@ -168,11 +184,11 @@ internal static partial class PendingHoldWitnessProof
             {
                 resourceStarts++;
                 await LockPrewriteResourceAsync(c,tx,key,ct);
-                var afterKey=await ReadPrewriteFactsAsync(c,tx,session,ct);
+                var afterKey=await ReadPrewriteFactsAsync(c,tx,identity,ct);
                 Need(afterKey.D2&&afterKey.Hold&&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),
                      "После resource wait нужны отдельно действующие D2/Hold и исходный lease.");
                 if(!afterKey.D1)
-                    return new(FencePhase.D1ExpiredAfterResource,xid,pid,pairStarts,resourceStarts,rowStarts);
+                    return new(FencePhase.D1ExpiredAfterResource,xid,pid,tenantStarts,pairStarts,resourceStarts,rowStarts);
             }
             Need(await ObservePairAsync(),"До row wait не подтверждена исходная exact пара.");
             await NeedLiveAsync();
@@ -180,10 +196,10 @@ internal static partial class PendingHoldWitnessProof
             Need(await LockHeldRootAsync(c,tx,oldTtl,ct),"Native row lock не вернул ту же held row после ожидания.");
             Need(await SameLeaseAsync(c,tx,xid,ct)&&c.ProcessID==pid&&await ObservePairAsync(),
                  "После row wait нужны тот же lease и та же exact pair.");
-            var facts=await ReadPrewriteFactsAsync(c,tx,session,ct);
+            var facts=await ReadPrewriteFactsAsync(c,tx,identity,ct);
             Need(facts.D2&&facts.Hold,"После row wait нужны отдельно действующие D2/Hold.");
             // Это предзаписная граница: выхода в DML, candidate или receipt у пробы нет.
-            return new(facts.Live?FencePhase.ReadBoundary:FencePhase.D1ExpiredAfterRow,xid,pid,pairStarts,resourceStarts,rowStarts);
+            return new(facts.Live?FencePhase.ReadBoundary:FencePhase.D1ExpiredAfterRow,xid,pid,tenantStarts,pairStarts,resourceStarts,rowStarts);
 
             Task<bool> ObservePairAsync()
             {
@@ -191,7 +207,7 @@ internal static partial class PendingHoldWitnessProof
                 return ExactPrewritePairAsync(c,tx,oldTtl,ct);
             }
 
-            async Task NeedLiveAsync()=>Need((await ReadPrewriteFactsAsync(c,tx,session,ct)).Live
+            async Task NeedLiveAsync()=>Need((await ReadPrewriteFactsAsync(c,tx,identity,ct)).Live
                  &&c.ProcessID==pid&&await SameLeaseAsync(c,tx,xid,ct),"До очередного lock требуются fresh exact D1/D2/Hold на том же lease.");
         }
         finally
@@ -232,7 +248,8 @@ internal static partial class PendingHoldWitnessProof
                  """,ct),"Нужен существующий trusted fixture owner, не новая роль/API.");
     }
 
-    private static async Task<PrewriteFacts> ReadPrewriteFactsAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid session,CancellationToken ct)
+    private static async Task<PrewriteFacts> ReadPrewriteFactsAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        PrewriteIdentity identity,CancellationToken ct)
     {
         // Диагностический comparator по D1/D2/Hold из d6c3b2c2a-authority-v1.sql.
         // Здесь pin неизменяем в приватном fixture-коде, не персистится и не даёт новых прав.
@@ -255,8 +272,11 @@ internal static partial class PendingHoldWitnessProof
               EXISTS(SELECT FROM migo_d6b2_fixture.permit p
                 WHERE (p.tenant_id,p.account_id,p.admission_id,p.venue_id)=(@t,@subject,@admission,@v))
             """,c,tx);
-        Common(q);
-        q.Parameters.AddWithValue("session",session);
+        q.Parameters.AddWithValue("t",Tenant);
+        q.Parameters.AddWithValue("v",Venue);
+        q.Parameters.AddWithValue("subject",identity.Subject);
+        q.Parameters.AddWithValue("admission",identity.Admission);
+        q.Parameters.AddWithValue("session",identity.Session);
         await using var r=await q.ExecuteReaderAsync(ct);
         Need(await r.ReadAsync(ct),"Нет трёх explicit authority facts в trusted fixture.");
         return new(r.GetBoolean(0),r.GetBoolean(1),r.GetBoolean(2));

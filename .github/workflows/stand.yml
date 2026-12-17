@@ -201,6 +201,9 @@ jobs:
       - name: Prove C3B2D1C3 fresh facts before pair after native tenant wait
         run: python3 scripts/probe_pending_release_availability.py --managed-prewrite-tenant --pg-bin /usr/lib/postgresql/18/bin
 
+      - name: Prove C3B2D1C4 independent D2 and Hold denial before native dispatch
+        run: python3 scripts/probe_pending_release_availability.py --managed-prewrite-admission --pg-bin /usr/lib/postgresql/18/bin
+
       - name: Prove C3B2C2C2 shared A2 coach on a separate A1 demand
         run: python3 scripts/probe_shared_coach_availability.py --pg-bin /usr/lib/postgresql/18/bin
 
