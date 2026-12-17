@@ -46,8 +46,8 @@ internal static class DurableBookingConfirmProof
             await PersistentBookingMoveProof.IdentityAsync(revoker,socket.Run,"migo_d2_revoker_a",ct);
             Require(new[] {leftPid,rightPid,observe.ProcessID,act.ProcessID,revoker.ProcessID}.Distinct().Count()==5,
                 "Нужны независимые PostgreSQL PID двух writer, revoker и наблюдения.");
-            var confirm = new PostgresBookingConfirm(resolver,left);
-            var contender = new PostgresBookingConfirm(resolver,right);
+            var confirm = new PostgresBookingConfirm(resolver,left,ConfirmAvailabilityMode.D4FixtureOnly);
+            var contender = new PostgresBookingConfirm(resolver,right,ConfirmAvailabilityMode.D4FixtureOnly);
             var a = Scope(A,ASession);
             var b = Scope(B,BSession);
             var first = At(A1,ResourceCourt1,10,"fixture-d4-shared-key",pair:true);

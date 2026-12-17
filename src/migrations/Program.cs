@@ -11,6 +11,7 @@ var profile = args switch
     ["--describe-session-store"] or ["--session-store", _] => "sessions",
     ["--describe-booking-ledger"] or ["--booking-ledger", _] => "booking",
     ["--describe-booking-confirm"] or ["--booking-confirm", _] => "confirm",
+    ["--describe-effective-availability"] or ["--effective-availability", _] => "availability",
     _ => "stand",
 };
 var contract = profile switch
@@ -22,10 +23,12 @@ var contract = profile switch
         "Внутренняя версия книги бронирования подтверждена.", "Книга"),
     "confirm" => (ConfirmLedgerBaseline.Id, ConfirmLedgerBaseline.History, "применение внутреннего подтверждения бронирования",
         "Внутренняя версия подтверждения бронирования подтверждена.", "Подтверждение"),
+    "availability" => (AvailabilityPolicyBaseline.Id, AvailabilityPolicyBaseline.History,
+        "применение внутреннего источника доступности", "Внутренняя версия источника доступности подтверждена.", "Доступность"),
     _ => (StandBaseline.Id, "__EFMigrationsHistory", "применение технической версии", "Техническая baseline подтверждена.", ""),
 };
 var (expected, history, applyStage, success, errorLabel) = contract;
-if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"] or ["--describe-booking-confirm"])
+if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"] or ["--describe-booking-confirm"] or ["--describe-effective-availability"])
 {
     // Описание состава без попытки открыть соединение или применить миграцию.
     await using var descriptor = CreateContext();
@@ -84,7 +87,7 @@ try
         """, connection))
     {
         identity.Parameters.AddWithValue("run", socket.Run);
-        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking" or "confirm");
+        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking" or "confirm" or "availability");
         if (await identity.ExecuteScalarAsync(deadline.Token) is not true)
         {
             throw new InvalidOperationException();
@@ -127,6 +130,7 @@ DbContext CreateContext(NpgsqlConnection? existing = null) => profile switch
     "sessions" => new SessionStoreMigrationContext(Options<SessionStoreMigrationContext>(existing)),
     "booking" => new BookingLedgerMigrationContext(Options<BookingLedgerMigrationContext>(existing)),
     "confirm" => new ConfirmLedgerMigrationContext(Options<ConfirmLedgerMigrationContext>(existing)),
+    "availability" => new AvailabilityPolicyMigrationContext(Options<AvailabilityPolicyMigrationContext>(existing)),
     _ => new StandMigrationContext(Options<StandMigrationContext>(existing)),
 };
 

@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "standOnly": true,
+  "postgresMajor": 18,
+  "bridge": {
+    "signature": "migo_d5_bridge.read_occupancy(uuid,tstzrange,integer,bigint,uuid,uuid,uuid)",
+    "owner": "migo_d5_reader_guard",
+    "searchPath": "pg_catalog, pg_temp"
+  },
+  "writerOverlay": {
+    "usage": [
+      "migo_d5_availability",
+      "migo_d5_bridge"
+    ],
+    "execute": [
+      "migo_d5_bridge.read_occupancy(uuid,tstzrange,integer,bigint,uuid,uuid,uuid)"
+    ],
+    "select": {
+      "migo_d5_availability.edition": "tenant_id venue_id revision zone_name horizon valid_from valid_until",
+      "migo_d5_availability.publication": "tenant_id venue_id revision",
+      "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id open_count break_count closed_count",
+      "migo_catalog.venue": "tenant_id id timezone_name",
+      "migo_d5_availability.effective_window": "tenant_id venue_id revision resource_id kind ordinal span"
+    }
+  },
+  "readerGuard": {
+    "usage": [
+      "migo_d5_availability",
+      "migo_catalog",
+      "migo_booking",
+      "migo_d4_confirm",
+      "migo_session_store"
+    ],
+    "execute": [
+      "migo_catalog.tenant_scope()",
+      "migo_session_store.scope_uuid(text)",
+      "migo_d5_bridge.read_occupancy(uuid,tstzrange,integer,bigint,uuid,uuid,uuid)"
+    ],
+    "select": {
+      "migo_d5_availability.edition": "tenant_id venue_id revision zone_name horizon valid_from valid_until",
+      "migo_d5_availability.publication": "tenant_id venue_id revision",
+      "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id",
+      "migo_catalog.venue": "tenant_id id timezone_name",
+      "migo_catalog.resource_venue": "tenant_id venue_id resource_id",
+      "migo_d4_confirm.venue_permission": "tenant_id venue_id principal_id admission_id permission_id revoked_at",
+      "migo_booking.allocation": "tenant_id venue_id resource_id during state",
+      "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at",
+      "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at"
+    }
+  }
+}

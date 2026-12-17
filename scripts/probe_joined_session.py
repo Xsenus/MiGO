@@ -39,7 +39,8 @@ def metadata(roles):
         SELECT r.rolname,
                p.permission,p.name,p.column_name
         FROM pg_roles r CROSS JOIN LATERAL (
-            SELECT k AS permission,n.nspname AS name,'' AS column_name FROM names n
+            -- text, не тип name: иначе UNION урезает длинную identity signature routine до 63 байт.
+            SELECT k AS permission,n.nspname::text AS name,''::text AS column_name FROM names n
             CROSS JOIN unnest(ARRAY['USAGE','CREATE','USAGE WITH GRANT OPTION','CREATE WITH GRANT OPTION']) k
             WHERE has_schema_privilege(r.oid,n.oid,k)
             UNION ALL
@@ -53,7 +54,7 @@ def metadata(roles):
                 'SELECT WITH GRANT OPTION','INSERT WITH GRANT OPTION','UPDATE WITH GRANT OPTION']) k
             WHERE has_table_privilege(r.oid,c.oid,k)
             UNION ALL
-            SELECT k,c.label,a.attname FROM relations c JOIN pg_attribute a ON a.attrelid=c.oid
+            SELECT k,c.label,a.attname::text FROM relations c JOIN pg_attribute a ON a.attrelid=c.oid
             CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES',
                 'SELECT WITH GRANT OPTION','INSERT WITH GRANT OPTION','UPDATE WITH GRANT OPTION']) k
             WHERE a.attnum<>0 AND NOT a.attisdropped AND has_column_privilege(r.oid,c.oid,a.attnum,k)
