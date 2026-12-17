@@ -12,7 +12,7 @@ internal enum PostgresReadPhase { NoFinalCheck, FinalMatched, FinalMissing, Fina
 internal readonly record struct ObservedBookingRead(BookingObjectRead Response, PostgresReadPhase Phase);
 
 // Внутренний путь карточки календаря. Не регистрируется в DI, не принимает DSN и не выдаёт права.
-internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, NpgsqlDataSource app)
+internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, NpgsqlDataSource app, VenueSessionAuthority sessionAuthority)
 {
     internal async ValueTask<BookingObjectRead> ReadAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, CancellationToken cancellation) =>
@@ -39,11 +39,11 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx))
                 await readOnly.ExecuteNonQueryAsync(ct);
-            if (!await PostgresVenueAuthority.BindTenantAsync(connection, tx, session.Scope.TenantId, ct))
+            if (!await PostgresVenueAuthority.BindAccessScopeAsync(connection, tx, session.Scope, sessionAuthority, ct))
                 return Unavailable();
 
             var selection = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, venue), session.Scope.AccountId);
-            var facts = new TransactionFacts(connection, tx, selection, session.SessionId);
+            var facts = new TransactionFacts(connection, tx, selection, session.SessionId, sessionAuthority);
             var result = await new ScopedBookingReader(facts).ReadObjectAsync(selection,
                 BookingReadView.VenueCalendar, booking, ct);
             await tx.CommitAsync(ct);
@@ -71,7 +71,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
 
     // access-версия ядра — ревизия назначения; в карточке сравниваем весь кортеж без свёртки.
     private sealed class TransactionFacts(NpgsqlConnection connection, NpgsqlTransaction tx,
-        BookingSelection authorizedScope, Guid sessionId) : IBookingReadFacts
+        BookingSelection authorizedScope, Guid sessionId, VenueSessionAuthority authority) : IBookingReadFacts
     {
         private PostgresVenueAuthority.Stamp? first;
         private bool checkedFirst;
@@ -82,7 +82,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             if (selection != authorizedScope)
                 return null;
 
-            var observed = await PostgresVenueAuthority.ObserveAsync(connection, tx, selection, sessionId, ct);
+            var observed = await PostgresVenueAuthority.ObserveAsync(connection, tx, selection, sessionId, authority, ct);
             if (!checkedFirst)
             {
                 checkedFirst = true;

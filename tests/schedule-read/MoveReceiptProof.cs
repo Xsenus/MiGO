@@ -45,7 +45,7 @@ internal static partial class MoveReceiptProof
             var writerPid = await PersistentBookingMoveProof.CleanWriterAsync(writer, socket.Run, ct);
             Require(writerPid != observe.ProcessID, "Нужен независимый наблюдатель состояния.");
             var effects = new StandEfBookingCas(collectEvidence: proveEf);
-            var api = new PostgresVenueBookingMove(resolver, writer, effects);
+            var api = new PostgresVenueBookingMove(resolver, writer, effects, VenueSessionAuthority.LegacyFixture);
             var a = Context("fixture-a", A, Account, 7);
             var aNext = Context("fixture-a", A, Account, 9);
             var b = Context("fixture-b", B, Account, 7);

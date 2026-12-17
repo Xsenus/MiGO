@@ -55,7 +55,7 @@ internal static partial class MoveReceiptProof
             await VerifyNegativeEffectSqlAsync(writer, ct);
             await VerifyIndependentAsync(b1, expectsB);
             var effect = new StandEfBookingCas(collectEvidence: true);
-            var move = new PostgresVenueBookingMove(resolver, writer, effect);
+            var move = new PostgresVenueBookingMove(resolver, writer, effect, VenueSessionAuthority.LegacyFixture);
             var b = Context("fixture-b", B, Account, 9);
             var revoked = Context("fixture-a", A, Account, 9);
             var known = new VenueBookingMoveCommand(V1, Booking, B1New, 3, "fixture-ef-b");

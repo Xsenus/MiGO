@@ -38,7 +38,7 @@ internal static class PersistentAuthorityProof
             await using var leftRead = MakeSource(socket, "migo_c1_reader", readPassword!, "c1-left-reader", noReset: reopened);
             await VerifyResolverAsync(leftResolver, socket.Run, ct);
             var leftPid = await VerifyCleanAsync(leftRead, socket.Run, ct);
-            var left = new PostgresVenueBookingRead(leftResolver, leftRead);
+            var left = new PostgresVenueBookingRead(leftResolver, leftRead, VenueSessionAuthority.LegacyFixture);
 
             if (reopened)
             {
@@ -60,7 +60,7 @@ internal static class PersistentAuthorityProof
             var rightPid = await VerifyCleanAsync(rightRead, socket.Run, ct);
             Require(rightPid != leftPid && control.ProcessID != leftPid && control.ProcessID != rightPid &&
                     await VerifyControlAsync(control, socket.Run, ct), "Нужны раздельные пулы, backend и только одноразовый кластер.");
-            var right = new PostgresVenueBookingRead(rightResolver, rightRead);
+            var right = new PostgresVenueBookingRead(rightResolver, rightRead, VenueSessionAuthority.LegacyFixture);
             var a1 = Context("fixture-a", 1, A, Subject1);
             var a2 = Context("fixture-a", 4, A, Subject2);
             var b1 = Context("fixture-b", 1, B, Subject1);
