@@ -194,25 +194,56 @@ def fixture_image(before):
 
 def only_unrelated_effect(before,after):
     require(before.keys()==after.keys(),"D6B6: новые таблицы после команды.")
-    changes={"migo_booking.booking":("id",1), "migo_booking.allocation":("booking_id",2),
-             "migo_d4_confirm.receipt":("booking_id",1),"migo_d6b5_effect.audit_transition":("booking_id",1),
-             "migo_d6b5_effect.outbox_event":("booking_id",1)}
+    # У root площадка зафиксирована в holder_venue_id (обычный D4 может иметь NULL).
+    # Проверяем родной ключ каждой таблицы, а не подставляем venue_id/NULL для всех строк.
+    changes={
+        "migo_booking.booking":("id","holder_venue_id","current_snapshot_id",1),
+        "migo_booking.allocation":("booking_id","venue_id","snapshot_id",2),
+        "migo_d4_confirm.receipt":("booking_id","venue_id","snapshot_id",1),
+        "migo_d6b5_effect.audit_transition":("booking_id","venue_id","snapshot_id",1),
+        "migo_d6b5_effect.outbox_event":("booking_id","venue_id","snapshot_id",1),
+    }
+    require(changes.keys()<=before.keys(),"D6B6: снимок не содержит всех таблиц точной команды.")
     for table,old in before.items():
         if table not in changes:
             require(old==after[table],"D6B6: изменена независимая таблица.")
             continue
-        field,count=changes[table]
-        def own(r):
-            return (r["tenant_id"],r["venue_id"],r[field])==(B,VENUE,TARGET)
+        identity,venue,snapshot_id,count=changes[table]
         new=after[table]
+        require(all({identity,venue,snapshot_id,"tenant_id"}<=r.keys() for r in (*old,*new)),
+                "D6B6: снимок строки не содержит колонок точного scope/snapshot.")
+        def own(r):
+            return (r["tenant_id"],r[venue],r[identity])==(B,VENUE,TARGET)
+        selected=[r for r in new if own(r)]
         require([r for r in old if not own(r)]==[r for r in new if not own(r)] and
-                sum(own(r) for r in new)==count,"D6B6: затронут другой scope или неверное число эффектов.")
+                len(selected)==count and all(r[snapshot_id]==SNAPSHOT for r in selected),
+                "D6B6: затронут другой scope/snapshot или неверное число эффектов.")
         if table.startswith("migo_booking."):
-            require(sum(own(r) for r in old)==count and all(r["state"]=="held" for r in old if own(r))
-                and all(r["state"]=="confirmed" for r in new if own(r)),"D6B6: нет прежней пары held → confirmed.")
+            original=[r for r in old if own(r)]
+            require(len(original)==count and all(r["state"]=="held" and r[snapshot_id]==SNAPSHOT for r in original)
+                and all(r["state"]=="confirmed" for r in selected),"D6B6: нет прежней пары held → confirmed.")
         else:
-            require(not any(own(r) for r in old) and all(r["snapshot_id"]==SNAPSHOT for r in new if own(r)),
-                    "D6B6: был старый эффект или новый не ссылается на исходный snapshot.")
+            require(not any(own(r) for r in old),"D6B6: у независимого hold был старый эффект.")
+
+
+def verify_interrupted_fixture_login(target,contract,login_scope):
+    class FixtureAbort(Exception):
+        pass
+
+    # Настоящие временные LOGIN/CONNECT, но ни бизнес-запроса, ни широких прав.
+    # Исключение проверяет закрытие scope harness, не моделирует отказ PostgreSQL.
+    actor=ACTORS[0]
+    try:
+        with login_scope(target,(actor,)):
+            check_roles(target,contract,[actor])
+            require(bootstrap(target,"D6B6 временная роль resolver",f"""
+                SELECT has_database_privilege('{actor}',current_database(),'CONNECT')
+                   AND NOT has_database_privilege('{actor}',current_database(),'CREATE,TEMP');
+            """)=="t","D6B6: не наблюдался отдельный ограниченный fixture LOGIN.")
+            raise FixtureAbort
+    except FixtureAbort:
+        closed_roles(target,contract)
+    print("Enrolled restore D6B6: intentional fixture abort released temporary LOGIN/password/CONNECT before runtime.",flush=True)
 
 
 def verify_enrolled_restore(source,dotnet,probe,previous_profiles,login_scope,verify_immutable):
@@ -261,6 +292,7 @@ def verify_enrolled_restore(source,dotnet,probe,previous_profiles,login_scope,ve
             verify_immutable(target)
             require(snapshot(target)==before,"D6B6: FK/immutability negative изменили business image.")
             closed_roles(target,contract)
+            verify_interrupted_fixture_login(target,contract,login_scope)
             with login_scope(target,ACTORS) as passwords:
                 result=subprocess.run([dotnet,probe,"--restore-enrolled-hold-effects",target.socket],
                     cwd=ROOT,env=target.env,input="\n".join([*(passwords[r] for r in ACTORS),target.owner_password])+"\n",
