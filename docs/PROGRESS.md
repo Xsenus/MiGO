@@ -457,4 +457,8 @@ D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xs
 
 ## MIGO-103-02 · C3B2D0: проект управляемого отката
 
-[C3B2D0](data/BOOKING_HOLD_MANAGED_ROLLBACK_C3B2D0.md) на документальном ревью. A: фактический release → Eligible → реальное истечение edition → rollback без candidate; B отдельно: после Eligible полный pending граф с 10 stamps в прежней trusted fixture → детерминированный отказ → rollback. Сами пробы не реализованы и не запускались. Native guards не удостоверяют, что availability была вызвана; fresh pre-write D1/D2/Hold и допуск writer/COMMIT остаются открыты. Не изменены код, схема, CI, уровни доступа или выкладка.
+[C3B2D0](data/BOOKING_HOLD_MANAGED_ROLLBACK_C3B2D0.md) принят в [#78](https://github.com/Xsenus/MiGO/pull/78), main `2b5fbe07716e200d118351de8fa3ccfe1fa60e8b`. В этом docs-only срезе: A: фактический release → Eligible → реальное истечение edition → rollback без candidate; B отдельно: после Eligible полный pending граф с 10 stamps в прежней trusted fixture → детерминированный отказ → rollback. Сами пробы не реализованы и не запускались. Native guards не удостоверяют, что availability была вызвана; fresh pre-write D1/D2/Hold и допуск writer/COMMIT остаются открыты. Не изменены код, схема, CI, уровни доступа или выкладка.
+
+## MIGO-103-02 · C3B2D1-A: late sealed edition и управляемый rollback
+
+[C3B2D1-A](data/BOOKING_HOLD_MANAGED_LATE_EDITION_C3B2D1A.md) на проверке: exact existing PG18 scope, actual old 1+2 → оба Eligible на том же lease → настоящий sealed cutoff по PG clock при живой original D1 и условном deadline → StillCurrent=false без нового occupancy. Реальная caller cancellation на закрытой границе после чтения; explicit rollback с независимым bounded token, тот же чистый lease и независимое равенство снимка. Нет candidate/receipt/COMMIT, B, abort сети/SQL или выдачи прав. Hosted native evidence и независимое ревью относятся к этому PR.

@@ -101,13 +101,22 @@ def install(db, specs, spec):
     return previous
 
 
-def live(db,dotnet):
-    got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--prove-pending-release-availability",db.socket],
-                       cwd=ROOT,env=db.env,input=db.owner_password+"\n",capture_output=True,text=True,timeout=23)
-    facts=[s for s in got.stdout.splitlines() if s.startswith(("C3B2C2C release: ","C3B2C2C rollback: "))]
-    diagnostic=next((s for s in got.stderr.splitlines() if s.startswith("C3B2C2C runtime: ") and len(s)<=260),
+def live(db,dotnet,managed_expiry=False):
+    if managed_expiry:
+        mode="--prove-managed-late-edition-rollback"
+        markers=("C3B2D1A managed: ","C3B2D1A rollback: ")
+        error="C3B2D1A runtime: "
+    else:
+        mode="--prove-pending-release-availability"
+        markers=("C3B2C2C release: ","C3B2C2C rollback: ")
+        error="C3B2C2C runtime: "
+    got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,mode,db.socket],
+                       cwd=ROOT,env=db.env,input=db.owner_password+"\n",capture_output=True,text=True,
+                       timeout=25 if managed_expiry else 23)
+    facts=[s for s in got.stdout.splitlines() if s.startswith(markers)]
+    diagnostic=next((s for s in got.stderr.splitlines() if s.startswith(error) and len(s)<=260),
                     "no safe diagnostic")
-    require(got.returncode==0 and len(facts)==2,f"C2C1 probe exit {got.returncode}: {diagnostic}")
+    require(got.returncode==0 and len(facts)==2,f"{mode} exit {got.returncode}: {diagnostic}")
     print("\n".join(facts),flush=True)
 
 
@@ -115,6 +124,7 @@ def main():
     arg=argparse.ArgumentParser(description=__doc__)
     arg.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
     arg.add_argument("--dotnet",default="dotnet")
+    arg.add_argument("--managed-expiry",action="store_true",help="D1-A: same disposable profile, caller cancellation after late D5.")
     a=arg.parse_args()
     if (os.name!="posix" or os.uname().sysname!="Linux" or os.geteuid()==0 or
             not all(p.is_file() for p in (MIGRATOR,SCHEDULE_READ_PROBE))):
@@ -144,7 +154,7 @@ def main():
                     require(verify(db,profile),"C2C1 existing fixture manifest mismatch before overlay.")
                 previous=install(db,(c1,c2a,c2b),spec)
                 require(old_rights(db)==unchanged_roles,"C2C1 changed existing actor ACL.")
-                live(db,a.dotnet)
+                live(db,a.dotnet,managed_expiry=a.managed_expiry)
                 require(exact(db,spec) and previous_readers(db,(c1,c2a,c2b))==previous and old_rights(db)==unchanged_roles
                         and d5_contract(db)==c2b["d5"] and bootstrap(db,"C2C1 physical cleanup",f"""
                             SELECT NOT EXISTS(SELECT FROM {PIN}) AND NOT EXISTS(SELECT FROM {WITNESS})
@@ -153,7 +163,8 @@ def main():
                               AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid());
                         """)=="t","C2C1 inherited roles or disposable cleanup mismatch.")
         require(not folder.exists(),"C2C1 disposable PG18 cluster not removed.")
-        print("C3B2C2C cleanup: no writer LOGIN, private rows/extra receipt/backend; disposed PG18 removed.",flush=True)
+        label="C3B2D1A" if a.managed_expiry else "C3B2C2C"
+        print(f"{label} cleanup: no writer LOGIN, private rows/extra receipt/backend; disposed PG18 removed.",flush=True)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except subprocess.TimeoutExpired:
