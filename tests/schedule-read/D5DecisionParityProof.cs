@@ -157,57 +157,10 @@ internal static class D5DecisionParityProof
                 return new(AvailabilityDecision.Unavailable);
             var lo=start.AddSeconds(-resource.Before);
             var hi=end.AddSeconds(resource.After);
-            await using var policy=new NpgsqlCommand("""
-                WITH latest AS MATERIALIZED (
-                    SELECT revision FROM migo_d5_availability.publication
-                    WHERE (tenant_id,venue_id)=(@tenant,@venue) ORDER BY revision DESC LIMIT 1
-                ), requested AS MATERIALIZED (
-                    SELECT tstzrange(@lo,@hi,'[)') span,pg_catalog.clock_timestamp() observed
-                )
-                SELECT e.revision,CASE
-                  WHEN w.total>@capacity OR (w.opens,w.breaks,w.closed)<>(r.open_count,r.break_count,r.closed_count)
-                   OR (w.omax,w.bmax,w.cmax)<>(r.open_count,r.break_count,r.closed_count) OR NOT w.inside THEN 'Unavailable'
-                  WHEN NOT (e.horizon @> asked.span) THEN 'OutsideHorizon'
-                  WHEN w.exception THEN 'ClosedException'
-                  WHEN NOT COALESCE(w.open_union @> asked.span,false) THEN 'OutsideHours'
-                  WHEN w.pause THEN 'Break'
-                  ELSE 'Eligible' END
-                FROM requested asked CROSS JOIN latest p
-                JOIN migo_d5_availability.edition e ON (e.tenant_id,e.venue_id,e.revision)=(@tenant,@venue,p.revision)
-                JOIN migo_catalog.venue v ON (v.tenant_id,v.id,v.timezone_name)=(e.tenant_id,e.venue_id,e.zone_name)
-                JOIN migo_d5_availability.resource_scope r ON (r.tenant_id,r.venue_id,r.revision,r.resource_id)=
-                    (e.tenant_id,e.venue_id,e.revision,@resource)
-                CROSS JOIN LATERAL (
-                    SELECT count(*) total,count(*) FILTER(WHERE kind=1) opens,count(*) FILTER(WHERE kind=2) breaks,
-                       count(*) FILTER(WHERE kind=3) closed,COALESCE(max(ordinal) FILTER(WHERE kind=1),0) omax,
-                       COALESCE(max(ordinal) FILTER(WHERE kind=2),0) bmax,COALESCE(max(ordinal) FILTER(WHERE kind=3),0) cmax,
-                       COALESCE(bool_and(e.horizon @> w.span),true) inside,
-                       range_agg(w.span) FILTER(WHERE kind=1) open_union,
-                       COALESCE(bool_or(w.span && asked.span) FILTER(WHERE kind=2),false) pause,
-                       COALESCE(bool_or(w.span && asked.span) FILTER(WHERE kind=3),false) exception
-                    FROM (SELECT kind,ordinal,span FROM migo_d5_availability.effective_window
-                          WHERE (tenant_id,venue_id,revision,resource_id)=(e.tenant_id,e.venue_id,e.revision,@resource)
-                          ORDER BY kind,ordinal LIMIT @sentinel) w
-                ) w
-                WHERE e.valid_from<=asked.observed AND asked.observed<e.valid_until
-                """,c,tx);
-            policy.Parameters.AddWithValue("tenant",tenant);
-            policy.Parameters.AddWithValue("venue",request.Venue);
-            policy.Parameters.AddWithValue("capacity",ScheduleReadLimits.PolicyWindows);
-            policy.Parameters.AddWithValue("sentinel",ScheduleReadLimits.PolicyWindows+1);
-            BindWindow(policy,resource.Id,lo,hi);
-            await using(var row=await policy.ExecuteReaderAsync(ct))
-            {
-                if(!await row.ReadAsync(ct)||edition is long expected&&expected!=row.GetInt64(0))
-                    return new(AvailabilityDecision.Unavailable);
-                var revision=row.GetInt64(0);
-                var decision=Enum.Parse<AvailabilityDecision>(row.GetString(1));
-                if(await row.ReadAsync(ct)||decision==AvailabilityDecision.Unavailable)
-                    return new(AvailabilityDecision.Unavailable);
-                edition=revision;
-                if(decision!=AvailabilityDecision.Eligible)
-                    return new(decision); // Тот же shape для отрицаний, что у основного D5.
-            }
+            var policy=await PolicyAsync(c,tx,tenant,request.Venue,resource.Id,lo,hi,edition,ct);
+            if(policy.Decision!=AvailabilityDecision.Eligible)
+                return new(policy.Decision);
+            edition=policy.Revision;
             // Не считываем из защищённого bridge идентификаторы/окна: только aggregate count с sentinel.
             // Штатный bridge читает active allocations по tenant/resource без venue filter и без IgnoreId.
             await using var count=new NpgsqlCommand("""
@@ -221,13 +174,70 @@ internal static class D5DecisionParityProof
             count.Parameters.AddWithValue("permission",stamp.Permission);
             count.Parameters.AddWithValue("session",session);
             var n=(long)(await count.ExecuteScalarAsync(ct)??throw new ProofFailure("Нет bounded occupancy count."));
-            if(n>ScheduleReadLimits.LedgerEntries)
-                return new(AvailabilityDecision.Unavailable);
-            if(n>0)
-                return new(AvailabilityDecision.Occupied);
+            var occupancy=DecisionFromCount(n);
+            if(occupancy!=AvailabilityDecision.Eligible)
+                return new(occupancy);
         }
         return edition is long passed?new(AvailabilityDecision.Eligible,passed):new(AvailabilityDecision.Unavailable);
     }
+
+    // Тот же проверенный SQL policy fragment в обоих Stand сценариях;
+    // источник occupancy и полномочия read lease остаются разными.
+    internal static async Task<EffectiveAvailability> PolicyAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        Guid tenant,Guid venue,Guid resource,DateTimeOffset lo,DateTimeOffset hi,long? edition,CancellationToken ct)
+    {
+        await using var policy=new NpgsqlCommand("""
+            WITH latest AS MATERIALIZED (
+                SELECT revision FROM migo_d5_availability.publication
+                WHERE (tenant_id,venue_id)=(@tenant,@venue) ORDER BY revision DESC LIMIT 1
+            ), requested AS MATERIALIZED (
+                SELECT tstzrange(@lo,@hi,'[)') span,pg_catalog.clock_timestamp() observed
+            )
+            SELECT e.revision,CASE
+              WHEN w.total>@capacity OR (w.opens,w.breaks,w.closed)<>(r.open_count,r.break_count,r.closed_count)
+               OR (w.omax,w.bmax,w.cmax)<>(r.open_count,r.break_count,r.closed_count) OR NOT w.inside THEN 'Unavailable'
+              WHEN NOT (e.horizon @> asked.span) THEN 'OutsideHorizon'
+              WHEN w.exception THEN 'ClosedException'
+              WHEN NOT COALESCE(w.open_union @> asked.span,false) THEN 'OutsideHours'
+              WHEN w.pause THEN 'Break'
+              ELSE 'Eligible' END
+            FROM requested asked CROSS JOIN latest p
+            JOIN migo_d5_availability.edition e ON (e.tenant_id,e.venue_id,e.revision)=(@tenant,@venue,p.revision)
+            JOIN migo_catalog.venue v ON (v.tenant_id,v.id,v.timezone_name)=(e.tenant_id,e.venue_id,e.zone_name)
+            JOIN migo_d5_availability.resource_scope r ON (r.tenant_id,r.venue_id,r.revision,r.resource_id)=
+                (e.tenant_id,e.venue_id,e.revision,@resource)
+            CROSS JOIN LATERAL (
+                SELECT count(*) total,count(*) FILTER(WHERE kind=1) opens,count(*) FILTER(WHERE kind=2) breaks,
+                   count(*) FILTER(WHERE kind=3) closed,COALESCE(max(ordinal) FILTER(WHERE kind=1),0) omax,
+                   COALESCE(max(ordinal) FILTER(WHERE kind=2),0) bmax,COALESCE(max(ordinal) FILTER(WHERE kind=3),0) cmax,
+                   COALESCE(bool_and(e.horizon @> w.span),true) inside,
+                   range_agg(w.span) FILTER(WHERE kind=1) open_union,
+                   COALESCE(bool_or(w.span && asked.span) FILTER(WHERE kind=2),false) pause,
+                   COALESCE(bool_or(w.span && asked.span) FILTER(WHERE kind=3),false) exception
+                FROM (SELECT kind,ordinal,span FROM migo_d5_availability.effective_window
+                      WHERE (tenant_id,venue_id,revision,resource_id)=(e.tenant_id,e.venue_id,e.revision,@resource)
+                      ORDER BY kind,ordinal LIMIT @sentinel) w
+            ) w
+            WHERE e.valid_from<=asked.observed AND asked.observed<e.valid_until
+            """,c,tx);
+        policy.Parameters.AddWithValue("tenant",tenant);
+        policy.Parameters.AddWithValue("venue",venue);
+        policy.Parameters.AddWithValue("capacity",ScheduleReadLimits.PolicyWindows);
+        policy.Parameters.AddWithValue("sentinel",ScheduleReadLimits.PolicyWindows+1);
+        BindWindow(policy,resource,lo,hi);
+        await using var row=await policy.ExecuteReaderAsync(ct);
+        if(!await row.ReadAsync(ct)||edition is long expected&&expected!=row.GetInt64(0))
+            return new(AvailabilityDecision.Unavailable);
+        var revision=row.GetInt64(0);
+        var decision=Enum.Parse<AvailabilityDecision>(row.GetString(1));
+        if(await row.ReadAsync(ct)||decision==AvailabilityDecision.Unavailable)
+            return new(AvailabilityDecision.Unavailable);
+        return new(decision,revision);
+    }
+
+    internal static AvailabilityDecision DecisionFromCount(long n)=>
+        n>ScheduleReadLimits.LedgerEntries?AvailabilityDecision.Unavailable:
+        n>0?AvailabilityDecision.Occupied:AvailabilityDecision.Eligible;
 
     private static async Task SeedCapacityAsync(NpgsqlConnection c,LocalDay day,CancellationToken ct)
     {
