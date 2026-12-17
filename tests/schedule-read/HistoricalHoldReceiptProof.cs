@@ -119,6 +119,16 @@ internal static class HistoricalHoldReceiptProof
                  await AppAsync(route,ca,a,aa2.Demand,OtherKey,ct)==new Outcome(aa2.Ref)&&
                  await AppAsync(route,ca,stranger,wrongHolder.Demand,NewKey,ct)==new Outcome(wrongHolder.Ref),
                 "У обеих ролей и реальных A1/A2 anchors должны быть собственные положительные исходы.");
+            // Положительный A2 остаётся тем же (D1/D2/session, ключ, fingerprint, booking и receipt):
+            // удаляем только Hold, проверяем deny, затем возвращаем ровно этот permit.
+            await SetHoldAsync(owner,aa2,false,ct);
+            Need(await DirectAsync(ca,a,aa2.Demand,OtherKey,ct,requireCompleted:true)==default&&
+                 await AppAsync(route,ca,a,aa.Demand,Key,ct)==new Outcome(aa.Ref),
+                 "Отсутствие только exact Hold обязано скрыть существующую A2 history и сохранить A1 access.");
+            await SetHoldAsync(owner,aa2,true,ct);
+            Need(await AppAsync(route,ca,a,aa2.Demand,OtherKey,ct)==new Outcome(aa2.Ref),
+                 "Тот же A2 actor снова читает прежний exact outcome после восстановления только Hold.");
+
             Need(await DirectAsync(ca,b,bb.Demand,Key,ct)==default&&
                  await AppAsync(route,ca,a,aa2.Demand,Key,ct)==default&&
                  await AppAsync(route,ca,stranger,aa.Demand,Key,ct)==default&&
@@ -139,7 +149,7 @@ internal static class HistoricalHoldReceiptProof
                 await RejectAsync(q,expected,"",ct);
             }
             Need(await ImageAsync(observer,ct)==seeded,"Read-only контроль изменил book или receipt.");
-            Console.WriteLine("C3B2B2 historical receipt: positive A1/A2 and B with colliding local IDs and distinct sessions, exact foreign/intent/current permissions denied, one caller EXECUTE only. Reads under tenant xact gate, no write XID or resource/booking row locks.");
+            Console.WriteLine("C3B2B2 historical receipt: positive A1/A2 and B with colliding local IDs and distinct sessions, existing A2 historical outcome withheld when only Hold is absent and recovered after exact restoration; foreign/intent denied, one caller EXECUTE only. Reads under tenant xact gate, no write XID or resource/booking row locks.");
 
             Mark("expiry");
             await EnrolledHoldAvailabilityProof.WaitExpiryAsync(observer,until,ct);
@@ -269,6 +279,24 @@ internal static class HistoricalHoldReceiptProof
         await tx.CommitAsync(ct);
     }
 
+    private static async Task SetHoldAsync(NpgsqlConnection c,Fact f,bool enabled,CancellationToken ct)
+    {
+        await using var tx=await c.BeginTransactionAsync(ct);
+        await OwnerGateAsync(c,tx,f.Stamp.Tenant,ct);
+        var sql=enabled?"""
+            INSERT INTO migo_d6b2_fixture.permit(tenant_id,account_id,admission_id,venue_id)
+            VALUES (@tenant,@subject,@admission,@venue)
+            """:"""
+            DELETE FROM migo_d6b2_fixture.permit
+            WHERE (tenant_id,account_id,admission_id,venue_id)=(@tenant,@subject,@admission,@venue)
+            """;
+        await using var q=new NpgsqlCommand(sql,c,tx);
+        AddStamp(q,f.Stamp);
+        q.Parameters.AddWithValue("venue",f.Venue);
+        Need(await q.ExecuteNonQueryAsync(ct)==1,"Изменяется только один известный fixture Hold permit.");
+        await tx.CommitAsync(ct);
+    }
+
     private static async Task AddSessionAsync(NpgsqlConnection c,NpgsqlTransaction tx,Stamp stamp,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
@@ -355,13 +383,19 @@ internal static class HistoricalHoldReceiptProof
     }
 
     private static async Task<Outcome> DirectAsync(NpgsqlConnection c,Stamp stamp,Demand d,string key,
-        CancellationToken ct,bool readOnly=true,IsolationLevel level=IsolationLevel.ReadCommitted,bool bind=true)
+        CancellationToken ct,bool readOnly=true,IsolationLevel level=IsolationLevel.ReadCommitted,bool bind=true,
+        bool requireCompleted=false)
     {
         await using var tx=await c.BeginTransactionAsync(level,ct);
         await BindAsync(c,tx,stamp,d.Scope.Venue,readOnly,bind,ct);
         var before=await LeaseAsync(c,tx,tenantLock:false,ct);
         var observed=await ReadOnceAsync(c,tx,stamp,d,key,ct);
-        if(observed.Uncertain)return default; // disposal rolls back; there is no retry or second effect
+        if(observed.Uncertain)
+        {
+            // В различающей проверке deny должен прийти нулём строк, не таймаутом или SQL-ошибкой.
+            Need(!requireCompleted,"Withdrawal control did not finish the SQL statement.");
+            return default; // disposal rolls back; there is no retry or second effect
+        }
         var result=observed.Outcome;
         var after=await LeaseAsync(c,tx,tenantLock:result.Historical is not null,ct);
         Need(before==after,"Read-only проверка должна остаться на том же virtual transaction.");
