@@ -101,8 +101,12 @@ def install(db, specs, spec):
     return previous
 
 
-def live(db,dotnet,managed_expiry=False,managed_full_graph=False):
-    if managed_full_graph:
+def live(db,dotnet,managed_expiry=False,managed_full_graph=False,managed_prewrite_row=False):
+    if managed_prewrite_row:
+        mode="--prove-managed-prewrite-row"
+        markers=("C3B2D1C1 read fence: ","C3B2D1C1 rollback: ")
+        error="C3B2D1C1 runtime: "
+    elif managed_full_graph:
         mode="--prove-managed-full-graph-rollback"
         markers=("C3B2D1B managed: ","C3B2D1B rollback: ")
         error="C3B2D1B runtime: "
@@ -116,7 +120,7 @@ def live(db,dotnet,managed_expiry=False,managed_full_graph=False):
         error="C3B2C2C runtime: "
     got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,mode,db.socket],
                        cwd=ROOT,env=db.env,input=db.owner_password+"\n",capture_output=True,text=True,
-                       timeout=25 if managed_expiry or managed_full_graph else 23)
+                       timeout=25 if managed_expiry or managed_full_graph or managed_prewrite_row else 23)
     facts=[s for s in got.stdout.splitlines() if s.startswith(markers)]
     diagnostic=next((s for s in got.stderr.splitlines() if s.startswith(error) and len(s)<=260),
                     "no safe diagnostic")
@@ -131,6 +135,7 @@ def main():
     managed=arg.add_mutually_exclusive_group()
     managed.add_argument("--managed-expiry",action="store_true",help="D1-A: same disposable profile, caller cancellation after late D5.")
     managed.add_argument("--managed-full-graph",action="store_true",help="D1-B: same disposable profile, fixed fault after full pending graph.")
+    managed.add_argument("--managed-prewrite-row",action="store_true",help="D1-C1: same disposable profile, read fence after actual row wait.")
     a=arg.parse_args()
     if (os.name!="posix" or os.uname().sysname!="Linux" or os.geteuid()==0 or
             not all(p.is_file() for p in (MIGRATOR,SCHEDULE_READ_PROBE))):
@@ -160,7 +165,8 @@ def main():
                     require(verify(db,profile),"C2C1 existing fixture manifest mismatch before overlay.")
                 previous=install(db,(c1,c2a,c2b),spec)
                 require(old_rights(db)==unchanged_roles,"C2C1 changed existing actor ACL.")
-                live(db,a.dotnet,managed_expiry=a.managed_expiry,managed_full_graph=a.managed_full_graph)
+                live(db,a.dotnet,managed_expiry=a.managed_expiry,managed_full_graph=a.managed_full_graph,
+                     managed_prewrite_row=a.managed_prewrite_row)
                 require(exact(db,spec) and previous_readers(db,(c1,c2a,c2b))==previous and old_rights(db)==unchanged_roles
                         and d5_contract(db)==c2b["d5"] and bootstrap(db,"C2C1 physical cleanup",f"""
                             SELECT NOT EXISTS(SELECT FROM {PIN}) AND NOT EXISTS(SELECT FROM {WITNESS})
@@ -169,7 +175,8 @@ def main():
                               AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid());
                         """)=="t","C2C1 inherited roles or disposable cleanup mismatch.")
         require(not folder.exists(),"C2C1 disposable PG18 cluster not removed.")
-        label="C3B2D1B" if a.managed_full_graph else "C3B2D1A" if a.managed_expiry else "C3B2C2C"
+        label=("C3B2D1C1" if a.managed_prewrite_row else "C3B2D1B" if a.managed_full_graph
+               else "C3B2D1A" if a.managed_expiry else "C3B2C2C")
         print(f"{label} cleanup: no writer LOGIN, private rows/extra receipt/backend; disposed PG18 removed.",flush=True)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
