@@ -93,13 +93,21 @@ def run_writer(db, dotnet):
         assert_fixture_role(db)
 
 
+def assert_no_ledger(db):
+    require(bootstrap(db, "нет частичной D3 схемы", "SELECT to_regnamespace('migo_booking') IS NULL;") == "t",
+            "Отказ D3 оставил ledger.")
+    exists = bootstrap(db, "состояние EF history при отказе", f"SELECT to_regclass('{HISTORY}') IS NOT NULL;")
+    if exists == "t":
+        require(bootstrap(db, "нет успешного D3 Up", f"SELECT NOT EXISTS (SELECT FROM {HISTORY});") == "t",
+                "Отказ D3 оставил успешную версию в EF history.")
+
+
 def migrate_and_check(db, dotnet):
     before_catalog = json.loads(bootstrap(db, "снимок 102-01", CATALOG_SNAPSHOT))
     before_sessions = json.loads(bootstrap(db, "снимок отдельной D1", SESSION_SNAPSHOT))
     require(before_sessions["version"] == SESSION_ID, "D1 проверка сосуществования не подтверждена.")
     migrate(db, dotnet, rejected=True)
-    require(bootstrap(db, "нет D3 без extension", "SELECT to_regnamespace('migo_booking') IS NULL;") == "t",
-            "Миграция создала ledger без разрешённой extension.")
+    assert_no_ledger(db)
     bootstrap(db, "выделенный bootstrap btree_gist 1.8", """
         BEGIN;
         CREATE SCHEMA migo_extensions AUTHORIZATION migo_bootstrap;
@@ -109,6 +117,18 @@ def migrate_and_check(db, dotnet):
         GRANT USAGE ON SCHEMA migo_extensions TO migo_owner;
         COMMIT;
         """)
+    # Доказать fail-closed у того же Up, пока не выдан ни один LOGIN/грант D3.
+    support = "migo_extensions.gbt_uuid_consistent(internal,uuid,smallint,oid,internal)"
+    for grant,revoke in (
+        ("GRANT USAGE ON SCHEMA migo_extensions TO PUBLIC", "REVOKE USAGE ON SCHEMA migo_extensions FROM PUBLIC"),
+        (f"GRANT EXECUTE ON FUNCTION {support} TO PUBLIC", f"REVOKE EXECUTE ON FUNCTION {support} FROM PUBLIC"),
+    ):
+        bootstrap(db, "синтетический drift ACL extension", grant+";")
+        try:
+            migrate(db, dotnet, rejected=True)
+            assert_no_ledger(db)
+        finally:
+            bootstrap(db, "устранить только синтетический drift", revoke+";")
     bootstrap(db, "late EF history guard D3", f"""
         SET ROLE migo_owner;
         CREATE TABLE IF NOT EXISTS {HISTORY} (
@@ -141,7 +161,7 @@ def migrate_and_check(db, dotnet):
            AND NOT has_schema_privilege('migo_api','migo_extensions','USAGE,CREATE')
            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{WRITER}');
         """) == "t", "D3 Up изменил старые версии или выдал рабочий доступ.")
-    print("Booking ledger D3: closed btree_gist 1.8 prerequisite, late EF rollback, two idempotent applies, "
+    print("Booking ledger D3: closed btree_gist 1.8 prerequisite, schema/routine PUBLIC drift rejected, late EF rollback, two idempotent applies, "
           "separate history, untouched catalog and D1, no runtime grants.", flush=True)
 
 

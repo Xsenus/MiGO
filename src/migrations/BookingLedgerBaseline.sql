@@ -12,9 +12,20 @@ BEGIN
        ) THEN
         RAISE check_violation USING MESSAGE='booking extension/catalog bootstrap does not match D3';
     END IF;
-    IF NOT pg_catalog.has_schema_privilege('migo_owner','migo_extensions','USAGE')
-       OR pg_catalog.has_schema_privilege('migo_owner','migo_extensions','CREATE') THEN
-        RAISE check_violation USING MESSAGE='booking extension schema is not closed';
+    -- Точные прямые ACL до первого DDL книги, а не вывод из одного has_schema_privilege(owner).
+    IF NOT (SELECT count(*)=3 AND COALESCE(bool_and(NOT a.is_grantable AND a.grantor=n.nspowner AND (
+                    (a.grantee=n.nspowner AND a.privilege_type IN ('USAGE','CREATE'))
+                    OR (a.grantee='migo_owner'::regrole AND a.privilege_type='USAGE'))), false)
+            FROM pg_catalog.pg_namespace n
+            CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
+            WHERE n.nspname='migo_extensions')
+       OR pg_catalog.has_schema_privilege('migo_owner','migo_extensions','CREATE')
+       OR EXISTS (
+           SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+           CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+           WHERE n.nspname='migo_extensions' AND a.grantee=0 AND a.privilege_type='EXECUTE'
+       ) THEN
+        RAISE check_violation USING MESSAGE='booking extension schema/routine ACL is not closed';
     END IF;
 END;
 $$;

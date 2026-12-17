@@ -27,6 +27,13 @@ internal static class D3BookingLedgerProof
         var stage = "ограниченные backend";
         try
         {
+            // Искусственная карта: разные UUID могут образовать противоположный порядок одинаковых lock IDs.
+            var mapped = new Dictionary<Guid, int> { [Court1] = 17, [Court2] = -5, [Coach] = -5, [OnlyB] = 17 };
+            Require(D3FixtureLedgerWriter.OrderedLockKeys(new[] { Court1, Coach, OnlyB }.Select(id => mapped[id]))
+                        .SequenceEqual([-5,17]) &&
+                    D3FixtureLedgerWriter.OrderedLockKeys(new[] { Court2, OnlyB, Coach }.Select(id => mapped[id]))
+                        .SequenceEqual([-5,17]),
+                "Разные ресурсы с синтетической коллизией должны брать каждый actual lock в одном порядке.");
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(18));
             var ct = deadline.Token;
             await using var writer = Source(socket, "migo_d3_writer", writerPassword!);
@@ -130,6 +137,16 @@ internal static class D3BookingLedgerProof
             }, ct);
             Require(requirementWritten && await CountAsync(observe, A1, unfilled, ct) == default,
                 "Объявленное, но не выданное требование должно целиком отклониться на COMMIT.");
+            var extra = Request(18, 15, Court1);
+            await RejectAsync(loser, "23503", ["d3_coach_only_if_required"], async tx =>
+            {
+                await D3FixtureLedgerWriter.SetScopeAndLockAsync(loser, tx, A1, extra, ct);
+                await D3FixtureLedgerWriter.InsertRootAndSnapshotAsync(loser, tx, A1, extra, ct);
+                await D3FixtureLedgerWriter.InsertResourceAsync(loser, tx, A1, extra, extra.Court, "court", ct);
+                await D3FixtureLedgerWriter.InsertResourceAsync(loser, tx, A1, extra, Res(18, 2, Coach, 0, 0), "coach", ct);
+            }, ct);
+            Require(await CountAsync(observe, A1, extra, ct) == default,
+                "Лишний тренер у court-only не должен оставить корт или снимок.");
             await InvalidResourceAsync(B1 with { Venue = A2.Venue }, Request(16, 15, Court1), ["d3_snapshot_venue"]);
             await InvalidResourceAsync(A1, Request(8, 15, Court1, OnlyB), ["d3_typed_resource","d3_resource_placement"]);
             await InvalidResourceAsync(A2, Request(9, 15, Court1), ["d3_resource_placement"]);
@@ -198,10 +215,10 @@ internal static class D3BookingLedgerProof
             await using (var clean = new NpgsqlCommand("SELECT NULLIF(current_setting('migo.tenant_id',true),'') IS NULL", loser))
                 Require(await clean.ExecuteScalarAsync(ct) is true, "На writer остался транзакционный scope.");
 
-            Console.WriteLine("Booking ledger D3: real two-writer advisory wait, one COMMIT, one named exclusion; " +
+            Console.WriteLine("Booking ledger D3: ordered actual deduped keys (including synthetic collision); real two-writer advisory wait, one COMMIT, one named exclusion; " +
                 "shared coach across venues rejects second allocation after court and rolls back whole booking.");
             Console.WriteLine("Booking ledger D3: exact court-only/pair, UTC buffer vs half-open adjacency, A1/A2/B with same IDs, " +
-                "deferred incomplete-pair and scope/type/range failures, immutable snapshot and no partial rows.");
+                "deferred incomplete-pair, extra coach and scope/type/range failures, immutable snapshot and no partial rows.");
             return 0;
 
             async Task InvalidResourceAsync(FixtureScope scope, D3Request request, string[] expectedConstraints)

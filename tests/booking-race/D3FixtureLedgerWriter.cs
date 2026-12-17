@@ -48,21 +48,35 @@ internal static class D3FixtureLedgerWriter
             await bind.ExecuteNonQueryAsync(ct);
         }
 
-        // Тот же принцип общего порядка UUID, но отдельная xact блокировка пробы без UPDATE на каталог.
-        // FK проверяет реальное размещение. Пока нет writer изменения каталога, этот lock не означает lifecycle ресурса.
+        // Хеши могут совпасть у разных UUID. Согласованный порядок задают именно PostgreSQL lock IDs,
+        // а не исходные строки. Не выдаём UPDATE на каталог ради блокировок одноразовой пробы.
         var ids = request.Coach is { } coach ? new[] { request.Court.Resource, coach.Resource } : [request.Court.Resource];
+        var rawKeys = new List<int>(ids.Length);
+        await using (var map = new NpgsqlCommand("""
+            SELECT pg_catalog.hashtext(@tenant||':'||r.id::text) FROM unnest(@resources::uuid[]) AS r(id)
+            """, c, tx))
+        {
+            map.Parameters.AddWithValue("tenant", scope.Tenant.ToString("D"));
+            map.Parameters.AddWithValue("resources", ids);
+            await using var rows = await map.ExecuteReaderAsync(ct);
+            while (await rows.ReadAsync(ct))
+                rawKeys.Add(rows.GetInt32(0));
+        }
+        if (rawKeys.Count != ids.Length)
+            throw new ProofFailure("Не получены PostgreSQL lock keys для всех выбранных ресурсов.");
         await using var gate = new NpgsqlCommand("""
             /* d3-resource-lock */
-            SELECT pg_catalog.pg_advisory_xact_lock(184161053, pg_catalog.hashtext(@tenant||':'||@resource))
+            SELECT pg_catalog.pg_advisory_xact_lock(184161053,@resource_key)
             """, c, tx);
-        gate.Parameters.AddWithValue("tenant", scope.Tenant.ToString("D"));
-        var resource = gate.Parameters.Add("resource", NpgsqlTypes.NpgsqlDbType.Text);
-        foreach (var id in ids.Select(id => id.ToString("D")).Order(StringComparer.Ordinal))
+        var resource = gate.Parameters.Add("resource_key", NpgsqlTypes.NpgsqlDbType.Integer);
+        foreach (var key in OrderedLockKeys(rawKeys))
         {
-            resource.Value = id;
+            resource.Value = key;
             await gate.ExecuteNonQueryAsync(ct);
         }
     }
+
+    internal static int[] OrderedLockKeys(IEnumerable<int> sources) => sources.Distinct().Order().ToArray();
 
     internal static async Task InsertRootAndSnapshotAsync(NpgsqlConnection c, NpgsqlTransaction tx, FixtureScope scope,
         D3Request request, CancellationToken ct, string gameBounds = "[)")
