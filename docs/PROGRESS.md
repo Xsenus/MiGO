@@ -414,3 +414,7 @@ D6C2 принят только на PG18 Stand в [#65](https://github.com/Xsenu
 ## MIGO-103-02 · D6C3B1: настоящий provisional release, который не может закоммититься
 
 D6C3A принят только на PG18 Stand в [#66](https://github.com/Xsenus/MiGO/pull/66), main `43214f20f9cf18d2b31e3ac6d588dbe7427dbd39`. [D6C3B1](data/BOOKING_HOLD_ABORT_D6C3B1.md) на проверке: отдельный A1 fixture LOGIN и точный NOLOGIN guard (UPDATE только state), реальная TTL-потеря Hold на первом resource key без следующего ключа/row lock, отдельный booking-row wait за canonical locks, 1+2 изменённых строк одного XID до именованного abort, далее PostgreSQL 25P02 и безрезультатный COMMIT с независимым неизменным снимком и без новых квитанций. Нет successful release, occupancy override, новых booked rows или продукта. [D6C3B2](data/BOOKING_HOLD_ATTEMPT_D6C3B_DESIGN.md) остаётся проектом контракта. Fresh exact CI и независимое ревью у PR.
+
+## MIGO-103-02 · D6C3B2A: паритет D5 без новой write authority
+
+D6C3B1 принят только на PG18 Stand в [#67](https://github.com/Xsenus/MiGO/pull/67), main `7f33b72c4c510491f56d15c357818bfdc32b4be5`. [D6C3B2A](data/BOOKING_HOLD_D5_PARITY_D6C3B2A.md) на проверке: canonical AvailabilityGate и test-only SQL сравниваются на том же действующем D4/Confirm READ ONLY lease. Паритет adjacent/gap/padded/closed/horizon/latest/zone/missing completeness, shared coach, явные 256 Busy/257 Unavailable и Busy-court short-circuit при фактическом coach overflow. Нет новых grants, функций БД, пользовательского действия или записи. Fresh exact CI и независимое ревью у PR.
