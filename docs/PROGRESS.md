@@ -496,3 +496,7 @@ D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xs
 ## MIGO-103-02 / MIGO-105-05 · предложен точный writer manifest Stand v1
 
 [Проект манифеста](data/BOOKING_HOLD_WRITER_STAND_MANIFEST.md) на базе ADR-003 (`bba4add1ac43f5a0602a6034553d56267cb4b0ba`): закрытые LOGIN и отдельная сверка, предлагаемая матрица владельцев/сигнатур/колонок, границы существующих D1/D2/Hold, книги, D5, native witness и typed receipt. Приёмка требует двух реальных конкурентов, late rollback, независимый снимок, проверку пула и Unknown без повторной записи. Точный read-only Busy после гонки и фактическое ACL/RLS wiring ещё не доказаны. CI здесь проверяет документацию; право установки манифеста и успешного COMMIT отдельно, G1/105-05/103-05/104-03 открыты, #50 остаётся на hold. Код, DDL, grants, runtime и выкладка не менялись.
+
+## MIGO-103-02 · предложено достаточное доказательство `Busy` по занятому корту
+
+[Проект цепочки](data/BOOKING_HOLD_OCCUPIED_COURT_PROOF.md) на exact main [#86](https://github.com/Xsenus/MiGO/pull/86) `60167344310406d1daadc5305493eade05a2011d`: fresh scope и PG clock после tenant gate, canonical court policy, точная живая пара и D3 GiST дают положительный `Busy` без общего поиска занятости. Отсутствие/expiry не означают «свободно», не выдают ID и не переходят к write. Следующее отдельное решение: scoped SELECT-only feed политики/графа; нынешние witness ACL без DML не подходят. Здесь CI документации, не runtime доказательство, без роли, SQL, COMMIT и выкладки. G1/105-05/103-05/104-03 открыты, #50 остаётся на hold.
