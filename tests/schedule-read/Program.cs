@@ -28,6 +28,9 @@ if (args is ["--confirm-effective-availability", var availabilitySocket])
 if (args is ["--enrolled-hold-effects", var effectsSocket])
     return await EnrolledHoldExecutionProof.RunAsync(effectsSocket, effects:true);
 
+if (args is ["--restore-enrolled-hold-effects", var restoreEffectsSocket])
+    return await EnrolledHoldExecutionProof.RunRestoreAsync(restoreEffectsSocket);
+
 if (args is ["--enrolled-hold-without-recorder", var noRecorderSocket])
     return await EnrolledHoldEffectsProof.RunMissingRecorderAsync(noRecorderSocket);
 

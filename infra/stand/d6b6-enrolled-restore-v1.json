@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "database": "migo_stand",
+  "databaseOwner": "migo_owner",
+  "inheritingRoles": ["migo_owner"],
+  "membership": [["migo_owner", "migo_migrator", false, false, true]],
+  "offlineRoles": [
+    "migo_owner", "migo_migrator", "migo_api", "migo_probe_route_owner",
+    "migo_session_probe_reader", "migo_session_probe_revoker",
+    "migo_d2_reader", "migo_d2_writer", "migo_d2_revoker_a", "migo_d2_revoke_guard",
+    "migo_c1_reader", "migo_c2_writer", "migo_c2_revoker_a", "migo_c2_revoker_b", "migo_c7_reader",
+    "migo_d4_writer", "migo_d5_reader_guard", "migo_d6b2_holder_a", "migo_d6b2_holder_b",
+    "migo_d6b3_a", "migo_d6b3_b", "migo_d6b3_guard",
+    "migo_d6b4_a", "migo_d6b4_b", "migo_d6b4_guard", "migo_d6b4_row_guard",
+    "migo_d6b4b_guard", "migo_d6b4b_write_guard", "migo_d6b5_recorder"
+  ],
+  "standActors": [
+    "migo_probe_resolver", "migo_d6b4b_a", "migo_d6b4b_b", "migo_d6b5_reader_a", "migo_d6b5_reader_b"
+  ],
+  "schemaOwners": {
+    "public": "pg_database_owner",
+    "migo_meta": "migo_owner",
+    "migo_catalog": "migo_owner",
+    "migo_session_store": "migo_owner",
+    "migo_extensions": "migo_bootstrap",
+    "migo_booking": "migo_owner",
+    "migo_d4_confirm": "migo_owner",
+    "migo_d5_availability": "migo_owner",
+    "migo_resolver_private": "migo_probe_route_owner",
+    "migo_resolver_gate": "migo_probe_route_owner",
+    "migo_resolver_club_probe": "migo_owner",
+    "migo_c1_read": "migo_owner",
+    "migo_c2_gate": "migo_owner",
+    "migo_c2_control": "migo_owner",
+    "migo_c3_receipt": "migo_owner",
+    "migo_c7_effect": "migo_owner",
+    "migo_d2_scope": "migo_owner",
+    "migo_d2_control": "migo_owner",
+    "migo_d5_bridge": "migo_owner",
+    "migo_d6b2_fixture": "migo_owner",
+    "migo_d6b3_gate": "migo_owner",
+    "migo_d6b4_gate": "migo_owner",
+    "migo_d6b4b_gate": "migo_owner",
+    "migo_d6b4b_exec": "migo_owner",
+    "migo_d6b5_effect": "migo_owner"
+  },
+  "extensions": [["btree_gist", "1.8", "migo_extensions"], ["plpgsql", "1.0", "pg_catalog"]],
+  "functionBodySources": {
+    "d2-joined-session.sql": ["migo_d2_control.revoke_current(text,uuid,uuid)"],
+    "d6b4b-executor.sql": [
+      "migo_d6b4b_exec.current_target()", "migo_d6b4b_exec.lookup(text)", "migo_d6b4b_exec.policy_ok(bigint,text,boolean)",
+      "migo_d6b4b_exec.final_matches(uuid,uuid,text)", "migo_d6b4b_exec.apply(text,bigint)", "migo_d6b4b_exec.commit_guard()"
+    ],
+    "d6b5-pending-overlay.sql": ["migo_d6b4b_exec.pending_valid(text)"],
+    "d6b5-enrolled-effects-fixture.sql": [
+      "migo_d6b5_effect.exact_target(uuid,uuid,uuid,uuid)", "migo_d6b5_effect.reader_scope(uuid,uuid)",
+      "migo_d6b5_effect.record_receipt()", "migo_d6b5_effect.pending_same_xid()"
+    ]
+  },
+  "delivery": {"dispatch": false, "withoutExternalConfirmation": "unknown-no-resend"}
+}

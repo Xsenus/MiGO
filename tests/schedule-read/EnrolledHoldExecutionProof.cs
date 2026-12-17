@@ -263,13 +263,111 @@ internal static class EnrolledHoldExecutionProof
                     await CleanAsync(reopened,socket.Run,"migo_d6b4b_a",ct)==reopenedPid,
                 "Не раскрываем результат после отзыва, B независимо и прежние leases очищены.");
             Console.WriteLine("Enrolled executor D6B4B: native revoke-first wait denies prior receipt and new effect under old admission; B remains authorized and same physical leases are clean.");
-            if(effects) Console.WriteLine("Enrolled effects D6B5: actual revoke-first and foreign held scope create no row; successful audit and outbox remain immutable and undispatched.");
+            if(effects)
+            {
+                Console.WriteLine("Enrolled effects D6B5: actual revoke-first and foreign held scope create no row; successful audit and outbox remain immutable and undispatched.");
+                stage="seed independent D6B6 held target";
+                await SeedAsync(owner,B,Target(86),Court,bDay.Start.AddHours(11.25),bDay.Start.AddHours(11.75),ct);
+            }
             return 0;
         }
         catch(Exception e)
         {
             var safe=e is ProofFailure?e.Message:e is PostgresException pg?$"{pg.SqlState}/{pg.ConstraintName}":e.GetType().Name;
             Console.Error.WriteLine($"Enrolled executor D6B4B runtime: {stage}: {safe}");
+            return 1;
+        }
+    }
+
+    internal static async Task<int> RunRestoreAsync(string path)
+    {
+        var socket=StandSocket.Find(path);
+        if(socket is null||!Console.IsInputRedirected)return 2;
+        var keys=new string[6];
+        for(var i=0;i<keys.Length;i++)
+        {
+            var input=await Console.In.ReadLineAsync();
+            if(!StandSocket.IsPassword(input))return 2;
+            keys[i]=input!;
+        }
+        const string freshKey="fixture-d6b6-new-effect";
+        var stage="fresh roles and independent PIDs";
+        try
+        {
+            using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(14));
+            var ct=budget.Token;
+            await using var resolver=PersistentBookingMoveProof.Source(socket,"migo_probe_resolver",keys[0]);
+            await using var wa=PersistentBookingMoveProof.Source(socket,"migo_d6b4b_a",keys[1],proveNoReset:true);
+            await using var wb=PersistentBookingMoveProof.Source(socket,"migo_d6b4b_b",keys[2],proveNoReset:true);
+            await using var admin=PersistentBookingMoveProof.Source(socket,"migo_bootstrap",keys[5]);
+            await using var observer=await admin.OpenConnectionAsync(ct);
+            await PersistentBookingMoveProof.IdentityAsync(observer,socket.Run,"migo_bootstrap",ct);
+            var pidA=await CleanAsync(wa,socket.Run,"migo_d6b4b_a",ct);
+            var pidB=await CleanAsync(wb,socket.Run,"migo_d6b4b_b",ct);
+            Require(new[]{pidA,pidB,observer.ProcessID}.Distinct().Count()==3,"Нужны независимые restore backends.");
+            var a=new VerifiedVenueCalendarContext("fixture-a",new(ASession,new(A,Account)));
+            var b=new VerifiedVenueCalendarContext("fixture-b",new(BSession,new(B,Account)));
+            var recoveredA=new StandEnrolledExecutor(resolver,wa);
+            var recoveredB=new StandEnrolledExecutor(resolver,wb);
+            var first=Target(1);
+            var fresh=Target(86);
+            var before=await ImageAsync(observer,ct);
+            var effects=await ImageEffectsAsync(observer,ct);
+            var shape=await ShapeAsync(observer,B,fresh,ct);
+            Require(await OutcomeAsync(observer,B,first,ct)==new Outcome("confirmed",2,1,1) &&
+                    await CountAsync(observer,B,first,ct)==(1,1) && await CountAsync(observer,B,fresh,ct)==(0,0),
+                "Нет отличимых восстановленных confirmed и independent held целей.");
+            await VerifyObserversAsync(socket,keys[3],keys[4],ct);
+            await using(var reader=await wb.OpenConnectionAsync(ct))
+            {
+                await PrivilegeDenied(reader,"INSERT INTO migo_d6b5_effect.outbox_event(tenant_id) SELECT NULL::uuid WHERE false",ct);
+                await PrivilegeDenied(reader,"SELECT migo_d6b5_effect.pending_same_xid()",ct);
+                await using var tx=await reader.BeginTransactionAsync(ct);
+                Require(reader.ProcessID==pidB && await StandEnrolledExecutor.BindLeaseAsync(reader,tx,b,first,true,ct),
+                    "Нет отдельного read-only scoped lease.");
+                await using var q=new NpgsqlCommand("SELECT current_setting('transaction_read_only')='on'",reader,tx);
+                Require(await q.ExecuteScalarAsync(ct)is true && await StandEnrolledExecutor.LookupAsync(reader,tx,FirstKey,ct)==2,
+                    "Ожидается реально read-only lookup существующей квитанции.");
+            }
+
+            stage="restore reconcile without effect or permission fallback";
+            Require(await recoveredB.ReconcileAsync(b,first,FirstKey,ct)==EnrolledExecution.Replayed &&
+                    await recoveredB.ReconcileAsync(b,fresh,"fixture-d6b6-unknown-only",ct)==EnrolledExecution.Indeterminate &&
+                    await recoveredA.ReconcileAsync(a,first,FirstKey,ct)==EnrolledExecution.Indeterminate &&
+                    await recoveredA.ExecuteAsync(a,first,FirstKey,ct)==EnrolledExecution.Denied &&
+                    await recoveredA.ExecuteAsync(a,Target(2),freshKey,ct)==EnrolledExecution.Denied &&
+                    await recoveredB.ReconcileAsync(a,first,FirstKey,ct)==EnrolledExecution.Indeterminate &&
+                    await ImageAsync(observer,ct)==before && await ImageEffectsAsync(observer,ct)==effects &&
+                    await NoWitnessAsync(observer,ct) && await CleanAsync(wb,socket.Run,"migo_d6b4b_b",ct)==pidB,
+                "Reconcile не должен раскрыть отозванную/чужую квитанцию или создать эффект для неизвестного.");
+            Console.WriteLine("Enrolled restore D6B6: fresh physical backends and actual READ ONLY lookup; exact B reconciliation without writes; committed A revoke still denies old receipt and held transition; missing outcome remains unknown.");
+
+            stage="one separately commanded unrelated effect";
+            var observed=false;
+            Require(await recoveredB.ExecuteAsync(b,fresh,freshKey,ct,async (attempt,token)=>
+                {
+                    Require(attempt.BackendPid==pidB && await ImageAsync(observer,token)==before &&
+                            await ImageEffectsAsync(observer,token)==effects,"Independent backend saw pending effects.");
+                    observed=true;
+                })==EnrolledExecution.Committed && observed &&
+                await OutcomeAsync(observer,B,fresh,ct)==new Outcome("confirmed",2,1,1) &&
+                await ShapeAsync(observer,B,fresh,ct)==shape && await CountAsync(observer,B,fresh,ct)==(1,1),
+                "Только отдельно заданная новая команда B должна произвести один exact набор.");
+            var after=await ImageAsync(observer,ct);
+            var afterEffects=await ImageEffectsAsync(observer,ct);
+            Require(after!=before && afterEffects!=effects &&
+                    await recoveredB.ExecuteAsync(b,fresh,freshKey,ct)==EnrolledExecution.Replayed &&
+                    await recoveredB.ReconcileAsync(b,fresh,freshKey,ct)==EnrolledExecution.Replayed &&
+                    await ImageAsync(observer,ct)==after && await ImageEffectsAsync(observer,ct)==afterEffects &&
+                    await NoWitnessAsync(observer,ct) && await CleanAsync(wb,socket.Run,"migo_d6b4b_b",ct)==pidB,
+                "Повтор новой команды не меняет pending, историю или scoped lease.");
+            Console.WriteLine("Enrolled restore D6B6: unrelated held B pair promoted once in place; exactly one new receipt/audit/outbox; same-key replay and re-reconcile changed nothing; no dispatch.");
+            return 0;
+        }
+        catch(Exception e)
+        {
+            var safe=e is ProofFailure?e.Message:e is PostgresException pg?$"{pg.SqlState}/{pg.ConstraintName}":e.GetType().Name;
+            Console.Error.WriteLine($"Enrolled restore D6B6 runtime: {stage}: {safe}");
             return 1;
         }
     }
