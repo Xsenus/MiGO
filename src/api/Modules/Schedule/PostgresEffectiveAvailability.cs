@@ -24,7 +24,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
     private const string Current = "e.valid_from<=n.now AND n.now<e.valid_until";
 
     internal async ValueTask<EffectiveAvailability> EvaluateAsync(Guid tenant, ConfirmBookingCommand command,
-        PostgresVenueAuthority.ConfirmStamp authority, CancellationToken ct)
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
         long? revision = null;
         foreach (var resource in command.Coach is { } coach ? new[] { command.Court, coach } : [command.Court])
@@ -42,7 +42,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
             revision = facts.Revision;
 
             // Движок, приоритеты и [) 102-02 неизменны. Для пары должны пройти оба полных padded окна.
-            var gate = new AvailabilityGate(new BookingLedger(c, tx, facts.Revision, authority));
+            var gate = new AvailabilityGate(new BookingLedger(c, tx, facts.Revision, authority, session));
             var result = await gate.EvaluateAsync(facts.Policy, scoped, window, ct);
             if (result != AvailabilityDecision.Eligible)
                 return new(result);
@@ -110,14 +110,14 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
     private sealed record Loaded(AvailabilityPolicy Policy,long Revision);
 
     private sealed class BookingLedger(NpgsqlConnection c, NpgsqlTransaction tx, long revision,
-        PostgresVenueAuthority.ConfirmStamp authority) : ICanonicalLedgerReader
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session) : ICanonicalLedgerReader
     {
         public async ValueTask<ResourceLedgerSnapshot?> ReadAsync(CanonicalResource resource, ScheduleWindow window, int take,
             CancellationToken ct)
         {
             await using var q = new NpgsqlCommand("""
                 SELECT venue_id,starts_at,ends_at,state FROM migo_d5_bridge.read_occupancy(
-                    @resource,tstzrange(@lo,@hi,'[)'),@take,@revision,@admission,@permission)
+                    @resource,tstzrange(@lo,@hi,'[)'),@take,@revision,@admission,@permission,@session)
                 """, c, tx);
             q.Parameters.AddWithValue("resource", resource.ResourceId);
             q.Parameters.AddWithValue("lo", window.Start);
@@ -126,6 +126,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
             q.Parameters.AddWithValue("revision", revision);
             q.Parameters.AddWithValue("admission", authority.Admission);
             q.Parameters.AddWithValue("permission", authority.Permission);
+            q.Parameters.AddWithValue("session", session);
             var entries = new List<LedgerEntry>();
             await using var rows = await q.ExecuteReaderAsync(ct);
             while (await rows.ReadAsync(ct))

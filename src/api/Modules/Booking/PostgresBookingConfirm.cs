@@ -129,7 +129,7 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             if (availabilityMode == ConfirmAvailabilityMode.Persisted)
             {
                 policy = new(c, tx);
-                var admitted = await policy.EvaluateAsync(scope.Scope.TenantId, command, authority, ct);
+                var admitted = await policy.EvaluateAsync(scope.Scope.TenantId, command, authority, session.SessionId, ct);
                 if (admitted.Decision != AvailabilityDecision.Eligible)
                     return new(new(admitted.Decision == AvailabilityDecision.Occupied
                         ? ConfirmBookingStatus.Busy : ConfirmBookingStatus.Unavailable),

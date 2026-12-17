@@ -18,6 +18,14 @@ CREATE POLICY d5_placement ON migo_catalog.resource_venue FOR SELECT TO migo_d5_
 CREATE POLICY d5_permission ON migo_d4_confirm.venue_permission FOR SELECT TO migo_d5_reader_guard
     USING (tenant_id=migo_catalog.tenant_scope() AND venue_id=migo_session_store.scope_uuid('migo.d4_venue_id')
            AND principal_id=migo_session_store.scope_uuid('migo.session_subject_id'));
+CREATE POLICY d5_live_session ON migo_session_store.verified_session FOR SELECT TO migo_d5_reader_guard
+    USING (tenant_id=migo_catalog.tenant_scope() AND account_id=migo_session_store.scope_uuid('migo.session_subject_id'));
+CREATE POLICY d5_live_admission ON migo_session_store.membership_admission FOR SELECT TO migo_d5_reader_guard
+    USING (tenant_id=migo_catalog.tenant_scope() AND account_id=migo_session_store.scope_uuid('migo.session_subject_id'));
+GRANT SELECT (tenant_id,account_id,admission_id,session_id,starts_at,expires_at,revoked_at)
+    ON migo_session_store.verified_session TO migo_d5_reader_guard;
+GRANT SELECT (tenant_id,account_id,admission_id,admitted_at,revoked_at)
+    ON migo_session_store.membership_admission TO migo_d5_reader_guard;
 -- Только узкий definer читает occupancy общего ресурса без фильтра venue. У D4 writer нет нового права на booking IDs.
 CREATE POLICY d5_only_busy ON migo_booking.allocation FOR SELECT TO migo_d5_reader_guard
     USING (tenant_id=migo_catalog.tenant_scope());
@@ -37,7 +45,7 @@ GRANT SELECT (tenant_id,venue_id,resource_id,during,state) ON migo_booking.alloc
 CREATE SCHEMA migo_d5_bridge;
 REVOKE ALL ON SCHEMA migo_d5_bridge FROM PUBLIC;
 CREATE FUNCTION migo_d5_bridge.read_occupancy(p_resource uuid,p_window tstzrange,p_take integer,p_revision bigint,
-    p_admission uuid,p_permission uuid)
+    p_admission uuid,p_permission uuid,p_session uuid)
 RETURNS TABLE(venue_id uuid,starts_at timestamptz,ends_at timestamptz,state text)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -48,7 +56,7 @@ DECLARE
 BEGIN
     -- Вход от D4 после re-auth в том же lease. GUC без исходного fixture LOGIN и сохранённого grant недостаточен.
     IF SESSION_USER <> 'migo_d4_writer' OR t IS NULL OR v IS NULL OR subject IS NULL
-       OR p_resource IS NULL OR p_revision IS NULL OR p_admission IS NULL OR p_permission IS NULL
+       OR p_resource IS NULL OR p_revision IS NULL OR p_admission IS NULL OR p_permission IS NULL OR p_session IS NULL
        OR p_window IS NULL OR pg_catalog.isempty(p_window)
        OR NOT pg_catalog.lower_inc(p_window) OR pg_catalog.upper_inc(p_window)
        OR pg_catalog.lower_inf(p_window) OR pg_catalog.upper_inf(p_window)
@@ -57,6 +65,12 @@ BEGIN
        OR NOT EXISTS (SELECT FROM migo_d4_confirm.venue_permission p
              WHERE (p.tenant_id,p.venue_id,p.principal_id,p.admission_id,p.permission_id)=(t,v,subject,p_admission,p_permission)
                AND p.revoked_at IS NULL)
+       OR NOT EXISTS (
+            SELECT FROM migo_session_store.verified_session s
+            JOIN migo_session_store.membership_admission m USING (tenant_id,account_id,admission_id)
+            WHERE (s.tenant_id,s.account_id,s.admission_id,s.session_id)=(t,subject,p_admission,p_session)
+              AND s.revoked_at IS NULL AND m.revoked_at IS NULL AND m.admitted_at<=s.starts_at
+              AND s.starts_at<=observed AND observed<s.expires_at)
        OR NOT EXISTS (SELECT FROM migo_catalog.resource_venue r WHERE (r.tenant_id,r.venue_id,r.resource_id)=(t,v,p_resource))
        OR NOT EXISTS (SELECT FROM migo_d5_availability.edition e
             JOIN migo_catalog.venue z ON (z.tenant_id,z.id,z.timezone_name)=(e.tenant_id,e.venue_id,e.zone_name)
@@ -76,4 +90,4 @@ BEGIN
       LIMIT p_take;
 END;
 $$;
-REVOKE ALL ON FUNCTION migo_d5_bridge.read_occupancy(uuid,tstzrange,integer,bigint,uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION migo_d5_bridge.read_occupancy(uuid,tstzrange,integer,bigint,uuid,uuid,uuid) FROM PUBLIC;

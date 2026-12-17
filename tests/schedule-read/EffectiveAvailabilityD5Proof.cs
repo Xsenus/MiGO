@@ -82,7 +82,7 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(a,coachPause with { Coach=coachPause.Coach!.Value with { After=1 } },AvailabilityDecision.Break);
             await DenyAsync(a,At(Venue2,Resource2,gameStart,gameStart.AddHours(1),"fixture-d5-shared-coach",true),
                 AvailabilityDecision.Occupied);
-            await VerifyBoundedBridgeAsync(writer,siteA2,gameStart,a2Permit,ct);
+            await VerifyBoundedBridgeAsync(writer,publisher,siteA2,gameStart,a2Permit,ct);
             Require(await SnapshotAsync(observe,ct)==onlyPair,"Отказ по политике/общему тренеру оставил книгу или receipt.");
 
             // Без буфера тот же конец ровно на начале перерыва допустим; одинаковые ID клуба B отдельны.
@@ -106,7 +106,7 @@ internal static class EffectiveAvailabilityD5Proof
             await RejectAmendmentAsync(publisher,siteA2,ct);
             Require(await SnapshotAsync(observe,ct)==baseline,"Неизвестный/пустой снимок оставил D4 эффект.");
             Console.WriteLine("Availability D5: missing resource and mismatched complete counts fail closed; explicit valid zero openings is closed, " +
-                "published facts cannot be amended, bounded bridge returns only clipped occupancy and rejects unrelated resource/permission.");
+                "published facts cannot be amended, bounded bridge returns clipped occupancy and rejects unrelated resource/permission or revoked D1 session.");
 
             stage="реальная смена версии под тем же tenant gate";
             var pending=At(Venue1,Resource1,siteA1.Start.AddHours(15),siteA1.Start.AddHours(15.5),
@@ -142,10 +142,29 @@ internal static class EffectiveAvailabilityD5Proof
                     "Готовая квитанция под действующим правом не должна зависеть от нового расписания.");
                 await locked.CommitAsync(ct);
             }
+            stage="реальное истечение политики после всех строк до COMMIT";
+            await PublishAsync(publisher,siteB,2,Edition.ShortLease,ct);
+            var expires=await FreshUntilAsync(observe,siteB,2,ct);
+            var slow=At(Venue1,Resource1,siteB.Start.AddHours(16),siteB.Start.AddHours(16.5),"fixture-d5-expiry-after-dml",true);
+            var pendingSeen=false;
+            var afterWrites=await confirm.ConfirmObservedAsync(b,slow,ct,async (attempt,token) =>
+            {
+                Require(!pendingSeen && attempt.BackendPid==writerPid && attempt.Xid.Length>0 &&
+                        await SnapshotAsync(observe,token)==baseline,"Неполный pending XID или незакоммиченные эффекты видны.");
+                pendingSeen=true;
+                await using var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@until",observe);
+                clock.Parameters.AddWithValue("until",expires);
+                Require(await clock.ExecuteScalarAsync(token) is false,
+                    "Когда все строки уже в XID, версия должна ещё быть действующей.");
+                do { await Task.Delay(12,token); } while(await clock.ExecuteScalarAsync(token) is not true);
+            });
+            Require(pendingSeen && afterWrites is {Phase:ConfirmBookingPhase.AvailabilityChanged,Result.Receipt:null} &&
+                    await confirm.ReconcileAsync(b,slow,ct) is {Phase:ConfirmBookingPhase.MissingReceipt,Result.Receipt:null},
+                "PG expiry после полного D4 DML не откатил книгу и reservation квитанции.");
             Require(await SnapshotAsync(observe,ct)==baseline && await CleanAsync(writer,socket.Run,ct)==writerPid,
                 "Обновление расписания/повтор изменили effects либо оставили LOCAL scope.");
             Console.WriteLine("Availability D5: actual publisher/Confirm wait on same tenant gate observes newer closed edition; " +
-                "stale/future latest never fall back and an existing receipt replays/reconciles without policy lookup.");
+                "stale/future latest never fall back, final expiry rolls back all pending writes, prior receipt skips policy lookup.");
             return 0;
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)
@@ -164,7 +183,7 @@ internal static class EffectiveAvailabilityD5Proof
         }
     }
 
-    private enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future }
+    private enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease }
     private sealed record LocalDay(Guid Tenant,Guid Venue,string Zone,DateTimeOffset Start,DateTimeOffset End);
     private sealed record Counts(long Booking,long Snapshots,long Requirements,long Allocations,long Receipts);
 
@@ -197,15 +216,15 @@ internal static class EffectiveAvailabilityD5Proof
             WITH n AS MATERIALIZED (SELECT pg_catalog.clock_timestamp() AS now)
             INSERT INTO migo_d5_availability.edition
             SELECT @tenant,@venue,@revision,@zone,tstzrange(@lo,@hi,'[)'),
-                n.now+@from_hours*interval '1 hour',n.now+@until_hours*interval '1 hour' FROM n
+                n.now+@from_seconds*interval '1 second',n.now+@until_seconds*interval '1 second' FROM n
             """,c,tx))
         {
             Site(insert,day,version);
             insert.Parameters.AddWithValue("zone",day.Zone);
             insert.Parameters.AddWithValue("lo",day.Start);
             insert.Parameters.AddWithValue("hi",day.End);
-            insert.Parameters.AddWithValue("from_hours",kind==Edition.Future?1:kind==Edition.Stale?-2:-1);
-            insert.Parameters.AddWithValue("until_hours",kind==Edition.Future?2:kind==Edition.Stale?-1:1);
+            insert.Parameters.AddWithValue("from_seconds",kind==Edition.Future?3600:kind==Edition.Stale?-7200:-3600);
+            insert.Parameters.AddWithValue("until_seconds",kind==Edition.Future?7200:kind==Edition.Stale?-3600:kind==Edition.ShortLease?2:3600);
             Require(await insert.ExecuteNonQueryAsync(ct)==1,"Не создана immutable edition.");
         }
 
@@ -273,17 +292,19 @@ internal static class EffectiveAvailabilityD5Proof
         throw new ProofFailure("Нельзя дозаполнить опубликованную версию.");
     }
 
-    private static async Task VerifyBoundedBridgeAsync(NpgsqlDataSource writer,LocalDay day,DateTimeOffset start,
+    private static async Task VerifyBoundedBridgeAsync(NpgsqlDataSource writer,NpgsqlConnection publisher,LocalDay day,DateTimeOffset start,
         Guid permit,CancellationToken ct)
     {
         // Доверенные тестовые реквизиты. Проверяем только урезанный интерфейс, не внешний прямой SQL доступ.
+        var session=Guid.NewGuid();
+        await BridgeSessionAsync(publisher,day.Tenant,session,false,ct);
         var lo=start.AddMinutes(10);
         var hi=start.AddMinutes(20);
         await using var c=await writer.OpenConnectionAsync(ct);
         await using(var tx=await c.BeginTransactionAsync(ct))
         {
             await BindBridgeAsync(c,tx,day,ct);
-            await using var q=Bridge(c,tx,Coach,permit,lo,hi);
+            await using var q=Bridge(c,tx,Coach,permit,session,lo,hi);
             await using(var rows=await q.ExecuteReaderAsync(ct))
                 Require(await rows.ReadAsync(ct) && rows.GetGuid(0)==Venue1 &&
                         rows.GetFieldValue<DateTimeOffset>(1)==lo && rows.GetFieldValue<DateTimeOffset>(2)==hi &&
@@ -291,30 +312,68 @@ internal static class EffectiveAvailabilityD5Proof
                     "Bridge должен вернуть canonical coach A1 из контекста A2, обрезав обе границы.");
             await tx.CommitAsync(ct);
         }
-        foreach(var (resource,permission) in new[] {(BOnly,permit),(Coach,Guid.NewGuid())})
+        await ExpectBridgeDeniedAsync(BOnly,permit);
+        await ExpectBridgeDeniedAsync(Coach,Guid.NewGuid());
+        await BridgeSessionAsync(publisher,day.Tenant,session,true,ct);
+        // Тот же разрешённый venue/resource/grant и существующая строка занятости, меняется только D1 revoke.
+        await ExpectBridgeDeniedAsync(Coach,permit);
+
+        async Task ExpectBridgeDeniedAsync(Guid resource,Guid permission)
         {
             await using var tx=await c.BeginTransactionAsync(ct);
             await BindBridgeAsync(c,tx,day,ct);
-            await using var q=Bridge(c,tx,resource,permission,lo,hi);
+            await using var q=Bridge(c,tx,resource,permission,session,lo,hi);
             try { await q.ExecuteNonQueryAsync(ct); }
-            catch(PostgresException ex) when(ex.SqlState=="42501") { continue; }
-            throw new ProofFailure("Bridge выдал результат без точного размещения или Confirm права.");
+            catch(PostgresException ex) when(ex.SqlState=="42501") { return; }
+            throw new ProofFailure("Bridge выдал результат без exact размещения, Confirm или текущей D1 сессии.");
         }
     }
 
-    private static NpgsqlCommand Bridge(NpgsqlConnection c,NpgsqlTransaction tx,Guid resource,Guid permit,
+    private static NpgsqlCommand Bridge(NpgsqlConnection c,NpgsqlTransaction tx,Guid resource,Guid permit,Guid session,
         DateTimeOffset lo,DateTimeOffset hi)
     {
         var q=new NpgsqlCommand("""
             SELECT venue_id,starts_at,ends_at,state FROM migo_d5_bridge.read_occupancy(
-                       @resource,tstzrange(@lo,@hi,'[)'),2,1,@admission,@permission)
+                       @resource,tstzrange(@lo,@hi,'[)'),2,1,@admission,@permission,@session)
             """,c,tx);
         q.Parameters.AddWithValue("resource",resource);
         q.Parameters.AddWithValue("lo",lo);
         q.Parameters.AddWithValue("hi",hi);
         q.Parameters.AddWithValue("admission",Original);
         q.Parameters.AddWithValue("permission",permit);
+        q.Parameters.AddWithValue("session",session);
         return q;
+    }
+
+    private static async Task BridgeSessionAsync(NpgsqlConnection c,Guid tenant,Guid session,bool revoke,CancellationToken ct)
+    {
+        await using var tx=await c.BeginTransactionAsync(ct);
+        await OwnerGateAsync(c,tx,tenant,ct);
+        await using var q=new NpgsqlCommand(revoke ? """
+            UPDATE migo_session_store.verified_session SET revoked_at=pg_catalog.clock_timestamp()
+            WHERE (tenant_id,account_id,admission_id,session_id)=(@tenant,@actor,@admission,@session)
+            """ : """
+            WITH n AS MATERIALIZED (SELECT pg_catalog.clock_timestamp() AS now)
+            INSERT INTO migo_session_store.verified_session(tenant_id,account_id,admission_id,session_id,starts_at,expires_at)
+            SELECT @tenant,@actor,@admission,@session,n.now,n.now+interval '1 hour' FROM n
+            """,c,tx);
+        q.Parameters.AddWithValue("tenant",tenant);
+        q.Parameters.AddWithValue("actor",Account);
+        q.Parameters.AddWithValue("admission",Original);
+        q.Parameters.AddWithValue("session",session);
+        Require(await q.ExecuteNonQueryAsync(ct)==1,"Не записан точный синтетический факт сессии bridge.");
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task<DateTime> FreshUntilAsync(NpgsqlConnection c,LocalDay day,long revision,CancellationToken ct)
+    {
+        await using var q=new NpgsqlCommand("""
+            SELECT valid_until FROM migo_d5_availability.edition
+            WHERE (tenant_id,venue_id,revision)=(@tenant,@venue,@revision)
+            """,c);
+        Site(q,day,revision);
+        return await q.ExecuteScalarAsync(ct) is DateTime expiry
+            ? expiry : throw new ProofFailure("Не наблюдается точный PostgreSQL срок публикации.");
     }
 
     private static async Task BindBridgeAsync(NpgsqlConnection c,NpgsqlTransaction tx,LocalDay day,CancellationToken ct)
