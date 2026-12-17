@@ -103,6 +103,40 @@ try
         await selectOwner.ExecuteNonQueryAsync(deadline.Token);
     }
 
+    if (profile is "confirm" or "hold")
+    {
+        stage = "сериализация opt-in D4/D6";
+        // Обе версии живут в разных EF history. Не пулится: session lock удерживается этим же
+        // подтверждённым соединением до конца EF Up/отката, а не только во время проверки порядка.
+        await using var gate = new NpgsqlCommand("""
+            SET lock_timeout='2500ms';
+            SELECT pg_catalog.pg_advisory_lock(184161054,0)
+            """, connection);
+        await gate.ExecuteNonQueryAsync(deadline.Token);
+    }
+    if (profile == "confirm")
+    {
+        stage = "проверка порядка D4/D6";
+        await using var compatible = new NpgsqlCommand("""
+            SELECT NOT EXISTS (
+                SELECT FROM pg_catalog.pg_constraint
+                WHERE conrelid=pg_catalog.to_regclass('migo_booking.booking') AND conname='d6_booking_snapshot_state')
+              OR EXISTS (
+                SELECT FROM pg_catalog.pg_constraint c
+                JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attname='required_booking_state'
+                JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+                WHERE c.conrelid=pg_catalog.to_regclass('migo_d4_confirm.receipt')
+                  AND c.confrelid=pg_catalog.to_regclass('migo_booking.booking') AND c.conname='d6_receipt_requires_confirmed'
+                  AND c.convalidated AND c.condeferrable AND c.condeferred
+                  AND a.attnotnull AND a.attgenerated='s'
+                  AND pg_catalog.pg_get_expr(d.adbin,d.adrelid)=$constant$'confirmed'::text$constant$
+                  AND pg_catalog.pg_get_constraintdef(c.oid,false)=
+                      'FOREIGN KEY (tenant_id, booking_id, snapshot_id, required_booking_state) REFERENCES migo_booking.booking(tenant_id, id, current_snapshot_id, allocation_state) DEFERRABLE INITIALLY DEFERRED')
+            """,connection);
+        if (await compatible.ExecuteScalarAsync(deadline.Token) is not true)
+            throw new InvalidOperationException();
+    }
+
     stage = applyStage;
     // EF использует то же проверенное открытое соединение без пула/повторов роли.
     await using var context = CreateContext(connection);

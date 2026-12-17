@@ -13,6 +13,7 @@ from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_ledger import HISTORY as D3_HISTORY, VERSION as D3_VERSION, install_extension, migrate as apply_ledger
 from probe_joined_session import metadata
 from probe_resolver_acl import bootstrap, require
+from probe_session_store import apply_sessions, fixture_roles
 from run_stand import Database, ROOT, clean_env
 
 VERSION = "20261217000400_BookingHoldBaseline"
@@ -183,6 +184,19 @@ def main():
                     "GRANT UPDATE (expires_at) ON migo_booking.booking TO migo_d6_hold_a;") and fixture_contract(db),
                     "Матрица D6A не совпала или не обнаруживает реальный ACL drift.")
                 run_probe(db,args.dotnet)
+                # D6 применился без D4 и D1. Теперь удовлетворяем все прежние D4 prerequisite, но порядок остаётся запрещён.
+                fixture_roles(db)
+                apply_sessions(db,args.dotnet)
+                with db.migrator_lease() as password:
+                    reversed_up=subprocess.run([args.dotnet,MIGRATOR,"--booking-confirm",db.socket],cwd=ROOT,env=db.env,
+                                               input=password+"\n",text=True,capture_output=True,timeout=18)
+                db.assert_migrator_revoked()
+                require(reversed_up.returncode != 0 and "проверка порядка D4/D6" in reversed_up.stderr and closed_migration(db)
+                    and bootstrap(db,"обратный порядок не оставил D4 DDL/history", """
+                      SELECT to_regnamespace('migo_d4_confirm') IS NULL
+                         AND to_regclass('migo_meta."__ConfirmLedgerMigrationsHistory"') IS NULL;
+                    """)=="t","Неподдержанный порядок D6 → D4 оставил схему или историю.")
+                print("Booking hold D6A: standalone D3/D6 works; reversed D6-before-D4 opt-in is denied before D4 history/DDL.",flush=True)
         require(not location.exists(),"Не удалён кластер D6A.")
         print("Booking hold D6A: temporary roles/backends and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:

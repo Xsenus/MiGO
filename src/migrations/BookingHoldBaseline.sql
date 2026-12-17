@@ -79,3 +79,29 @@ CREATE TRIGGER d6_guard_booking BEFORE INSERT OR UPDATE OR DELETE ON migo_bookin
     FOR EACH ROW EXECUTE FUNCTION migo_booking.guard_hold_booking();
 CREATE TRIGGER d6_guard_allocation BEFORE UPDATE OR DELETE ON migo_booking.allocation
     FOR EACH ROW EXECUTE FUNCTION migo_booking.guard_hold_allocation();
+
+-- При D4 first success receipt должен по-прежнему ссылаться только на подтверждение. Без D4 отдельная D6
+-- установка не создаёт таблицу квитанций и не выдумывает разрешения Confirm. Два opt-in CLI сериализуются.
+DO $$
+BEGIN
+    IF pg_catalog.to_regclass('migo_d4_confirm.receipt') IS NULL THEN
+        IF pg_catalog.to_regnamespace('migo_d4_confirm') IS NOT NULL THEN
+            RAISE check_violation USING MESSAGE='D6 refuses incomplete D4 schema';
+        END IF;
+        RETURN;
+    END IF;
+    IF pg_catalog.to_regclass('migo_meta."__ConfirmLedgerMigrationsHistory"') IS NULL THEN
+        RAISE check_violation USING MESSAGE='D6 refuses incomplete D4 history';
+    END IF;
+    IF NOT EXISTS (SELECT FROM migo_meta."__ConfirmLedgerMigrationsHistory"
+                   WHERE "MigrationId"='20261217000200_ConfirmLedgerBaseline') THEN
+        RAISE check_violation USING MESSAGE='D6 requires the recorded D4 version when receipts exist';
+    END IF;
+    ALTER TABLE migo_d4_confirm.receipt
+        ADD COLUMN required_booking_state text GENERATED ALWAYS AS ('confirmed'::text) STORED NOT NULL,
+        ADD CONSTRAINT d6_receipt_requires_confirmed
+            FOREIGN KEY (tenant_id,booking_id,snapshot_id,required_booking_state)
+            REFERENCES migo_booking.booking(tenant_id,id,current_snapshot_id,allocation_state)
+            DEFERRABLE INITIALLY DEFERRED;
+END;
+$$;

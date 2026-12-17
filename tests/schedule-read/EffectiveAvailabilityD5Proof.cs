@@ -169,6 +169,7 @@ internal static class EffectiveAvailabilityD5Proof
             await PublishAsync(publisher,siteB,3,Edition.Normal,ct);
             var reserved=At(Venue1,Resource1,siteB.Start.AddHours(18),siteB.Start.AddHours(19),"fixture-d5-hold-companion",false);
             var holdId=Guid.NewGuid();
+            var holdSnapshot=Guid.NewGuid();
             DateTimeOffset leaseEnd;
             await using (var held=await publisher.BeginTransactionAsync(ct))
             {
@@ -180,7 +181,7 @@ internal static class EffectiveAvailabilityD5Proof
                     Require(await rows.ReadAsync(ct),"Нет свежего PG clock для показательного удержания.");
                     leaseEnd=rows.GetFieldValue<DateTimeOffset>(0);
                 }
-                var header=new LedgerInsertHeader(siteB.Tenant,Venue1,holdId,Guid.NewGuid(),reserved.Start,reserved.End,false);
+                var header=new LedgerInsertHeader(siteB.Tenant,Venue1,holdId,holdSnapshot,reserved.Start,reserved.End,false);
                 await PostgresLedgerInsert.InsertHoldHeaderAsync(publisher,held,header,leaseEnd,ct);
                 await PostgresLedgerInsert.InsertAllocationAsync(publisher,held,header,
                     new(reserved.Court.Id,Guid.NewGuid(),Guid.NewGuid(),0,0),false,ct,held:true);
@@ -214,7 +215,8 @@ internal static class EffectiveAvailabilityD5Proof
             Require(await confirm.ConfirmObservedAsync(b,reserved,ct) is {Phase:ConfirmBookingPhase.Committed}
                     && await SnapshotAsync(observe,ct)==new Counts(5,5,7,7,4),
                 "D5 не должен считать released строку D6A занятостью или препятствовать одной новой записи.");
-            Console.WriteLine("Availability D5: canonical D6A hold is busy before and after TTL until PostgreSQL releases it; released history no longer blocks.");
+            Console.WriteLine("Availability D5: canonical D6A hold is busy before and after TTL until PostgreSQL releases it; " +
+                "authorized D4 raw receipt for exact held/expired snapshot is deferred-FK denied, live Confirm/replay succeeds after release.");
             return 0;
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)
@@ -231,6 +233,39 @@ internal static class EffectiveAvailabilityD5Proof
             Console.Error.WriteLine($"Availability D5 runtime: {stage}: {why}");
             return 1;
         }
+    }
+
+    private static async Task RejectNonConfirmedReceiptAsync(NpgsqlDataSource writer,LocalDay day,Guid booking,
+        Guid snapshot,string key,CancellationToken ct)
+    {
+        await using var c=await writer.OpenConnectionAsync(ct);
+        await using var tx=await c.BeginTransactionAsync(ct);
+        var scope=new StandAccountScope(day.Tenant,Account);
+        Require(await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,scope,VenueSessionAuthority.Durable,ct),
+            "Нужен тот же действующий D4 login/scope.");
+        await using(var lockTenant=new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()",c,tx))
+            Require(await lockTenant.ExecuteScalarAsync(ct) is true,"Не получен tenant gate D4.");
+        var selection=new BookingSelection(new(day.Tenant,RoleScopeKind.Venue,day.Venue),Account);
+        Require(await PostgresVenueAuthority.ObserveConfirmAsync(c,tx,selection,BSession,ct) is not null,
+            "Негативный сценарий D4 должен получить действующую D1 сессию и Confirm permission.");
+        await using(var bind=new NpgsqlCommand("SELECT pg_catalog.set_config('migo.d4_venue_id',@venue,true)",c,tx))
+        {
+            bind.Parameters.AddWithValue("venue",day.Venue.ToString("D"));
+            await bind.ExecuteNonQueryAsync(ct);
+        }
+        await using var q=new NpgsqlCommand("""
+            INSERT INTO migo_d4_confirm.receipt(tenant_id,principal_id,operation,command_key,fingerprint,venue_id,booking_id,snapshot_id)
+            VALUES (@tenant,@account,'confirm_booking',@key,@digest,@venue,@booking,@snapshot)
+            """,c,tx);
+        q.Parameters.AddWithValue("tenant",day.Tenant); q.Parameters.AddWithValue("account",Account);
+        q.Parameters.AddWithValue("key",key); q.Parameters.AddWithValue("digest",new byte[32]);
+        q.Parameters.AddWithValue("venue",day.Venue);
+        q.Parameters.AddWithValue("booking",booking); q.Parameters.AddWithValue("snapshot",snapshot);
+        Require(await q.ExecuteNonQueryAsync(ct)==1,"Авторизованный INSERT должен дойти до точного deferred FK, не до отказа RLS.");
+        try { await tx.CommitAsync(ct); }
+        catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.ForeignKeyViolation &&
+                                        ex.ConstraintName=="d6_receipt_requires_confirmed") { return; }
+        throw new ProofFailure("D4 success receipt зафиксирован без confirmed снимка.");
     }
 
     private enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease }
