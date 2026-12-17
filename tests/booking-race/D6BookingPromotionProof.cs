@@ -58,6 +58,7 @@ internal static class D6BookingPromotionProof
                 && await PromoteAsync(promoter,B1,original,"fixture-b") is {Status:D6BStatus.Denied}
                 && await PromoteAsync(promoter,A1,original with {Court=original.Court with {After=3}},"fixture-intent") is {Status:D6BStatus.Denied}
                 && await PromoteAsync(promoter,A1,original with {Snapshot=Guid.NewGuid()},"fixture-snapshot") is {Status:D6BStatus.Denied}
+                && await PromoteAsync(promoter,A1,original with {Start=original.Start.AddTicks(1)},"fixture-submicrosecond") is {Status:D6BStatus.Denied}
                 && await ReadAsync(observe,A1,original,ct)==start && await ReadAsync(observe,B1,original,ct)==foreign,
                 "Чужие tenant/venue, неверный snapshot или padded intent не должны писать.");
             await VerifyOldHolderCannotPromoteAsync(holder,A1,original,ct);
@@ -93,6 +94,7 @@ internal static class D6BookingPromotionProof
             Require(await PromoteAsync(promoter,A1,original,"fixture-a1-wins") is {Status:D6BStatus.Replay} replay
                     && replay.Booking==original.Booking && replay.Snapshot==original.Snapshot
                     && await PromoteAsync(promoter,A1,original,"fixture-different-key") is {Status:D6BStatus.Denied}
+                    && await PromoteAsync(promoter,A1,original with {End=original.End.AddTicks(1)},"fixture-a1-wins") is {Status:D6BStatus.Denied}
                     && await ReadAsync(observe,A1,original,ct)==confirmed && await ReadAsync(observe,B1,original,ct)==foreign
                     && await PromoteAsync(promoterB,B1,original,"fixture-a1-wins") is {Status:D6BStatus.Promoted},
                 "Exact replay должен дать те же IDs без лишней квитанции/update, клуб B независим.");
@@ -129,6 +131,32 @@ internal static class D6BookingPromotionProof
                 && await RawVisibleAsync(promoter,A1.Tenant,original.Booking,ct)==1,
                 "RLS актёра A1 не должен читать существующую A2 бронь или тот же ID клуба B даже с чужим GUC.");
 
+            stage="D6A Hold-first owns native tenant gate";
+            var abandoned=Request(6,19,Court1,Coach);
+            var successor=Request(7,19,Court1,Coach);
+            await HeldAsync(holder,A1,abandoned,TimeSpan.FromMilliseconds(1450));
+            var frozen=await ReadAsync(observe,A1,abandoned,ct);
+            Require(frozen.Expires is not null,"Для обратного порядка нужен реальный deadline удержания.");
+            await using(var resource=await blocker.BeginTransactionAsync(ct))
+            {
+                await PostgresLedgerInsert.LockAsync(blocker,resource,A1.Tenant,[Coach],ct);
+                var replace=D6FixtureHoldWriter.HoldAsync(holder,A1,successor,ct);
+                await WaitAsync(observe,holder.ProcessID,blocker.ProcessID,184161053,replace,ct,frozen.Expires);
+                var displaced=PromoteAsync(promoter,A1,abandoned,"fixture-hold-first");
+                await WaitAsync(observe,promoter.ProcessID,holder.ProcessID,184161052,displaced,ct,frozen.Expires);
+                Require(await ReadAsync(observe,A1,abandoned,ct)==frozen &&
+                    await ReadAsync(observe,A1,successor,ct)==Empty,"Пока держит ресурс, видна только прежняя пара.");
+                await PastAsync(observe,frozen.Expires!.Value,ct);
+                await resource.CommitAsync(ct);
+                Require(await replace is {Outcome:D6Outcome.Held,Attempts:1,Expired:1}
+                    && await displaced is {Status:D6BStatus.Expired},
+                    "Владелец tenant gate должен закоммитить новую A1 пару прежде последующей неуспешной promotion.");
+            }
+            Require(await ReadAsync(observe,A1,abandoned,ct) is {State:"expired",Allocations:"released,released",Receipts:0} lost
+                    && lost.Facts==frozen.Facts
+                    && await ReadAsync(observe,A1,successor,ct) is {State:"held",Allocations:"held,held",Receipts:0},
+                "В обратном порядке поздняя promotion оставляет старые ID и ровно новую held пару.");
+
             stage="deferred commit and post-write rollback";
             var atomic=Request(5,16,Court1,Coach);
             await HeldAsync(holder,A1,atomic);
@@ -153,7 +181,7 @@ internal static class D6BookingPromotionProof
                 await PromoteAsync(promoter,A1,atomic,"fixture-promotion-rollback") is {Status:D6BStatus.Promoted} &&
                 await ReadAsync(observe,A1,atomic,ct) is {State:"confirmed",Allocations:"confirmed,confirmed",Receipts:1} &&
                 await CleanAsync(promoter,ct),"Полный rollback должен сохранить hold; лишь новая явная команда добивается COMMIT.");
-            Console.WriteLine("Booking promotion D6B1: promotion loses after real PG lock wait across TTL; D6A wins, expired has no receipt. " +
+            Console.WriteLine("Booking promotion D6B1: promotion loses after real PG resource wait across TTL; separately D6A Hold-first blocks promotion at native tenant gate and commits exactly one successor pair without reviving old receipt. " +
                 "Missing receipt/one-sided pair fail deferred; failure after all writes rolls back, clean backend can explicitly promote.");
 
             return 0;

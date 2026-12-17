@@ -35,6 +35,46 @@ def migrate(db,dotnet,*,reject=False):
             "Unexpected result from explicit D6B1 migration.")
 
 
+EXACT_FK = ('FOREIGN KEY (tenant_id,booking_id,snapshot_id,required_booking_state) '
+            'REFERENCES migo_booking.booking(tenant_id,id,current_snapshot_id,allocation_state) DEFERRABLE INITIALLY DEFERRED')
+REORDERED_FK = ('FOREIGN KEY (booking_id,tenant_id,snapshot_id,required_booking_state) '
+                'REFERENCES migo_booking.booking(id,tenant_id,current_snapshot_id,allocation_state) DEFERRABLE INITIALLY DEFERRED')
+
+
+def empty_promotion(db):
+    require(bootstrap(db,"нет D6B1 DDL после отказа","""
+        SELECT NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='migo_booking.booking'::regclass
+                          AND attname='promoted_at' AND NOT attisdropped)
+            AND NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='migo_booking.booking'::regclass
+                           AND conname='d6b_promotion_requires_receipt');
+    """)=="t","D6B1 оставил часть новой схемы.")
+    if bootstrap(db,"наличие D6B1 history",f"SELECT to_regclass('{HISTORY}') IS NOT NULL;")=="t":
+        require(bootstrap(db,"нет успешного D6B1 Up",f"SELECT NOT EXISTS(SELECT FROM {HISTORY});")=="t",
+                "Отказ D6B1 оставил успешную версию.")
+
+
+def reject_drift(db,dotnet):
+    # Та же миграция до fixture LOGIN. FK остаётся действующим, но порядок колонок не канонический;
+    # во втором случае заменяем только stored discriminator. DROP/ADD нужны лишь для изолированной пробы.
+    def replace_fk(definition,literal):
+        expr = "" if literal is None else (
+            f"ALTER TABLE migo_d4_confirm.receipt ALTER COLUMN required_booking_state SET EXPRESSION AS ('{literal}'::text);")
+        bootstrap(db,"контролируемый standalone drift D4",f"""
+            BEGIN;
+            ALTER TABLE migo_d4_confirm.receipt DROP CONSTRAINT d6_receipt_requires_confirmed;
+            {expr}
+            ALTER TABLE migo_d4_confirm.receipt ADD CONSTRAINT d6_receipt_requires_confirmed {definition};
+            COMMIT;
+        """)
+
+    for definition,literal in ((REORDERED_FK,None),(EXACT_FK,"held")):
+        replace_fk(definition,literal)
+        try:
+            migrate(db,dotnet,reject=True)
+            empty_promotion(db)
+        finally:
+            replace_fk(EXACT_FK,None if literal is None else "confirmed")
+
 def verify_schema(db):
     require(closed_d6a(db) and bootstrap(db,"явная версия D6B1 и сохраняемые ограничения",f"""
        SELECT (SELECT array_agg("MigrationId") FROM {HISTORY})=ARRAY['{VERSION}']::varchar[]
@@ -121,6 +161,7 @@ def main():
                                       AND attname='promoted_at' AND NOT attisdropped);
                   """)=="t","D6B1 создал частичную схему без D6A.")
                 apply_hold(db,args.dotnet)
+                reject_drift(db,args.dotnet)
                 bootstrap(db,"поздний EF guard D6B1",f"""
                     SET ROLE migo_owner;
                     CREATE TABLE IF NOT EXISTS {HISTORY} ("MigrationId" varchar(150) PRIMARY KEY,"ProductVersion" varchar(32) NOT NULL);
@@ -139,7 +180,7 @@ def main():
                 migrate(db,args.dotnet)
                 migrate(db,args.dotnet)
                 verify_schema(db)
-                print("Booking promotion D6B1: exact D6A/D4 prerequisite, late EF rollback, two opt-in applies, no runtime grants.",flush=True)
+                print("Booking promotion D6B1: exact D6A/D4 prerequisite and reordered FK/changed discriminator denied, late EF rollback, two opt-in applies, no runtime grants.",flush=True)
                 bootstrap(db,"stand-only actors A/B", "".join(
                     f"CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;"
                     for role in ALL_ACTORS),database="postgres")

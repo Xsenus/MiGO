@@ -8,9 +8,17 @@ BEGIN
     IF NOT EXISTS (SELECT FROM migo_meta."__BookingHoldMigrationsHistory"
                    WHERE "MigrationId"='20261217000400_BookingHoldBaseline')
        OR NOT EXISTS (
-           SELECT FROM pg_catalog.pg_constraint
-           WHERE conrelid='migo_d4_confirm.receipt'::regclass AND confrelid='migo_booking.booking'::regclass
-             AND conname='d6_receipt_requires_confirmed' AND convalidated AND condeferrable AND condeferred
+           -- Та же строгая compatibility форма, что у D4 CLI после D6A:
+           -- одного имени, таблиц и deferred флагов недостаточно.
+           SELECT FROM pg_catalog.pg_constraint c
+           JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attname='required_booking_state'
+           JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+           WHERE c.conrelid='migo_d4_confirm.receipt'::regclass AND c.confrelid='migo_booking.booking'::regclass
+             AND c.conname='d6_receipt_requires_confirmed' AND c.convalidated AND c.condeferrable AND c.condeferred
+             AND a.attnotnull AND a.attgenerated='s'
+             AND pg_catalog.pg_get_expr(d.adbin,d.adrelid)=$constant$'confirmed'::text$constant$
+             AND pg_catalog.pg_get_constraintdef(c.oid,false)=
+                 'FOREIGN KEY (tenant_id, booking_id, snapshot_id, required_booking_state) REFERENCES migo_booking.booking(tenant_id, id, current_snapshot_id, allocation_state) DEFERRABLE INITIALLY DEFERRED'
        ) THEN
         RAISE check_violation USING MESSAGE='D6B requires the exact D6A/D4 receipt boundary';
     END IF;

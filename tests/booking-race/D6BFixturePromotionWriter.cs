@@ -19,7 +19,10 @@ internal static class D6BFixturePromotionWriter
     internal static async Task<D6BResult> PromoteAsync(NpgsqlConnection c,FixtureScope scope,D3Request exact,string key,
         CancellationToken cancellation,Func<D6BPending,CancellationToken,Task>? beforeCommit=null)
     {
-        if(key.Length is <1 or >64 || key.Any(x=>!char.IsAsciiLetterOrDigit(x) && x!='-'))
+        // Как D4: не принимаем намерения разной точности, которые PostgreSQL округлил бы к одному окну.
+        if(exact.Start.UtcTicks<=0 || exact.End.UtcTicks>=DateTime.MaxValue.Ticks || exact.Start>=exact.End
+            || exact.Start.UtcTicks%10!=0 || exact.End.UtcTicks%10!=0
+            || key.Length is <1 or >64 || key.Any(x=>!char.IsAsciiLetterOrDigit(x) && x!='-'))
             return new(D6BStatus.Denied);
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         budget.CancelAfter(TimeSpan.FromSeconds(7));
