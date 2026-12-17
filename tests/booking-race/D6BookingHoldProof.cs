@@ -113,6 +113,9 @@ internal static class D6BookingHoldProof
                     await ImageAsync(observe,A1,old,ct)==oldImage,"До release lock наблюдатель видит только исходные строки.");
                 var next=D6FixtureHoldWriter.HoldAsync(contender,A2,competitor,ct);
                 await PastAsync(observe,expires,ct);
+                Require(unrelatedImage.Expires is { } unrelatedExpiry &&
+                    await D6FixtureHoldWriter.ClockAsync(observe,null,ct)>=unrelatedExpiry,
+                    "Непересекающееся удержание должно действительно истечь к конкуренции.");
                 await held.CommitAsync(ct);
                 var results=await Task.WhenAll(pending,next);
                 Require(results.Count(x=>x is {Outcome:D6Outcome.Held,Attempts:2,Expired:1})==1 &&
@@ -141,13 +144,32 @@ internal static class D6BookingHoldProof
             var fixedCoach=Request(9,14,Court2,Coach);
             var obstructed=Request(10,14,Court1,Coach);
             await ConfirmSeedAsync(blocker,A2,fixedCoach,ct);
-            Require(await D6FixtureHoldWriter.HoldAsync(actor,A1,shortCourt,ct,TimeSpan.FromMilliseconds(350)) is {Outcome:D6Outcome.Held},
+            Require(await D6FixtureHoldWriter.HoldAsync(actor,A1,shortCourt,ct,TimeSpan.FromMilliseconds(1400)) is {Outcome:D6Outcome.Held},
                 "Не создан временный корт для отрицательной пробы.");
             var exactBefore=await ImageAsync(observe,A1,shortCourt,ct);
             var confirmedBefore=await ImageAsync(observe,A2,fixedCoach,ct);
-            await PastAsync(observe,exactBefore.Expires!.Value,ct);
-            Require(await D6FixtureHoldWriter.HoldAsync(actor,A1,obstructed,ct)
-                is {Outcome:D6Outcome.Busy,InsertedCourt:true,Expired:0}
+            D6Result losing;
+            await using (var held=await blocker.BeginTransactionAsync(ct))
+            {
+                // Старый hold только на court: попытка уже держит полный набор. На той же tx старый now()
+                // остался бы до срока: тогда не было бы ни release, ни успешного первого INSERT до второго GiST.
+                await PostgresLedgerInsert.LockAsync(blocker,held,A1.Tenant,[Court1],ct);
+                D6ClockWitness? afterExpiry=null;
+                var pending=D6FixtureHoldWriter.HoldAsync(actor,A1,obstructed,ct,
+                    afterFirstAllocation:witness=>afterExpiry=witness);
+                var until=exactBefore.Expires!.Value;
+                var blockedXid=await WaitAsync(observe,actor.ProcessID,blocker.ProcessID,until,pending,ct);
+                Require(blockedXid!="unassigned","Физическая tx должна уже иметь XID до истечения.");
+
+                await PastAsync(observe,until,ct);
+                await held.CommitAsync(ct);
+                losing=await pending;
+                Require(afterExpiry is { } applied && applied.Pid==actor.ProcessID &&
+                    applied.Xid==blockedXid && applied.Observed>=until,
+                    "Те же PostgreSQL PID/XID должны дойти под свежими часами до истечения и первого INSERT.");
+
+            }
+            Require(losing is {Outcome:D6Outcome.Busy,Attempts:1,InsertedCourt:true,Expired:0}
                 && await ImageAsync(observe,A1,shortCourt,ct)==exactBefore
                 && await ImageAsync(observe,A2,fixedCoach,ct)==confirmedBefore
                 && await ImageAsync(observe,A1,obstructed,ct)==Absent,
@@ -157,7 +179,7 @@ internal static class D6BookingHoldProof
                     await ImageAsync(observe,A1,shortCourt,ct)==exactBefore with {State="expired",Allocations="released",Expired=true}
                     && await CleanAsync(actor,ct) && await CleanAsync(contender,ct),
                 "Повтор допустим только как новая команда после известного rollback; LOCAL scope должен очиститься.");
-            Console.WriteLine("Booking hold D6A: actual GiST second-resource reject rolls back prior expiry and pending court/snapshot; " +
+            Console.WriteLine("Booking hold D6A: same-transaction clock after observed wait reaches real GiST second-resource reject; prior expiry and pending court/snapshot roll back; " +
                 "fresh explicit court-only command and clean connections proven.");
             return 0;
         }
@@ -240,25 +262,26 @@ internal static class D6BookingHoldProof
         return (long)(await q.ExecuteScalarAsync(ct) ?? -1L);
     }
 
-    private static async Task WaitAsync(NpgsqlConnection observe,int waiting,int holding,DateTimeOffset expiry,Task pending,CancellationToken ct)
+    private static async Task<string> WaitAsync(NpgsqlConnection observe,int waiting,int holding,DateTimeOffset expiry,Task pending,CancellationToken ct)
     {
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(2));
         await using var q=new NpgsqlCommand("""
-            SELECT @holding=ANY(pg_catalog.pg_blocking_pids(@waiting))
-                AND EXISTS (SELECT FROM pg_catalog.pg_locks WHERE pid=@waiting AND locktype='advisory'
-                            AND classid=184161053 AND objsubid=2 AND NOT granted)
-                AND EXISTS(SELECT FROM pg_catalog.pg_stat_activity WHERE pid=@waiting AND xact_start<@until)
+            SELECT COALESCE(backend_xid::text,'unassigned') FROM pg_catalog.pg_stat_activity
+            WHERE pid=@waiting AND xact_start<@until
+              AND @holding=ANY(pg_catalog.pg_blocking_pids(@waiting))
+              AND EXISTS (SELECT FROM pg_catalog.pg_locks WHERE pid=@waiting AND locktype='advisory'
+                          AND classid=184161053 AND objsubid=2 AND NOT granted)
             """,observe);
         q.Parameters.AddWithValue("holding",holding); q.Parameters.AddWithValue("waiting",waiting);
         q.Parameters.AddWithValue("until",expiry);
         while(!pending.IsCompleted)
         {
-            if(await q.ExecuteScalarAsync(budget.Token) is true)
+            if(await q.ExecuteScalarAsync(budget.Token) is string xid)
             {
                 Require(await D6FixtureHoldWriter.ClockAsync(observe,null,budget.Token)<expiry,
                     "Истечение должно завершиться после наблюдённого ожидания, не до него.");
-                return;
+                return xid;
             }
             await Task.Delay(10,budget.Token); // Только частота опроса фактического pg_blocking_pids.
         }
