@@ -321,11 +321,11 @@ internal static class EffectiveAvailabilityD5Proof
         throw new ProofFailure("D4 success receipt зафиксирован без confirmed снимка.");
     }
 
-    private enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease }
-    private sealed record LocalDay(Guid Tenant,Guid Venue,string Zone,DateTimeOffset Start,DateTimeOffset End);
-    private sealed record Counts(long Booking,long Snapshots,long Requirements,long Allocations,long Receipts);
+    internal enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease }
+    internal sealed record LocalDay(Guid Tenant,Guid Venue,string Zone,DateTimeOffset Start,DateTimeOffset End);
+    internal sealed record Counts(long Booking,long Snapshots,long Requirements,long Allocations,long Receipts);
 
-    private static async Task<LocalDay> DayAsync(NpgsqlConnection c,Guid tenant,Guid venue,CancellationToken ct)
+    internal static async Task<LocalDay> DayAsync(NpgsqlConnection c,Guid tenant,Guid venue,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
             SELECT timezone_name,(TIMESTAMP '2044-01-15 00:00:00' AT TIME ZONE timezone_name),
@@ -339,14 +339,14 @@ internal static class EffectiveAvailabilityD5Proof
         return new(tenant,venue,rows.GetString(0),rows.GetFieldValue<DateTimeOffset>(1),rows.GetFieldValue<DateTimeOffset>(2));
     }
 
-    private static async Task PublishAsync(NpgsqlConnection c,LocalDay day,long version,Edition kind,CancellationToken ct)
+    internal static async Task PublishAsync(NpgsqlConnection c,LocalDay day,long version,Edition kind,CancellationToken ct)
     {
         await using var tx=await c.BeginTransactionAsync(ct);
         await WriteEditionAsync(c,tx,day,version,kind,ct);
         await tx.CommitAsync(ct);
     }
 
-    private static async Task WriteEditionAsync(NpgsqlConnection c,NpgsqlTransaction tx,LocalDay day,long version,
+    internal static async Task WriteEditionAsync(NpgsqlConnection c,NpgsqlTransaction tx,LocalDay day,long version,
         Edition kind,CancellationToken ct)
     {
         await OwnerGateAsync(c,tx,day.Tenant,ct);
@@ -523,7 +523,7 @@ internal static class EffectiveAvailabilityD5Proof
         await q.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<Guid> GrantAsync(NpgsqlConnection c,LocalDay day,CancellationToken ct)
+    internal static async Task<Guid> GrantAsync(NpgsqlConnection c,LocalDay day,CancellationToken ct)
     {
         await using var tx=await c.BeginTransactionAsync(ct);
         await OwnerGateAsync(c,tx,day.Tenant,ct);
@@ -542,7 +542,7 @@ internal static class EffectiveAvailabilityD5Proof
         return grant;
     }
 
-    private static async Task OwnerGateAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,CancellationToken ct)
+    internal static async Task OwnerGateAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,CancellationToken ct)
     {
         await using(var role=new NpgsqlCommand("SET LOCAL ROLE migo_owner",c,tx))
             await role.ExecuteNonQueryAsync(ct);
@@ -571,7 +571,7 @@ internal static class EffectiveAvailabilityD5Proof
         throw new ProofFailure("Нет фактического ожидания writer до COMMIT издателя.");
     }
 
-    private static async Task<long> LatestAsync(NpgsqlConnection c,LocalDay day,CancellationToken ct)
+    internal static async Task<long> LatestAsync(NpgsqlConnection c,LocalDay day,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
             SELECT max(revision) FROM migo_d5_availability.publication WHERE tenant_id=@tenant AND venue_id=@venue
@@ -581,7 +581,7 @@ internal static class EffectiveAvailabilityD5Proof
         return (long)(await q.ExecuteScalarAsync(ct) ?? throw new ProofFailure("Нет publication."));
     }
 
-    private static async Task<Counts> SnapshotAsync(NpgsqlConnection c,CancellationToken ct)
+    internal static async Task<Counts> SnapshotAsync(NpgsqlConnection c,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM migo_booking.booking),(SELECT count(*) FROM migo_booking.booking_snapshot),

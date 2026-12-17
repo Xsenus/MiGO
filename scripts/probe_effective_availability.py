@@ -65,6 +65,19 @@ def effective(db,contract,d4,*,drift=""):
                 """)=="t")
 
 
+def install_bridge(db,contract):
+    bootstrap(db,"отдельный NOLOGIN bridge definer",
+              f"CREATE ROLE {GUARD} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;",
+              database="postgres")
+    signature=contract["bridge"]["signature"]
+    bootstrap(db,"закрыть D5 scoped occupancy bridge", "BEGIN; SET LOCAL ROLE migo_owner;\n"+
+              ACL.read_text(encoding="utf-8")+f"""
+              RESET ROLE; ALTER FUNCTION {signature} OWNER TO {GUARD};
+              GRANT USAGE ON SCHEMA migo_d5_bridge TO {WRITER};
+              GRANT EXECUTE ON FUNCTION {signature} TO {WRITER}; COMMIT;
+              """)
+
+
 def run(db,dotnet,contract,d4):
     roles = quoted_roles(LOGIN)
     passwords=[secrets.token_hex(24) for _ in LOGIN]
@@ -147,16 +160,7 @@ def main():
                 setup_d4_writer(db)
                 require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8"))) and check_manifest(db,d4),
                         "D2/D4 fixture gates failed before D5.")
-                bootstrap(db,"отдельный NOLOGIN bridge definer",
-                          f"CREATE ROLE {GUARD} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;",
-                          database="postgres")
-                signature=contract["bridge"]["signature"]
-                bootstrap(db,"закрыть D5 scoped occupancy bridge", "BEGIN; SET LOCAL ROLE migo_owner;\n"+
-                          ACL.read_text(encoding="utf-8")+f"""
-                          RESET ROLE; ALTER FUNCTION {signature} OWNER TO {GUARD};
-                          GRANT USAGE ON SCHEMA migo_d5_bridge TO {WRITER};
-                          GRANT EXECUTE ON FUNCTION {signature} TO {WRITER}; COMMIT;
-                          """)
+                install_bridge(db,contract)
                 require(effective(db,contract,d4) and not effective(db,contract,d4,drift=
                     "GRANT SELECT (booking_id) ON migo_booking.allocation TO migo_d5_reader_guard;")
                     and effective(db,contract,d4),"Точные D5 definer/overlay grants или fail-closed drift не подтверждены.")

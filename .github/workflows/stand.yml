@@ -30,6 +30,7 @@ on:
       - 'scripts/probe_booking_hold.py'
       - 'scripts/probe_booking_promotion.py'
       - 'scripts/probe_booking_holder.py'
+      - 'scripts/probe_enrolled_availability.py'
       - 'scripts/test_probe_resolver_acl.py'
       - 'scripts/catalog_time_proof.py'
       - 'scripts/availability_ledger_proof.py'
@@ -147,3 +148,6 @@ jobs:
 
       - name: Prove D6B2 immutable owner admission and expiry after revoke
         run: python3 scripts/probe_booking_holder.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B3 enrolled hold qualification against current availability
+        run: python3 scripts/probe_enrolled_availability.py --pg-bin /usr/lib/postgresql/18/bin

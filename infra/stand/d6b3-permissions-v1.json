@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "readerRoles": [
+    "migo_d6b3_a",
+    "migo_d6b3_b"
+  ],
+  "guardRole": "migo_d6b3_guard",
+  "reader": {
+    "usage": [
+      "migo_c2_gate",
+      "migo_catalog",
+      "migo_d5_availability",
+      "migo_d6b3_gate",
+      "migo_session_store"
+    ],
+    "execute": [
+      "migo_c2_gate.lock_current_tenant()",
+      "migo_catalog.tenant_scope()",
+      "migo_d6b3_gate.allowed_org(uuid)",
+      "migo_d6b3_gate.held_windows()",
+      "migo_d6b3_gate.read_exact_occupancy(text,bigint,integer)",
+      "migo_session_store.scope_uuid(text)"
+    ],
+    "select": {
+      "migo_catalog.venue": "tenant_id id timezone_name",
+      "migo_d5_availability.edition": "tenant_id venue_id revision zone_name horizon valid_from valid_until",
+      "migo_d5_availability.effective_window": "tenant_id venue_id revision resource_id kind ordinal span",
+      "migo_d5_availability.publication": "tenant_id venue_id revision",
+      "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id open_count break_count closed_count"
+    }
+  },
+  "guard": {
+    "usage": [
+      "migo_booking",
+      "migo_c1_read",
+      "migo_catalog",
+      "migo_d2_scope",
+      "migo_d4_confirm",
+      "migo_d5_availability",
+      "migo_d6b3_gate",
+      "migo_session_store"
+    ],
+    "execute": [
+      "migo_catalog.tenant_scope()",
+      "migo_d6b3_gate.allowed_org(uuid)",
+      "migo_d6b3_gate.held_windows()",
+      "migo_d6b3_gate.read_exact_occupancy(text,bigint,integer)",
+      "migo_session_store.scope_uuid(text)"
+    ],
+    "select": {
+      "migo_booking.allocation": "tenant_id venue_id booking_id snapshot_id kind resource_id state during",
+      "migo_booking.booking": "tenant_id id current_snapshot_id state expires_at holder_account_id holder_admission_id holder_venue_id",
+      "migo_booking.booking_snapshot": "tenant_id booking_id id venue_id coach_required",
+      "migo_c1_read.tenant_state": "tenant_id enabled",
+      "migo_c1_read.venue_grant": "tenant_id account_id venue_id active",
+      "migo_catalog.venue": "tenant_id id timezone_name",
+      "migo_d2_scope.venue_admission": "tenant_id venue_id account_id admission_id",
+      "migo_d4_confirm.venue_permission": "tenant_id venue_id principal_id admission_id revoked_at",
+      "migo_d5_availability.edition": "tenant_id venue_id revision zone_name horizon valid_from valid_until",
+      "migo_d5_availability.publication": "tenant_id venue_id revision",
+      "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id",
+      "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+      "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at"
+    }
+  }
+}
