@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Schedule;
 using Npgsql;
 
 namespace MiGO.Api.Modules.Booking;
@@ -35,18 +36,21 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
 }
 
 internal enum ConfirmBookingStatus { Confirmed, Unavailable, Busy, Indeterminate }
+internal enum ConfirmAvailabilityMode { Persisted = 1, D4FixtureOnly = 2 }
 internal enum ConfirmBookingPhase
 {
     NoAccess, FirstAccessDenied, ReceiptMismatch, PreWriteAccessDenied, PostWriteAccessDenied, Committed, Replayed,
     Reconciled, MissingReceipt, BusyBeforeCourt, BusyAfterCourt, StoreUnavailable, UnknownCommit,
+    AvailabilityRejected, AvailabilityChanged,
 }
 internal readonly record struct ConfirmBookingReceipt(Guid Booking, Guid Snapshot, Guid Venue);
 internal readonly record struct ConfirmBookingResult(ConfirmBookingStatus Status, ConfirmBookingReceipt? Receipt = null);
-internal readonly record struct ObservedConfirm(ConfirmBookingResult Result, ConfirmBookingPhase Phase);
+internal readonly record struct ObservedConfirm(ConfirmBookingResult Result, ConfirmBookingPhase Phase,
+    AvailabilityDecision? Availability = null);
 internal readonly record struct ConfirmPendingAttempt(int BackendPid, string Xid);
 
 // Доверенный изолированный D4. Не регистрируется в DI, не принимает cookie/HTTP и не выдаёт реальных прав.
-internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDataSource writer)
+internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDataSource writer, ConfirmAvailabilityMode availabilityMode)
 {
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         ConfirmBookingCommand command, CancellationToken ct) =>
@@ -64,7 +68,8 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
         bool reconcile, CancellationToken cancellation, Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (ReferenceEquals(resolver, writer) || !command.Valid || !PostgresVenueAuthority.ValidContext(context))
+        if (ReferenceEquals(resolver, writer) || !command.Valid || !PostgresVenueAuthority.ValidContext(context) ||
+            availabilityMode is not (ConfirmAvailabilityMode.Persisted or ConfirmAvailabilityMode.D4FixtureOnly))
             return Denied(ConfirmBookingPhase.NoAccess);
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -119,6 +124,23 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return Denied(ConfirmBookingPhase.PreWriteAccessDenied); // TTL проверен после ожидания всех ресурсов.
 
+            PostgresEffectiveAvailability? policy = null;
+            long policyRevision = 0;
+            if (availabilityMode == ConfirmAvailabilityMode.Persisted)
+            {
+                policy = new(c, tx);
+                var admitted = await policy.EvaluateAsync(scope.Scope.TenantId, command, authority, ct);
+                if (admitted.Decision != AvailabilityDecision.Eligible)
+                    return new(new(admitted.Decision == AvailabilityDecision.Occupied
+                        ? ConfirmBookingStatus.Busy : ConfirmBookingStatus.Unavailable),
+                        ConfirmBookingPhase.AvailabilityRejected, admitted.Decision);
+                policyRevision = admitted.Revision;
+                if (!await policy.StillCurrentAsync(scope.Scope.TenantId, command.Venue, policyRevision, ct))
+                    return Denied(ConfirmBookingPhase.AvailabilityChanged);
+                if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
+                    return Denied(ConfirmBookingPhase.PreWriteAccessDenied);
+            }
+
             var receipt = new ConfirmBookingReceipt(Guid.NewGuid(), Guid.NewGuid(), command.Venue);
             if (!await ClaimAsync(c, tx, scope, command, receipt, fingerprint, ct))
                 return Denied(ConfirmBookingPhase.ReceiptMismatch); // Например, невидимый receipt того же ключа в иной venue.
@@ -132,6 +154,8 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
 
             if (pending is not null)
                 await pending(await ObservePendingAsync(c, tx, scope, command, receipt, ct), ct);
+            if (policy is not null && !await policy.StillCurrentAsync(scope.Scope.TenantId, command.Venue, policyRevision, ct))
+                return Denied(ConfirmBookingPhase.AvailabilityChanged);
             if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return Denied(ConfirmBookingPhase.PostWriteAccessDenied);
             ct.ThrowIfCancellationRequested();

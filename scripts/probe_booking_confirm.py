@@ -116,6 +116,14 @@ def run(db, dotnet, contract):
             """) == "t" and check_manifest(db,contract), "После D4 остался временный доступ/отличается manifest.")
 
 
+def setup_d4_writer(db):
+    bootstrap(db,"закрытая D4 fixture identity",f"""
+        CREATE ROLE {WRITER} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
+        """,database="postgres")
+    bootstrap(db,"D4 fixture ACL, не миграция", "BEGIN; SET LOCAL ROLE migo_owner;\n"+
+        ACL.read_text(encoding="utf-8")+"\nCOMMIT;")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
@@ -144,11 +152,7 @@ def main():
                 fixtures(db)
                 verify_migrations(db,args.dotnet)
                 setup_d2(db)
-                bootstrap(db,"закрытая D4 fixture identity",f"""
-                    CREATE ROLE {WRITER} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
-                    """,database="postgres")
-                bootstrap(db,"D4 fixture ACL, не миграция", "BEGIN; SET LOCAL ROLE migo_owner;\n"+
-                    ACL.read_text(encoding="utf-8")+"\nCOMMIT;")
+                setup_d4_writer(db)
                 require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8"))) and check_manifest(db,contract),
                         "D2/D4 isolated roles disagree with approved/explicit manifest.")
                 require(not check_manifest(db,contract,drift="GRANT SELECT (account_id) ON migo_c1_read.session TO migo_d4_writer;")
