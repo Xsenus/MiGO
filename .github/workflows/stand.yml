@@ -35,6 +35,7 @@ on:
       - 'scripts/probe_enrolled_prepare.py'
       - 'scripts/probe_enrolled_executor.py'
       - 'scripts/probe_enrolled_effects.py'
+      - 'scripts/enrolled_effects_restore_proof.py'
       - 'scripts/test_probe_resolver_acl.py'
       - 'scripts/catalog_time_proof.py'
       - 'scripts/availability_ledger_proof.py'
@@ -162,5 +163,5 @@ jobs:
       - name: Prove D6B4B sealed enrolled promotion and durable receipt
         run: python3 scripts/probe_enrolled_executor.py --pg-bin /usr/lib/postgresql/18/bin
 
-      - name: Prove D6B5 atomic enrolled audit and internal outbox
+      - name: Prove D6B5 atomic enrolled effects and D6B6 isolated recovery
         run: python3 scripts/probe_enrolled_effects.py --pg-bin /usr/lib/postgresql/18/bin

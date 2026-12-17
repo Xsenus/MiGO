@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE
+from enrolled_effects_restore_proof import verify_enrolled_restore
 from persistent_move_restore_proof import quoted_roles
 from probe_booking_hold import ORIGINAL
 from probe_effective_availability import D4_CONTRACT, MANIFEST as D5_MANIFEST, effective
@@ -271,6 +272,12 @@ def main():
                     and exact_effects(db,spec) and exact_acl(db,b3,b4b,effects=True) and guarded_acl(db,b3,b4a)
                     and contract_matches(db,b3) and effective(db,d5,d4) and manifest_matches(db,d2),
                     "D6B5 неверный preexisting-data отказ или changed ACL/ordinary receipt.")
+                def previous_profiles(profile):
+                    return (exact_effects(profile,spec) and exact_acl(profile,b3,b4b,effects=True)
+                        and guarded_acl(profile,b3,b4a) and contract_matches(profile,b3)
+                        and effective(profile,d5,d4) and manifest_matches(profile,d2))
+
+                verify_enrolled_restore(db,args.dotnet,SCHEDULE_READ_PROBE,previous_profiles,login_scope,verify_immutable)
         require(not location.exists(),"Временный D6B5 кластер не удалён.")
         print("Enrolled effects D6B5: enrollment history is never backfilled; prior ordinary receipt retained; temporary fixture LOGIN/password/CONNECT/backend and cluster removed.",flush=True)
     except KeyboardInterrupt:
