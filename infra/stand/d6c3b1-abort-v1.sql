@@ -144,7 +144,18 @@ BEGIN
     FOR resource_key IN SELECT DISTINCT pg_catalog.hashtext(t::text||':'||u.r::text) AS key
         FROM unnest(ARRAY[p_court,p_coach]) u(r) ORDER BY key LOOP
         PERFORM pg_catalog.pg_advisory_xact_lock(184161053,resource_key);
+        -- TTL меняется даже под tenant gate. После ожидания первого ключа нельзя брать второй по старому допуску.
+        IF NOT migo_d6c3b1_fixture.live_hold(p_session,pg_catalog.clock_timestamp()) THEN
+            RAISE insufficient_privilege USING MESSAGE='D6C3B1 fixture request denied';
+        END IF;
     END LOOP;
+    observed:=pg_catalog.clock_timestamp();
+    IF NOT migo_d6c3b1_fixture.live_hold(p_session,observed)
+       OR NOT EXISTS (SELECT FROM migo_d6c3b1_fixture.exact_pair(p_court,p_coach,p_court_span,p_coach_span) p
+                      WHERE (p.id,p.snapshot,p.deadline,p.holder,p.admission)=
+                         (target.id,target.snapshot,target.deadline,target.holder,target.admission)) THEN
+        RAISE insufficient_privilege USING MESSAGE='D6C3B1 fixture request denied';
+    END IF;
     PERFORM b.id FROM migo_booking.booking b
       WHERE (b.tenant_id,b.id,b.current_snapshot_id,b.holder_venue_id)=(t,target.id,target.snapshot,v)
         AND b.state='held' FOR UPDATE OF b;

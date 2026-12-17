@@ -74,7 +74,7 @@
     "migo_d6c3b1_fixture.abort_expired_pair(uuid,uuid,uuid,tstzrange,tstzrange,uuid)": [
       true,
       "void",
-      "30c7a8c17eb52ce7e41b8c98232079595c0d6c9524a9b1dcb3a46114f516247b"
+      "39ba873cdbb6d346c7815d1ffd8ef227db2d33e11c015f97ba1504875a2f1d67"
     ]
   }
 }

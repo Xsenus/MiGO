@@ -36,18 +36,21 @@ internal static class ProvisionalExpiryAbortProof
             var ct=budget.Token;
             await using var resolver=PersistentBookingMoveProof.Source(socket,"migo_probe_resolver",passwords[0]);
             await using var writer=PersistentBookingMoveProof.Source(socket,Actor,passwords[1],proveNoReset:true);
-            await using var admin=PersistentBookingMoveProof.Source(socket,"migo_bootstrap",passwords[2],maxPool:2);
+            await using var admin=PersistentBookingMoveProof.Source(socket,"migo_bootstrap",passwords[2],maxPool:3);
             await using var owner=await admin.OpenConnectionAsync(ct);
             await using var observer=await admin.OpenConnectionAsync(ct);
+            await using var secondBlocker=await admin.OpenConnectionAsync(ct);
             await using var actor=await writer.OpenConnectionAsync(ct);
             await PersistentBookingMoveProof.IdentityAsync(owner,socket.Run,"migo_bootstrap",ct);
             await PersistentBookingMoveProof.IdentityAsync(observer,socket.Run,"migo_bootstrap",ct);
+            await PersistentBookingMoveProof.IdentityAsync(secondBlocker,socket.Run,"migo_bootstrap",ct);
             await PersistentBookingMoveProof.IdentityAsync(actor,socket.Run,Actor,ct);
-            Need(new[]{owner.ProcessID,observer.ProcessID,actor.ProcessID}.Distinct().Count()==3,
-                "Не подтверждены три разных физических backend.");
+            Need(new[]{owner.ProcessID,observer.ProcessID,secondBlocker.ProcessID,actor.ProcessID}.Distinct().Count()==4,
+                "Не подтверждены четыре разных физических backend.");
             var contender=Context(A,91,91);
             var noPermit=Context(A,92,92);
-            var otherClub=Context(B,91,91);
+            // Глобальная D1 session не дублируется, хотя local business IDs у A и B совпадают.
+            var otherClub=Context(B,91,93);
             foreach(var x in new[]{contender,noPermit,otherClub})
                 Need(await PostgresVenueAuthority.MatchesRouteAsync(resolver,x,ct),"Нужен текущий registered route fixture.");
             await SeedCandidateAsync(owner,contender,Id(7,91),[A1,A2],hold:true,ct);
@@ -103,24 +106,18 @@ internal static class ProvisionalExpiryAbortProof
             }
             Console.WriteLine("Enrolled abort-only D6C3B1: exact A1 actor denied A2 and B with actual equivalent permits, missing Hold, invalid session, malformed/live/READ ONLY targets; raw UPDATE, expired_at, INSERT, read, private helper and SET ROLE denied.");
 
+            stage="native-first-resource-ttl";
+            await ExpiredBetweenLocksAsync(actor,observer,owner,secondBlocker,contender,Id(7,91),target,original,originalImage,ct);
+            Console.WriteLine("Enrolled abort-only D6C3B1: real first resource wait crossed current D1 TTL; stale scope denied before taking the independently held next key or reaching the exact still-locked booking row; no provisional write and independent book unchanged.");
+
             stage="native-row-wait";
             await using var tx=await actor.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
             Need(await PostgresVenueAuthority.BindAccessScopeAsync(actor,tx,contender.Session.Scope,
                 VenueSessionAuthority.Durable,ct),"Нет exact contender scope.");
             // Только отдельный privileged fixture blocker: row lock без какого-либо изменения данных.
             await using var blocker=await owner.BeginTransactionAsync(ct);
-            await using(var lockRow=new NpgsqlCommand("""
-                SELECT b.id FROM migo_booking.booking b
-                WHERE (b.tenant_id,b.id,b.current_snapshot_id,b.holder_venue_id)=(@tenant,@id,@snapshot,@venue)
-                FOR UPDATE OF b
-                """,owner,blocker))
-            {
-                lockRow.Parameters.AddWithValue("tenant",A);
-                lockRow.Parameters.AddWithValue("id",target.Booking);
-                lockRow.Parameters.AddWithValue("snapshot",target.Snapshot);
-                lockRow.Parameters.AddWithValue("venue",target.Venue);
+            await using(var lockRow=RowLock(owner,blocker,target,nowait:false))
                 Need(await lockRow.ExecuteScalarAsync(ct)is Guid found&&found==target.Booking,"Fixture не удерживает exact старую row.");
-            }
             using var pendingCt=CancellationTokenSource.CreateLinkedTokenSource(ct);
             await using var call=Call(actor,tx,contender.Session.SessionId,original);
             var pending=ErrorAsync(call,pendingCt.Token);
@@ -196,6 +193,148 @@ internal static class ProvisionalExpiryAbortProof
             Console.Error.WriteLine($"Enrolled abort-only D6C3B1 runtime: {stage}: {safe}");
             return 1;
         }
+    }
+
+    private static async Task ExpiredBetweenLocksAsync(NpgsqlConnection actor,NpgsqlConnection observer,
+        NpgsqlConnection firstOwner,NpgsqlConnection nextOwner,VerifiedVenueCalendarContext context,
+        Guid admission,HolderTarget target,Window demand,string baseline,CancellationToken ct)
+    {
+        await using var map=new NpgsqlCommand("""
+            SELECT array_agg(k ORDER BY k) FROM (SELECT DISTINCT hashtext(@tenant||':'||r.id::text) AS k
+                FROM unnest(@resources::uuid[]) r(id)) keys
+            """,observer);
+        map.Parameters.AddWithValue("tenant",A.ToString("D"));
+        map.Parameters.AddWithValue("resources",new[]{demand.Court,demand.Coach!.Value});
+        var keys=await map.ExecuteScalarAsync(ct)is int[] {Length:2} mapped?mapped:
+            throw new ProofFailure("Для различающей пробы нужен отдельный второй фактический ключ.");
+
+        // Первый ресурс и следующий ресурс/строка удерживаются разными backend, ни один не пишет книгу.
+        await using var first=await firstOwner.BeginTransactionAsync(ct);
+        await using var next=await nextOwner.BeginTransactionAsync(ct);
+        await KeyAsync(firstOwner,first,keys[0]);
+        await KeyAsync(nextOwner,next,keys[1]);
+        await using(var row=RowLock(nextOwner,next,target,nowait:false))
+            Need(await row.ExecuteScalarAsync(ct)is Guid id&&id==target.Booking,"Второй backend не удерживает exact row.");
+
+        var session=Guid.NewGuid();
+        DateTimeOffset until;
+        await using(var seed=await observer.BeginTransactionAsync(ct))
+        {
+            // Когда оба blocker уже готовы, выпускается короткая, действительно текущая D1 session той же admission.
+            await OwnerGateAsync(observer,seed,A,ct);
+            await using var q=new NpgsqlCommand("""
+                WITH n AS MATERIALIZED(SELECT clock_timestamp() now)
+                INSERT INTO migo_session_store.verified_session(tenant_id,account_id,admission_id,session_id,starts_at,expires_at)
+                SELECT @tenant,@subject,@admission,@session,n.now,n.now+interval '1.6 seconds' FROM n RETURNING expires_at
+                """,observer,seed);
+            q.Parameters.AddWithValue("tenant",A);
+            q.Parameters.AddWithValue("subject",context.Session.Scope.AccountId);
+            q.Parameters.AddWithValue("admission",admission);
+            q.Parameters.AddWithValue("session",session);
+            until=await q.ExecuteScalarAsync(ct)is DateTime date?new(date):
+                throw new ProofFailure("Нет короткой PostgreSQL session.");
+            await seed.CommitAsync(ct);
+        }
+        await using var tx=await actor.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        Need(await PostgresVenueAuthority.BindAccessScopeAsync(actor,tx,context.Session.Scope,VenueSessionAuthority.Durable,ct),
+            "Нет exact short-session scope.");
+        using var pendingCt=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        await using var call=Call(actor,tx,session,demand);
+        var pending=ErrorAsync(call,pendingCt.Token);
+        var firstReleased=false;
+        try
+        {
+            await using(var native=new NpgsqlCommand("""
+                SELECT clock_timestamp()<@ttl AND @first_owner=ANY(pg_blocking_pids(@actor))
+                 AND EXISTS(SELECT FROM pg_locks w WHERE w.pid=@actor AND NOT w.granted
+                   AND w.locktype='advisory' AND w.classid=184161053 AND w.objsubid=2
+                   AND w.objid::bigint=(@first_key::bigint & 4294967295))
+                 AND EXISTS(SELECT FROM pg_locks o WHERE o.pid=@first_owner AND o.granted
+                   AND o.locktype='advisory' AND o.classid=184161053 AND o.objsubid=2
+                   AND o.objid::bigint=(@first_key::bigint & 4294967295))
+                 AND EXISTS(SELECT FROM pg_locks o WHERE o.pid=@next_owner AND o.granted
+                   AND o.locktype='advisory' AND o.classid=184161053 AND o.objsubid=2
+                   AND o.objid::bigint=(@next_key::bigint & 4294967295))
+                 AND NOT EXISTS(SELECT FROM pg_locks w WHERE w.pid=@actor
+                   AND w.locktype='advisory' AND w.classid=184161053 AND w.objsubid=2
+                   AND w.objid::bigint=(@next_key::bigint & 4294967295))
+                """,observer))
+            {
+                native.Parameters.AddWithValue("ttl",until);
+                native.Parameters.AddWithValue("actor",actor.ProcessID);
+                native.Parameters.AddWithValue("first_owner",firstOwner.ProcessID);
+                native.Parameters.AddWithValue("next_owner",nextOwner.ProcessID);
+                native.Parameters.AddWithValue("first_key",keys[0]);
+                native.Parameters.AddWithValue("next_key",keys[1]);
+                using var witness=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                witness.CancelAfter(TimeSpan.FromMilliseconds(1400));
+                while(await native.ExecuteScalarAsync(witness.Token)is not true)
+                {
+                    Need(!pending.IsCompleted,"Короткая сессия завершилась раньше native первого resource wait.");
+                    await Task.Delay(10,witness.Token);
+                }
+            }
+            await PastAsync(observer,until,ct);
+            await first.RollbackAsync(ct);
+            firstReleased=true;
+            // Второй ключ и row пока всё ещё у nextOwner: успешный их захват невозможен, lock_timeout не является 42501.
+            var denied=await pending.WaitAsync(TimeSpan.FromMilliseconds(900),ct);
+            Need(denied.State==PostgresErrorCodes.InsufficientPrivilege&&denied.Message=="D6C3B1 fixture request denied",
+                "Истёкший в первом wait scope должен быть отклонён до второй физической блокировки.");
+            await using(var secondStillHeld=new NpgsqlCommand("""
+                SELECT EXISTS(SELECT FROM pg_locks WHERE pid=@owner AND locktype='advisory'
+                    AND classid=184161053 AND objsubid=2 AND granted AND objid::bigint=(@key::bigint & 4294967295))
+                """,observer))
+            {
+                secondStillHeld.Parameters.AddWithValue("owner",nextOwner.ProcessID);
+                secondStillHeld.Parameters.AddWithValue("key",keys[1]);
+                Need(await secondStillHeld.ExecuteScalarAsync(ct)is true,"Следующий ключ должен оставаться занятым до и после отказа.");
+            }
+            await using(var testRowTx=await observer.BeginTransactionAsync(ct))
+            {
+                await using var nowait=RowLock(observer,testRowTx,target,nowait:true);
+                Need((await ErrorAsync(nowait,ct)).State==PostgresErrorCodes.LockNotAvailable,
+                    "Exact row уже не блокировалась независимым вторым backend при отказе.");
+                await testRowTx.RollbackAsync(ct);
+            }
+            Need(await ImageAsync(observer,ct)==baseline,"Отказ до второго ключа изменил исходный book/receipts.");
+        }
+        finally
+        {
+            try
+            {
+                using var releaseBudget=new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { if(!firstReleased) await first.RollbackAsync(releaseBudget.Token); }
+                finally { await next.RollbackAsync(releaseBudget.Token); }
+            }
+            finally
+            {
+                if(!pending.IsCompleted)await pendingCt.CancelAsync();
+                try { await pending; } catch(NpgsqlException) { } catch(OperationCanceledException) { }
+            }
+        }
+        await tx.RollbackAsync(ct);
+
+        async Task KeyAsync(NpgsqlConnection c,NpgsqlTransaction t,int key)
+        {
+            await using var lockKey=new NpgsqlCommand("SELECT pg_advisory_xact_lock(184161053,@key)",c,t);
+            lockKey.Parameters.AddWithValue("key",key);
+            await lockKey.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static NpgsqlCommand RowLock(NpgsqlConnection c,NpgsqlTransaction tx,HolderTarget target,bool nowait)
+    {
+        var q=new NpgsqlCommand("""
+            SELECT b.id FROM migo_booking.booking b
+            WHERE (b.tenant_id,b.id,b.current_snapshot_id,b.holder_venue_id)=(@tenant,@id,@snapshot,@venue)
+            FOR UPDATE OF b
+            """+(nowait?" NOWAIT":""),c,tx);
+        q.Parameters.AddWithValue("tenant",A);
+        q.Parameters.AddWithValue("id",target.Booking);
+        q.Parameters.AddWithValue("snapshot",target.Snapshot);
+        q.Parameters.AddWithValue("venue",target.Venue);
+        return q;
     }
 
     private static NpgsqlCommand Call(NpgsqlConnection c,NpgsqlTransaction tx,Guid session,Window d)

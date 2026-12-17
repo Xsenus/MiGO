@@ -120,7 +120,7 @@ def live(db, dotnet):
         facts=[line for line in got.stdout.splitlines() if line.startswith("Enrolled abort-only D6C3B1: ")]
         safe=next((line for line in got.stderr.splitlines()
                    if line.startswith("Enrolled abort-only D6C3B1 runtime: ") and len(line)<=240),"нет безопасной диагностики")
-        require(got.returncode==0 and len(facts)==2,f"D6C3B1 exit {got.returncode}: {safe}")
+        require(got.returncode==0 and len(facts)==3,f"D6C3B1 exit {got.returncode}: {safe}")
         print("\n".join(facts),flush=True)
 
 
