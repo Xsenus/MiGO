@@ -58,7 +58,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         return await q.ExecuteScalarAsync(ct) is long current && current == revision;
     }
 
-    private async ValueTask<Loaded?> LoadAsync(Guid tenant, Guid venue, Guid resource, CancellationToken ct)
+    internal async ValueTask<Loaded?> LoadAsync(Guid tenant, Guid venue, Guid resource, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand(Latest + """
              SELECT e.revision,lower(e.horizon),upper(e.horizon),r.open_count,r.break_count,r.closed_count,
@@ -107,7 +107,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         q.Parameters.AddWithValue("venue", venue);
     }
 
-    private sealed record Loaded(AvailabilityPolicy Policy,long Revision);
+    internal sealed record Loaded(AvailabilityPolicy Policy,long Revision);
 
     private sealed class BookingLedger(NpgsqlConnection c, NpgsqlTransaction tx, long revision,
         PostgresVenueAuthority.ConfirmStamp authority, Guid session) : ICanonicalLedgerReader
