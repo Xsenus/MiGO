@@ -1,3 +1,4 @@
+using System.Data;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.Schedule;
@@ -5,12 +6,13 @@ using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
-internal enum EnrolledAvailabilityPhase { Eligible, PolicyDenied, NotQualified, StoreUnavailable }
+internal enum EnrolledAvailabilityPhase { Eligible, Prepared, PolicyDenied, NotQualified, StoreUnavailable }
 internal readonly record struct EnrolledAvailabilityResult(EnrolledAvailabilityPhase Phase,AvailabilityDecision? Decision=null,
     long Revision=0);
 
-// Read-only Stand qualification, не promotion и не доступ к записи. Цель не несёт resource/window, цены или ignore ID.
-internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,NpgsqlDataSource reader)
+// Оба Stand профиля наблюдают, но не меняют книгу. Prepare в READ WRITE добавляет только точный row lock.
+// Результат пригоден лишь для текущей попытки (этот тест сразу закрывает tx), не token или право выполнить запись.
+internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,NpgsqlDataSource reader,bool prepare=false)
 {
     internal async Task<EnrolledAvailabilityResult> EvaluateAsync(VerifiedVenueCalendarContext context,HolderTarget target,
         CancellationToken cancellation)
@@ -26,17 +28,28 @@ internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,Npgsql
             if(!await PostgresVenueAuthority.MatchesRouteAsync(resolver,context,ct))
                 return new(EnrolledAvailabilityPhase.NotQualified);
             await using var c=await reader.OpenConnectionAsync(ct);
-            await using var tx=await c.BeginTransactionAsync(ct);
-            await ConfigureAsync(c,tx,context,target,ct);
-            if(!await LockTenantAsync(c,tx,context.Session.Scope.TenantId,ct))
+            await using var tx=await c.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+            await ConfigureAsync(c,tx,context,target,ct,prepare);
+            if(!await LockTenantAsync(c,tx,context.Session.Scope.TenantId,ct,prepare))
                 return new(EnrolledAvailabilityPhase.NotQualified);
-            var pair=await LoadPairAsync(c,tx,ct);
+            var pair=await LoadPairAsync(c,tx,ct,prepare);
             if(pair is null)
                 return new(EnrolledAvailabilityPhase.NotQualified);
             var tenant=context.Session.Scope.TenantId;
             await PostgresLedgerInsert.LockAsync(c,tx,tenant,pair.Select(x=>x.Resource).ToArray(),ct);
-            if(await LoadPairAsync(c,tx,ct) is not { } locked || !locked.SequenceEqual(pair))
+            if(await LoadPairAsync(c,tx,ct,prepare) is not { } locked || !locked.SequenceEqual(pair))
                 return new(EnrolledAvailabilityPhase.NotQualified);
+
+            if(prepare)
+            {
+                // Единственный FOR UPDATE находится в отдельном Stand NOLOGIN definer и ничего не записывает.
+                // После потенциального row wait заново берём живой exact holder и PG clock прежде, чем читать D5.
+                await using var rowLock=new NpgsqlCommand("SELECT migo_d6b4_gate.lock_original()",c,tx);
+                if(await rowLock.ExecuteScalarAsync(ct) is not true ||
+                   await LoadPairAsync(c,tx,ct,prepare) is not { } refreshed || !refreshed.SequenceEqual(locked))
+                    return new(EnrolledAvailabilityPhase.NotQualified);
+                locked=refreshed;
+            }
 
             var policies=new PostgresEffectiveAvailability(c,tx);
             long? revision=null;
@@ -45,20 +58,20 @@ internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,Npgsql
                 // Padded [) загружается из original allocation. Пара проходит 102-02 только целиком и в одной revision.
                 var facts=await policies.LoadAsync(tenant,target.Venue,claim.Resource,ct);
                 if(facts is null || revision is long old && old!=facts.Revision)
-                    return await LoadPairAsync(c,tx,ct) is null ? new(EnrolledAvailabilityPhase.NotQualified)
+                    return await LoadPairAsync(c,tx,ct,prepare) is null ? new(EnrolledAvailabilityPhase.NotQualified)
                         : new(EnrolledAvailabilityPhase.PolicyDenied,AvailabilityDecision.Unavailable);
                 revision=facts.Revision;
-                var gate=new AvailabilityGate(new ExactLedger(c,tx,tenant,claim,facts.Revision));
+                var gate=new AvailabilityGate(new ExactLedger(c,tx,tenant,claim,facts.Revision,prepare));
                 var decision=await gate.EvaluateAsync(facts.Policy,new(tenant,claim.Resource),claim.Window,ct);
                 if(decision!=AvailabilityDecision.Eligible)
                     return new(EnrolledAvailabilityPhase.PolicyDenied,decision,facts.Revision);
             }
 
             // После чтения политики срок сессии/hold может истечь без writer. Никакое решение не выдаёт будущую capability.
-            if(await LoadPairAsync(c,tx,ct) is not { } final || !final.SequenceEqual(locked))
+            if(await LoadPairAsync(c,tx,ct,prepare) is not { } final || !final.SequenceEqual(locked))
                 return new(EnrolledAvailabilityPhase.NotQualified);
             return revision is long version && await policies.StillCurrentAsync(tenant,target.Venue,version,ct)
-                ? new(EnrolledAvailabilityPhase.Eligible,AvailabilityDecision.Eligible,version)
+                ? new(prepare?EnrolledAvailabilityPhase.Prepared:EnrolledAvailabilityPhase.Eligible,AvailabilityDecision.Eligible,version)
                 : new(EnrolledAvailabilityPhase.PolicyDenied,AvailabilityDecision.Unavailable);
         }
         catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.InsufficientPrivilege)
@@ -73,18 +86,29 @@ internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,Npgsql
     }
 
     internal static async Task ConfigureAsync(NpgsqlConnection c,NpgsqlTransaction tx,VerifiedVenueCalendarContext context,
-        HolderTarget target,CancellationToken ct)
+        HolderTarget target,CancellationToken ct,bool prepare=false)
     {
-        await using(var init=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL lock_timeout='2500ms';",c,tx))
+        await using(var init=new NpgsqlCommand(prepare
+            ?"SET TRANSACTION READ WRITE; SET LOCAL lock_timeout='2500ms';"
+            :"SET TRANSACTION READ ONLY; SET LOCAL lock_timeout='2500ms';",c,tx))
             await init.ExecuteNonQueryAsync(ct);
+        await BindTargetAsync(c,tx,context,target,ct,prepare);
+    }
+
+    internal static async Task BindTargetAsync(NpgsqlConnection c,NpgsqlTransaction tx,VerifiedVenueCalendarContext context,
+        HolderTarget target,CancellationToken ct,bool prepare=false)
+    {
         if(!await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,context.Session.Scope,VenueSessionAuthority.Durable,ct))
-            throw new InvalidOperationException("Не привязана D6B3 fixture область.");
+            throw new InvalidOperationException("Не привязана fixture область enrolled hold.");
+        // Два фиксированных набора custom settings, не значения из внешнего запроса.
+        var profile=prepare?"d6b4":"d6b3";
         await using var q=new NpgsqlCommand("""
-            SELECT pg_catalog.set_config('migo.d6b3_venue_id',@venue,true),
-                   pg_catalog.set_config('migo.d6b3_booking_id',@booking,true),
-                   pg_catalog.set_config('migo.d6b3_snapshot_id',@snapshot,true),
-                   pg_catalog.set_config('migo.d6b3_session_id',@session,true)
+            SELECT pg_catalog.set_config(@prefix||'_venue_id',@venue,true),
+                   pg_catalog.set_config(@prefix||'_booking_id',@booking,true),
+                   pg_catalog.set_config(@prefix||'_snapshot_id',@snapshot,true),
+                   pg_catalog.set_config(@prefix||'_session_id',@session,true)
             """,c,tx);
+        q.Parameters.AddWithValue("prefix","migo."+profile);
         q.Parameters.AddWithValue("venue",target.Venue.ToString("D"));
         q.Parameters.AddWithValue("booking",target.Booking.ToString("D"));
         q.Parameters.AddWithValue("snapshot",target.Snapshot.ToString("D"));
@@ -92,21 +116,21 @@ internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,Npgsql
         await q.ExecuteNonQueryAsync(ct);
     }
 
-    internal static async Task<bool> LockTenantAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,CancellationToken ct)
+    internal static async Task<bool> LockTenantAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,CancellationToken ct,
+        bool prepare=false)
     {
-        await using var q=new NpgsqlCommand("""
-            SELECT migo_c2_gate.lock_current_tenant() WHERE migo_d6b3_gate.allowed_org(@tenant)
-            """,c,tx);
+        await using var q=new NpgsqlCommand(prepare
+            ? "SELECT migo_c2_gate.lock_current_tenant() WHERE migo_d6b4_gate.allowed_org(@tenant)"
+            : "SELECT migo_c2_gate.lock_current_tenant() WHERE migo_d6b3_gate.allowed_org(@tenant)",c,tx);
         q.Parameters.AddWithValue("tenant",tenant);
         return await q.ExecuteScalarAsync(ct) is true;
     }
 
-    private static async Task<HeldWindow[]?> LoadPairAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct)
+    private static async Task<HeldWindow[]?> LoadPairAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct,bool prepare)
     {
-        await using var q=new NpgsqlCommand("""
-            SELECT kind,resource_id,lower(during),upper(during) FROM migo_d6b3_gate.held_windows()
-            ORDER BY kind
-            """,c,tx);
+        await using var q=new NpgsqlCommand(prepare
+            ? "SELECT kind,resource_id,lower(during),upper(during) FROM migo_d6b4_gate.held_windows() ORDER BY kind"
+            : "SELECT kind,resource_id,lower(during),upper(during) FROM migo_d6b3_gate.held_windows() ORDER BY kind",c,tx);
         var claims=new List<HeldWindow>(2);
         await using var rows=await q.ExecuteReaderAsync(ct);
         while(await rows.ReadAsync(ct))
@@ -126,7 +150,7 @@ internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,Npgsql
 
     private readonly record struct HeldWindow(string Kind,Guid Resource,ScheduleWindow Window);
 
-    private sealed class ExactLedger(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,HeldWindow claim,long revision)
+    private sealed class ExactLedger(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,HeldWindow claim,long revision,bool prepare)
         : ICanonicalLedgerReader
     {
         public async ValueTask<ResourceLedgerSnapshot?> ReadAsync(CanonicalResource resource,ScheduleWindow window,int take,
@@ -134,9 +158,9 @@ internal sealed class StandEnrolledAvailability(NpgsqlDataSource resolver,Npgsql
         {
             if(resource!=new CanonicalResource(tenant,claim.Resource)||window!=claim.Window)
                 return null;
-            await using var q=new NpgsqlCommand("""
-                SELECT venue_id,starts_at,ends_at,state FROM migo_d6b3_gate.read_exact_occupancy(@kind,@revision,@take)
-                """,c,tx);
+            await using var q=new NpgsqlCommand(prepare
+                ? "SELECT venue_id,starts_at,ends_at,state FROM migo_d6b4_gate.read_exact_occupancy(@kind,@revision,@take)"
+                : "SELECT venue_id,starts_at,ends_at,state FROM migo_d6b3_gate.read_exact_occupancy(@kind,@revision,@take)",c,tx);
             q.Parameters.AddWithValue("kind",claim.Kind);
             q.Parameters.AddWithValue("revision",revision);
             q.Parameters.AddWithValue("take",take);

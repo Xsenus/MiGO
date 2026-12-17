@@ -222,7 +222,7 @@ internal static class EnrolledHoldAvailabilityProof
         }
     }
 
-    private static async Task<DateTimeOffset> SeedAsync(NpgsqlConnection c,Guid tenant,HolderTarget h,Guid court,
+    internal static async Task<DateTimeOffset> SeedAsync(NpgsqlConnection c,Guid tenant,HolderTarget h,Guid court,
         DateTimeOffset start,DateTimeOffset end,CancellationToken ct,TimeSpan? ttl=null,bool enrolled=true)
     {
         await using var tx=await c.BeginTransactionAsync(ct);
@@ -396,7 +396,7 @@ internal static class EnrolledHoldAvailabilityProof
         return await q.ExecuteScalarAsync(ct) is long n?n:throw new ProofFailure("Нет scoped occupancy результата.");
     }
 
-    private static async Task<string> ImageAsync(NpgsqlConnection observer,CancellationToken ct)
+    internal static async Task<string> ImageAsync(NpgsqlConnection observer,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
             SELECT jsonb_build_array(
@@ -444,7 +444,7 @@ internal static class EnrolledHoldAvailabilityProof
         throw new ProofFailure("Не наблюдалась ожидаемая нативная блокировка PostgreSQL.");
     }
 
-    private static async Task WaitExpiryAsync(NpgsqlConnection observer,DateTimeOffset until,CancellationToken ct)
+    internal static async Task WaitExpiryAsync(NpgsqlConnection observer,DateTimeOffset until,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()<@until",observer);
         q.Parameters.AddWithValue("until",until);
