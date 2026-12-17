@@ -422,3 +422,7 @@ D6C3B1 принят только на PG18 Stand в [#67](https://github.com/Xse
 ## MIGO-103-02 · C3B2B1: канонический intent исторической квитанции
 
 D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xsenus/MiGO/pull/68), main `2d5e88f9961c574e183d1b277a1f6ad4798e88b1`. [C3B2B1](data/BOOKING_HOLD_RECEIPT_C3B2B.md) на проверке: только тестовый codec и независимые binary/hash vectors (domain+version, RFC UUID order, signed Unix µs, buffers, ключи без нормализации). Admission/venue входят в intent, не в уникальный key scope. Stand-only receipt/reconcile описан, но не реализован; ни DDL/грантов, ни запроса записи, ни права повторять неизвестный outcome. Точные проверки и независимое ревью относятся к отдельному PR.
+
+## MIGO-103-02 · C3B2B2: отдельный PG18 исторической квитанции, только read-only
+
+[C3B2B1](data/BOOKING_HOLD_RECEIPT_C3B2B.md) принят в [#69](https://github.com/Xsenus/MiGO/pull/69), main `e5abbe38d629a81360eb04c482d663ef5d41815f`. [C3B2B2](data/BOOKING_HOLD_RECEIPT_C3B2B2.md) на проверке: чистый временный Stand, fixture-only immutable holder/snapshot/admission FK-профиль, отдельные A/B, ровно read-only сверка после native tenant gate и реальный SQL↔C# бинарный паритет. Существующие product migrations и права не меняются. Исходы созданы доверенным синтетическим setup, не Attempt; неизвестное чтение не разрешает повтор или новый ключ. Exact CI/независимая проверка относятся к отдельной ревизии.
