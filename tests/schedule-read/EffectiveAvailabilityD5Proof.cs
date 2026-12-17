@@ -165,6 +165,85 @@ internal static class EffectiveAvailabilityD5Proof
                 "Обновление расписания/повтор изменили effects либо оставили LOCAL scope.");
             Console.WriteLine("Availability D5: actual publisher/Confirm wait on same tenant gate observes newer closed edition; " +
                 "stale/future latest never fall back, final expiry rolls back all pending writes, prior receipt skips policy lookup.");
+            stage="D6A canonical hold остаётся busy до атомарного release";
+            await PublishAsync(publisher,siteB,3,Edition.Normal,ct);
+            var reserved=At(Venue1,Resource1,siteB.Start.AddHours(18),siteB.Start.AddHours(19),"fixture-d5-hold-companion",false);
+            var holdId=Guid.NewGuid();
+            var holdSnapshot=Guid.NewGuid();
+            DateTimeOffset leaseEnd;
+            await using (var held=await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher,held,siteB.Tenant,ct);
+                await PostgresLedgerInsert.LockAsync(publisher,held,siteB.Tenant,[reserved.Court.Id],ct);
+                await using var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()+interval '1200 milliseconds'",publisher,held);
+                await using (var rows=await clock.ExecuteReaderAsync(ct))
+                {
+                    Require(await rows.ReadAsync(ct),"Нет свежего PG clock для показательного удержания.");
+                    leaseEnd=rows.GetFieldValue<DateTimeOffset>(0);
+                }
+                var header=new LedgerInsertHeader(siteB.Tenant,Venue1,holdId,holdSnapshot,reserved.Start,reserved.End,false);
+                await PostgresLedgerInsert.InsertHoldHeaderAsync(publisher,held,header,leaseEnd,ct);
+                await PostgresLedgerInsert.InsertAllocationAsync(publisher,held,header,
+                    new(reserved.Court.Id,Guid.NewGuid(),Guid.NewGuid(),0,0),false,ct,held:true);
+                await held.CommitAsync(ct);
+            }
+            stage="D4 exact receipt на committed held";
+            var originalHold=await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct);
+            Require(originalHold is {BookingState:"held",AllocationState:"held",ReceiptExists:false},
+                "Нужен существующий held/snapshot/hold allocation без receipt.");
+            await RejectNonConfirmedReceiptAsync(writer,siteB,holdId,holdSnapshot,"fixture-d6-held-false-success",ct);
+            Require(await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==originalHold
+                    && await SnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
+                "Откат ложной D4 квитанции изменил факты held.");
+            stage="D6A hold остаётся busy по часам до release";
+            await using (var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@until",observe))
+            {
+                clock.Parameters.AddWithValue("until",leaseEnd);
+                Require(await clock.ExecuteScalarAsync(ct) is false,"Нужна первая проверка до срока удержания.");
+                await DenyAsync(b,reserved,AvailabilityDecision.Occupied);
+                Require(await clock.ExecuteScalarAsync(ct) is false,"Первый Busy должен наблюдаться до истечения.");
+                while(await clock.ExecuteScalarAsync(ct) is not true)
+                    await Task.Delay(10,ct);
+            }
+            await DenyAsync(b,reserved,AvailabilityDecision.Occupied);
+            Require(await SnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),"D5 создал receipt пока D6 hold активен в GiST.");
+            await using (var release=await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher,release,siteB.Tenant,ct);
+                await PostgresLedgerInsert.LockAsync(publisher,release,siteB.Tenant,[reserved.Court.Id],ct);
+                // Только companion witness для D5, production Confirm не исполняет этот переход.
+                await using var q=new NpgsqlCommand("""
+                    UPDATE migo_booking.booking SET state='expired' WHERE tenant_id=@tenant AND id=@hold AND state='held';
+                    UPDATE migo_booking.allocation SET state='released' WHERE tenant_id=@tenant AND booking_id=@hold AND state='held'
+                    """,publisher,release);
+                q.Parameters.AddWithValue("tenant",siteB.Tenant);
+                q.Parameters.AddWithValue("hold",holdId);
+                Require(await q.ExecuteNonQueryAsync(ct)==2,"Не освобождён полный D6A court-only fixture.");
+                await release.CommitAsync(ct);
+            }
+            stage="D4 exact receipt на committed expired";
+            var expiredHold=await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct);
+            Require(expiredHold is {BookingState:"expired",AllocationState:"released",ReceiptExists:false},
+                "Нужен точный сохранённый expired snapshot без квитанции.");
+            await RejectNonConfirmedReceiptAsync(writer,siteB,holdId,holdSnapshot,"fixture-d6-expired-false-success",ct);
+            Require(await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==expiredHold
+                    && await SnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
+                "Откат ложной D4 квитанции изменил факты expired.");
+
+            stage="подтверждение после release и exact replay/reconcile";
+            var newConfirmed=await confirm.ConfirmObservedAsync(b,reserved,ct);
+            Require(newConfirmed is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null}
+                    && await SnapshotAsync(observe,ct)==new Counts(5,5,7,7,4),
+                "D5 должен после release ровно один раз записать новое подтверждение и его квитанцию.");
+            var sameReplay=await confirm.ConfirmObservedAsync(b,reserved,ct);
+            var sameReconcile=await confirm.ReconcileAsync(b,reserved,ct);
+            Require(sameReplay.Phase==ConfirmBookingPhase.Replayed && sameReplay.Result.Receipt==newConfirmed.Result.Receipt
+                    && sameReconcile.Phase==ConfirmBookingPhase.Reconciled && sameReconcile.Result.Receipt==newConfirmed.Result.Receipt
+                    && await SnapshotAsync(observe,ct)==new Counts(5,5,7,7,4)
+                    && await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==expiredHold,
+                "Exact replay/reconcile не должны менять подтверждённый результат или expired историю.");
+            Console.WriteLine("Availability D5: canonical D6A hold is busy before and after TTL until PostgreSQL releases it; " +
+                "authorized D4 raw receipt for exact held/expired snapshot is deferred-FK denied, live Confirm/replay/read-only reconcile succeeds after release.");
             return 0;
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)
@@ -181,6 +260,65 @@ internal static class EffectiveAvailabilityD5Proof
             Console.Error.WriteLine($"Availability D5 runtime: {stage}: {why}");
             return 1;
         }
+    }
+
+    private sealed record HoldReceiptImage(string BookingState,string AllocationState,bool ReceiptExists,string Facts);
+
+    private static async Task<HoldReceiptImage> HoldReceiptImageAsync(NpgsqlConnection observer,LocalDay day,
+        Guid booking,Guid snapshot,CancellationToken ct)
+    {
+        await using var q=new NpgsqlCommand("""
+            SELECT b.state,a.state,EXISTS (
+                    SELECT FROM migo_d4_confirm.receipt r
+                    WHERE (r.tenant_id,r.booking_id,r.snapshot_id)=(b.tenant_id,b.id,s.id)),
+                  jsonb_build_array(to_jsonb(b),to_jsonb(s),to_jsonb(a))::text
+            FROM migo_booking.booking b
+            JOIN migo_booking.booking_snapshot s
+              ON (s.tenant_id,s.booking_id,s.id)=(b.tenant_id,b.id,b.current_snapshot_id)
+            JOIN migo_booking.allocation a
+              ON (a.tenant_id,a.booking_id,a.snapshot_id,a.venue_id)=(s.tenant_id,s.booking_id,s.id,s.venue_id)
+            WHERE (b.tenant_id,b.id,s.id,s.venue_id)=(@tenant,@booking,@snapshot,@venue)
+            """,observer);
+        q.Parameters.AddWithValue("tenant",day.Tenant); q.Parameters.AddWithValue("booking",booking);
+        q.Parameters.AddWithValue("snapshot",snapshot); q.Parameters.AddWithValue("venue",day.Venue);
+        await using var rows=await q.ExecuteReaderAsync(ct);
+        Require(await rows.ReadAsync(ct),"Независимый наблюдатель не нашёл точного committed hold.");
+        var image=new HoldReceiptImage(rows.GetString(0),rows.GetString(1),rows.GetBoolean(2),rows.GetString(3));
+        Require(!await rows.ReadAsync(ct),"Ожидается ровно один committed court-only allocation.");
+        return image;
+    }
+
+    private static async Task RejectNonConfirmedReceiptAsync(NpgsqlDataSource writer,LocalDay day,Guid booking,
+        Guid snapshot,string key,CancellationToken ct)
+    {
+        await using var c=await writer.OpenConnectionAsync(ct);
+        await using var tx=await c.BeginTransactionAsync(ct);
+        var scope=new StandAccountScope(day.Tenant,Account);
+        Require(await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,scope,VenueSessionAuthority.Durable,ct),
+            "Нужен тот же действующий D4 login/scope.");
+        await using(var lockTenant=new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()",c,tx))
+            Require(await lockTenant.ExecuteScalarAsync(ct) is true,"Не получен tenant gate D4.");
+        var selection=new BookingSelection(new(day.Tenant,RoleScopeKind.Venue,day.Venue),Account);
+        Require(await PostgresVenueAuthority.ObserveConfirmAsync(c,tx,selection,BSession,ct) is not null,
+            "Негативный сценарий D4 должен получить действующую D1 сессию и Confirm permission.");
+        await using(var bind=new NpgsqlCommand("SELECT pg_catalog.set_config('migo.d4_venue_id',@venue,true)",c,tx))
+        {
+            bind.Parameters.AddWithValue("venue",day.Venue.ToString("D"));
+            await bind.ExecuteNonQueryAsync(ct);
+        }
+        await using var q=new NpgsqlCommand("""
+            INSERT INTO migo_d4_confirm.receipt(tenant_id,principal_id,operation,command_key,fingerprint,venue_id,booking_id,snapshot_id)
+            VALUES (@tenant,@account,'confirm_booking',@key,@digest,@venue,@booking,@snapshot)
+            """,c,tx);
+        q.Parameters.AddWithValue("tenant",day.Tenant); q.Parameters.AddWithValue("account",Account);
+        q.Parameters.AddWithValue("key",key); q.Parameters.AddWithValue("digest",new byte[32]);
+        q.Parameters.AddWithValue("venue",day.Venue);
+        q.Parameters.AddWithValue("booking",booking); q.Parameters.AddWithValue("snapshot",snapshot);
+        Require(await q.ExecuteNonQueryAsync(ct)==1,"Авторизованный INSERT должен дойти до точного deferred FK, не до отказа RLS.");
+        try { await tx.CommitAsync(ct); }
+        catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.ForeignKeyViolation &&
+                                        ex.ConstraintName=="d6_receipt_requires_confirmed") { return; }
+        throw new ProofFailure("D4 success receipt зафиксирован без confirmed снимка.");
     }
 
     private enum Edition { Normal, MissingCoach, EmptyCourt, IncompleteCoach, Closed, Stale, Future, ShortLease }

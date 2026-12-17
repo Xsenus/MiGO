@@ -131,11 +131,17 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
             await using var rows = await q.ExecuteReaderAsync(ct);
             while (await rows.ReadAsync(ct))
             {
-                // Только D3 confirmed ledger; новый source/state потребует явного адаптера, не молчаливого пропуска.
-                if (rows.GetString(3) != "confirmed" || entries.Count >= ScheduleReadLimits.LedgerEntries)
+                // До атомарного освобождения даже истёкший по часам hold остаётся в действующей GiST книге.
+                LedgerState? state = rows.GetString(3) switch
+                {
+                    "confirmed" => LedgerState.Confirmed,
+                    "held" => LedgerState.Held,
+                    _ => null,
+                };
+                if (state is null || entries.Count >= ScheduleReadLimits.LedgerEntries)
                     return null;
                 var span = new ScheduleWindow(rows.GetFieldValue<DateTimeOffset>(1),rows.GetFieldValue<DateTimeOffset>(2));
-                entries.Add(new(resource,rows.GetGuid(0),span,LedgerSource.Booking,LedgerState.Confirmed));
+                entries.Add(new(resource,rows.GetGuid(0),span,LedgerSource.Booking,state.Value));
             }
             return new(resource,window,LedgerFreshness.Current,entries); // Ноль строк после успешного bounded запроса — Current.
         }

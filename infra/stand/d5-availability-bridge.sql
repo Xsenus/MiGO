@@ -86,6 +86,7 @@ BEGIN
         least(pg_catalog.upper(a.during),pg_catalog.upper(p_window)),a.state
       FROM migo_booking.allocation a
       WHERE a.tenant_id=t AND a.resource_id=p_resource AND a.during && p_window
+        AND a.state IN ('held','confirmed')
       ORDER BY pg_catalog.lower(a.during),pg_catalog.upper(a.during),a.venue_id
       LIMIT p_take;
 END;

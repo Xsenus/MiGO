@@ -5,6 +5,9 @@ using Npgsql;
 if (args is ["--booking-ledger", var ledgerSocket])
     return await D3BookingLedgerProof.RunAsync(ledgerSocket);
 
+if (args is ["--booking-hold", var holdSocket])
+    return await D6BookingHoldProof.RunAsync(holdSocket);
+
 var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
 if (socket is null || !Console.IsInputRedirected)
 {

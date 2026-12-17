@@ -27,6 +27,7 @@ LEGACY = ("migo_c1_reader", "migo_c2_writer", "migo_c2_revoker_a", "migo_c2_revo
 def metadata(roles):
     # Измеряем effective access по всем пользовательским migo/public объектам, включая системные столбцы.
     # В протокол не возвращаем содержимое таблиц, ACL чужих подключений, пароли или параметры команд.
+    # В у́зких D3/D6 профилях D2-схем нет; матрица прав остаётся пригодной, а D2 smoke всё равно требует true.
     return f"""
     WITH names AS (SELECT oid,nspname FROM pg_namespace WHERE left(nspname,5)='migo_' OR nspname='public'),
     relations AS (SELECT c.oid,n.nspname||'.'||c.relname AS label,c.relowner,c.relrowsecurity,c.relforcerowsecurity
@@ -76,9 +77,9 @@ def metadata(roles):
             WHERE label IN ('migo_c1_read.tenant_state','migo_c1_read.venue_grant','migo_c1_read.venue_calendar_projection',
               'migo_c1_read.booking','migo_c3_receipt.move_receipt','migo_c7_effect.audit_transition','migo_c7_effect.outbox_event',
               'migo_session_store.membership_admission','migo_session_store.verified_session','migo_d2_scope.venue_admission')),
-        'migoApiClosed', NOT has_schema_privilege('migo_api','migo_d2_scope','USAGE,CREATE')
-            AND NOT has_schema_privilege('migo_api','migo_d2_control','USAGE,CREATE')
-            AND NOT has_schema_privilege('migo_api','migo_session_store','USAGE,CREATE')
+        'migoApiClosed', COALESCE(NOT has_schema_privilege('migo_api',to_regnamespace('migo_d2_scope')::oid,'USAGE,CREATE'),false)
+            AND COALESCE(NOT has_schema_privilege('migo_api',to_regnamespace('migo_d2_control')::oid,'USAGE,CREATE'),false)
+            AND COALESCE(NOT has_schema_privilege('migo_api',to_regnamespace('migo_session_store')::oid,'USAGE,CREATE'),false)
     );
     """
 

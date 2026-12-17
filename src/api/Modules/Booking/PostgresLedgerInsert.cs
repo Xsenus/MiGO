@@ -38,23 +38,33 @@ internal static class PostgresLedgerInsert
 
     internal static int[] OrderedKeys(IEnumerable<int> sources) => sources.Distinct().Order().ToArray();
 
-    internal static async Task InsertHeaderAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
-        CancellationToken ct)
+    internal static Task InsertHeaderAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
+        CancellationToken ct) => InsertHeaderCoreAsync(c, tx, h, null, ct);
+
+    internal static Task InsertHoldHeaderAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
+        DateTimeOffset expiry, CancellationToken ct) => InsertHeaderCoreAsync(c, tx, h, expiry, ct);
+
+    private static async Task InsertHeaderCoreAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
+        DateTimeOffset? expiry, CancellationToken ct)
     {
-        await using var q = new NpgsqlCommand("""
-            INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state)
-            VALUES (@tenant,@booking,@snapshot,'confirmed');
+        // D3/D4 можно продолжать применять отдельно: их INSERT не ссылается на ещё отсутствующую колонку D6.
+        var root = expiry is null
+            ? "INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state) VALUES (@tenant,@booking,@snapshot,'confirmed');"
+            : "INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state,expires_at) VALUES (@tenant,@booking,@snapshot,'held',@expiry);";
+        await using var q = new NpgsqlCommand(root + "\n" + """
             INSERT INTO migo_booking.booking_snapshot(tenant_id,booking_id,id,version,venue_id,game,coach_required)
             VALUES (@tenant,@booking,@snapshot,1,@venue,tstzrange(@start,@end,'[)'),@pair);
             """, c, tx);
         Bind(q, h);
         q.Parameters.AddWithValue("pair", h.RequireCoach);
+        if (expiry is { } until)
+            q.Parameters.AddWithValue("expiry", until);
         if (await q.ExecuteNonQueryAsync(ct) != 2)
             throw new InvalidOperationException("Не создана одна новая запись с точным снимком.");
     }
 
     internal static async Task InsertAllocationAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
-        LedgerResourceInsert r, bool coach, CancellationToken ct)
+        LedgerResourceInsert r, bool coach, CancellationToken ct, bool held = false)
     {
         await using var q = new NpgsqlCommand("""
             WITH needed AS (
@@ -64,10 +74,11 @@ internal static class PostgresLedgerInsert
               RETURNING during
             )
             INSERT INTO migo_booking.allocation(tenant_id,id,venue_id,resource_id,kind,during,state,booking_id,snapshot_id,requirement_id)
-            SELECT @tenant,@allocation,@venue,@resource,@kind,during,'confirmed',@booking,@snapshot,@requirement FROM needed
+            SELECT @tenant,@allocation,@venue,@resource,@kind,during,@state,@booking,@snapshot,@requirement FROM needed
             """, c, tx);
         Bind(q, h);
         q.Parameters.AddWithValue("kind", coach ? "coach" : "court");
+        q.Parameters.AddWithValue("state", held ? "held" : "confirmed");
         q.Parameters.AddWithValue("resource", r.Resource);
         q.Parameters.AddWithValue("requirement", r.Requirement);
         q.Parameters.AddWithValue("allocation", r.Allocation);
