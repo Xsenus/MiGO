@@ -12,6 +12,7 @@ var profile = args switch
     ["--describe-booking-ledger"] or ["--booking-ledger", _] => "booking",
     ["--describe-booking-confirm"] or ["--booking-confirm", _] => "confirm",
     ["--describe-effective-availability"] or ["--effective-availability", _] => "availability",
+    ["--describe-booking-hold"] or ["--booking-hold", _] => "hold",
     _ => "stand",
 };
 var contract = profile switch
@@ -25,10 +26,12 @@ var contract = profile switch
         "Внутренняя версия подтверждения бронирования подтверждена.", "Подтверждение"),
     "availability" => (AvailabilityPolicyBaseline.Id, AvailabilityPolicyBaseline.History,
         "применение внутреннего источника доступности", "Внутренняя версия источника доступности подтверждена.", "Доступность"),
+    "hold" => (BookingHoldBaseline.Id, BookingHoldBaseline.History, "применение внутреннего удержания",
+        "Внутренняя версия удержания подтверждена.", "Удержание"),
     _ => (StandBaseline.Id, "__EFMigrationsHistory", "применение технической версии", "Техническая baseline подтверждена.", ""),
 };
 var (expected, history, applyStage, success, errorLabel) = contract;
-if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"] or ["--describe-booking-confirm"] or ["--describe-effective-availability"])
+if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"] or ["--describe-booking-confirm"] or ["--describe-effective-availability"] or ["--describe-booking-hold"])
 {
     // Описание состава без попытки открыть соединение или применить миграцию.
     await using var descriptor = CreateContext();
@@ -87,7 +90,7 @@ try
         """, connection))
     {
         identity.Parameters.AddWithValue("run", socket.Run);
-        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking" or "confirm" or "availability");
+        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking" or "confirm" or "availability" or "hold");
         if (await identity.ExecuteScalarAsync(deadline.Token) is not true)
         {
             throw new InvalidOperationException();
@@ -131,6 +134,7 @@ DbContext CreateContext(NpgsqlConnection? existing = null) => profile switch
     "booking" => new BookingLedgerMigrationContext(Options<BookingLedgerMigrationContext>(existing)),
     "confirm" => new ConfirmLedgerMigrationContext(Options<ConfirmLedgerMigrationContext>(existing)),
     "availability" => new AvailabilityPolicyMigrationContext(Options<AvailabilityPolicyMigrationContext>(existing)),
+    "hold" => new BookingHoldMigrationContext(Options<BookingHoldMigrationContext>(existing)),
     _ => new StandMigrationContext(Options<StandMigrationContext>(existing)),
 };
 

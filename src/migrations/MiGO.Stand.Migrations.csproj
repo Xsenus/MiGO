@@ -12,6 +12,7 @@
     <EmbeddedResource Include="SessionStoreBaseline.sql" LogicalName="MiGO.SessionStoreBaseline.sql" />
     <EmbeddedResource Include="BookingLedgerBaseline.sql" LogicalName="MiGO.BookingLedgerBaseline.sql" />
     <EmbeddedResource Include="ConfirmLedgerBaseline.sql" LogicalName="MiGO.ConfirmLedgerBaseline.sql" />
+    <EmbeddedResource Include="BookingHoldBaseline.sql" LogicalName="MiGO.BookingHoldBaseline.sql" />
     <EmbeddedResource Include="AvailabilityPolicyBaseline.sql" LogicalName="MiGO.AvailabilityPolicyBaseline.sql" />
     <Compile Include="../stand/StandSocket.cs" Link="Hosting/StandSocket.cs" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />

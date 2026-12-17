@@ -165,6 +165,56 @@ internal static class EffectiveAvailabilityD5Proof
                 "Обновление расписания/повтор изменили effects либо оставили LOCAL scope.");
             Console.WriteLine("Availability D5: actual publisher/Confirm wait on same tenant gate observes newer closed edition; " +
                 "stale/future latest never fall back, final expiry rolls back all pending writes, prior receipt skips policy lookup.");
+            stage="D6A canonical hold остаётся busy до атомарного release";
+            await PublishAsync(publisher,siteB,3,Edition.Normal,ct);
+            var reserved=At(Venue1,Resource1,siteB.Start.AddHours(18),siteB.Start.AddHours(19),"fixture-d5-hold-companion",false);
+            var holdId=Guid.NewGuid();
+            DateTimeOffset leaseEnd;
+            await using (var held=await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher,held,siteB.Tenant,ct);
+                await PostgresLedgerInsert.LockAsync(publisher,held,siteB.Tenant,[reserved.Court.Id],ct);
+                await using var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()+interval '1200 milliseconds'",publisher,held);
+                await using (var rows=await clock.ExecuteReaderAsync(ct))
+                {
+                    Require(await rows.ReadAsync(ct),"Нет свежего PG clock для показательного удержания.");
+                    leaseEnd=rows.GetFieldValue<DateTimeOffset>(0);
+                }
+                var header=new LedgerInsertHeader(siteB.Tenant,Venue1,holdId,Guid.NewGuid(),reserved.Start,reserved.End,false);
+                await PostgresLedgerInsert.InsertHoldHeaderAsync(publisher,held,header,leaseEnd,ct);
+                await PostgresLedgerInsert.InsertAllocationAsync(publisher,held,header,
+                    new(reserved.Court.Id,Guid.NewGuid(),Guid.NewGuid(),0,0),false,ct,held:true);
+                await held.CommitAsync(ct);
+            }
+            await using (var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@until",observe))
+            {
+                clock.Parameters.AddWithValue("until",leaseEnd);
+                Require(await clock.ExecuteScalarAsync(ct) is false,"Нужна первая проверка до срока удержания.");
+                await DenyAsync(b,reserved,AvailabilityDecision.Occupied);
+                Require(await clock.ExecuteScalarAsync(ct) is false,"Первый Busy должен наблюдаться до истечения.");
+                while(await clock.ExecuteScalarAsync(ct) is not true)
+                    await Task.Delay(10,ct);
+            }
+            await DenyAsync(b,reserved,AvailabilityDecision.Occupied);
+            Require(await SnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),"D5 создал receipt пока D6 hold активен в GiST.");
+            await using (var release=await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher,release,siteB.Tenant,ct);
+                await PostgresLedgerInsert.LockAsync(publisher,release,siteB.Tenant,[reserved.Court.Id],ct);
+                // Только companion witness для D5, production Confirm не исполняет этот переход.
+                await using var q=new NpgsqlCommand("""
+                    UPDATE migo_booking.booking SET state='expired' WHERE tenant_id=@tenant AND id=@hold AND state='held';
+                    UPDATE migo_booking.allocation SET state='released' WHERE tenant_id=@tenant AND booking_id=@hold AND state='held'
+                    """,publisher,release);
+                q.Parameters.AddWithValue("tenant",siteB.Tenant);
+                q.Parameters.AddWithValue("hold",holdId);
+                Require(await q.ExecuteNonQueryAsync(ct)==2,"Не освобождён полный D6A court-only fixture.");
+                await release.CommitAsync(ct);
+            }
+            Require(await confirm.ConfirmObservedAsync(b,reserved,ct) is {Phase:ConfirmBookingPhase.Committed}
+                    && await SnapshotAsync(observe,ct)==new Counts(5,5,7,7,4),
+                "D5 не должен считать released строку D6A занятостью или препятствовать одной новой записи.");
+            Console.WriteLine("Availability D5: canonical D6A hold is busy before and after TTL until PostgreSQL releases it; released history no longer blocks.");
             return 0;
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)

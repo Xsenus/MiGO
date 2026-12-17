@@ -11,6 +11,7 @@ import tempfile
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_confirm import MANIFEST as D4_CONTRACT, WRITER, check_manifest, setup_d4_writer, verify_migrations
+from probe_booking_hold import migrate as apply_hold
 from probe_joined_session import CONTRACT as D2_CONTRACT, manifest_matches, metadata, setup as setup_d2
 from probe_resolver_acl import bootstrap, require
 from run_stand import Database, ROOT, clean_env
@@ -75,7 +76,7 @@ def run(db,dotnet,contract,d4):
         facts=[line for line in got.stdout.splitlines() if line.startswith("Availability D5: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)==3,f"D5 runtime не подтверждён (код {got.returncode}): {info}")
+        require(got.returncode==0 and len(facts)==4,f"D5 runtime не подтверждён (код {got.returncode}): {info}")
         print("\n".join(facts),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
@@ -121,6 +122,7 @@ def main():
                 verify_migrations(db,args.dotnet)
                 migrate(db,args.dotnet)
                 migrate(db,args.dotnet)
+                apply_hold(db,args.dotnet) # D5 продолжает работать при явной установке D6A над книгой.
                 require(bootstrap(db,"D5 separate history и FORCE RLS",f"""
                     SELECT (SELECT array_agg("MigrationId") FROM {HISTORY})=ARRAY['{VERSION}']::varchar[]
                        AND (SELECT count(*)=4 AND bool_and(relrowsecurity AND relforcerowsecurity
