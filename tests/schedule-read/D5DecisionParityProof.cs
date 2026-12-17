@@ -29,6 +29,9 @@ internal static class D5DecisionParityProof
             "Неподходящий registered public route не должен доходить до comparator.");
 
         var split=Demand(a2,Court2,a2.Start.AddHours(9.25),a2.Start.AddHours(9.75));
+        // Только фиксированные входы существующих fixture случаев, не общий catalog/placement gate.
+        Check(!FixedCase(a2,split with{Court=split.Court with{Id=Id(4)}}),
+            "Чужой fixture UUID не является входом тестового comparator.");
         await Match(a,a2,split,AvailabilityDecision.Eligible,"adjacent union");
         var a1Busy=Demand(a2,Court2,a1.Start.AddHours(9),a1.Start.AddHours(10),paired:true);
         await Match(a,a2,a1Busy,AvailabilityDecision.Occupied,"shared A1 coach visible from A2");
@@ -105,9 +108,9 @@ internal static class D5DecisionParityProof
         async Task Match(VerifiedVenueCalendarContext context,LocalDay site,ConfirmBookingCommand request,
             AvailabilityDecision expected,string name)
         {
-            Check(request.Valid&&request.Venue==site.Venue&&context.Session.Scope.TenantId==site.Tenant&&
+            Check(FixedCase(site,request)&&context.Session.Scope.TenantId==site.Tenant&&
                 await PostgresVenueAuthority.MatchesRouteAsync(resolver,context,ct),
-                "Comparator requires a matched registered route and typed venue request.");
+                "Comparator requires a matched registered route and a fixed typed fixture case.");
             await using var tx=await c.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
             await using(var mode=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL lock_timeout='2500ms';",c,tx))
                 await mode.ExecuteNonQueryAsync(ct);
@@ -135,6 +138,10 @@ internal static class D5DecisionParityProof
                 $"D5 same-lease parity mismatch ({name}): expected {expected}, ordinary {canonical.Decision}, SQL {candidate.Decision}.");
             await tx.RollbackAsync(ct);
         }
+
+        bool FixedCase(LocalDay site,ConfirmBookingCommand request)=>
+            (site==a1||site==a2||site==b1)&&request.Valid&&request.Venue==site.Venue&&
+                request.Court.Id==(site==a2?Court2:Court)&&(request.Coach is not { } coach||coach.Id==Coach);
     }
 
     private static async Task<EffectiveAvailability> CandidateAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,
