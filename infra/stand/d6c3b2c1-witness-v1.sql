@@ -13,7 +13,8 @@ BEGIN
     END IF;
     -- Exact child RLS не скрывает лишний допустимый child: native D3 допускает не более двух типов,
     -- одну requirement на тип и одну allocation на requirement; NULL не обходит native FK.
-    IF (SELECT count(*) FROM pg_constraint c
+    -- Не считаем отдельно дубликат того же shape: он не заменяет отсутствующий другой edge.
+    IF (SELECT count(DISTINCT (c.conrelid,pg_get_constraintdef(c.oid,false))) FROM pg_constraint c
           WHERE (c.conrelid,pg_get_constraintdef(c.oid,false)) IN (
              ('migo_booking.snapshot_requirement'::regclass,$d$CHECK ((kind = ANY (ARRAY['court'::text, 'coach'::text])))$d$),
              ('migo_booking.snapshot_requirement'::regclass,'UNIQUE (tenant_id, booking_id, snapshot_id, kind)'),
