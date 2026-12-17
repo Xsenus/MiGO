@@ -2,6 +2,9 @@ using MiGO.Booking.RaceProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--booking-ledger", var ledgerSocket])
+    return await D3BookingLedgerProof.RunAsync(ledgerSocket);
+
 var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
 if (socket is null || !Console.IsInputRedirected)
 {

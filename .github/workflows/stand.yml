@@ -24,6 +24,7 @@ on:
       - 'scripts/probe_resolver_acl.py'
       - 'scripts/probe_session_store.py'
       - 'scripts/probe_joined_session.py'
+      - 'scripts/probe_booking_ledger.py'
       - 'scripts/test_probe_resolver_acl.py'
       - 'scripts/catalog_time_proof.py'
       - 'scripts/availability_ledger_proof.py'
@@ -92,6 +93,7 @@ jobs:
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-catalog
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-session-store
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-booking-ledger
           python3 scripts/smoke_api_contract.py
       - name: Test, build and typecheck Web
         working-directory: src/web
@@ -117,3 +119,6 @@ jobs:
 
       - name: Prove disposable joined durable-session authority
         run: python3 scripts/probe_joined_session.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove disposable opt-in booking ledger D3
+        run: python3 scripts/probe_booking_ledger.py --pg-bin /usr/lib/postgresql/18/bin
