@@ -11,6 +11,7 @@
     <EmbeddedResource Include="CatalogBaseline.sql" LogicalName="MiGO.CatalogBaseline.sql" />
     <EmbeddedResource Include="SessionStoreBaseline.sql" LogicalName="MiGO.SessionStoreBaseline.sql" />
     <EmbeddedResource Include="BookingLedgerBaseline.sql" LogicalName="MiGO.BookingLedgerBaseline.sql" />
+    <EmbeddedResource Include="ConfirmLedgerBaseline.sql" LogicalName="MiGO.ConfirmLedgerBaseline.sql" />
     <Compile Include="../stand/StandSocket.cs" Link="Hosting/StandSocket.cs" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />

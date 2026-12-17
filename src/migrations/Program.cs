@@ -10,6 +10,7 @@ var profile = args switch
     ["--describe-catalog"] or ["--catalog", _] => "catalog",
     ["--describe-session-store"] or ["--session-store", _] => "sessions",
     ["--describe-booking-ledger"] or ["--booking-ledger", _] => "booking",
+    ["--describe-booking-confirm"] or ["--booking-confirm", _] => "confirm",
     _ => "stand",
 };
 var contract = profile switch
@@ -19,10 +20,12 @@ var contract = profile switch
         "Внутренняя версия хранилища сессий подтверждена.", "Сессии"),
     "booking" => (BookingLedgerBaseline.Id, BookingLedgerBaseline.History, "применение внутренней книги бронирования",
         "Внутренняя версия книги бронирования подтверждена.", "Книга"),
+    "confirm" => (ConfirmLedgerBaseline.Id, ConfirmLedgerBaseline.History, "применение внутреннего подтверждения бронирования",
+        "Внутренняя версия подтверждения бронирования подтверждена.", "Подтверждение"),
     _ => (StandBaseline.Id, "__EFMigrationsHistory", "применение технической версии", "Техническая baseline подтверждена.", ""),
 };
 var (expected, history, applyStage, success, errorLabel) = contract;
-if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"])
+if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"] or ["--describe-booking-confirm"])
 {
     // Описание состава без попытки открыть соединение или применить миграцию.
     await using var descriptor = CreateContext();
@@ -81,7 +84,7 @@ try
         """, connection))
     {
         identity.Parameters.AddWithValue("run", socket.Run);
-        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking");
+        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking" or "confirm");
         if (await identity.ExecuteScalarAsync(deadline.Token) is not true)
         {
             throw new InvalidOperationException();
@@ -123,6 +126,7 @@ DbContext CreateContext(NpgsqlConnection? existing = null) => profile switch
     "catalog" => new CatalogMigrationContext(Options<CatalogMigrationContext>(existing)),
     "sessions" => new SessionStoreMigrationContext(Options<SessionStoreMigrationContext>(existing)),
     "booking" => new BookingLedgerMigrationContext(Options<BookingLedgerMigrationContext>(existing)),
+    "confirm" => new ConfirmLedgerMigrationContext(Options<ConfirmLedgerMigrationContext>(existing)),
     _ => new StandMigrationContext(Options<StandMigrationContext>(existing)),
 };
 

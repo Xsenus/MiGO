@@ -19,10 +19,12 @@ internal static class PostgresVenueAuthority
     }
 
     internal static bool Valid(VerifiedVenueCalendarContext context, Guid venue, Guid booking) =>
+        ValidContext(context) && venue != Guid.Empty && booking != Guid.Empty;
+
+    internal static bool ValidContext(VerifiedVenueCalendarContext context) =>
         context.RegisteredPublicId is { Length: >= 1 and <= 80 } id && id[0] != '-' && id[^1] != '-' &&
         id.All(ch => char.IsAsciiLetterLower(ch) || char.IsAsciiDigit(ch) || ch == '-') &&
-        context.Session.SessionId != Guid.Empty && context.Session.Scope.Valid &&
-        venue != Guid.Empty && booking != Guid.Empty;
+        context.Session.SessionId != Guid.Empty && context.Session.Scope.Valid;
 
     internal static async Task<bool> MatchesRouteAsync(NpgsqlDataSource resolver, VerifiedVenueCalendarContext request,
         CancellationToken ct)
@@ -97,17 +99,46 @@ internal static class PostgresVenueAuthority
           AND s.starts_at <= observed.now AND observed.now < s.expires_at
         """;
 
-    private const string DurableSql = "WITH current_session AS MATERIALIZED (" + PostgresVerifiedSessionStore.CurrentRowsSql + """
-        )
-        SELECT t.revision, 0::bigint, 0::bigint, g.revision, v.data_revision, g.move_allowed, s.admission_id
+    private const string CurrentSessionCte = "WITH current_session AS MATERIALIZED (" + PostgresVerifiedSessionStore.CurrentRowsSql + ") ";
+
+    // Общие текущие D2 факты. Projection относится к карточке C1, а не к подтверждению новой D3 книги.
+    private const string DurableVenueFacts = """
+
         FROM current_session s
         JOIN migo_c1_read.tenant_state AS t ON t.tenant_id=s.tenant_id
         JOIN migo_d2_scope.venue_admission AS a
           ON (a.tenant_id,a.account_id,a.admission_id)=(s.tenant_id,s.account_id,s.admission_id)
         JOIN migo_c1_read.venue_grant AS g ON (g.tenant_id,g.account_id,g.venue_id)=(a.tenant_id,a.account_id,a.venue_id)
+
+        """;
+
+    private const string DurableSql = CurrentSessionCte +
+        "SELECT t.revision,0::bigint,0::bigint,g.revision,v.data_revision,g.move_allowed,s.admission_id " + DurableVenueFacts + """
         JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id)=(a.tenant_id,a.venue_id)
         WHERE a.venue_id=@venue AND t.enabled AND g.active
         """;
+
+    internal sealed record ConfirmStamp(long TenantRevision, long VenueGrantRevision, Guid Admission, Guid Permission);
+
+    internal static async Task<ConfirmStamp?> ObserveConfirmAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection scope, Guid session, CancellationToken ct)
+    {
+        // Та же D2 сессия/площадка, но отдельный token разрешения действия; move_allowed не участвует.
+        await using var q = new NpgsqlCommand(CurrentSessionCte +
+            "SELECT t.revision,g.revision,s.admission_id,p.permission_id " + DurableVenueFacts + """
+            JOIN migo_d4_confirm.venue_permission p ON (p.tenant_id,p.principal_id,p.admission_id,p.venue_id)=
+                (a.tenant_id,a.account_id,a.admission_id,a.venue_id)
+            WHERE a.venue_id=@venue AND t.enabled AND g.active AND p.revoked_at IS NULL
+            """, c, tx);
+        AddScope(q, scope);
+        q.Parameters.AddWithValue("session", session);
+        q.Parameters.AddWithValue("subject", scope.SubjectId);
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        if (!await rows.ReadAsync(ct))
+            return null;
+        var found = new ConfirmStamp(rows.GetInt64(0), rows.GetInt64(1), rows.GetGuid(2), rows.GetGuid(3));
+        return await rows.ReadAsync(ct) ? null : found;
+    }
 
     internal static void AddScope(NpgsqlCommand command, BookingSelection selection)
     {
