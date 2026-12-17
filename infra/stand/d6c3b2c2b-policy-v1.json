@@ -1,0 +1,317 @@
+{
+  "version": 1,
+  "standOnly": true,
+  "postgresMajor": 18,
+  "role": "migo_c3b2c2b_policy",
+  "usage": [
+    "migo_c3b2c1_guard",
+    "migo_c3b2c2b_late",
+    "migo_catalog",
+    "migo_d5_availability"
+  ],
+  "execute": [
+    "migo_c3b2c2b_late.precommit_policy()",
+    "migo_catalog.tenant_scope()"
+  ],
+  "select": {
+    "migo_c3b2c1_guard.witness": "command_xid tenant venue",
+    "migo_c3b2c2b_late.policy_pin": "command_xid tenant venue revision valid_until",
+    "migo_catalog.venue": "tenant_id id timezone_name",
+    "migo_d5_availability.edition": "tenant_id venue_id revision zone_name valid_from valid_until",
+    "migo_d5_availability.publication": "tenant_id venue_id revision"
+  },
+  "d5": {
+    "closed": true,
+    "sealed": [
+      [
+        "migo_d5_availability.edition",
+        "d5_immutable",
+        27,
+        "O",
+        "migo_d5_availability.protect_published()",
+        true
+      ],
+      [
+        "migo_d5_availability.effective_window",
+        "d5_immutable",
+        31,
+        "O",
+        "migo_d5_availability.protect_published()",
+        true
+      ],
+      [
+        "migo_d5_availability.publication",
+        "d5_immutable",
+        27,
+        "O",
+        "migo_d5_availability.protect_published()",
+        true
+      ],
+      [
+        "migo_d5_availability.resource_scope",
+        "d5_immutable",
+        31,
+        "O",
+        "migo_d5_availability.protect_published()",
+        true
+      ]
+    ],
+    "routine": [
+      false,
+      [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "migo_owner",
+      "ed49301e4ea0355b2e10f9950e250fa11cb29aef8b51c2225b68f782b41e73a5",
+      true
+    ],
+    "version": [
+      "20261217000300_AvailabilityPolicyBaseline"
+    ],
+    "relations": [
+      [
+        "edition",
+        true,
+        true,
+        true
+      ],
+      [
+        "effective_window",
+        true,
+        true,
+        true
+      ],
+      [
+        "publication",
+        true,
+        true,
+        true
+      ],
+      [
+        "resource_scope",
+        true,
+        true,
+        true
+      ]
+    ]
+  },
+  "shape": {
+    "ri": [
+      [
+        "migo_c3b2c1_guard.witness",
+        9,
+        "RI_FKey_cascade_del",
+        "O",
+        true
+      ],
+      [
+        "migo_c3b2c1_guard.witness",
+        17,
+        "RI_FKey_noaction_upd",
+        "O",
+        true
+      ],
+      [
+        "migo_c3b2c2b_late.policy_pin",
+        5,
+        "RI_FKey_check_ins",
+        "O",
+        true
+      ],
+      [
+        "migo_c3b2c2b_late.policy_pin",
+        17,
+        "RI_FKey_check_upd",
+        "O",
+        true
+      ]
+    ],
+    "events": [
+      [
+        "c3b2c0a_authority",
+        5,
+        "O",
+        true,
+        true,
+        "migo_c3b2c2a_late.precommit_authority()",
+        true
+      ],
+      [
+        "c3b2c0b_policy",
+        5,
+        "O",
+        true,
+        true,
+        "migo_c3b2c2b_late.precommit_policy()",
+        true
+      ],
+      [
+        "c3b2c1_witness_commit",
+        5,
+        "O",
+        true,
+        true,
+        "migo_c3b2c1_guard.commit_guard()",
+        true
+      ]
+    ],
+    "origin": true,
+    "policy": [
+      [
+        "migo_c3b2c1_guard.witness",
+        "c3b2c2b_exact",
+        "r",
+        "command_xid = pg_current_xact_id_if_assigned() AND tenant = migo_catalog.tenant_scope()",
+        null,
+        [
+          "migo_c3b2c2b_policy"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_c3b2c2b_late.policy_pin",
+        "c3b2c2b_bootstrap_arm",
+        "a",
+        null,
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND policy_pin.command_xid = w.command_xid AND policy_pin.tenant = w.tenant AND policy_pin.venue = w.venue))",
+        [
+          "migo_owner"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_c3b2c2b_late.policy_pin",
+        "c3b2c2b_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND policy_pin.command_xid = w.command_xid AND policy_pin.tenant = w.tenant AND policy_pin.venue = w.venue))",
+        null,
+        [
+          "migo_c3b2c2b_policy",
+          "migo_owner"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_catalog.venue",
+        "c3b2c2b_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND venue.tenant_id = w.tenant AND venue.id = w.venue))",
+        null,
+        [
+          "migo_c3b2c2b_policy"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.edition",
+        "c3b2c2b_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND edition.tenant_id = w.tenant AND edition.venue_id = w.venue))",
+        null,
+        [
+          "migo_c3b2c2b_policy"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.publication",
+        "c3b2c2b_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND publication.tenant_id = w.tenant AND publication.venue_id = w.venue))",
+        null,
+        [
+          "migo_c3b2c2b_policy"
+        ],
+        true,
+        true
+      ]
+    ],
+    "columns": [
+      [
+        "command_xid",
+        "xid8",
+        true,
+        false
+      ],
+      [
+        "tenant",
+        "uuid",
+        true,
+        false
+      ],
+      [
+        "venue",
+        "uuid",
+        true,
+        false
+      ],
+      [
+        "revision",
+        "bigint",
+        true,
+        false
+      ],
+      [
+        "valid_until",
+        "timestamp with time zone",
+        true,
+        false
+      ]
+    ],
+    "routine": [
+      [
+        "migo_c3b2c2b_late.precommit_policy()",
+        "migo_c3b2c2b_policy",
+        true,
+        "trigger",
+        "v",
+        [
+          "search_path=pg_catalog, pg_temp"
+        ],
+        "3b233120d6897ba8388e8041e7787b3a92d14c4729d3817fd84a35d2b31ecc1a",
+        true
+      ]
+    ],
+    "namespace": true,
+    "noNewLogin": true,
+    "constraints": [
+      [
+        "c3b2c2b_native_parent",
+        "FOREIGN KEY (command_xid) REFERENCES migo_c3b2c1_guard.witness(command_xid) ON DELETE CASCADE",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "policy_pin_pkey",
+        "PRIMARY KEY (command_xid)",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "policy_pin_revision_check",
+        "CHECK (revision > 0)",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "policy_pin_valid_until_check",
+        "CHECK (isfinite(valid_until))",
+        true,
+        true,
+        false,
+        false
+      ]
+    ]
+  }
+}
