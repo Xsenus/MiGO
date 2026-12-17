@@ -406,3 +406,7 @@ D6B6 принят на PG18 Stand в [#63](https://github.com/Xsenus/MiGO/pull/6
 ## MIGO-103-02 · D6C2: exact expired pair на одном read-only lease
 
 D6C1 принят на PG18 Stand в [#64](https://github.com/Xsenus/MiGO/pull/64), main `1b2de7b21f96df5a62c461208aa0d88cb1cde535`. [D6C2](data/BOOKING_HOLD_RECHECK_D6C2.md) на проверке: отдельные read-only fixture actors и private NOLOGIN column/RLS guard, серверные canonical xact locks, свежие D1/D2/Hold, один bool для exact expired пары своего филиала при current D5. Conflicting roles, A1/A2/B, partial/mixed/live/confirmed, supersession и D1 TTL после native wait отдельно проверяются; release/записи/eligibility нет и старые роли не объединяются. Exact Stand и independent review у PR, внешние допуски и Attempt ещё открыты.
+
+## MIGO-103-02 · D6C3A: существующий Hold writer не может заменить истёкшую пару
+
+D6C2 принят только на PG18 Stand в [#65](https://github.com/Xsenus/MiGO/pull/65), main `e271b8b1dae3b4fd93ccd1a68a01e8003a6cdc17`. [D6C3A](data/BOOKING_HOLD_ATTEMPT_D6C3.md) на проверке: в прежнем write lease действующий D1/D2 + явный Hold допускают полный контрольный INSERT с откатом, но не два UPDATE (`42501`) старой пары. Отдельные реальные GiST отказы на старом корте A1 и на живом общем тренере A2 после успешного INSERT корта; независимый образ книги и квитанций прежний. Проверяются exact Stand и независимое ревью PR. Отдельный D6C3B пока только контракт authority/rollback/receipt, ни маршрута, ни внешнего допуска.

@@ -178,9 +178,18 @@ internal static class EnrolledHoldAvailabilityProof
                 "Даже истёкший hold без release по-прежнему блокирует обычный D5.");
             Console.WriteLine("Enrolled availability D6B3: live hold becomes ineligible on actual PG clock while waiting on native resource lock; no release, ordinary D5 remains busy.");
 
+            var free=EnrolledAttemptBoundaryProof.Demand(A1,Court,Coach,shortStart.AddHours(-1),Pad);
+            stage="D6C3A control: current Confirm without Hold cannot write";
+            Require(await new StandHoldEnrollment(resolver,holder).CreateAsync(other,free,ct)==EnrollmentStatus.NoAccess &&
+                    await ImageAsync(observer,ct)==withShort,
+                "Существующий scoped Confirm без Hold не должен создавать новую пару.");
             stage="D6C1 independent D5 Busy and fresh Hold permit on read-only lease";
             await EnrolledRecheckReadProof.RunAsync(socket.Run,resolver,d4,holder,observer,owner,other,b,
                 OtherAdmission,shortHold,same with {Start=shortStart,End=shortStart.AddMinutes(20)},ct);
+            stage="D6C3A existing scoped writer cannot replace the old pair";
+            await EnrolledAttemptBoundaryProof.RunAsync(socket.Run,holder,observer,other,OtherAdmission,free,
+                shortHold,EnrolledAttemptBoundaryProof.Demand(A1,Court,Coach,shortStart,Pad),
+                adjacent,EnrolledAttemptBoundaryProof.Demand(A1,Court,Coach,end.AddSeconds(2*Pad),Pad,TimeSpan.FromSeconds(60)),ct);
 
             stage="durable grant and current admission loss plus clean physical lease";
             await RequireDirectOccupancyAsync(sa,a,adjacent,"coach",1,ct,expected:0,court:SecondCourt);

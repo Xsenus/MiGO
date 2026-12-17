@@ -1,4 +1,4 @@
-"""D6B3: exact enrolled target eligibility only, on a fresh disposable PostgreSQL 18."""
+"""D6B3: exact enrolled target and retained write boundary, on a fresh disposable PostgreSQL 18."""
 import argparse
 import json
 import os
@@ -70,13 +70,14 @@ def run(db, dotnet):
         got = subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--enrolled-hold-availability",db.socket],
                              cwd=ROOT,env=db.env,input="\n".join([*secrets_by_role.values(),db.owner_password])+"\n",
                              text=True,capture_output=True,timeout=27)
-        prefixes=("Enrolled availability D6B3: ","Enrolled recheck D6C1: ","Enrolled recheck D6C2: ")
+        prefixes=("Enrolled availability D6B3: ","Enrolled recheck D6C1: ","Enrolled recheck D6C2: ",
+                  "Enrolled attempt boundary D6C3A: ")
         facts=[line for line in got.stdout.splitlines() if line.startswith(prefixes)]
         proof_counts=tuple(sum(line.startswith(prefix) for line in facts) for prefix in prefixes)
         safe=next((line for line in got.stderr.splitlines() if line.startswith("Enrolled availability D6B3 runtime: ")
                    and len(line)<=250),"без безопасного сообщения")
-        require(got.returncode==0 and proof_counts==(5,2,1),
-                f"D6B3/D6C1/D6C2 exit {got.returncode}: {safe}")
+        require(got.returncode==0 and proof_counts==(5,2,1,1),
+                f"D6B3/D6C1/D6C2/D6C3A exit {got.returncode}: {safe}")
         print("\n".join(facts),flush=True)
     finally:
         bootstrap(db,"D6B3 revoke disposable LOGIN","BEGIN;"+"".join(
