@@ -13,6 +13,7 @@ var profile = args switch
     ["--describe-booking-confirm"] or ["--booking-confirm", _] => "confirm",
     ["--describe-effective-availability"] or ["--effective-availability", _] => "availability",
     ["--describe-booking-hold"] or ["--booking-hold", _] => "hold",
+    ["--describe-hold-promotion"] or ["--hold-promotion", _] => "promotion",
     _ => "stand",
 };
 var contract = profile switch
@@ -28,10 +29,12 @@ var contract = profile switch
         "применение внутреннего источника доступности", "Внутренняя версия источника доступности подтверждена.", "Доступность"),
     "hold" => (BookingHoldBaseline.Id, BookingHoldBaseline.History, "применение внутреннего удержания",
         "Внутренняя версия удержания подтверждена.", "Удержание"),
+    "promotion" => (BookingHoldPromotion.Id, BookingHoldPromotion.History, "применение внутреннего перехода удержания",
+        "Внутренняя версия перехода удержания подтверждена.", "Переход удержания"),
     _ => (StandBaseline.Id, "__EFMigrationsHistory", "применение технической версии", "Техническая baseline подтверждена.", ""),
 };
 var (expected, history, applyStage, success, errorLabel) = contract;
-if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"] or ["--describe-booking-confirm"] or ["--describe-effective-availability"] or ["--describe-booking-hold"])
+if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"] or ["--describe-booking-confirm"] or ["--describe-effective-availability"] or ["--describe-booking-hold"] or ["--describe-hold-promotion"])
 {
     // Описание состава без попытки открыть соединение или применить миграцию.
     await using var descriptor = CreateContext();
@@ -90,7 +93,7 @@ try
         """, connection))
     {
         identity.Parameters.AddWithValue("run", socket.Run);
-        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking" or "confirm" or "availability" or "hold");
+        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking" or "confirm" or "availability" or "hold" or "promotion");
         if (await identity.ExecuteScalarAsync(deadline.Token) is not true)
         {
             throw new InvalidOperationException();
@@ -103,7 +106,7 @@ try
         await selectOwner.ExecuteNonQueryAsync(deadline.Token);
     }
 
-    if (profile is "confirm" or "hold")
+    if (profile is "confirm" or "hold" or "promotion")
     {
         stage = "сериализация opt-in D4/D6";
         // Обе версии живут в разных EF history. Не пулится: session lock удерживается этим же
@@ -169,6 +172,7 @@ DbContext CreateContext(NpgsqlConnection? existing = null) => profile switch
     "confirm" => new ConfirmLedgerMigrationContext(Options<ConfirmLedgerMigrationContext>(existing)),
     "availability" => new AvailabilityPolicyMigrationContext(Options<AvailabilityPolicyMigrationContext>(existing)),
     "hold" => new BookingHoldMigrationContext(Options<BookingHoldMigrationContext>(existing)),
+    "promotion" => new BookingHoldPromotionMigrationContext(Options<BookingHoldPromotionMigrationContext>(existing)),
     _ => new StandMigrationContext(Options<StandMigrationContext>(existing)),
 };
 

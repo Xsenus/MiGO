@@ -12,6 +12,7 @@ from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_confirm import MANIFEST as D4_CONTRACT, WRITER, check_manifest, migrate as verify_confirm_profile, setup_d4_writer, verify_migrations
 from probe_booking_hold import migrate as apply_hold
+from probe_booking_promotion import migrate as apply_promotion
 from probe_joined_session import CONTRACT as D2_CONTRACT, manifest_matches, metadata, setup as setup_d2
 from probe_resolver_acl import bootstrap, require
 from run_stand import Database, ROOT, clean_env
@@ -124,6 +125,8 @@ def main():
                 migrate(db,args.dotnet)
                 apply_hold(db,args.dotnet) # D5 продолжает работать при явной установке D6A над книгой.
                 verify_confirm_profile(db,args.dotnet) # Уже установленный D4 повторно разрешён после защитного D6 Up.
+                apply_promotion(db,args.dotnet) # Обычный D4/D5 Confirm также должен работать после D6B1.
+                verify_confirm_profile(db,args.dotnet)
                 require(bootstrap(db,"deferred exact confirmed-only D4 receipt", """
                     SELECT condeferred AND condeferrable AND convalidated
                     FROM pg_constraint WHERE conrelid='migo_d4_confirm.receipt'::regclass AND conname='d6_receipt_requires_confirmed';
