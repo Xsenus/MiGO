@@ -38,6 +38,7 @@ on:
       - 'scripts/probe_pending_hold_authority.py'
       - 'scripts/probe_pending_hold_policy.py'
       - 'scripts/probe_pending_release_availability.py'
+      - 'scripts/probe_shared_coach_availability.py'
       - 'scripts/enrolled_availability_profile.py'
       - 'scripts/probe_enrolled_prepare.py'
       - 'scripts/probe_enrolled_executor.py'
@@ -184,6 +185,9 @@ jobs:
 
       - name: Prove C3B2C2C original availability after provisional release
         run: python3 scripts/probe_pending_release_availability.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C2C2 shared A2 coach on a separate A1 demand
+        run: python3 scripts/probe_shared_coach_availability.py --pg-bin /usr/lib/postgresql/18/bin
 
       - name: Prove D6B4A exact holder preparation and native booking row lock
         run: python3 scripts/probe_enrolled_prepare.py --pg-bin /usr/lib/postgresql/18/bin

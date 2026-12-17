@@ -16,6 +16,9 @@ internal static partial class PendingHoldWitnessProof
           AND tstzrange(lower(w.game)-make_interval(secs=>w.pads[2*i.n-1]),
                         upper(w.game)+make_interval(secs=>w.pads[2*i.n]),'[)')=tstzrange(@lo,@hi,'[)')
         """;
+    // Оба профиля закрыты в Stand runner; выбор SQL не зависит от внешнего ввода.
+    private sealed record AvailabilityReaderScope(string PolicyRole,string OccupancyRole,string ExactScope);
+    private static readonly AvailabilityReaderScope OriginalRead=new("migo_c2c_policy_read","migo_c2c_occupancy_read",ExactOriginalScope);
 
     internal static async Task<int> RunReleaseAvailabilityAsync(string path)
     {
@@ -46,12 +49,12 @@ internal static partial class PendingHoldWitnessProof
                 var exact=await OriginalDemandAsync(owner,tx,ct);
                 Need(await DistinctTenantPairAsync(observer,exact,ct),
                      "В B нужны реальные held строки с теми же локальными IDs и padded диапазонами.");
-                var before=await CompareReleaseAsync(owner,tx,xid,pin,exact,ct);
+                var before=await CompareScopedAvailabilityAsync(owner,tx,xid,pin.Revision,exact,OriginalRead,ct);
                 Need(before==(AvailabilityDecision.Occupied,1),"До release тот же старый court должен быть Busy; coach не читаем.");
                 await ControlAsync(owner,tx,"SET LOCAL ROLE migo_c2c_occupancy_read",ct);
                 var shifted=exact[0] with {Window=exact[0].Window with {End=exact[0].Window.End.AddTicks(10)}};
-                Need(await ReadReleaseCountAsync(owner,tx,Tenant,shifted,ct) is null &&
-                     await ReadReleaseCountAsync(owner,tx,OtherTenant,exact[0],ct) is null &&
+                Need(await ReadScopedCountAsync(owner,tx,Tenant,shifted,OriginalRead,ct) is null &&
+                     await ReadScopedCountAsync(owner,tx,OtherTenant,exact[0],OriginalRead,ct) is null &&
                      await ScalarBoolAsync(owner,tx,"""
                         SELECT row_security_active('migo_booking.allocation'::regclass)
                           AND (SELECT count(*)=2 FROM migo_booking.allocation)
@@ -67,7 +70,7 @@ internal static partial class PendingHoldWitnessProof
                 var afterRelease=await OriginalDemandAsync(owner,tx,ct);
                 Need(exact.AsSpan().SequenceEqual(afterRelease),"Native immutable read demand changed after release.");
                 await UnchangedPolicyAsync(observer,baseline,ct);
-                var after=await CompareReleaseAsync(owner,tx,xid,pin,exact,ct);
+                var after=await CompareScopedAvailabilityAsync(owner,tx,xid,pin.Revision,exact,OriginalRead,ct);
                 Need(after==(AvailabilityDecision.Eligible,2),"После release оба точных ресурса должны пройти policy и native occupancy.");
                 Need(await SameLeaseAsync(owner,tx,xid,ct),"Сравнение ушло с того же backend/full XID.");
                 await AssertGateAsync(observer,held:true,ct);
@@ -116,8 +119,8 @@ internal static partial class PendingHoldWitnessProof
         return [..result];
     }
 
-    private static async Task<(AvailabilityDecision,int)> CompareReleaseAsync(NpgsqlConnection c,NpgsqlTransaction tx,
-        string xid,PolicyPin pin,ReleaseResource[] original,CancellationToken ct)
+    private static async Task<(AvailabilityDecision,int)> CompareScopedAvailabilityAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        string xid,long revision,ReleaseResource[] original,AvailabilityReaderScope scope,CancellationToken ct)
     {
         Need(await SameLeaseAsync(c,tx,xid,ct),"Нужен тот же физический lease перед обоими чтениями.");
         var sql=await ReadSqlAsync();
@@ -131,13 +134,13 @@ internal static partial class PendingHoldWitnessProof
             var reached=0;
             foreach(var resource in original)
             {
-                await ControlAsync(c,tx,"SET LOCAL ROLE migo_c2c_policy_read",ct);
+                await ControlAsync(c,tx,$"SET LOCAL ROLE {scope.PolicyRole}",ct);
                 var policy=await D5DecisionParityProof.PolicyAsync(c,tx,Tenant,Venue,resource.Id,
-                    resource.Window.Start,resource.Window.End,pin.Revision,ct);
+                    resource.Window.Start,resource.Window.End,revision,ct);
                 if(policy.Decision!=AvailabilityDecision.Eligible)
                     return (policy.Decision,reached);
-                await ControlAsync(c,tx,"SET LOCAL ROLE migo_c2c_occupancy_read",ct);
-                var count=await ReadReleaseCountAsync(c,tx,Tenant,resource,ct);
+                await ControlAsync(c,tx,$"SET LOCAL ROLE {scope.OccupancyRole}",ct);
+                var count=await ReadScopedCountAsync(c,tx,Tenant,resource,scope,ct);
                 reached++;
                 var decision=count is long n?D5DecisionParityProof.DecisionFromCount(n):AvailabilityDecision.Unavailable;
                 if(decision!=AvailabilityDecision.Eligible)
@@ -148,12 +151,12 @@ internal static partial class PendingHoldWitnessProof
 
         async Task<(AvailabilityDecision,int)> ReadOracleAsync()
         {
-            var reader=new ActualReleasedLedger(c,tx);
+            var reader=new ActualScopedLedger(c,tx,scope);
             var gate=new AvailabilityGate(reader);
             foreach(var demand in original)
             {
                 var found=await new PostgresEffectiveAvailability(c,tx).LoadAsync(Tenant,Venue,demand.Id,ct);
-                if(found is not { } f||f.Revision!=pin.Revision)
+                if(found is not { } f||f.Revision!=revision)
                     return (AvailabilityDecision.Unavailable,reader.Calls);
                 var decision=await gate.EvaluateAsync(f.Policy,new(Tenant,demand.Id),demand.Window,ct);
                 if(decision!=AvailabilityDecision.Eligible)
@@ -163,12 +166,12 @@ internal static partial class PendingHoldWitnessProof
         }
     }
 
-    private static async Task<long?> ReadReleaseCountAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,
-        ReleaseResource demand,CancellationToken ct)
+    private static async Task<long?> ReadScopedCountAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenant,
+        ReleaseResource demand,AvailabilityReaderScope scope,CancellationToken ct)
     {
         // Ограничение до COUNT. Неподтверждённая область есть SQL NULL, а не актуальный пустой ledger.
         await using var q=new NpgsqlCommand($"""
-            SELECT CASE WHEN EXISTS({ExactOriginalScope}) THEN (
+            SELECT CASE WHEN EXISTS({scope.ExactScope}) THEN (
                 SELECT count(*) FROM (
                     SELECT FROM migo_booking.allocation a WHERE (a.tenant_id,a.resource_id)=(@tenant,@resource)
                         AND a.during && tstzrange(@lo,@hi,'[)') AND a.state IN ('held','confirmed') LIMIT @take
@@ -179,17 +182,17 @@ internal static partial class PendingHoldWitnessProof
     }
 
     // Отдельный fixture oracle под старым trusted owner. Читает реальные строки, не число SQL-кандидата.
-    private sealed class ActualReleasedLedger(NpgsqlConnection c,NpgsqlTransaction tx):ICanonicalLedgerReader
+    private sealed class ActualScopedLedger(NpgsqlConnection c,NpgsqlTransaction tx,AvailabilityReaderScope scope):ICanonicalLedgerReader
     {
         internal int Calls {get;private set;}
         public async ValueTask<ResourceLedgerSnapshot?> ReadAsync(CanonicalResource resource,ScheduleWindow window,int take,
             CancellationToken ct)
         {
             Calls++;
-            await using(var scope=new NpgsqlCommand($"SELECT EXISTS({ExactOriginalScope})",c,tx))
+            await using(var checkedScope=new NpgsqlCommand($"SELECT EXISTS({scope.ExactScope})",c,tx))
             {
-                BindReleaseWindow(scope,resource.TenantId,new(resource.ResourceId,window),take);
-                if(await scope.ExecuteScalarAsync(ct)is not true)
+                BindReleaseWindow(checkedScope,resource.TenantId,new(resource.ResourceId,window),take);
+                if(await checkedScope.ExecuteScalarAsync(ct)is not true)
                     return null;
             }
             await using var q=new NpgsqlCommand("""

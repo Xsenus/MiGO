@@ -352,6 +352,12 @@ internal static class EffectiveAvailabilityD5Proof
         Edition kind,CancellationToken ct)
     {
         await OwnerGateAsync(c,tx,day.Tenant,ct);
+        await WriteLockedEditionAsync(c,tx,day,version,kind,ct);
+    }
+
+    internal static async Task WriteLockedEditionAsync(NpgsqlConnection c,NpgsqlTransaction tx,LocalDay day,long version,
+        Edition kind,CancellationToken ct)
+    {
         await using(var insert=new NpgsqlCommand("""
             WITH n AS MATERIALIZED (SELECT pg_catalog.clock_timestamp() AS now)
             INSERT INTO migo_d5_availability.edition
