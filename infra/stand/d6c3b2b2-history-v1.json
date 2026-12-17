@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "actors": [
+    "migo_hold_history_a",
+    "migo_hold_history_b"
+  ],
+  "guard": "migo_hold_history_guard",
+  "entry": "migo_hold_history.reconcile(uuid,uuid,uuid,timestampwithtimezone,timestampwithtimezone,integer[],bytea)",
+  "usage": [
+    "migo_c1_read",
+    "migo_catalog",
+    "migo_d2_scope",
+    "migo_d6b2_fixture",
+    "migo_hold_history",
+    "migo_session_store"
+  ],
+  "helpers": [
+    "migo_catalog.tenant_scope()",
+    "migo_session_store.scope_uuid(text)"
+  ],
+  "columns": {
+    "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+    "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at",
+    "migo_d2_scope.venue_admission": "tenant_id account_id admission_id venue_id",
+    "migo_c1_read.tenant_state": "tenant_id enabled",
+    "migo_c1_read.venue_grant": "tenant_id account_id venue_id active",
+    "migo_c1_read.venue_calendar_projection": "tenant_id venue_id",
+    "migo_d6b2_fixture.permit": "tenant_id account_id admission_id venue_id",
+    "migo_hold_history.receipt": "tenant_id subject_id admission_id venue_id operation key_digest intent_version intent_digest booking_id snapshot_id outcome"
+  },
+  "policyShape": {
+    "migo_session_store.membership_admission": "subject",
+    "migo_session_store.verified_session": "subject",
+    "migo_d2_scope.venue_admission": "subjectVenue",
+    "migo_c1_read.tenant_state": "tenant",
+    "migo_c1_read.venue_grant": "subjectVenue",
+    "migo_c1_read.venue_calendar_projection": "venue",
+    "migo_d6b2_fixture.permit": "subjectVenue",
+    "migo_hold_history.receipt": "receipt"
+  },
+  "routines": {
+    "migo_hold_history.actor_tenant()": [
+      false,
+      "uuid",
+      "s",
+      "8355994885c7736d464d3a6f22b57f1a9fdd3c79f27f7edfea22c0275d1461bb",
+      "migo_hold_history_guard"
+    ],
+    "migo_hold_history.intent_frame(uuid[],timestampwithtimezone,timestampwithtimezone,integer[])": [
+      false,
+      "bytea",
+      "i",
+      "d4206259979a83aef46d0f9c82d6b9c81d6fab4776854b89ae45049638a0929b",
+      "migo_hold_history_guard"
+    ],
+    "migo_hold_history.reconcile(uuid,uuid,uuid,timestampwithtimezone,timestampwithtimezone,integer[],bytea)": [
+      true,
+      "record",
+      "v",
+      "02390bb7cdef2d1f7b90efc57bf3599c68dcac9b7c12974d0c01c968426e4b2e",
+      "migo_hold_history_guard"
+    ],
+    "migo_hold_history.reject_change()": [
+      false,
+      "trigger",
+      "v",
+      "45385c86322a2ee053b2ef2ae6bf7103d8cebdab99df973dafedb89caad26333",
+      "migo_owner"
+    ]
+  },
+  "constraints": [
+    [
+      "history_exact_admission",
+      "f",
+      [
+        "tenant_id",
+        "subject_id",
+        "admission_id"
+      ],
+      "migo_session_store.membership_admission",
+      [
+        "tenant_id",
+        "account_id",
+        "admission_id"
+      ]
+    ],
+    [
+      "history_exact_holder",
+      "f",
+      [
+        "tenant_id",
+        "booking_id",
+        "venue_id",
+        "subject_id",
+        "admission_id"
+      ],
+      "migo_booking.booking",
+      [
+        "tenant_id",
+        "id",
+        "holder_venue_id",
+        "holder_account_id",
+        "holder_admission_id"
+      ]
+    ],
+    [
+      "history_exact_snapshot",
+      "f",
+      [
+        "tenant_id",
+        "booking_id",
+        "snapshot_id",
+        "venue_id"
+      ],
+      "migo_booking.booking_snapshot",
+      [
+        "tenant_id",
+        "booking_id",
+        "id",
+        "venue_id"
+      ]
+    ],
+    [
+      "history_fixture_holder_key",
+      "u",
+      [
+        "tenant_id",
+        "id",
+        "holder_venue_id",
+        "holder_account_id",
+        "holder_admission_id"
+      ],
+      null,
+      null
+    ],
+    [
+      "history_operation_key",
+      "p",
+      [
+        "tenant_id",
+        "subject_id",
+        "operation",
+        "key_digest"
+      ],
+      null,
+      null
+    ]
+  ]
+}
