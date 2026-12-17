@@ -11,6 +11,9 @@ if (args is ["--booking-hold", var holdSocket])
 if (args is ["--hold-promotion", var promotionSocket])
     return await D6BookingPromotionProof.RunAsync(promotionSocket);
 
+if (args is ["--replace-revoked-enrolled-hold", var replaceSocket])
+    return await D6ReplaceEnrolledProof.RunAsync(replaceSocket);
+
 var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
 if (socket is null || !Console.IsInputRedirected)
 {

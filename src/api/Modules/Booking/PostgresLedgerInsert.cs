@@ -6,6 +6,7 @@ namespace MiGO.Api.Modules.Booking;
 internal readonly record struct LedgerInsertHeader(Guid Tenant, Guid Venue, Guid Booking, Guid Snapshot,
     DateTimeOffset Start, DateTimeOffset End, bool RequireCoach);
 internal readonly record struct LedgerResourceInsert(Guid Resource, Guid Requirement, Guid Allocation, int Before, int After);
+internal readonly record struct LedgerHolder(Guid Account, Guid Admission);
 
 // Общие D3/D4 SQL-примитивы: заимствуют транзакцию, не выдают права, не открывают пул и не коммитят.
 internal static class PostgresLedgerInsert
@@ -39,18 +40,29 @@ internal static class PostgresLedgerInsert
     internal static int[] OrderedKeys(IEnumerable<int> sources) => sources.Distinct().Order().ToArray();
 
     internal static Task InsertHeaderAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
-        CancellationToken ct) => InsertHeaderCoreAsync(c, tx, h, null, ct);
+        CancellationToken ct) => InsertHeaderCoreAsync(c, tx, h, null, null, ct);
 
     internal static Task InsertHoldHeaderAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
-        DateTimeOffset expiry, CancellationToken ct) => InsertHeaderCoreAsync(c, tx, h, expiry, ct);
+        DateTimeOffset expiry, CancellationToken ct) => InsertHeaderCoreAsync(c, tx, h, expiry, null, ct);
+
+    internal static Task InsertEnrolledHoldHeaderAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
+        DateTimeOffset expiry, LedgerHolder verifiedHolder, CancellationToken ct) =>
+        InsertHeaderCoreAsync(c, tx, h, expiry, verifiedHolder, ct);
 
     private static async Task InsertHeaderCoreAsync(NpgsqlConnection c, NpgsqlTransaction tx, LedgerInsertHeader h,
-        DateTimeOffset? expiry, CancellationToken ct)
+        DateTimeOffset? expiry, LedgerHolder? holder, CancellationToken ct)
     {
         // D3/D4 можно продолжать применять отдельно: их INSERT не ссылается на ещё отсутствующую колонку D6.
-        var root = expiry is null
-            ? "INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state) VALUES (@tenant,@booking,@snapshot,'confirmed');"
-            : "INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state,expires_at) VALUES (@tenant,@booking,@snapshot,'held',@expiry);";
+        var root = (expiry,holder) switch
+        {
+            (null,null) => "INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state) VALUES (@tenant,@booking,@snapshot,'confirmed');",
+            ({ },null) => "INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state,expires_at) VALUES (@tenant,@booking,@snapshot,'held',@expiry);",
+            ({ },{ }) => """
+                INSERT INTO migo_booking.booking(tenant_id,id,current_snapshot_id,state,expires_at,holder_account_id,holder_admission_id,holder_venue_id)
+                VALUES (@tenant,@booking,@snapshot,'held',@expiry,@account,@admission,@venue);
+                """,
+            _ => throw new InvalidOperationException("Держатель может быть записан только при создании enrolled hold."),
+        };
         await using var q = new NpgsqlCommand(root + "\n" + """
             INSERT INTO migo_booking.booking_snapshot(tenant_id,booking_id,id,version,venue_id,game,coach_required)
             VALUES (@tenant,@booking,@snapshot,1,@venue,tstzrange(@start,@end,'[)'),@pair);
@@ -59,6 +71,11 @@ internal static class PostgresLedgerInsert
         q.Parameters.AddWithValue("pair", h.RequireCoach);
         if (expiry is { } until)
             q.Parameters.AddWithValue("expiry", until);
+        if (holder is { } identity)
+        {
+            q.Parameters.AddWithValue("account", identity.Account);
+            q.Parameters.AddWithValue("admission", identity.Admission);
+        }
         if (await q.ExecuteNonQueryAsync(ct) != 2)
             throw new InvalidOperationException("Не создана одна новая запись с точным снимком.");
     }

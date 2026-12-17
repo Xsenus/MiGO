@@ -25,6 +25,9 @@ if (args.Length == 2 && args[0] == "--persistent-booking-move")
 if (args is ["--confirm-effective-availability", var availabilitySocket])
     return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
 
+if (args is ["--enrolled-hold-holder", var holderSocket])
+    return await EnrolledHoldHolderProof.RunAsync(holderSocket);
+
 if (args is ["--confirm-durable-booking", var confirmSocket])
     return await DurableBookingConfirmProof.RunAsync(confirmSocket);
 
