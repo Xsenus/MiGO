@@ -426,3 +426,7 @@ D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xs
 ## MIGO-103-02 · C3B2B2: отдельный PG18 исторической квитанции, только read-only
 
 [C3B2B1](data/BOOKING_HOLD_RECEIPT_C3B2B.md) принят в [#69](https://github.com/Xsenus/MiGO/pull/69), main `e5abbe38d629a81360eb04c482d663ef5d41815f`. [C3B2B2](data/BOOKING_HOLD_RECEIPT_C3B2B2.md) на проверке: чистый временный Stand, fixture-only immutable holder/snapshot/admission FK-профиль, отдельные A/B, ровно read-only сверка после native tenant gate и реальный SQL↔C# бинарный паритет. Существующие product migrations и права не меняются. Исходы созданы доверенным синтетическим setup, не Attempt; неизвестное чтение не разрешает повтор или новый ключ. Exact CI/независимая проверка относятся к отдельной ревизии.
+
+## MIGO-103-02 · C3B2C: проект native witness перед joined Attempt
+
+[C3B2B2](data/BOOKING_HOLD_RECEIPT_C3B2B2.md) принят только в отдельном PG18 Stand в [#70](https://github.com/Xsenus/MiGO/pull/70), main `0b57faac2504b71ae4c57f2812a1649a1c6b3334`. [C3B2C: точный проект C1/C2](data/BOOKING_HOLD_JOINED_ATTEMPT_C3B2C.md) на проектной проверке: C1 предложен как early native witness/stamps, no-witness/partial/late candidate TTL и явный rollback полного графа на isolated bootstrap без actor и успешного replacement. D1/D5 late, отдельный managed writer и обычный commit/replay пока не реализованы. PR этого документа не меняет SQL, права, продуктовые маршруты или C8.
