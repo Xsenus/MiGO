@@ -1,0 +1,320 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "cleanupRole": "migo_c3b2c1_cleanup",
+  "usage": [
+    "migo_c3b2c1_guard",
+    "migo_booking",
+    "migo_hold_history"
+  ],
+  "delete": [
+    "migo_c3b2c1_guard.witness",
+    "migo_c3b2c1_guard.stamp"
+  ],
+  "select": {
+    "migo_c3b2c1_guard.witness": "command_xid tenant venue subject admission initiating_session old_holder old_admission operation key_digest intent_version intent_digest old_booking old_snapshot new_booking new_snapshot old_ttl candidate_ttl game resources old_req new_req old_alloc new_alloc pads",
+    "migo_c3b2c1_guard.stamp": "command_xid effect_kind ordinal entity",
+    "migo_booking.booking": "tenant_id id current_snapshot_id state expires_at expired_at holder_account_id holder_admission_id holder_venue_id xmin",
+    "migo_booking.booking_snapshot": "tenant_id booking_id id venue_id game coach_required version xmin",
+    "migo_booking.snapshot_requirement": "tenant_id booking_id snapshot_id id venue_id kind game buffer_before_seconds buffer_after_seconds during xmin",
+    "migo_booking.allocation": "tenant_id id booking_id snapshot_id requirement_id venue_id kind resource_id during state xmin",
+    "migo_hold_history.receipt": "tenant_id subject_id venue_id admission_id operation key_digest intent_version intent_digest booking_id snapshot_id outcome xmin"
+  },
+  "routines": {
+    "migo_c3b2c1_guard.row_gate()": [
+      false,
+      "trigger",
+      "v",
+      "8c7ae243c2b585d7c4adc67e0bae85beff0eafab48905d62abd332de62159fbf",
+      "migo_owner",
+      [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      true
+    ],
+    "migo_c3b2c1_guard.commit_guard()": [
+      true,
+      "trigger",
+      "v",
+      "7554b1ce3b2fbbc33a494666cdae00956cc88381f908db4b75e3806dadc3165c",
+      "migo_c3b2c1_cleanup",
+      [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      true
+    ],
+    "migo_c3b2c1_guard.closed_graph(xid8)": [
+      false,
+      "boolean",
+      "s",
+      "4b7363e68c6d1c542183f4860c59fc3c3233647b59b5c3532fbcce7c77748fc1",
+      "migo_owner",
+      [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      true
+    ],
+    "migo_c3b2c1_guard.expected(migo_c3b2c1_guard.witness)": [
+      false,
+      "record",
+      "s",
+      "717f9cd174a0833afe7c70899c31b758aa8e1d67ba01f8545c8d243dd4cf12c8",
+      "migo_owner",
+      [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      true
+    ]
+  },
+  "policies": [
+    [
+      "migo_booking.allocation",
+      "c3b2c1_read",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND allocation.tenant_id = w.tenant AND allocation.venue_id = w.venue AND (allocation.booking_id = w.old_booking AND allocation.snapshot_id = w.old_snapshot OR allocation.booking_id = w.new_booking AND allocation.snapshot_id = w.new_snapshot)))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_booking.booking",
+      "c3b2c1_read",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND booking.tenant_id = w.tenant AND booking.holder_venue_id = w.venue AND (booking.id = w.old_booking OR booking.id = w.new_booking)))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_booking.booking_snapshot",
+      "c3b2c1_read",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND booking_snapshot.tenant_id = w.tenant AND booking_snapshot.venue_id = w.venue AND (booking_snapshot.booking_id = w.old_booking AND booking_snapshot.id = w.old_snapshot OR booking_snapshot.booking_id = w.new_booking AND booking_snapshot.id = w.new_snapshot)))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_booking.snapshot_requirement",
+      "c3b2c1_read",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND snapshot_requirement.tenant_id = w.tenant AND snapshot_requirement.venue_id = w.venue AND (snapshot_requirement.booking_id = w.old_booking AND snapshot_requirement.snapshot_id = w.old_snapshot OR snapshot_requirement.booking_id = w.new_booking AND snapshot_requirement.snapshot_id = w.new_snapshot)))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.stamp",
+      "c3b2c1_cleanup",
+      "d",
+      "command_xid = pg_current_xact_id_if_assigned()",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.stamp",
+      "c3b2c1_read",
+      "r",
+      "command_xid = pg_current_xact_id_if_assigned()",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.stamp",
+      "fixture_owner_stamp",
+      "a",
+      null,
+      "command_xid = pg_current_xact_id_if_assigned() AND (EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = stamp.command_xid AND w.tenant = migo_catalog.tenant_scope()))",
+      false,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.witness",
+      "c3b2c1_cleanup",
+      "d",
+      "command_xid = pg_current_xact_id_if_assigned()",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.witness",
+      "c3b2c1_read",
+      "r",
+      "command_xid = pg_current_xact_id_if_assigned()",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.witness",
+      "fixture_owner_arm",
+      "a",
+      null,
+      "command_xid = pg_current_xact_id_if_assigned() AND tenant = migo_catalog.tenant_scope()",
+      false,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.witness",
+      "fixture_owner_read",
+      "r",
+      "command_xid = pg_current_xact_id_if_assigned() AND tenant = migo_catalog.tenant_scope()",
+      null,
+      false,
+      true,
+      true
+    ],
+    [
+      "migo_hold_history.receipt",
+      "c3b2c1_read",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND receipt.tenant_id = w.tenant AND receipt.subject_id = w.subject AND w.operation = w.operation AND w.key_digest = w.key_digest))",
+      null,
+      true,
+      true,
+      true
+    ]
+  ],
+  "triggers": [
+    [
+      "migo_booking.allocation",
+      "c3b2c1_after",
+      29,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_booking.allocation",
+      "c3b2c1_before",
+      31,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_booking.booking",
+      "c3b2c1_after",
+      29,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_booking.booking",
+      "c3b2c1_before",
+      31,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_booking.booking_snapshot",
+      "c3b2c1_after",
+      29,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_booking.booking_snapshot",
+      "c3b2c1_before",
+      31,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_booking.snapshot_requirement",
+      "c3b2c1_after",
+      29,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_booking.snapshot_requirement",
+      "c3b2c1_before",
+      31,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.witness",
+      "c3b2c1_witness_commit",
+      5,
+      "O",
+      false,
+      true,
+      true,
+      "migo_c3b2c1_guard.commit_guard()",
+      true
+    ],
+    [
+      "migo_hold_history.receipt",
+      "c3b2c1_after",
+      29,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ],
+    [
+      "migo_hold_history.receipt",
+      "c3b2c1_before",
+      31,
+      "O",
+      false,
+      false,
+      false,
+      "migo_c3b2c1_guard.row_gate()",
+      true
+    ]
+  ],
+  "execute": [
+    "migo_c3b2c1_guard.closed_graph(xid8)",
+    "migo_c3b2c1_guard.commit_guard()",
+    "migo_c3b2c1_guard.expected(migo_c3b2c1_guard.witness)"
+  ]
+}

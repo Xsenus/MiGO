@@ -34,6 +34,7 @@ on:
       - 'scripts/probe_enrolled_recheck_joined.py'
       - 'scripts/probe_enrolled_abort_only.py'
       - 'scripts/probe_historical_hold_receipt.py'
+      - 'scripts/probe_pending_hold_witness.py'
       - 'scripts/enrolled_availability_profile.py'
       - 'scripts/probe_enrolled_prepare.py'
       - 'scripts/probe_enrolled_executor.py'
@@ -168,6 +169,9 @@ jobs:
 
       - name: Prove C3B2B2 isolated historical receipt and read-only reconciliation
         run: python3 scripts/probe_historical_hold_receipt.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C1 native full-XID witness and mandatory rollback
+        run: python3 scripts/probe_pending_hold_witness.py --pg-bin /usr/lib/postgresql/18/bin
 
       - name: Prove D6B4A exact holder preparation and native booking row lock
         run: python3 scripts/probe_enrolled_prepare.py --pg-bin /usr/lib/postgresql/18/bin
