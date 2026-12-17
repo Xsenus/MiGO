@@ -49,11 +49,21 @@
   "extensions": [["btree_gist", "1.8", "migo_extensions"], ["plpgsql", "1.0", "pg_catalog"]],
   "functionBodySources": {
     "d2-joined-session.sql": ["migo_d2_control.revoke_current(text,uuid,uuid)"],
+    "resolver-acl-proof.sql": ["migo_resolver_gate.resolve_tenant(text,text,text,text)"],
+    "enrolled-hold-availability.sql.in": [
+      "migo_d6b4b_gate.allowed_org(uuid)", "migo_d6b4b_gate.held_windows()", "migo_d6b4b_gate.read_exact_occupancy(text,bigint,integer)"
+    ],
+    "c2-persistent-write.sql": ["migo_c2_gate.lock_current_tenant()"],
+    "src/migrations/CatalogBaseline.sql": ["migo_catalog.tenant_scope()"],
+    "src/migrations/SessionStoreBaseline.sql": ["migo_session_store.scope_uuid(text)", "migo_session_store.one_way_revocation()"],
+    "d6b4b-enrolled-invariants-v1.sql": ["migo_booking.guard_hold_holder()"],
     "d6b4b-executor.sql": [
       "migo_d6b4b_exec.current_target()", "migo_d6b4b_exec.lookup(text)", "migo_d6b4b_exec.policy_ok(bigint,text,boolean)",
+      "migo_d6b4b_exec.session_mark(xid8)", "migo_d6b4b_exec.intent(uuid,uuid,uuid,uuid,uuid,uuid)",
       "migo_d6b4b_exec.final_matches(uuid,uuid,text)", "migo_d6b4b_exec.apply(text,bigint)", "migo_d6b4b_exec.commit_guard()"
     ],
     "d6b5-pending-overlay.sql": ["migo_d6b4b_exec.pending_valid(text)"],
+    "d6b5-enrolled-effects-v1.sql": ["migo_d6b5_effect.reject_change()"],
     "d6b5-enrolled-effects-fixture.sql": [
       "migo_d6b5_effect.exact_target(uuid,uuid,uuid,uuid)", "migo_d6b5_effect.reader_scope(uuid,uuid)",
       "migo_d6b5_effect.record_receipt()", "migo_d6b5_effect.pending_same_xid()"

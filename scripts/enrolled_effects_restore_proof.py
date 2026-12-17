@@ -6,6 +6,7 @@ import stat
 import subprocess
 import tempfile
 
+from enrolled_availability_profile import render
 from persistent_move_restore_proof import ManifestMismatch, archive_command, check_roles, cluster_marker, quoted_roles
 from probe_resolver_acl import bootstrap, require, sql_result
 from run_stand import Database, ROOT
@@ -72,7 +73,10 @@ def prepare_target(target,contract):
 def versioned_bodies(contract):
     bodies={}
     for file,signatures in contract["functionBodySources"].items():
-        sql=(SQL/file).read_text(encoding="utf-8")
+        require(re.fullmatch(r"(?:src/migrations/)?[A-Za-z0-9-]+\.sql(?:\.in)?",file),
+                "D6B6: неизвестное расположение versioned SQL.")
+        path=(ROOT if file.startswith("src/migrations/") else SQL)/file
+        sql=render(execute=True) if file=="enrolled-hold-availability.sql.in" else path.read_text(encoding="utf-8")
         for signature in signatures:
             name=signature.split("(")[0]
             # Сверяем хранимое тело выбранных функций с исходным versioned SQL, не только с архивом.
@@ -88,7 +92,7 @@ def verify_catalog(db,contract,bodies,expected=None,mutation=""):
         "BEGIN; SET LOCAL search_path=pg_catalog,pg_temp; SET LOCAL TimeZone='UTC';\n"+
         mutation+"\n"+CATALOG.read_text(encoding="utf-8")+"\nROLLBACK;"))
     for key,value in (("owner",contract["databaseOwner"]),("schemas",contract["schemaOwners"]),
-                      ("extensions",contract["extensions"]),("publicAccess",False)):
+                      ("extensions",contract["extensions"]),("publicAccess",False),("nativeRiActive",True)):
         if got[key]!=value:
             raise ManifestMismatch(key)
     if not all(name in got["routines"] and got["routines"][name][-1].strip()==body for name,body in bodies.items()):
@@ -105,11 +109,29 @@ def reject_drift(target,contract,bodies,expected):
         ("publicAccess","GRANT SELECT ON migo_d6b5_effect.audit_transition TO PUBLIC;"),
         ("acl","GRANT SELECT(booking_id) ON migo_d6b5_effect.outbox_event TO migo_d6b5_reader_a;"),
         ("policies","ALTER POLICY d6b5_fixture_read ON migo_d6b5_effect.outbox_event USING (true);"),
+        ("columns","ALTER TABLE migo_resolver_private.route_key ALTER COLUMN provider TYPE text COLLATE \"POSIX\";"),
         ("routine-body","""
             CREATE OR REPLACE FUNCTION migo_d6b5_effect.reader_scope(t uuid,v uuid) RETURNS boolean
             LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$ SELECT true $$;
         """),
         ("triggers","ALTER TABLE migo_d4_confirm.receipt DISABLE TRIGGER d6b5_receipt_effects;"),
+        ("nativeRiActive","""
+            DO $$
+            DECLARE child_insert name;
+            BEGIN
+                SELECT t.tgname INTO STRICT child_insert
+                FROM pg_trigger t JOIN pg_constraint c ON c.oid=t.tgconstraint
+                WHERE c.conrelid='migo_d4_confirm.receipt'::regclass AND c.conname='d6b5_receipt_requires_audit'
+                  AND t.tgrelid=c.conrelid AND t.tgisinternal AND t.tgtype=5 AND t.tgenabled='O';
+                -- Только bootstrap на своей восстановленной копии; имя RI берётся из каталога и экранируется.
+                EXECUTE format('ALTER TABLE migo_d4_confirm.receipt DISABLE TRIGGER %I',child_insert);
+                IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='d6b5_receipt_requires_audit'
+                               AND conrelid='migo_d4_confirm.receipt'::regclass AND convalidated AND conenforced
+                               AND condeferrable AND condeferred) THEN
+                    RAISE check_violation USING MESSAGE='D6B6 negative invalidated FK metadata, not only native trigger';
+                END IF;
+            END $$;
+        """),
     ):
         try:
             verify_catalog(target,contract,bodies,expected,change)
@@ -123,11 +145,21 @@ def reject_drift(target,contract,bodies,expected):
 def snapshot(db):
     names=bootstrap(db,"D6B6 selected subject relations","""
         SELECT nspname||'.'||quote_ident(relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE nspname IN ("""+",".join(f"'{n}'" for n in DATA_SCHEMAS)+") AND relkind='r' ORDER BY 1;").splitlines()
+        WHERE relkind='r' AND (nspname IN ("""+",".join(f"'{n}'" for n in DATA_SCHEMAS)+""")
+          OR (nspname,relname) IN (('migo_resolver_private','route_key'),
+                                  ('migo_c1_read','tenant_state'),('migo_c1_read','venue_grant'))) ORDER BY 1;
+    """).splitlines()
     require(names and all(re.fullmatch(r'migo_[a-z0-9_]+\.(?:[a-z0-9_]+|"__[A-Za-z]+MigrationsHistory")',n)
                           for n in names),"D6B6: неожиданное имя selected relation.")
-    sql="\n".join(f"SELECT COALESCE(jsonb_agg(j ORDER BY j::text COLLATE \"C\"),'[]') FROM (SELECT to_jsonb(t) j FROM {n} t) s;"
-                  for n in names)
+    # Не возвращаем даже синтетические raw route key и session identifier в процесс сравнения.
+    masked={"migo_resolver_private.route_key":"exact_key","migo_session_store.verified_session":"session_id"}
+    queries=[]
+    for n in names:
+        field=masked.get(n)
+        j="to_jsonb(t)" if field is None else (f"(to_jsonb(t)-'{field}') || jsonb_build_object('{field}_sha256',"
+                         f"encode(sha256(convert_to(t.{field}::text,'UTF8')),'hex'))")
+        queries.append(f"SELECT COALESCE(jsonb_agg(j ORDER BY j::text COLLATE \"C\"),'[]') FROM (SELECT {j} j FROM {n} t) s;")
+    sql="\n".join(queries)
     rows=bootstrap(db,"D6B6 typed source or target image","BEGIN READ ONLY; SET LOCAL TimeZone='UTC';\n"+sql+"\nCOMMIT;").splitlines()
     require(len(names)==len(rows),"D6B6: неполный снимок selected rows.")
     return {name:json.loads(row) for name,row in zip(names,rows,strict=True)}
@@ -216,7 +248,7 @@ def verify_enrolled_restore(source,dotnet,probe,previous_profiles,login_scope,ve
             verify_catalog(target,contract,bodies,reference)
             require(previous_profiles(target),"D6B6: effective ACL восстановленной копии не совпадает с принятыми профилями.")
             reject_drift(target,contract,bodies,reference)
-            print("Enrolled restore D6B6: custom dump to independent PG18; restored ownership, FORCE RLS, routine bodies and exact ACL before LOGIN; PUBLIC, column ACL, RLS predicate, function body and recorder drift refused.",flush=True)
+            print("Enrolled restore D6B6: custom dump to independent PG18; restored ownership, FORCE RLS, routine bodies, resolved collations and exact ACL before LOGIN; PUBLIC, column ACL/collation, RLS predicate, function body, recorder and disabled native RI trigger with intact FK metadata refused.",flush=True)
             require(snapshot(target)==before,"D6B6: выбранные типизированные rows восстановлены не точно.")
             fk=target.psql("migo_bootstrap","migo_stand",sql=f"""
                 BEGIN;
