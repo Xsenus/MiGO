@@ -25,6 +25,12 @@ if (args.Length == 2 && args[0] == "--persistent-booking-move")
 if (args is ["--confirm-effective-availability", var availabilitySocket])
     return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
 
+if (args is ["--enrolled-hold-effects", var effectsSocket])
+    return await EnrolledHoldExecutionProof.RunAsync(effectsSocket, effects:true);
+
+if (args is ["--enrolled-hold-without-recorder", var noRecorderSocket])
+    return await EnrolledHoldEffectsProof.RunMissingRecorderAsync(noRecorderSocket);
+
 if (args is ["--execute-enrolled-hold", var executeEnrolledSocket])
     return await EnrolledHoldExecutionProof.RunAsync(executeEnrolledSocket);
 
