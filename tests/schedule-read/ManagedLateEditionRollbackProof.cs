@@ -136,28 +136,33 @@ internal static partial class PendingHoldWitnessProof
             }
             finally
             {
-                // Не наследуем отменённый caller token. Если clean lease не доказан, этот fixture pool не переиспользуем.
-                using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(4));
-                try
-                {
-                    await tx.RollbackAsync(cleanup.Token);
-                    Need(c.ProcessID==pid&&await ScalarBoolAsync(c,null,$"""
-                        SELECT session_user=current_user AND pg_current_xact_id_if_assigned() IS NULL
-                           AND nullif(current_setting('migo.tenant_id',true),'') IS NULL
-                           AND nullif(current_setting('{StampName}',true),'') IS NULL
-                           AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.witness)
-                           AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.stamp)
-                           AND NOT EXISTS(SELECT FROM migo_c3b2c2b_late.policy_pin)
-                           AND NOT EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')
-                        """,cleanup.Token),"Не подтверждён тот же clean physical lease после bounded rollback.");
-                }
-                catch
-                {
-                    NpgsqlConnection.ClearPool(c);
-                    throw;
-                }
+                await RollbackAndCheckManagedLeaseAsync(c,tx,pid);
             }
             Need(callerCancelled,"Откат не подтверждает именно caller отмену после late observation.");
+        }
+    }
+
+    private static async Task RollbackAndCheckManagedLeaseAsync(NpgsqlConnection c,NpgsqlTransaction tx,int pid)
+    {
+        // Не наследуем caller token. Если clean lease не доказан, fixture pool не переиспользуем.
+        using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        try
+        {
+            await tx.RollbackAsync(cleanup.Token);
+            Need(c.ProcessID==pid&&await ScalarBoolAsync(c,null,$"""
+                SELECT session_user=current_user AND pg_current_xact_id_if_assigned() IS NULL
+                   AND nullif(current_setting('migo.tenant_id',true),'') IS NULL
+                   AND nullif(current_setting('{StampName}',true),'') IS NULL
+                   AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.witness)
+                   AND NOT EXISTS(SELECT FROM migo_c3b2c1_guard.stamp)
+                   AND NOT EXISTS(SELECT FROM migo_c3b2c2b_late.policy_pin)
+                   AND NOT EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')
+                """,cleanup.Token),"Не подтверждён тот же clean physical lease после bounded rollback.");
+        }
+        catch
+        {
+            NpgsqlConnection.ClearPool(c);
+            throw;
         }
     }
 

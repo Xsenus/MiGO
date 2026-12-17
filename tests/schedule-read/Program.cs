@@ -52,6 +52,9 @@ if (args is ["--prove-shared-coach-availability", var sharedCoachAvailabilitySoc
 if (args is ["--prove-managed-late-edition-rollback", var managedLateEditionSocket])
     return await PendingHoldWitnessProof.RunManagedLateEditionAsync(managedLateEditionSocket);
 
+if (args is ["--prove-managed-full-graph-rollback", var managedFullGraphSocket])
+    return await PendingHoldWitnessProof.RunManagedFullGraphAsync(managedFullGraphSocket);
+
 if (args is ["--prove-pending-release-availability", var releaseAvailabilitySocket])
     return await PendingHoldWitnessProof.RunReleaseAvailabilityAsync(releaseAvailabilitySocket);
 
