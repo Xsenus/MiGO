@@ -461,4 +461,9 @@ D6C3B2A принят только на PG18 Stand в [#68](https://github.com/Xs
 
 ## MIGO-103-02 · C3B2D1-A: late sealed edition и управляемый rollback
 
-[C3B2D1-A](data/BOOKING_HOLD_MANAGED_LATE_EDITION_C3B2D1A.md) на проверке: exact existing PG18 scope, actual old 1+2 → оба Eligible на том же lease → настоящий sealed cutoff по PG clock при живой original D1 и условном deadline → StillCurrent=false без нового occupancy. Реальная caller cancellation на закрытой границе после чтения; explicit rollback с независимым bounded token, тот же чистый lease и независимое равенство снимка. Нет candidate/receipt/COMMIT, B, abort сети/SQL или выдачи прав. Hosted native evidence и независимое ревью относятся к этому PR.
+[C3B2D1-A](data/BOOKING_HOLD_MANAGED_LATE_EDITION_C3B2D1A.md) принят на Stand в [#79](https://github.com/Xsenus/MiGO/pull/79), main `67ddc476e69f20bd20240ac435ee9c29437dd2b8`: exact existing PG18 scope, actual old 1+2 → оба Eligible на том же lease → настоящий sealed cutoff по PG clock при живой original D1 и условном deadline → StillCurrent=false без нового occupancy. Реальная caller cancellation на закрытой границе после чтения; explicit rollback с независимым bounded token, тот же чистый lease и независимое равенство снимка. Нет candidate/receipt/COMMIT, B, abort сети/SQL или выдачи прав. Hosted native evidence и независимое ревью относятся к этому PR.
+
+
+## MIGO-103-02 · C3B2D1-B: полная pending-форма и управляемый откат
+
+[C3B2D1-B](data/BOOKING_HOLD_MANAGED_FULL_GRAPH_C3B2D1B.md) на проверке: отдельный disposable PG18, доверенный bootstrap, фактический release 1+2 → два канонических Eligible на исходном lease → exact new root/snapshot/2 requirements/2 allocations и одна typed receipt, 10 native stamps в том же `xid8`. Именованный тестовый отказ после независимого наблюдения pending-фазы; explicit bounded rollback, чистый исходный lease и независимый снимок до/во время/после без эффекта. Без нового допуска D1/D2/Hold, writer, COMMIT, принудительных событий, отмены/сетевой ошибки в этом срезе или выкладки. Точные Foundation/G0/Stand и независимое ревью относятся к этому PR.
