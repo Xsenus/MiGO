@@ -5,34 +5,38 @@ using Npgsql;
 
 const string migratorRole = "migo_migrator";
 
-var describeCatalog = args is ["--describe-catalog"];
-var describeSessions = args is ["--describe-session-store"];
-if (args is ["--describe"] || describeCatalog || describeSessions)
+var profile = args switch
 {
-    // Описание состава без попытки соединения (OpenConnection / Migrate здесь не вызываются).
-    await using var descriptor = describeCatalog
-        ? (DbContext)new CatalogMigrationContext(new DbContextOptionsBuilder<CatalogMigrationContext>()
-            .UseNpgsql(options => options.MigrationsHistoryTable(CatalogBaseline.History, "migo_meta")).Options)
-        : describeSessions
-            ? (DbContext)new SessionStoreMigrationContext(new DbContextOptionsBuilder<SessionStoreMigrationContext>()
-                .UseNpgsql(options => options.MigrationsHistoryTable(SessionStoreBaseline.History, "migo_meta")).Options)
-            : new StandMigrationContext(new DbContextOptionsBuilder<StandMigrationContext>()
-            .UseNpgsql(options => options.MigrationsHistoryTable("__EFMigrationsHistory", "migo_meta")).Options);
-    var expected = describeCatalog ? CatalogBaseline.Id : describeSessions ? SessionStoreBaseline.Id : StandBaseline.Id;
+    ["--describe-catalog"] or ["--catalog", _] => "catalog",
+    ["--describe-session-store"] or ["--session-store", _] => "sessions",
+    ["--describe-booking-ledger"] or ["--booking-ledger", _] => "booking",
+    _ => "stand",
+};
+var contract = profile switch
+{
+    "catalog" => (CatalogBaseline.Id, CatalogBaseline.History, "применение каталога", "Каталог подтверждён.", "Каталог"),
+    "sessions" => (SessionStoreBaseline.Id, SessionStoreBaseline.History, "применение внутреннего хранилища сессий",
+        "Внутренняя версия хранилища сессий подтверждена.", "Сессии"),
+    "booking" => (BookingLedgerBaseline.Id, BookingLedgerBaseline.History, "применение внутренней книги бронирования",
+        "Внутренняя версия книги бронирования подтверждена.", "Книга"),
+    _ => (StandBaseline.Id, "__EFMigrationsHistory", "применение технической версии", "Техническая baseline подтверждена.", ""),
+};
+var (expected, history, applyStage, success, errorLabel) = contract;
+if (args is ["--describe"] or ["--describe-catalog"] or ["--describe-session-store"] or ["--describe-booking-ledger"])
+{
+    // Описание состава без попытки открыть соединение или применить миграцию.
+    await using var descriptor = CreateContext();
     if (descriptor.Database.HasPendingModelChanges() ||
         !descriptor.Database.GetMigrations().SequenceEqual([expected]))
     {
         Console.Error.WriteLine("Версия не совпадает со снимком EF.");
         return 1;
     }
-
     Console.WriteLine(expected);
     return 0;
 }
 
-var catalog = args is ["--catalog", _];
-var sessions = args is ["--session-store", _];
-var socket = StandSocket.Find(catalog || sessions ? args[1] : args.Length == 1 ? args[0] : null);
+var socket = StandSocket.Find(profile != "stand" ? args[1] : args.Length == 1 ? args[0] : null);
 if (socket is null || !Console.IsInputRedirected)
 {
     Console.Error.WriteLine("Нужен частный сокет одноразового стенда и пароль через stdin.");
@@ -72,12 +76,12 @@ try
         SELECT current_database() = 'migo_stand'
            AND session_user = 'migo_migrator' AND current_user = session_user
            AND current_setting('migo.stand_run', true) = @run
-           AND (NOT @sessions OR (inet_server_addr() IS NULL AND inet_client_addr() IS NULL
+           AND (NOT @isolatedPg18 OR (inet_server_addr() IS NULL AND inet_client_addr() IS NULL
                 AND current_setting('listen_addresses')='' AND current_setting('server_version_num')::int/10000=18))
         """, connection))
     {
         identity.Parameters.AddWithValue("run", socket.Run);
-        identity.Parameters.AddWithValue("sessions", sessions);
+        identity.Parameters.AddWithValue("isolatedPg18", profile is "sessions" or "booking");
         if (await identity.ExecuteScalarAsync(deadline.Token) is not true)
         {
             throw new InvalidOperationException();
@@ -90,25 +94,16 @@ try
         await selectOwner.ExecuteNonQueryAsync(deadline.Token);
     }
 
-    stage = catalog ? "применение каталога" : sessions ? "применение внутреннего хранилища сессий" : "применение технической версии";
-    // EF использует то же уже открытое выделенное соединение без пула/повторов роли.
-    await using var context = catalog
-        ? (DbContext)new CatalogMigrationContext(new DbContextOptionsBuilder<CatalogMigrationContext>()
-            .UseNpgsql(connection, postgres => postgres.MigrationsHistoryTable(CatalogBaseline.History, "migo_meta")).Options)
-        : sessions
-            ? (DbContext)new SessionStoreMigrationContext(new DbContextOptionsBuilder<SessionStoreMigrationContext>()
-                .UseNpgsql(connection, postgres => postgres.MigrationsHistoryTable(SessionStoreBaseline.History, "migo_meta")).Options)
-            : new StandMigrationContext(new DbContextOptionsBuilder<StandMigrationContext>()
-            .UseNpgsql(connection, postgres => postgres.MigrationsHistoryTable("__EFMigrationsHistory", "migo_meta")).Options);
-    var expected = catalog ? CatalogBaseline.Id : sessions ? SessionStoreBaseline.Id : StandBaseline.Id;
+    stage = applyStage;
+    // EF использует то же проверенное открытое соединение без пула/повторов роли.
+    await using var context = CreateContext(connection);
     await context.Database.MigrateAsync(deadline.Token);
     if (!(await context.Database.GetAppliedMigrationsAsync(deadline.Token)).SequenceEqual([expected]))
     {
         throw new InvalidOperationException();
     }
 
-    Console.WriteLine(catalog ? "Каталог подтверждён." : sessions ? "Внутренняя версия хранилища сессий подтверждена." :
-        "Техническая baseline подтверждена.");
+    Console.WriteLine(success);
     return 0;
 }
 catch (Exception error) when (error is NpgsqlException or InvalidOperationException or
@@ -116,9 +111,25 @@ catch (Exception error) when (error is NpgsqlException or InvalidOperationExcept
 {
     Console.Error.WriteLine($"Мигратор: отказ, этап «{stage}».");
     // Для частной репетиции отличаем откат по CHECK от ошибок подключения, без сообщения SQL-сервера.
-    if ((catalog || sessions) && error is PostgresException postgresError)
+    if (errorLabel.Length != 0 && error is PostgresException postgresError)
     {
-        Console.Error.WriteLine($"{(catalog ? "Каталог" : "Сессии")}: SQLSTATE {postgresError.SqlState}.");
+        Console.Error.WriteLine($"{errorLabel}: SQLSTATE {postgresError.SqlState}.");
     }
     return 1;
+}
+
+DbContext CreateContext(NpgsqlConnection? existing = null) => profile switch
+{
+    "catalog" => new CatalogMigrationContext(Options<CatalogMigrationContext>(existing)),
+    "sessions" => new SessionStoreMigrationContext(Options<SessionStoreMigrationContext>(existing)),
+    "booking" => new BookingLedgerMigrationContext(Options<BookingLedgerMigrationContext>(existing)),
+    _ => new StandMigrationContext(Options<StandMigrationContext>(existing)),
+};
+
+DbContextOptions<T> Options<T>(NpgsqlConnection? existing) where T : DbContext
+{
+    var builder = new DbContextOptionsBuilder<T>();
+    return (existing is null
+        ? builder.UseNpgsql(postgres => postgres.MigrationsHistoryTable(history, "migo_meta"))
+        : builder.UseNpgsql(existing, postgres => postgres.MigrationsHistoryTable(history, "migo_meta"))).Options;
 }
