@@ -1,0 +1,60 @@
+"""D2: the probe must prove every distinct phase before reporting success."""
+
+import io
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import probe_joined_session as joined
+
+# Child stdout as observed on successful PostgreSQL Stand 50105855185, job 154489462452.
+# Not the surrounding wrapper's own manifest/cleanup lines.
+GOLDEN = """Joined session D2: A1/A2/B and no legacy fallback, latest PostgreSQL snapshot denies read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering.
+Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.
+Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.""".splitlines()
+
+
+class JoinedSessionEvidenceTests(unittest.TestCase):
+    def run_child(self, lines, code=0):
+        result = SimpleNamespace(stdout="\r\n".join(lines) + "\r\n", stderr="", returncode=code)
+        db = SimpleNamespace(env={}, socket="not-opened", owner_password="")
+        with patch.object(joined, "bootstrap", return_value="t") as sql, \
+             patch.object(joined.subprocess, "run", return_value=result), redirect_stdout(io.StringIO()) as output:
+            try:
+                joined.run_proof(db, "synthetic-dotnet")
+            finally:
+                # The normal cleanup path must still execute on rejected receipts.
+                self.assertEqual(3, sql.call_count)
+                self.assertIn("NOLOGIN", sql.call_args_list[1].args[2])
+            return output.getvalue().splitlines()
+
+    def test_real_green_receipt_with_unrelated_stdout(self):
+        self.assertEqual(GOLDEN, self.run_child(["unrelated output", *GOLDEN]))
+
+    def test_three_copies_do_not_substitute_for_missing_phases(self):
+        with self.assertRaisesRegex(RuntimeError, "duplicate.*revoke-first"):
+            self.run_child([GOLDEN[0]] * 3)
+
+    def test_each_phase_required(self):
+        for i in range(len(GOLDEN)):
+            with self.subTest(phase=i), self.assertRaisesRegex(RuntimeError, "missing evidence phase"):
+                self.run_child(GOLDEN[:i] + GOLDEN[i + 1:])
+
+    def test_out_of_order_or_extra_duplicate(self):
+        for rows in ([GOLDEN[1], GOLDEN[0], GOLDEN[2]], [*GOLDEN, GOLDEN[1]]):
+            with self.subTest(count=len(rows)), self.assertRaises(RuntimeError):
+                self.run_child(rows)
+
+    def test_partial_or_unknown_evidence_does_not_echo_payload(self):
+        marker = "private-fixture-sentinel"
+        for line in (marker + GOLDEN[0], GOLDEN[0] + marker, "Joined session D2: " + marker):
+            for rows in ([line, *GOLDEN[1:]], [*GOLDEN, line]):
+                with self.subTest(count=len(rows)):
+                    with self.assertRaisesRegex(RuntimeError, "unrecognized") as error:
+                        self.run_child(rows)
+                    self.assertNotIn(marker, str(error.exception))
+
+    def test_failed_process_cannot_be_rescued_by_valid_text(self):
+        with self.assertRaises(RuntimeError):
+            self.run_child(GOLDEN, code=1)
