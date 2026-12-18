@@ -1,0 +1,59 @@
+{
+  "format": "synthetic-open-play-seat-release/v1",
+  "target": {
+    "kind": "event-seat",
+    "organization": "club-a",
+    "venue": "site-a",
+    "event": "open-1"
+  },
+  "departed_seat": "s-2",
+  "before": {
+    "target": {
+      "kind": "event-seat",
+      "organization": "club-a",
+      "venue": "site-a",
+      "event": "open-1"
+    },
+    "capacity": 2,
+    "occupied_seats": [
+      "s-1",
+      "s-2"
+    ],
+    "occupied_resources": [
+      {
+        "kind": "court",
+        "resource": "court-1",
+        "allocation": "a-1"
+      },
+      {
+        "kind": "coach",
+        "resource": "coach-1",
+        "allocation": "a-2"
+      }
+    ]
+  },
+  "after": {
+    "target": {
+      "kind": "event-seat",
+      "organization": "club-a",
+      "venue": "site-a",
+      "event": "open-1"
+    },
+    "capacity": 2,
+    "occupied_seats": [
+      "s-1"
+    ],
+    "occupied_resources": [
+      {
+        "kind": "court",
+        "resource": "court-1",
+        "allocation": "a-1"
+      },
+      {
+        "kind": "coach",
+        "resource": "coach-1",
+        "allocation": "a-2"
+      }
+    ]
+  }
+}
