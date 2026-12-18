@@ -24,16 +24,17 @@ def key(value):
 
 def resource_set(rows):
     require(type(rows) is list and rows, "expected occupied resources")
-    result, allocation_ids, resources = set(), set(), set()
+    result, allocation_ids, resource_ids = set(), set(), set()
     for row in rows:
         fields(row, "kind resource allocation")
         kind = row["kind"]
         require(kind in ("court", "coach"), "unknown resource kind")
         resource, allocation = key(row["resource"]), key(row["allocation"])
-        require(allocation not in allocation_ids and (kind, resource) not in resources,
-                "duplicate resource or allocation")
+        # The catalog identifies a resource by ID in the tenant; kind is not part of its key.
+        require(resource not in resource_ids, "duplicate resource ID")
+        require(allocation not in allocation_ids, "duplicate allocation ID")
         result.add((kind, resource, allocation))
-        resources.add((kind, resource))
+        resource_ids.add(resource)
         allocation_ids.add(allocation)
     require(any(kind == "court" for kind, _, _ in result), "event has no occupied court")
     return result
@@ -85,7 +86,7 @@ def main():
         # Do not echo raw input or unknown field values.
         print(str(error) if isinstance(error, ContractError) else "invalid fixture JSON", file=sys.stderr)
         return 1
-    print("PASS: exactly one occupied seat released; event resources unchanged (synthetic).")
+    print("PASS: exactly one occupied seat released; same occupied resource and allocation IDs (synthetic).")
     return 0
 
 

@@ -30,6 +30,8 @@ class SeatReleaseContractTests(unittest.TestCase):
         check(self.r)
 
     def test_optional_coach_and_row_order_are_not_business_rules(self):
+        court, coach = self.before["occupied_resources"]
+        self.assertNotEqual(court["resource"], coach["resource"])
         self.after["occupied_resources"].reverse()
         check(self.r)
         for obs in (self.before, self.after):
@@ -80,7 +82,21 @@ class SeatReleaseContractTests(unittest.TestCase):
                 extra = copy.copy(orig[0])
                 extra[name] = "different"
                 self.before["occupied_resources"] = [*orig, extra]
-                self.rejects()
+                duplicate = "allocation" if name == "resource" else "resource"
+                with self.assertRaisesRegex(ContractError, f"^duplicate {duplicate} ID$"):
+                    check(self.r)
+
+    def test_cli_rejects_one_resource_as_both_court_and_coach_in_both_snapshots(self):
+        for obs in (self.before, self.after):
+            court, coach = obs["occupied_resources"]
+            self.assertEqual(("court", "coach"), (court["kind"], coach["kind"]))
+            self.assertNotEqual(court["allocation"], coach["allocation"])
+            coach["resource"] = court["resource"]
+        out = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(self.r).encode("ascii"),
+                             capture_output=True, check=False, timeout=10)
+        self.assertEqual(1, out.returncode)
+        self.assertEqual(b"duplicate resource ID", out.stderr.strip())
+        self.assertEqual(b"", out.stdout)
 
     def test_invalid_counts_and_changed_capacity(self):
         for c in (True, 0, -1, 1.5, "2", 3):
