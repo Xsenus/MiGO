@@ -5,6 +5,8 @@ namespace MiGO.Api.Tests;
 
 public sealed class StandNativeRequestAbortTests
 {
+    private static readonly TimeSpan TestGuard = TimeSpan.FromSeconds(5);
+
     [Fact]
     public async Task HandlerCanFinishBeforeDriverStartsWaiting()
     {
@@ -18,7 +20,7 @@ public sealed class StandNativeRequestAbortTests
             native.Cancel();
         Assert.False(oldWitness);
         Assert.True(witness.IsRequested);
-        await witness.WaitAsync(CancellationToken.None);
+        await witness.WaitAsync(CancellationToken.None).WaitAsync(TestGuard);
     }
 
     [Fact]
@@ -32,7 +34,7 @@ public sealed class StandNativeRequestAbortTests
         Assert.False(witness.IsRequested);
         Assert.False(pending.IsCompleted);
         native.Cancel();
-        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        await pending.WaitAsync(TestGuard);
         Assert.True(witness.IsRequested);
     }
 
@@ -47,7 +49,7 @@ public sealed class StandNativeRequestAbortTests
         if (bind) witness.Bind(native.Token);
         var wait = witness.WaitAsync(deadline.Token);
         deadline.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TestGuard));
         Assert.False(witness.IsRequested);
     }
 
@@ -60,7 +62,7 @@ public sealed class StandNativeRequestAbortTests
         witness.Bind(native.Token);
         deadline.Cancel();
         native.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => witness.WaitAsync(deadline.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => witness.WaitAsync(deadline.Token).WaitAsync(TestGuard));
     }
 
     [Fact]
