@@ -94,6 +94,23 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         return new { days, slots, bookings = entries, coachName = "Алексей", zone = ClubRules.Zone };
     }
 
+    // LocalClub has exactly four resources per whole hour: the coach (0) and courts 1..3.
+    // Include both ends of a move, even when only the court changes.
+    internal static int[] ResourceKeys(ClubEntry? old, ClubCommand cmd)
+    {
+        var keys = new SortedSet<int>();
+        void Add(DateTimeOffset starts, int court, bool coach)
+        {
+            int hour = checked((int)(starts.ToUnixTimeSeconds() / 3600 * 4));
+            keys.Add(hour + court);
+            if (coach) keys.Add(hour);
+        }
+        if (old is not null) Add(old.Starts, old.Court, old.Coach);
+        if (cmd.Action is "book" or "repair" or "move")
+            Add(ClubRules.SlotTime(cmd), cmd.Court!.Value, cmd.Coach == true);
+        return keys.ToArray();
+    }
+
     internal async Task<ClubResult?> Execute(string actor, ClubCommand cmd, bool lookupOnly, CancellationToken ct)
     {
         if (actor == "coach" || actor != "admin" && (cmd.Action is "repair" or "attend" || cmd.Customer != null)
@@ -133,7 +150,19 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             current.Parameters.AddWithValue(id);
             await using var r = await current.ExecuteReaderAsync(ct);
             if (await r.ReadAsync(ct)) old = Read(r);
+            if (old is null) throw new ClubFailure("denied");
         }
+        // Two GiST inserts can otherwise wait for each other while checking exclusion.
+        // Two-int advisory keys are disjoint from the bigint request key. Keep the constraints authoritative.
+        await using (var resources = new NpgsqlCommand("""
+            SELECT pg_advisory_xact_lock(hashtext('club:1:1'), resource)
+            FROM unnest($1::integer[]) AS claims(resource) ORDER BY resource
+            """, c))
+        {
+            resources.Parameters.AddWithValue(ResourceKeys(old, cmd));
+            await resources.ExecuteNonQueryAsync(ct);
+        }
+        // Re-evaluate the clock and all transition rules only after the locks have been acquired.
         var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct));
         var sql = old is null ? """
             INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer)

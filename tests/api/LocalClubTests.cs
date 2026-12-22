@@ -14,6 +14,33 @@ public sealed class LocalClubTests
         new(Guid.NewGuid(), action, Visit.Id, Visit.Version, null, null, null, null, null, null);
 
     [Fact]
+    public void CompetingBookingsShareOnlyTheirCommonResources()
+    {
+        var book = new ClubCommand(Guid.NewGuid(), "book", null, null, "2026-12-22", "12:00", 1, true, 200000, null);
+        var first = ClubStore.ResourceKeys(null, book);
+        var second = ClubStore.ResourceKeys(null, book with { Court = 2 });
+        Assert.Equal(2, first.Length);
+        Assert.Equal(first[0], Assert.Single(first.Intersect(second)));
+        Assert.Equal(first[1], Assert.Single(ClubStore.ResourceKeys(null, book with { Coach = false })));
+        Assert.Empty(first.Intersect(ClubStore.ResourceKeys(null, book with { Court = 2, Coach = false })));
+        Assert.Empty(first.Intersect(ClubStore.ResourceKeys(null, book with { Start = "13:00" })));
+        Assert.Equal(first, ClubStore.ResourceKeys(Visit, Existing("cancel")));
+    }
+
+    [Fact]
+    public void ReciprocalMovesLockBothEndsInTheSameOrder()
+    {
+        var move = Existing("move") with { Date = "2026-12-22", Start = "13:00", Court = 3,
+            Coach = true, Price = 200000 };
+        var other = Visit with { Starts = Visit.Starts.AddHours(1), Court = 3 };
+        var keys = ClubStore.ResourceKeys(Visit, move);
+        Assert.Equal(4, keys.Length);
+        Assert.Equal(keys.Order(), keys);
+        Assert.Equal(keys, ClubStore.ResourceKeys(other, move with { Start = "12:00", Court = 1 }));
+        Assert.Equal(3, ClubStore.ResourceKeys(Visit, move with { Start = "12:00" }).Length);
+    }
+
+    [Fact]
     public void CalendarUsesClubDayWhenThePlayersClockIsAlreadyTomorrow()
     {
         var client = new DateTimeOffset(2027, 1, 1, 1, 30, 0, TimeSpan.FromHours(12));

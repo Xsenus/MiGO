@@ -88,6 +88,15 @@ internal static class ClubRules
             .Amount?.MinorUnits ?? throw new ClubFailure("invalid");
     }
 
+    internal static DateTimeOffset SlotTime(ClubCommand cmd)
+    {
+        if (!DateTime.TryParseExact($"{cmd.Date} {cmd.Start}", "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var time) || time.Hour is < 9 or >= 21 || time.Minute != 0 ||
+            Venue.IsInvalidTime(time) || Venue.IsAmbiguousTime(time))
+            throw new ClubFailure("invalid");
+        return new DateTimeOffset(time, Venue.GetUtcOffset(time));
+    }
+
     internal static ClubEntry Apply(ClubCommand cmd, string actor, ClubEntry? old, DateTimeOffset now)
     {
         if (cmd.Id.HasValue)
@@ -106,11 +115,7 @@ internal static class ClubRules
             if (cmd.Action != "move") throw new ClubFailure("invalid");
         }
 
-        if (!DateTime.TryParseExact($"{cmd.Date} {cmd.Start}", "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var time) || time.Hour is < 9 or >= 21 || time.Minute != 0 ||
-            Venue.IsInvalidTime(time) || Venue.IsAmbiguousTime(time))
-            throw new ClubFailure("invalid");
-        var starts = new DateTimeOffset(time, Venue.GetUtcOffset(time));
+        var starts = SlotTime(cmd);
         if (starts <= now || starts >= Midnight(now).AddDays(7)) throw new ClubFailure("stale");
 
         bool repair = cmd.Action == "repair";

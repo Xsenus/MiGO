@@ -145,11 +145,39 @@ def race(api, day, start, *, coach, count):
     require(api.post(actor, cmd)["result"] == receipt, "Retry changed the winning receipt")
 
 
+def check_reciprocal_moves(api, day):
+    free = api.read("admin")
+    a = choice(free, day, "15:00", 1, True)
+    b = choice(free, day, "16:00", 2, True)
+    one = api.write("player", command("book", **a))
+    two = api.write("guest", command("book", **b))
+    gate = Barrier(2)
+
+    def transfer(actor, booking, destination):
+        return api.post(actor, command("move", booking, **destination), gate=gate, statuses=(409,))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left = pool.submit(transfer, "player", one, b)
+        right = pool.submit(transfer, "guest", two, a)
+        require(left.result()["error"] == right.result()["error"] == "busy", "Reciprocal move lost a conflict")
+    current = api.read("admin")
+    for original in (one, two):
+        row = find(current, original)
+        require(all(row[k] == original[k] for k in ("court", "date", "start", "coach", "price", "status")),
+                "A failed reciprocal move changed the original")
+
+
 def check_race(port: int, secret: str) -> None:
-    """Run the separate 100-client gate on an unused day, before or after check()."""
+    """Run independent gates on untouched hours, before or after check()."""
     api = Club(port, secret)
-    race(api, api.read("admin")["days"][5], "14:00", coach=False, count=100)
+    day = api.read("admin")["days"][5]
+    for hour in ("10:00", "11:00", "12:00", "13:00"):
+        race(api, day, hour, coach=True, count=12)
+    print("LocalClub HTTP: 4 shared-coach races across courts, 1 winner and 11 conflicts each.")
+    race(api, day, "14:00", coach=False, count=100)
     print("LocalClub HTTP: 100 independent requests, 1 confirmation and 99 conflicts.")
+    check_reciprocal_moves(api, day)
+    print("LocalClub HTTP: reciprocal moves return two conflicts and preserve both bookings.")
 
 
 def check(port: int, secret: str) -> None:
