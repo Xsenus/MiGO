@@ -69,7 +69,7 @@ def verify_persistent_move(db, dotnet, probe, resolve_password, *, with_receipt=
         if json.loads(raw) != expected:
             raise RuntimeError("Независимый снимок связей/отзывов не совпал после обоих порядков COMMIT.")
         if with_receipt:
-            verify_move_receipt(db, dotnet, probe, resolve_password, writer, revoke_a)
+            verify_move_receipt(db, dotnet, probe, resolve_password, writer, revoke_a, revoke_b)
     finally:
         db.bootstrap_sql("""
             BEGIN;
