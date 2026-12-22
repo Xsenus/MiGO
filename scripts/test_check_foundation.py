@@ -107,7 +107,7 @@ class FoundationTest(unittest.TestCase):
 
         def accepted(task):
             return task not in base_open and not task.startswith(
-                ("MIGO-303", "MIGO-304", "MIGO-4")
+                ("MIGO-206", "MIGO-303", "MIGO-304", "MIGO-4")
             )
 
         self.assertEqual([], self.synthetic_acceptance(accepted))
