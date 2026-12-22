@@ -120,6 +120,36 @@ def setup(db):
         """)
 
 
+# Дочерний процесс подтверждает этапы по одному разу в указанном порядке.
+# Неизвестную строку не копируем в журнал даже при отказе.
+D2_EVIDENCE = (
+    ("revoke-first", "Joined session D2: A1/A2/B and no legacy fallback, latest PostgreSQL snapshot denies "
+                     "read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering."),
+    ("write-first", "Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; "
+                    "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend."),
+    ("post-write-expiry", "Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; "
+                          "PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set."),
+)
+
+
+def verified_evidence(stdout):
+    by_line = {line: phase for phase, line in D2_EVIDENCE}
+    phases = []
+    for line in stdout.splitlines():
+        if "Joined session D2:" not in line:
+            continue
+        phase = by_line.get(line)
+        require(phase is not None, "D2: unrecognized evidence line.")
+        require(phase not in phases, f"D2: duplicate evidence phase: {phase}.")
+        phases.append(phase)
+
+    expected = [phase for phase, _ in D2_EVIDENCE]
+    missing = [phase for phase in expected if phase not in phases]
+    require(not missing, "D2: missing evidence phase: " + ", ".join(missing) + ".")
+    require(phases == expected, "D2: evidence phases out of order.")
+    return [line for _, line in D2_EVIDENCE]
+
+
 def run_proof(db, dotnet):
     identities = quoted_roles(LOGIN)
     passwords = [secrets.token_hex(24) for _ in LOGIN]
@@ -130,11 +160,10 @@ def run_proof(db, dotnet):
         result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--joined-durable-session", db.socket], cwd=ROOT, env=db.env,
                                 input="\n".join([*passwords, db.owner_password])+"\n",
                                 text=True, capture_output=True, timeout=26)
-        facts = [line for line in result.stdout.splitlines() if line.startswith("Joined session D2: ")]
         diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("Joined session: ")
                            and len(line)<=230), "без безопасного сообщения")
-        require(result.returncode == 0 and len(facts) == 3, f"D2 не подтверждён (код {result.returncode}): {diagnostic}")
-        print("\n".join(facts), flush=True)
+        require(result.returncode == 0, f"D2 не подтверждён (код {result.returncode}): {diagnostic}")
+        print("\n".join(verified_evidence(result.stdout)), flush=True)
     finally:
         bootstrap(db, "закрытие временных D2 LOGIN", "BEGIN;" + "".join(
             f"ALTER ROLE {role} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {role};"
