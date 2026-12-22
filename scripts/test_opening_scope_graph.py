@@ -3,6 +3,7 @@ import re
 import unittest
 
 from check_foundation import PROGRESS, ROADMAP, ROOT, TASK, check_roadmap
+from test_check_foundation import synthetic_roadmap
 
 
 class MinimalOpeningGraphTests(unittest.TestCase):
@@ -39,14 +40,19 @@ class MinimalOpeningGraphTests(unittest.TestCase):
         self.assertNotIn("MIGO-206-02", title)
 
     def test_accepting_scope_does_not_accept_policy_implementation_or_deployment(self):
-        self.assertEqual("x", self.tasks["MIGO-D02-05"][0])
-        for task in ("MIGO-206", "MIGO-206-01", "MIGO-206-02", "MIGO-206-03", "MIGO-206-04",
-                     "MIGO-206-05", "MIGO-206-06", "MIGO-303-03", "MIGO-304-01"):
-            self.assertEqual(" ", self.tasks[task][0], task)
+        # Согласован состав запуска, но свидетельств реализации и выпуска пока нет.
+        plan, evidence = synthetic_roadmap(
+            lambda task: not task.startswith(("MIGO-206", "MIGO-303", "MIGO-304", "MIGO-4"))
+        )
+        self.assertIn("[x] **MIGO-D02-05**", plan)
+        self.assertEqual([], check_roadmap(plan, evidence))
+        self.assertIn("`MIGO-D02-05`", self.tasks["MIGO-206"][2])
 
-        false_acceptance = self.plan.replace("[ ] **MIGO-206-01**", "[x] **MIGO-206-01**", 1)
-        self.assertIn("Closed roadmap task has no accepted evidence: MIGO-206-01",
-                      check_roadmap(false_acceptance, self.progress))
+        policy = plan.replace("[ ] **MIGO-206-01**", "[x] **MIGO-206-01**", 1)
+        self.assertEqual(["Closed roadmap task has no accepted evidence: MIGO-206-01"],
+                         check_roadmap(policy, evidence))
+        evidence += "\n| MIGO-206-01 | принято | синтетика | протокол проверки |"
+        self.assertEqual([], check_roadmap(policy, evidence))
 
     def test_promoting_post_release_work_without_moving_it_would_create_cycle(self):
         for late in ("MIGO-401-01", "MIGO-403-01"):
