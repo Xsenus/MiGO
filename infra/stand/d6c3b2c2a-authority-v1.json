@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "role": "migo_c3b2c2a_authority",
+  "usage": [
+    "migo_c1_read",
+    "migo_c3b2c1_guard",
+    "migo_c3b2c2a_late",
+    "migo_catalog",
+    "migo_d2_scope",
+    "migo_d6b2_fixture",
+    "migo_session_store"
+  ],
+  "select": {
+    "migo_c3b2c1_guard.witness": "command_xid tenant subject admission venue initiating_session",
+    "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at",
+    "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+    "migo_d2_scope.venue_admission": "tenant_id account_id admission_id venue_id",
+    "migo_c1_read.tenant_state": "tenant_id enabled",
+    "migo_c1_read.venue_grant": "tenant_id account_id venue_id active",
+    "migo_c1_read.venue_calendar_projection": "tenant_id venue_id",
+    "migo_d6b2_fixture.permit": "tenant_id account_id admission_id venue_id"
+  },
+  "execute": [
+    "migo_catalog.tenant_scope()",
+    "migo_session_store.scope_uuid(text)",
+    "migo_c3b2c2a_late.precommit_authority()"
+  ],
+  "policies": [
+    [
+      "migo_c1_read.tenant_state",
+      "c3b2c2a_original",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND tenant_state.tenant_id = w.tenant))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c1_read.venue_calendar_projection",
+      "c3b2c2a_original",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND venue_calendar_projection.tenant_id = w.tenant AND venue_calendar_projection.venue_id = w.venue))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c1_read.venue_grant",
+      "c3b2c2a_original",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND venue_grant.tenant_id = w.tenant AND venue_grant.account_id = w.subject AND venue_grant.venue_id = w.venue))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_c3b2c1_guard.witness",
+      "c3b2c2a_original",
+      "r",
+      "command_xid = pg_current_xact_id_if_assigned() AND tenant = migo_catalog.tenant_scope()",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_d2_scope.venue_admission",
+      "c3b2c2a_original",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND venue_admission.tenant_id = w.tenant AND venue_admission.account_id = w.subject AND venue_admission.admission_id = w.admission AND venue_admission.venue_id = w.venue))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_d6b2_fixture.permit",
+      "c3b2c2a_original",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND permit.tenant_id = w.tenant AND permit.account_id = w.subject AND permit.admission_id = w.admission AND permit.venue_id = w.venue))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_session_store.membership_admission",
+      "c3b2c2a_original",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND membership_admission.tenant_id = w.tenant AND membership_admission.account_id = w.subject AND membership_admission.admission_id = w.admission))",
+      null,
+      true,
+      true,
+      true
+    ],
+    [
+      "migo_session_store.verified_session",
+      "c3b2c2a_original",
+      "r",
+      "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND verified_session.tenant_id = w.tenant AND verified_session.account_id = w.subject AND verified_session.admission_id = w.admission AND verified_session.session_id = w.initiating_session))",
+      null,
+      true,
+      true,
+      true
+    ]
+  ],
+  "routines": {
+    "migo_c3b2c2a_late.precommit_authority()": [
+      true,
+      "v",
+      "trigger",
+      "migo_c3b2c2a_authority",
+      [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "2d627cd6fa9c9d5c58f503e0d7c924364265163b0c0bf3404c731142a0c0dfbb",
+      true
+    ]
+  },
+  "triggers": [
+    [
+      "c3b2c0a_authority",
+      5,
+      "O",
+      true,
+      true,
+      "migo_c3b2c2a_late.precommit_authority()",
+      true
+    ],
+    [
+      "c3b2c1_witness_commit",
+      5,
+      "O",
+      true,
+      true,
+      "migo_c3b2c1_guard.commit_guard()",
+      true
+    ]
+  ]
+}

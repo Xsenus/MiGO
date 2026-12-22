@@ -1,0 +1,254 @@
+{
+  "version": 1,
+  "standOnly": true,
+  "postgresMajor": 18,
+  "roles": {
+    "migo_c2c2_policy_read": {
+      "usage": [
+        "migo_c2c2_read_scope",
+        "migo_catalog",
+        "migo_d5_availability"
+      ],
+      "select": {
+        "migo_c2c2_read_scope.demand": "command_xid tenant venue court coach",
+        "migo_catalog.venue": "tenant_id id timezone_name",
+        "migo_d5_availability.publication": "tenant_id venue_id revision",
+        "migo_d5_availability.edition": "tenant_id venue_id revision zone_name horizon valid_from valid_until",
+        "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id open_count break_count closed_count",
+        "migo_d5_availability.effective_window": "tenant_id venue_id revision resource_id kind ordinal span"
+      }
+    },
+    "migo_c2c2_occupancy_read": {
+      "usage": [
+        "migo_c2c2_read_scope",
+        "migo_catalog",
+        "migo_booking"
+      ],
+      "select": {
+        "migo_c2c2_read_scope.demand": "command_xid tenant court coach court_window coach_window",
+        "migo_booking.allocation": "tenant_id resource_id during state"
+      }
+    }
+  },
+  "shape": {
+    "origin": true,
+    "columns": [
+      [
+        "command_xid",
+        "xid8",
+        true,
+        false
+      ],
+      [
+        "tenant",
+        "uuid",
+        true,
+        false
+      ],
+      [
+        "venue",
+        "uuid",
+        true,
+        false
+      ],
+      [
+        "court",
+        "uuid",
+        true,
+        false
+      ],
+      [
+        "coach",
+        "uuid",
+        true,
+        false
+      ],
+      [
+        "court_window",
+        "tstzrange",
+        true,
+        false
+      ],
+      [
+        "coach_window",
+        "tstzrange",
+        true,
+        false
+      ],
+      [
+        "revision",
+        "bigint",
+        true,
+        false
+      ]
+    ],
+    "private": true,
+    "isolated": true,
+    "policies": [
+      [
+        "migo_booking.allocation",
+        "c2c2_occupancy_exact",
+        "r",
+        "(state = ANY (ARRAY['held'::text, 'confirmed'::text])) AND (EXISTS ( SELECT\n   FROM migo_c2c2_read_scope.demand d\n  WHERE d.command_xid = pg_current_xact_id_if_assigned() AND allocation.tenant_id = d.tenant AND (allocation.resource_id = d.court AND allocation.during && d.court_window OR allocation.resource_id = d.coach AND allocation.during && d.coach_window)))",
+        null,
+        [
+          "migo_c2c2_occupancy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_c2c2_read_scope.demand",
+        "c2c2_native_xid",
+        "r",
+        "command_xid = pg_current_xact_id_if_assigned() AND tenant = migo_catalog.tenant_scope()",
+        null,
+        [
+          "migo_c2c2_occupancy_read",
+          "migo_c2c2_policy_read",
+          "migo_owner"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_c2c2_read_scope.demand",
+        "c2c2_owner_arm",
+        "a",
+        null,
+        "command_xid = pg_current_xact_id_if_assigned() AND tenant = migo_catalog.tenant_scope() AND (EXISTS ( SELECT\n   FROM migo_catalog.resource_venue r\n  WHERE r.tenant_id = demand.tenant AND r.venue_id = demand.venue AND r.resource_id = demand.court AND r.kind = 'court'::text)) AND (EXISTS ( SELECT\n   FROM migo_catalog.resource_venue r\n  WHERE r.tenant_id = demand.tenant AND r.venue_id = demand.venue AND r.resource_id = demand.coach AND r.kind = 'coach'::text))",
+        [
+          "migo_owner"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_catalog.venue",
+        "c2c2_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c2c2_read_scope.demand d\n  WHERE d.command_xid = pg_current_xact_id_if_assigned() AND venue.tenant_id = d.tenant AND venue.id = d.venue))",
+        null,
+        [
+          "migo_c2c2_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.edition",
+        "c2c2_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c2c2_read_scope.demand d\n  WHERE d.command_xid = pg_current_xact_id_if_assigned() AND edition.tenant_id = d.tenant AND edition.venue_id = d.venue))",
+        null,
+        [
+          "migo_c2c2_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.effective_window",
+        "c2c2_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c2c2_read_scope.demand d\n  WHERE d.command_xid = pg_current_xact_id_if_assigned() AND effective_window.tenant_id = d.tenant AND effective_window.venue_id = d.venue AND (effective_window.resource_id = d.court OR effective_window.resource_id = d.coach)))",
+        null,
+        [
+          "migo_c2c2_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.publication",
+        "c2c2_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c2c2_read_scope.demand d\n  WHERE d.command_xid = pg_current_xact_id_if_assigned() AND publication.tenant_id = d.tenant AND publication.venue_id = d.venue))",
+        null,
+        [
+          "migo_c2c2_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.resource_scope",
+        "c2c2_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c2c2_read_scope.demand d\n  WHERE d.command_xid = pg_current_xact_id_if_assigned() AND resource_scope.tenant_id = d.tenant AND resource_scope.venue_id = d.venue AND (resource_scope.resource_id = d.court OR resource_scope.resource_id = d.coach)))",
+        null,
+        [
+          "migo_c2c2_policy_read"
+        ],
+        true,
+        true
+      ]
+    ],
+    "constraints": [
+      [
+        "demand_check",
+        "CHECK (coach <> court)",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "demand_coach_window_check",
+        "CHECK (NOT isempty(coach_window) AND lower_inc(coach_window) AND NOT upper_inc(coach_window) AND NOT lower_inf(coach_window) AND NOT upper_inf(coach_window) AND isfinite(lower(coach_window)) AND isfinite(upper(coach_window)))",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "demand_court_window_check",
+        "CHECK (NOT isempty(court_window) AND lower_inc(court_window) AND NOT upper_inc(court_window) AND NOT lower_inf(court_window) AND NOT upper_inf(court_window) AND isfinite(lower(court_window)) AND isfinite(upper(court_window)))",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "demand_pkey",
+        "PRIMARY KEY (command_xid)",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "demand_revision_check",
+        "CHECK (revision > 0)",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "demand_tenant_venue_coach_fkey",
+        "FOREIGN KEY (tenant, venue, coach) REFERENCES migo_catalog.resource_venue(tenant_id, venue_id, resource_id)",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "demand_tenant_venue_court_fkey",
+        "FOREIGN KEY (tenant, venue, court) REFERENCES migo_catalog.resource_venue(tenant_id, venue_id, resource_id)",
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        "demand_tenant_venue_revision_fkey",
+        "FOREIGN KEY (tenant, venue, revision) REFERENCES migo_d5_availability.publication(tenant_id, venue_id, revision)",
+        true,
+        true,
+        false,
+        false
+      ]
+    ]
+  }
+}

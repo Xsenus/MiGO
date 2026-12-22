@@ -22,6 +22,28 @@ on:
       - 'scripts/persistent_move_receipt_proof.py'
       - 'scripts/persistent_move_restore_proof.py'
       - 'scripts/probe_resolver_acl.py'
+      - 'scripts/probe_session_store.py'
+      - 'scripts/probe_joined_session.py'
+      - 'scripts/probe_booking_ledger.py'
+      - 'scripts/probe_booking_confirm.py'
+      - 'scripts/probe_effective_availability.py'
+      - 'scripts/probe_booking_hold.py'
+      - 'scripts/probe_booking_promotion.py'
+      - 'scripts/probe_booking_holder.py'
+      - 'scripts/probe_enrolled_availability.py'
+      - 'scripts/probe_enrolled_recheck_joined.py'
+      - 'scripts/probe_enrolled_abort_only.py'
+      - 'scripts/probe_historical_hold_receipt.py'
+      - 'scripts/probe_pending_hold_witness.py'
+      - 'scripts/probe_pending_hold_authority.py'
+      - 'scripts/probe_pending_hold_policy.py'
+      - 'scripts/probe_pending_release_availability.py'
+      - 'scripts/probe_shared_coach_availability.py'
+      - 'scripts/enrolled_availability_profile.py'
+      - 'scripts/probe_enrolled_prepare.py'
+      - 'scripts/probe_enrolled_executor.py'
+      - 'scripts/probe_enrolled_effects.py'
+      - 'scripts/enrolled_effects_restore_proof.py'
       - 'scripts/test_probe_resolver_acl.py'
       - 'scripts/catalog_time_proof.py'
       - 'scripts/availability_ledger_proof.py'
@@ -89,6 +111,13 @@ jobs:
           dotnet test MiGO.slnx -c Release --no-build --no-restore -m:1
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-catalog
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-session-store
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-booking-ledger
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-booking-confirm
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-effective-availability
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-booking-hold
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-promotion
+          dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-holder
           python3 scripts/smoke_api_contract.py
       - name: Test, build and typecheck Web
         working-directory: src/web
@@ -108,3 +137,84 @@ jobs:
 
       - name: Prove disposable pre-tenant resolver and effective ACL
         run: python3 scripts/probe_resolver_acl.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove disposable internal session storage and restore
+        run: python3 scripts/probe_session_store.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove disposable joined durable-session authority
+        run: python3 scripts/probe_joined_session.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove disposable opt-in booking ledger D3
+        run: python3 scripts/probe_booking_ledger.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove disposable joined booking confirmation D4
+        run: python3 scripts/probe_booking_confirm.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove disposable effective availability before D5 confirmation
+        run: python3 scripts/probe_effective_availability.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove versioned expiry on canonical booking ledger D6A
+        run: python3 scripts/probe_booking_hold.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B1 in-place hold promotion and reverse receipt FK
+        run: python3 scripts/probe_booking_promotion.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B2 immutable owner admission and expiry after revoke
+        run: python3 scripts/probe_booking_holder.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B3 enrolled hold qualification against current availability
+        run: python3 scripts/probe_enrolled_availability.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6C2 same-lease read-only expired pair observation
+        run: python3 scripts/probe_enrolled_recheck_joined.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6C3B1 mandatory rollback after provisional expiry
+        run: python3 scripts/probe_enrolled_abort_only.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2B2 isolated historical receipt and read-only reconciliation
+        run: python3 scripts/probe_historical_hold_receipt.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C1 native full-XID witness and mandatory rollback
+        run: python3 scripts/probe_pending_hold_witness.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C2A deferred exact original session, D2 and Hold
+        run: python3 scripts/probe_pending_hold_authority.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C2B deferred exact sealed D5 edition lease
+        run: python3 scripts/probe_pending_hold_policy.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C2C original availability after provisional release
+        run: python3 scripts/probe_pending_release_availability.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2D1A managed late edition and caller cancellation rollback
+        run: python3 scripts/probe_pending_release_availability.py --managed-expiry --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2D1B managed full graph rollback
+        run: python3 scripts/probe_pending_release_availability.py --managed-full-graph --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2D1C1 fresh facts after native row wait
+        run: python3 scripts/probe_pending_release_availability.py --managed-prewrite-row --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2D1C2 fresh facts between native resource waits
+        run: python3 scripts/probe_pending_release_availability.py --managed-prewrite-resource --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2D1C3 fresh facts before pair after native tenant wait
+        run: python3 scripts/probe_pending_release_availability.py --managed-prewrite-tenant --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2D1C4 independent D2 and Hold denial before native dispatch
+        run: python3 scripts/probe_pending_release_availability.py --managed-prewrite-admission --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C2C2 shared A2 coach on a separate A1 demand
+        run: python3 scripts/probe_shared_coach_availability.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove C3B2C2C3 exact scoped capacity and short-circuit
+        run: python3 scripts/probe_shared_coach_availability.py --capacity --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B4A exact holder preparation and native booking row lock
+        run: python3 scripts/probe_enrolled_prepare.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B4B sealed enrolled promotion and durable receipt
+        run: python3 scripts/probe_enrolled_executor.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove D6B5 atomic enrolled effects and D6B6 isolated recovery
+        run: python3 scripts/probe_enrolled_effects.py --pg-bin /usr/lib/postgresql/18/bin

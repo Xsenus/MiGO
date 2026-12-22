@@ -2,6 +2,18 @@ using MiGO.Booking.RaceProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--booking-ledger", var ledgerSocket])
+    return await D3BookingLedgerProof.RunAsync(ledgerSocket);
+
+if (args is ["--booking-hold", var holdSocket])
+    return await D6BookingHoldProof.RunAsync(holdSocket);
+
+if (args is ["--hold-promotion", var promotionSocket])
+    return await D6BookingPromotionProof.RunAsync(promotionSocket);
+
+if (args is ["--replace-revoked-enrolled-hold", var replaceSocket])
+    return await D6ReplaceEnrolledProof.RunAsync(replaceSocket);
+
 var socket = args.Length == 1 ? StandSocket.Find(args[0]) : null;
 if (socket is null || !Console.IsInputRedirected)
 {

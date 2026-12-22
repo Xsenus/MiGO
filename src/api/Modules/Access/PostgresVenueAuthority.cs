@@ -2,24 +2,29 @@ using Npgsql;
 
 namespace MiGO.Api.Modules.Access;
 
+// LegacyFixture сохраняет отдельные принятые пробы C1–C7. D2 выбирается явно и никогда не читает legacy session.
+internal enum VenueSessionAuthority { Durable = 1, LegacyFixture = 2 }
+
 // Общая SQL-граница авторитета для карточки и узкой команды. Нет cookie/route adapter или подключения DI.
 internal static class PostgresVenueAuthority
 {
-    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove)
+    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove, Guid? Admission)
     {
         internal RoleContext RoleContext(BookingSelection selected) => new(selected.Scope, selected.SubjectId, true);
         internal RoleAssignment Assignment(BookingSelection selected) => new(selected.Scope, selected.SubjectId,
             StandRole.VenueAdmin, true, MayMove ? StandPermit.MoveVenueBooking : StandPermit.None);
         internal bool SameAccess(Stamp next) =>
             Tenant == next.Tenant && Membership == next.Membership && Session == next.Session &&
-            Grant == next.Grant && MayMove == next.MayMove;
+            Grant == next.Grant && MayMove == next.MayMove && Admission == next.Admission;
     }
 
     internal static bool Valid(VerifiedVenueCalendarContext context, Guid venue, Guid booking) =>
+        ValidContext(context) && venue != Guid.Empty && booking != Guid.Empty;
+
+    internal static bool ValidContext(VerifiedVenueCalendarContext context) =>
         context.RegisteredPublicId is { Length: >= 1 and <= 80 } id && id[0] != '-' && id[^1] != '-' &&
         id.All(ch => char.IsAsciiLetterLower(ch) || char.IsAsciiDigit(ch) || ch == '-') &&
-        context.Session.SessionId != Guid.Empty && context.Session.Scope.Valid &&
-        venue != Guid.Empty && booking != Guid.Empty;
+        context.Session.SessionId != Guid.Empty && context.Session.Scope.Valid;
 
     internal static async Task<bool> MatchesRouteAsync(NpgsqlDataSource resolver, VerifiedVenueCalendarContext request,
         CancellationToken ct)
@@ -42,31 +47,97 @@ internal static class PostgresVenueAuthority
         return await bind.ExecuteScalarAsync(ct) is string value && value == expected;
     }
 
-    internal static async Task<Stamp?> ObserveAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
-        BookingSelection selection, Guid sessionId, CancellationToken ct)
+    internal static async Task<bool> BindAccessScopeAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        StandAccountScope scope, VenueSessionAuthority authority, CancellationToken ct)
     {
-        // Одна выборка auth-фактов в statement snapshot, одно время PostgreSQL на весь запрос.
-        await using var command = new NpgsqlCommand("""
-            WITH observed AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            SELECT t.revision, m.revision, s.revision, g.revision, v.data_revision, g.move_allowed
-            FROM migo_c1_read.session AS s
-            JOIN migo_c1_read.tenant_state AS t ON t.tenant_id = s.tenant_id
-            JOIN migo_c1_read.membership AS m ON (m.tenant_id,m.account_id) = (s.tenant_id,s.account_id)
-            JOIN migo_c1_read.venue_grant AS g ON (g.tenant_id,g.account_id) = (m.tenant_id,m.account_id)
-            JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (g.tenant_id,g.venue_id)
-            CROSS JOIN observed
-            WHERE s.tenant_id=@tenant AND s.session_id=@session AND s.account_id=@subject AND g.venue_id=@venue
-              AND t.enabled AND m.active AND g.active AND s.revoked_at IS NULL
-              AND s.starts_at <= observed.now AND observed.now < s.expires_at
-            """, connection, tx);
+        if (!await BindTenantAsync(connection, tx, scope.TenantId, ct))
+            return false;
+        if (authority == VenueSessionAuthority.LegacyFixture)
+            return true;
+        if (authority != VenueSessionAuthority.Durable)
+            return false;
+        var expected = scope.AccountId.ToString("D");
+        await using var bind = new NpgsqlCommand("SELECT pg_catalog.set_config('migo.session_subject_id', @subject, true)",
+            connection, tx);
+        bind.Parameters.AddWithValue("subject", expected);
+        return await bind.ExecuteScalarAsync(ct) is string value && value == expected;
+    }
+
+    internal static async Task<Stamp?> ObserveAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        BookingSelection selection, Guid sessionId, VenueSessionAuthority authority, CancellationToken ct)
+    {
+        // Оба SQL полностью статичны. D2 объединяет D1 и permission в одном snapshot этой же tx; fallback нет.
+        var sql = authority switch
+        {
+            VenueSessionAuthority.Durable => DurableSql,
+            VenueSessionAuthority.LegacyFixture => LegacySql,
+            _ => throw new InvalidOperationException("Не указан внутренний источник факта сессии."),
+        };
+        await using var command = new NpgsqlCommand(sql, connection, tx);
         AddScope(command, selection);
         command.Parameters.AddWithValue("subject", selection.SubjectId);
         command.Parameters.AddWithValue("session", sessionId);
         await using var r = await command.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct))
             return null;
-        var observed = new Stamp(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetBoolean(5));
+        var observed = new Stamp(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetBoolean(5),
+            r.IsDBNull(6) ? null : r.GetGuid(6));
         return await r.ReadAsync(ct) ? null : observed;
+    }
+
+    private const string LegacySql = """
+        WITH observed AS MATERIALIZED (SELECT clock_timestamp() AS now)
+        SELECT t.revision, m.revision, s.revision, g.revision, v.data_revision, g.move_allowed, NULL::uuid
+        FROM migo_c1_read.session AS s
+        JOIN migo_c1_read.tenant_state AS t ON t.tenant_id = s.tenant_id
+        JOIN migo_c1_read.membership AS m ON (m.tenant_id,m.account_id) = (s.tenant_id,s.account_id)
+        JOIN migo_c1_read.venue_grant AS g ON (g.tenant_id,g.account_id) = (m.tenant_id,m.account_id)
+        JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (g.tenant_id,g.venue_id)
+        CROSS JOIN observed
+        WHERE s.tenant_id=@tenant AND s.session_id=@session AND s.account_id=@subject AND g.venue_id=@venue
+          AND t.enabled AND m.active AND g.active AND s.revoked_at IS NULL
+          AND s.starts_at <= observed.now AND observed.now < s.expires_at
+        """;
+
+    private const string CurrentSessionCte = "WITH current_session AS MATERIALIZED (" + PostgresVerifiedSessionStore.CurrentRowsSql + ") ";
+
+    // Общие текущие D2 факты. Projection относится к карточке C1, а не к подтверждению новой D3 книги.
+    private const string DurableVenueFacts = """
+
+        FROM current_session s
+        JOIN migo_c1_read.tenant_state AS t ON t.tenant_id=s.tenant_id
+        JOIN migo_d2_scope.venue_admission AS a
+          ON (a.tenant_id,a.account_id,a.admission_id)=(s.tenant_id,s.account_id,s.admission_id)
+        JOIN migo_c1_read.venue_grant AS g ON (g.tenant_id,g.account_id,g.venue_id)=(a.tenant_id,a.account_id,a.venue_id)
+
+        """;
+
+    private const string DurableSql = CurrentSessionCte +
+        "SELECT t.revision,0::bigint,0::bigint,g.revision,v.data_revision,g.move_allowed,s.admission_id " + DurableVenueFacts + """
+        JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id)=(a.tenant_id,a.venue_id)
+        WHERE a.venue_id=@venue AND t.enabled AND g.active
+        """;
+
+    internal sealed record ConfirmStamp(long TenantRevision, long VenueGrantRevision, Guid Admission, Guid Permission);
+
+    internal static async Task<ConfirmStamp?> ObserveConfirmAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection scope, Guid session, CancellationToken ct)
+    {
+        // Та же D2 сессия/площадка, но отдельный token разрешения действия; move_allowed не участвует.
+        await using var q = new NpgsqlCommand(CurrentSessionCte +
+            "SELECT t.revision,g.revision,s.admission_id,p.permission_id " + DurableVenueFacts + """
+            JOIN migo_d4_confirm.venue_permission p ON (p.tenant_id,p.principal_id,p.admission_id,p.venue_id)=
+                (a.tenant_id,a.account_id,a.admission_id,a.venue_id)
+            WHERE a.venue_id=@venue AND t.enabled AND g.active AND p.revoked_at IS NULL
+            """, c, tx);
+        AddScope(q, scope);
+        q.Parameters.AddWithValue("session", session);
+        q.Parameters.AddWithValue("subject", scope.SubjectId);
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        if (!await rows.ReadAsync(ct))
+            return null;
+        var found = new ConfirmStamp(rows.GetInt64(0), rows.GetInt64(1), rows.GetGuid(2), rows.GetGuid(3));
+        return await rows.ReadAsync(ct) ? null : found;
     }
 
     internal static void AddScope(NpgsqlCommand command, BookingSelection selection)

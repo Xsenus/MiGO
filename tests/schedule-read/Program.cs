@@ -25,6 +25,84 @@ if (args.Length == 2 && args[0] is "--commit-move-receipt" or "--reconcile-move-
 if (args.Length == 2 && args[0] == "--persistent-booking-move")
     return await PersistentBookingMoveProof.RunAsync(args[1]);
 
+if (args is ["--confirm-effective-availability", var availabilitySocket])
+    return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
+
+if (args is ["--enrolled-hold-effects", var effectsSocket])
+    return await EnrolledHoldExecutionProof.RunAsync(effectsSocket, effects:true);
+
+if (args is ["--restore-enrolled-hold-effects", var restoreEffectsSocket])
+    return await EnrolledHoldExecutionProof.RunRestoreAsync(restoreEffectsSocket);
+
+if (args is ["--enrolled-hold-without-recorder", var noRecorderSocket])
+    return await EnrolledHoldEffectsProof.RunMissingRecorderAsync(noRecorderSocket);
+
+if (args is ["--execute-enrolled-hold", var executeEnrolledSocket])
+    return await EnrolledHoldExecutionProof.RunAsync(executeEnrolledSocket);
+
+if (args is ["--prepare-enrolled-hold", var prepareEnrolledSocket])
+    return await EnrolledHoldPrepareProof.RunAsync(prepareEnrolledSocket);
+
+if (args is ["--observe-expired-enrolled-pair", var joinedObservationSocket])
+    return await JoinedEnrolledRecheckProof.RunAsync(joinedObservationSocket);
+
+if (args is ["--prove-scoped-capacity-availability", var scopedCapacitySocket])
+    return await PendingHoldWitnessProof.RunScopedCapacityAsync(scopedCapacitySocket);
+
+if (args is ["--prove-shared-coach-availability", var sharedCoachAvailabilitySocket])
+    return await PendingHoldWitnessProof.RunSharedCoachAvailabilityAsync(sharedCoachAvailabilitySocket);
+
+if (args is ["--prove-managed-late-edition-rollback", var managedLateEditionSocket])
+    return await PendingHoldWitnessProof.RunManagedLateEditionAsync(managedLateEditionSocket);
+
+if (args is ["--prove-managed-full-graph-rollback", var managedFullGraphSocket])
+    return await PendingHoldWitnessProof.RunManagedFullGraphAsync(managedFullGraphSocket);
+
+if (args is ["--prove-managed-prewrite-row", var managedPrewriteRowSocket])
+    return await PendingHoldWitnessProof.RunManagedPrewriteRowAsync(managedPrewriteRowSocket);
+
+if (args is ["--prove-managed-prewrite-resource", var managedPrewriteResourceSocket])
+    return await PendingHoldWitnessProof.RunManagedPrewriteResourceAsync(managedPrewriteResourceSocket);
+
+if (args is ["--prove-managed-prewrite-tenant", var managedPrewriteTenantSocket])
+    return await PendingHoldWitnessProof.RunManagedPrewriteTenantAsync(managedPrewriteTenantSocket);
+
+if (args is ["--prove-managed-prewrite-admission", var managedPrewriteAdmissionSocket])
+    return await PendingHoldWitnessProof.RunManagedPrewriteAdmissionAsync(managedPrewriteAdmissionSocket);
+
+if (args is ["--prove-pending-release-availability", var releaseAvailabilitySocket])
+    return await PendingHoldWitnessProof.RunReleaseAvailabilityAsync(releaseAvailabilitySocket);
+
+if (args is ["--prove-pending-hold-policy", var pendingPolicySocket])
+    return await PendingHoldWitnessProof.RunPolicyAsync(pendingPolicySocket);
+
+if (args is ["--prove-pending-hold-authority", var pendingAuthoritySocket])
+    return await PendingHoldWitnessProof.RunAuthorityAsync(pendingAuthoritySocket);
+
+if (args.Length == 2 && args[0] is "--seed-pending-hold-witness" or "--prove-pending-hold-witness")
+    return await PendingHoldWitnessProof.RunAsync(args[1], seed: args[0] == "--seed-pending-hold-witness");
+
+if (args is ["--reconcile-historical-hold", var historicalHoldSocket])
+    return await HistoricalHoldReceiptProof.RunAsync(historicalHoldSocket);
+
+if (args is ["--abort-provisional-expiry", var abortExpirySocket])
+    return await ProvisionalExpiryAbortProof.RunAsync(abortExpirySocket);
+
+if (args is ["--enrolled-hold-availability", var enrolledAvailabilitySocket])
+    return await EnrolledHoldAvailabilityProof.RunAsync(enrolledAvailabilitySocket);
+
+if (args is ["--enrolled-hold-holder", var holderSocket])
+    return await EnrolledHoldHolderProof.RunAsync(holderSocket);
+
+if (args is ["--confirm-durable-booking", var confirmSocket])
+    return await DurableBookingConfirmProof.RunAsync(confirmSocket);
+
+if (args.Length == 2 && args[0] == "--joined-durable-session")
+    return await JoinedDurableSessionProof.RunAsync(args[1]);
+
+if (args.Length == 2 && args[0] is "--session-store-live" or "--session-store-restored")
+    return await DurableSessionStoreProof.RunAsync(args[1], restored: args[0] == "--session-store-restored");
+
 if (args.Length == 2 && args[0] is "--persistent-booking-read" or "--persistent-booking-reopened")
     return await PersistentAuthorityProof.RunAsync(args[1], reopened: args[0] == "--persistent-booking-reopened");
 

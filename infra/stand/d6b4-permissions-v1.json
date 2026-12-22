@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "standOnly": true,
+  "postgresMajor": 18,
+  "baseAvailabilityManifest": "d6b3-permissions-v1.json",
+  "preparedActorAdditionalExecute": "migo_d6b4_gate.lock_original()",
+  "rowGuardRole": "migo_d6b4_row_guard",
+  "rowGuard": {
+    "usage": [
+      "migo_booking",
+      "migo_catalog",
+      "migo_d6b4_gate",
+      "migo_session_store"
+    ],
+    "execute": [
+      "migo_catalog.tenant_scope()",
+      "migo_d6b4_gate.allowed_org(uuid)",
+      "migo_d6b4_gate.held_windows()",
+      "migo_d6b4_gate.lock_original()",
+      "migo_session_store.scope_uuid(text)"
+    ],
+    "select": {
+      "migo_booking.booking": "tenant_id id current_snapshot_id state holder_account_id holder_venue_id"
+    },
+    "update": {
+      "migo_booking.booking": "state"
+    }
+  }
+}

@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "standOnly": true,
+  "postgresMajor": 18,
+  "roles": {
+    "migo_c2c_policy_read": {
+      "usage": [
+        "migo_c3b2c1_guard",
+        "migo_catalog",
+        "migo_d5_availability"
+      ],
+      "select": {
+        "migo_c3b2c1_guard.witness": "command_xid tenant venue resources",
+        "migo_catalog.venue": "tenant_id id timezone_name",
+        "migo_d5_availability.publication": "tenant_id venue_id revision",
+        "migo_d5_availability.edition": "tenant_id venue_id revision zone_name horizon valid_from valid_until",
+        "migo_d5_availability.resource_scope": "tenant_id venue_id revision resource_id open_count break_count closed_count",
+        "migo_d5_availability.effective_window": "tenant_id venue_id revision resource_id kind ordinal span"
+      }
+    },
+    "migo_c2c_occupancy_read": {
+      "usage": [
+        "migo_c3b2c1_guard",
+        "migo_catalog",
+        "migo_booking"
+      ],
+      "select": {
+        "migo_c3b2c1_guard.witness": "command_xid tenant resources game pads",
+        "migo_booking.allocation": "tenant_id resource_id during state"
+      }
+    }
+  },
+  "shape": {
+    "origin": true,
+    "policies": [
+      [
+        "migo_booking.allocation",
+        "c2c_occupancy_exact",
+        "r",
+        "(state = ANY (ARRAY['held'::text, 'confirmed'::text])) AND (EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n     CROSS JOIN generate_series(1, 2) i(n)\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND allocation.tenant_id = w.tenant AND allocation.resource_id = w.resources[i.n] AND allocation.during && tstzrange(lower(w.game) - make_interval(secs => w.pads[2 * i.n - 1]::double precision), upper(w.game) + make_interval(secs => w.pads[2 * i.n]::double precision), '[)'::text)))",
+        null,
+        [
+          "migo_c2c_occupancy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_c3b2c1_guard.witness",
+        "c2c_live_xid",
+        "r",
+        "command_xid = pg_current_xact_id_if_assigned() AND tenant = migo_catalog.tenant_scope()",
+        null,
+        [
+          "migo_c2c_occupancy_read",
+          "migo_c2c_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_catalog.venue",
+        "c2c_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND venue.tenant_id = w.tenant AND venue.id = w.venue))",
+        null,
+        [
+          "migo_c2c_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.edition",
+        "c2c_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND edition.tenant_id = w.tenant AND edition.venue_id = w.venue))",
+        null,
+        [
+          "migo_c2c_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.effective_window",
+        "c2c_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND effective_window.tenant_id = w.tenant AND effective_window.venue_id = w.venue AND (effective_window.resource_id = ANY (w.resources))))",
+        null,
+        [
+          "migo_c2c_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.publication",
+        "c2c_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND publication.tenant_id = w.tenant AND publication.venue_id = w.venue))",
+        null,
+        [
+          "migo_c2c_policy_read"
+        ],
+        true,
+        true
+      ],
+      [
+        "migo_d5_availability.resource_scope",
+        "c2c_policy_exact",
+        "r",
+        "(EXISTS ( SELECT\n   FROM migo_c3b2c1_guard.witness w\n  WHERE w.command_xid = pg_current_xact_id_if_assigned() AND resource_scope.tenant_id = w.tenant AND resource_scope.venue_id = w.venue AND (resource_scope.resource_id = ANY (w.resources))))",
+        null,
+        [
+          "migo_c2c_policy_read"
+        ],
+        true,
+        true
+      ]
+    ],
+    "closedActors": true,
+    "privateWitness": true
+  }
+}

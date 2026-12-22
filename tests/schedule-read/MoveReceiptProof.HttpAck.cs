@@ -25,7 +25,7 @@ internal static partial class MoveReceiptProof
         internal VenueBookingMoveCommand Command { get; } = command;
         internal AckOperation Operation { get; } = operation;
         internal TaskCompletionSource PostCommit { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource RequestAborted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal StandNativeRequestAbort RequestAborted { get; } = new();
         internal TaskCompletionSource<AckOutcome?> Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -71,7 +71,7 @@ internal static partial class MoveReceiptProof
             var command = new VenueBookingMoveCommand(V1, Booking, B1New, 5, LostAckKey);
             var receipt = new VenueBookingMoveReceipt(Booking, B1New, 6);
             var effects = new StandEfBookingCas(collectEvidence: true);
-            var api = new PostgresVenueBookingMove(resolver, writer, effects);
+            var api = new PostgresVenueBookingMove(resolver, writer, effects, VenueSessionAuthority.LegacyFixture);
             var tickets = new ConcurrentDictionary<string, AckTicket>(StringComparer.Ordinal);
             await using var app = CreateReceiptProofHost();
             app.MapPost(AbortPath, async (HttpContext http) =>
@@ -86,7 +86,7 @@ internal static partial class MoveReceiptProof
                 if (!body.AsSpan().SequenceEqual("{}"u8))
                     return Reject();
 
-                using var native = http.RequestAborted.Register(() => ticket.RequestAborted.TrySetResult());
+                ticket.RequestAborted.Bind(http.RequestAborted);
                 using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct, http.RequestAborted);
                 ObservedVenueBookingMove? result = null;
                 AckOutcome? end = null;
@@ -169,13 +169,13 @@ internal static partial class MoveReceiptProof
                         stage = "client-rst-before-readable-response";
                         // Никакого pending client read при закрытии: проверяем ноль байтов и отсутствие EOF неблокирующим опросом.
                         Require(clientSocket.Available == 0 && !clientSocket.Poll(0, SelectMode.SelectRead) &&
-                                !interrupted.Finished.Task.IsCompleted && !interrupted.RequestAborted.Task.IsCompleted,
+                                !interrupted.Finished.Task.IsCompleted && !interrupted.RequestAborted.IsRequested,
                             "До закрытия клиента появился читаемый ответ/EOF либо обработчик завершился.");
                         clientSocket.LingerState = new(true, 0);
                         clientSocket.Dispose();
                     }
                     stage = "wait-native-request-aborted";
-                    await interrupted.RequestAborted.Task.WaitAsync(ct);
+                    await interrupted.RequestAborted.WaitAsync(ct);
                     stage = "wait-handler-after-native-abort";
                     Require(await interrupted.Finished.Task.WaitAsync(ct) is { Aborted: true, ResponseStarted: false } completed &&
                             completed.Move == new ObservedVenueBookingMove(new(VenueBookingMoveStatus.Committed, receipt),

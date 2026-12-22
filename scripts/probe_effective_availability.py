@@ -1,0 +1,179 @@
+"""D5: versioned effective windows и D4 запись на той же PostgreSQL D3 книге, без внешнего транспорта."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+import tempfile
+
+from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
+from persistent_move_restore_proof import cluster_marker, quoted_roles
+from probe_booking_confirm import MANIFEST as D4_CONTRACT, WRITER, check_manifest, migrate as verify_confirm_profile, setup_d4_writer, verify_migrations
+from probe_booking_hold import migrate as apply_hold
+from probe_booking_holder import migrate as apply_holder
+from probe_booking_promotion import migrate as apply_promotion
+from probe_joined_session import CONTRACT as D2_CONTRACT, manifest_matches, metadata, setup as setup_d2
+from probe_resolver_acl import bootstrap, require
+from run_stand import Database, ROOT, clean_env
+
+VERSION = "20261217000300_AvailabilityPolicyBaseline"
+HISTORY = 'migo_meta."__AvailabilityPolicyMigrationsHistory"'
+ACL = ROOT / "infra/stand/d5-availability-bridge.sql"
+MANIFEST = ROOT / "infra/stand/d5-permissions-v1.json"
+GUARD = "migo_d5_reader_guard"
+LOGIN = ("migo_probe_resolver",WRITER)
+
+
+def migrate(db,dotnet,*,reject=False):
+    with db.migrator_lease() as password:
+        got = subprocess.run([dotnet,MIGRATOR,"--effective-availability",db.socket],cwd=ROOT,env=db.env,
+                              input=password+"\n",text=True,capture_output=True,timeout=18)
+    db.assert_migrator_revoked()
+    require(got.returncode != 0 and "SQLSTATE 23514" in got.stderr and
+            "применение внутреннего источника доступности" in got.stderr if reject else
+            got.returncode == 0 and "Внутренняя версия источника доступности подтверждена." in got.stdout,
+            "Неожиданный результат opt-in D5 Up.")
+
+
+def effective(db,contract,d4,*,drift=""):
+    expected = set()
+    for role,spec in ((WRITER,d4),(WRITER,contract["writerOverlay"]),(GUARD,contract["readerGuard"])):
+        for p in ("usage","execute"):
+            expected.update((role,p.upper(),name,"") for name in spec.get(p,[]))
+        for p in ("select","insert"):
+            expected.update((role,p.upper(),table,column) for table,columns in spec.get(p,{}).items()
+                            for column in columns.split())
+    actual = json.loads(bootstrap(db,"effective D5 writer/NOLOGIN definer",f"""
+      BEGIN; {drift}
+      {metadata(quoted_roles((WRITER,GUARD)))}
+      ROLLBACK;
+    """))
+    ddl = contract["bridge"]
+    bridge = bootstrap(db,"единственный scoped bridge",f"""
+      SELECT count(*)=1 AND bool_and(pg_get_userbyid(p.proowner)='{ddl["owner"]}' AND p.prosecdef
+                 AND p.proconfig=ARRAY['search_path={ddl["searchPath"]}']
+                 AND NOT EXISTS (SELECT FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0))
+         FROM pg_proc p WHERE pronamespace='migo_d5_bridge'::regnamespace;
+    """)
+    return (set(map(tuple,actual["rights"]))==expected and actual["actors"]=={WRITER:True,GUARD:True}
+            and actual["owners"] and not actual["memberships"] and bridge=="t"
+            and bootstrap(db,"закрытые D5 namespaces для migo_api", """
+                SELECT NOT has_schema_privilege('migo_api','migo_d5_availability','USAGE,CREATE')
+                   AND NOT has_schema_privilege('migo_api','migo_d5_bridge','USAGE,CREATE');
+                """)=="t")
+
+
+def install_bridge(db,contract):
+    bootstrap(db,"отдельный NOLOGIN bridge definer",
+              f"CREATE ROLE {GUARD} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;",
+              database="postgres")
+    signature=contract["bridge"]["signature"]
+    bootstrap(db,"закрыть D5 scoped occupancy bridge", "BEGIN; SET LOCAL ROLE migo_owner;\n"+
+              ACL.read_text(encoding="utf-8")+f"""
+              RESET ROLE; ALTER FUNCTION {signature} OWNER TO {GUARD};
+              GRANT USAGE ON SCHEMA migo_d5_bridge TO {WRITER};
+              GRANT EXECUTE ON FUNCTION {signature} TO {WRITER}; COMMIT;
+              """)
+
+
+def run(db,dotnet,contract,d4):
+    roles = quoted_roles(LOGIN)
+    passwords=[secrets.token_hex(24) for _ in LOGIN]
+    try:
+        bootstrap(db,"временные D5 fixture LOGIN", "BEGIN;"+"".join(
+            f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {actor};"
+            for actor,secret in zip(LOGIN,passwords,strict=True))+"COMMIT;")
+        got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--confirm-effective-availability",db.socket],
+                           cwd=ROOT,env=db.env,input="\n".join([*passwords,db.owner_password])+"\n",
+                           text=True,capture_output=True,timeout=28)
+        facts=[line for line in got.stdout.splitlines() if line.startswith("Availability D5: ")]
+        parity=[line for line in got.stdout.splitlines() if line.startswith("D5 parity C3B2A: ")]
+        info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
+                   and len(line)<=230),"без безопасного сообщения")
+        require(got.returncode==0 and len(facts)==4 and len(parity)==1,f"D5 runtime не подтверждён (код {got.returncode}): {info}")
+        print("\n".join([*facts,*parity]),flush=True)
+    finally:
+        bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
+            f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
+            for actor in LOGIN)+"COMMIT;")
+        require(bootstrap(db,"отвязка реквизитов и backend D5",f"""
+            SELECT NOT EXISTS (SELECT FROM pg_authid WHERE rolname IN ({roles})
+                AND (rolcanlogin OR rolpassword IS NOT NULL OR has_database_privilege(oid,'migo_stand','CONNECT')))
+               AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({roles}));
+            """)=="t" and effective(db,contract,d4),"Остались D5 LOGIN/backend или отличается ACL.")
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
+    parser.add_argument("--dotnet",default="dotnet")
+    args=parser.parse_args()
+    if (os.name!="posix" or os.uname().sysname!="Linux" or os.geteuid()==0 or not MIGRATOR.is_file()
+        or not SCHEDULE_READ_PROBE.is_file()):
+        parser.error("Нужны непривилегированный Linux, PG18 и Release мигратора/пробы.")
+
+    def interrupted(_signal,_frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,interrupted)
+    try:
+        contract=json.loads(MANIFEST.read_text(encoding="utf-8"))
+        d4=json.loads(D4_CONTRACT.read_text(encoding="utf-8"))
+        require(contract["version"]==1 and contract["standOnly"] and contract["postgresMajor"]==18
+                and contract["bridge"]["owner"]==GUARD,"Неизвестный D5 manifest.")
+        with tempfile.TemporaryDirectory(prefix="migo-stand-") as folder:
+            location=Path(folder)
+            db=Database(args.pg_bin.resolve(),location,clean_env())
+            db.initialize()
+            with db.start():
+                cluster_marker(db)
+                db.bootstrap()
+                db.migrate(args.dotnet,MIGRATOR,prove_failure=False)
+                apply_catalog(db,args.dotnet)
+                fixtures(db)
+                migrate(db,args.dotnet,reject=True)
+                require(bootstrap(db,"отказ без D4","SELECT to_regnamespace('migo_d5_availability') IS NULL;")=="t",
+                        "D5 создала схему до prerequisite.")
+                verify_migrations(db,args.dotnet)
+                migrate(db,args.dotnet)
+                migrate(db,args.dotnet)
+                apply_hold(db,args.dotnet) # D5 продолжает работать при явной установке D6A над книгой.
+                verify_confirm_profile(db,args.dotnet) # Уже установленный D4 повторно разрешён после защитного D6 Up.
+                apply_promotion(db,args.dotnet) # Обычный D4/D5 Confirm также должен работать после D6B1.
+                apply_holder(db,args.dotnet) # D4 direct Confirm остаётся без holder и на этой версии.
+                verify_confirm_profile(db,args.dotnet)
+                require(bootstrap(db,"deferred exact confirmed-only D4 receipt", """
+                    SELECT condeferred AND condeferrable AND convalidated
+                    FROM pg_constraint WHERE conrelid='migo_d4_confirm.receipt'::regclass AND conname='d6_receipt_requires_confirmed';
+                """)=="t","D6 не защитил success receipt существующего D4.")
+
+                require(bootstrap(db,"D5 separate history и FORCE RLS",f"""
+                    SELECT (SELECT array_agg("MigrationId") FROM {HISTORY})=ARRAY['{VERSION}']::varchar[]
+                       AND (SELECT count(*)=4 AND bool_and(relrowsecurity AND relforcerowsecurity
+                                                          AND pg_get_userbyid(relowner)='migo_owner')
+                            FROM pg_class WHERE relkind='r' AND relnamespace='migo_d5_availability'::regnamespace)
+                       AND to_regnamespace('migo_d5_bridge') IS NULL
+                       AND NOT has_schema_privilege('migo_api','migo_d5_availability','USAGE,CREATE');
+                    """)=="t","История/ACL D5 не соответствуют versioned opt-in.")
+                print("Availability D5: missing prerequisite denied; independent idempotent Up, FORCE RLS, no runtime grants.",flush=True)
+                setup_d2(db)
+                setup_d4_writer(db)
+                require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8"))) and check_manifest(db,d4),
+                        "D2/D4 fixture gates failed before D5.")
+                install_bridge(db,contract)
+                require(effective(db,contract,d4) and not effective(db,contract,d4,drift=
+                    "GRANT SELECT (booking_id) ON migo_booking.allocation TO migo_d5_reader_guard;")
+                    and effective(db,contract,d4),"Точные D5 definer/overlay grants или fail-closed drift не подтверждены.")
+                print("Availability D5: exact D4 extension/NOLOGIN manifest, unwanted occupancy booking ID grant rejected.",flush=True)
+                run(db,args.dotnet,contract,d4)
+        require(not location.exists(),"Временный D5 кластер не удалён.")
+        print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as error:
+        raise SystemExit(str(error)) from None
+
+
+if __name__=="__main__":
+    main()
