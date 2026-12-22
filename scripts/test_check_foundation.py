@@ -5,6 +5,21 @@ from pathlib import Path
 from check_foundation import REQUIRED, ROOT, TASK, check, check_preview, check_roadmap
 
 
+def synthetic_roadmap(accepted):
+    # Переключаем отметки только во временной копии реального графа.
+    roadmap = (ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8")
+    evidence = []
+
+    def mark(match):
+        task = match[3]
+        if accepted(task):
+            evidence.append(f"| {task} | принято | гипотеза | тест графа |")
+        # TASK захватывает строку зависимостей эпика: сохраняем остальной текст без правок.
+        offset = match.start(2) - match.start(0)
+        return match[0][:offset] + ("x" if accepted(task) else " ") + match[0][offset + 1:]
+
+    return TASK.sub(mark, roadmap), "\n".join(evidence)
+
 class FoundationTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -88,26 +103,14 @@ class FoundationTest(unittest.TestCase):
         self.assertIn("Malformed child dependencies", "\n".join(check_roadmap(content, "")))
 
     def synthetic_acceptance(self, accepted):
-        # Переключаем отметки только во временной копии реального графа.
-        roadmap = (ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8")
-        evidence = []
-
-        def mark(match):
-            task = match[3]
-            if accepted(task):
-                evidence.append(f"| {task} | принято | гипотеза | тест графа |")
-            # TASK захватывает строку зависимостей эпика: сохраняем остальной текст без правок.
-            offset = match.start(2) - match.start(0)
-            return match[0][:offset] + ("x" if accepted(task) else " ") + match[0][offset + 1:]
-
-        return check_roadmap(TASK.sub(mark, roadmap), "\n".join(evidence))
+        return check_roadmap(*synthetic_roadmap(accepted))
 
     def test_g1_keeps_all_internal_g0_requirements(self):
         base_open = {"MIGO-D02", "MIGO-D02-05"}
 
         def accepted(task):
             return task not in base_open and not task.startswith(
-                ("MIGO-303", "MIGO-304", "MIGO-4")
+                ("MIGO-206", "MIGO-303", "MIGO-304", "MIGO-4")
             )
 
         self.assertEqual([], self.synthetic_acceptance(accepted))
