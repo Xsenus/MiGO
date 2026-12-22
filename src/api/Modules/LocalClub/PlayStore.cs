@@ -41,13 +41,15 @@ internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revis
 
 internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, PlayEvent Game)
 {
-    internal object Show(string actor)
+    internal object Show(string actor, HashSet<Guid> settled)
     {
         var g = Game;
         var local = ClubRules.Local(g.Starts);
         var offer = g.Queue.Offer;
         var admin = actor == "admin";
         var seats = g.Seats.Where(s => admin || s.Actor == actor).ToArray();
+        var requests = seats.Where(s => s.State == "refund_requested").ToArray();
+        var refunded = requests.Where(s => settled.Contains(s.Id)).Sum(s => s.Amount);
         return new
         {
             Id, Revision, Court, Coach, date = ClubRules.Date(local), start = ClubRules.Time(local),
@@ -57,7 +59,7 @@ internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, Pla
             canRejoin = g.Terms.Seats.Rejoin == true || !g.Queue.Closed.Contains(actor),
             reserved = offer is not null, nominees = admin ? g.Queue.Waiting : null,
             offer = offer?.Actor == actor ? new { offer.Id, until = ClubRules.Local(offer.Until) } : null,
-            refunds = seats.Where(s => s.State == "refund_requested").Sum(s => s.Amount),
+            refunds = requests.Sum(s => s.Amount) - refunded, refunded,
             participants = admin ? seats.Where(s => s.State == "confirmed").Select(s => s.Actor).ToArray() : null
         };
     }
@@ -117,19 +119,25 @@ internal sealed partial class ClubStore
     private static async Task<object[]> Board(NpgsqlConnection c, string actor, CancellationToken ct)
     {
         var now = await Now(c, ct);
-        var rows = new List<GameRow>();
+        var rows = new List<(GameRow Game, HashSet<Guid> Settled)>();
         await using (var list = Query(c, """
-            SELECT id,revision,court,coach,roster FROM club.game
+            SELECT id,revision,court,coach,roster,ARRAY(
+                SELECT a.seat_id FROM club.game_refund_ack a
+                WHERE (a.tenant,a.venue,a.game_id)=(g.tenant,g.venue,g.id)
+                  AND g.roster->'Terms' @> jsonb_build_object('Fee',a.amount)
+                  AND g.roster->'Seats' @> jsonb_build_array(jsonb_build_object(
+                    'Id',a.seat_id,'Actor',a.customer,'Amount',a.amount,'State','refund_requested'))
+            ) FROM club.game g
             WHERE tenant=1 AND venue=1 AND (starts >= $1 OR roster->>'Phase' IN ('decision','open'))
             ORDER BY starts,id LIMIT 101
             """, ClubRules.Midnight(now).UtcDateTime))
         await using (var r = await list.ExecuteReaderAsync(ct))
-            while (await r.ReadAsync(ct)) rows.Add(ReadGame(r));
+            while (await r.ReadAsync(ct)) rows.Add((ReadGame(r), r.GetFieldValue<Guid[]>(5).ToHashSet()));
         if (rows.Count > 100) throw new ClubFailure("limit");
         // On refresh, materialize only elapsed deadlines/expirations. Concurrent writers win the CAS.
         // Never expose an invitation that was not actually persisted.
         var board = new List<object>();
-        foreach (var row in rows)
+        foreach (var (row, settled) in rows)
         {
             var g = row.Game;
             var phase = g.Phase;
@@ -140,7 +148,7 @@ internal sealed partial class ClubStore
             {
                 current = await SaveGame(c, row, ct);
             }
-            board.Add(current.Show(actor));
+            board.Add(current.Show(actor, settled));
         }
         return board.ToArray();
     }
@@ -252,8 +260,9 @@ internal sealed partial class ClubStore
         foreach (var seat in g.Seats.Where(s => s.State == "refund_requested" && !refunds.Contains(s.Id)))
         {
             await using var request = Query(c, """
-                INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount) VALUES(1,1,$1,$2,$3,$4)
-                """, row.Id, seat.Id, seat.Actor, seat.Amount);
+                INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
+                VALUES(1,1,$1,$2,$3,$4,$5)
+                """, row.Id, seat.Id, seat.Actor, seat.Amount, checked(row.Revision + 1));
             await request.ExecuteNonQueryAsync(ct);
         }
         return await SaveGame(c, row, ct);

@@ -74,7 +74,8 @@ def check_play(api):
     queued = send(other, action("wait", full))["board"][0]
     leave = action("leave", queued)
     left = send(first, leave)["board"][0]
-    require(left["refunds"] == 45000 and left["offer"] is None, "A withdrawal lost its refund or exposed the offer")
+    require(left["refunds"] == 45000 and left.get("refunded") == 0 and left["offer"] is None,
+            "A withdrawal must request, not confirm, a private refund")
     require(send(first, leave)["board"][0] == left, "Repeated withdrawal changed its effect")
     offered = send(other)["board"][0]
     accept = action("accept", offered, offer=offered["offer"]["id"], fee=45000)
@@ -115,4 +116,16 @@ def check_play(api):
         time.sleep(0.15)
     require(recipient == ["seat_offer"] and withdrawn == ["refund_requested"] and not notices("admin"),
             "Private local notice missing, duplicated or sent to the wrong role")
-    print("Open Play: atomic calendar claims, last seat, queue, private invitation, replay and refund request OK.")
+    deadline = time.monotonic() + 26
+    while True:
+        updated = send(first)["board"][0]
+        if updated["refunded"] == 45000:
+            break
+        require(time.monotonic() < deadline, "Missing mock seat confirmation")
+        time.sleep(0.5)
+    require(updated["refunds"] == 0 and updated["count"] == 1 and not updated["registered"]
+            and updated["revision"] == send(other)["board"][0]["revision"], "Unexpected game change on refund")
+    require(send(other)["board"][0]["refunded"] == 0 and send("admin")["board"][0]["refunded"] == 45000,
+            "A new occupant inherited the previous seat refund")
+    require(send(first, leave)["board"][0] == updated, "Replayed exit reissued a refund")
+    print("Open Play: atomic calendar claims, last seat, queue, private invitation, replay and refund ACK OK.")

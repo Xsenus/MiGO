@@ -16,6 +16,7 @@ type Game = {
   terms: Rules; phase: "open" | "decision" | "running" | "cancelled" | "started"; deadline: string;
   count: number; waitingCount: number; registered: boolean; waiting: boolean; canRejoin: boolean;
   reserved: boolean; offer?: { id: string; until: string }; nominees?: Player[]; participants?: Player[]; refunds: number;
+  refunded: number;
 };
 type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | "wait" | "hold" | "cancel" | "invite";
 type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number;
@@ -92,6 +93,7 @@ function Match({ game: g, actor, apply }: { game: Game; actor: Actor; apply: (ch
     {g.participants?.length ? <p>Играют {g.participants.map(id => names[id]).join(", ")}</p> : null}
     {phase === "decision" && <p>Игроков меньше минимума. Запись приостановлена до решения администратора.</p>}
     {g.refunds > 0 && <p className={s.refund}>Запрошен возврат {price(g.refunds)}. Подтверждения ещё нет.</p>}
+    {g.refunded > 0 && <p><strong>Возвращено {price(g.refunded)}</strong> · тестовая операция</p>}
     {actor === "admin" ? <>
       {phase === "decision" && <div className={s.actions}>
         <button className={s.primary} onClick={() => act("hold")}>Провести игру</button>

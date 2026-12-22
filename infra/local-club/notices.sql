@@ -101,7 +101,7 @@ CREATE TRIGGER booking_event AFTER INSERT ON club.receipt FOR EACH ROW EXECUTE F
 CREATE TRIGGER line_event AFTER UPDATE ON club.court_line FOR EACH ROW EXECUTE FUNCTION club.enqueue_notice();
 CREATE TRIGGER game_event AFTER UPDATE ON club.game FOR EACH ROW EXECUTE FUNCTION club.enqueue_notice();
 
--- Simulate the separate provider result only for ordinary, fully paid, early cancellations.
+-- Simulate separate provider results for ordinary early cancellations and paid seats.
 -- No role reachable from an HTTP request has INSERT or EXECUTE on this path.
 CREATE ROLE club_simulator NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA club TO club_simulator;
@@ -113,6 +113,15 @@ CREATE POLICY simulate_refunds ON club.refund_ack TO club_simulator
 GRANT SELECT(tenant,venue,id,version,customer,price,currency,payment,status) ON club.entry TO club_simulator;
 GRANT SELECT(tenant,venue,entry_id,version,action,snapshot,recorded_at) ON club.receipt TO club_simulator;
 GRANT SELECT,INSERT ON club.refund_ack TO club_simulator;
+CREATE POLICY simulate_game ON club.game FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
+CREATE POLICY simulate_game_history ON club.play_log FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
+CREATE POLICY simulate_game_requests ON club.game_refund FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
+CREATE POLICY simulate_game_ack ON club.game_refund_ack TO club_simulator
+    USING(club.scoped(tenant,venue)) WITH CHECK(club.scoped(tenant,venue));
+GRANT SELECT(tenant,venue,id,revision,roster) ON club.game TO club_simulator;
+GRANT SELECT(tenant,venue,game_id,seat_id,action,actor,amount,revision) ON club.play_log TO club_simulator;
+GRANT SELECT ON club.game_refund TO club_simulator;
+GRANT SELECT,INSERT ON club.game_refund_ack TO club_simulator;
 CREATE FUNCTION club.simulate_refunds(t int, v int) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     INSERT INTO club.refund_ack(tenant,venue,entry_id,version,customer,amount,currency)
@@ -128,7 +137,32 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
             'id',e.id,'customer',e.customer,'price',e.price,'currency',e.currency,
             'version',p.version,'status','confirmed','payment','paid'))
       AND NOT EXISTS (SELECT FROM club.refund_ack a WHERE (a.tenant,a.venue,a.entry_id)=(t,v,e.id))
-    ORDER BY r.recorded_at,e.id LIMIT 8 ON CONFLICT DO NOTHING
+    ORDER BY r.recorded_at,e.id LIMIT 8 ON CONFLICT DO NOTHING;
+
+    INSERT INTO club.game_refund_ack(tenant,venue,game_id,seat_id,customer,amount,release_revision,currency)
+    SELECT t,v,f.game_id,f.seat_id,f.customer,f.amount,f.release_revision,e.currency
+    FROM club.game_refund f
+    JOIN club.game g ON (g.tenant,g.venue,g.id)=(t,v,f.game_id)
+    JOIN club.entry e ON (e.tenant,e.venue,e.id)=(t,v,f.game_id)
+    JOIN club.play_log purchase ON (purchase.tenant,purchase.venue,purchase.game_id,purchase.seat_id)
+        =(t,v,f.game_id,f.seat_id)
+    JOIN club.play_log removal ON (removal.tenant,removal.venue,removal.game_id,removal.revision)
+        =(t,v,f.game_id,f.release_revision)
+    WHERE f.tenant=t AND f.venue=v AND f.requested_at<=statement_timestamp()-interval '20 seconds'
+      AND e.customer='openplay' AND e.currency='RUB' AND e.status IN ('confirmed','cancelled')
+      AND (e.status='cancelled')=(g.roster->>'Phase'='cancelled')
+      AND purchase.action IN ('join','accept') AND purchase.actor=f.customer AND purchase.amount=f.amount
+      AND purchase.revision<f.release_revision AND f.release_revision<=g.revision
+      AND ((removal.action='cancel' AND removal.actor='admin' AND e.status='cancelled')
+           OR (removal.action='leave' AND removal.actor=f.customer))
+      AND g.roster->'Terms' @> jsonb_build_object('Fee',f.amount)
+      AND g.roster->'Seats' @> jsonb_build_array(jsonb_build_object(
+            'Id',f.seat_id,'Actor',f.customer,'Amount',f.amount,'State','refund_requested'))
+      AND (SELECT count(*) FROM jsonb_array_elements(g.roster->'Seats') s
+           WHERE s->>'Id'=f.seat_id::text)=1
+      AND NOT EXISTS (SELECT FROM club.game_refund_ack a WHERE
+          (a.tenant,a.venue,a.game_id,a.seat_id)=(t,v,f.game_id,f.seat_id))
+    ORDER BY f.requested_at,f.game_id,f.seat_id LIMIT 8 ON CONFLICT DO NOTHING
 $$;
 ALTER FUNCTION club.simulate_refunds(int,int) OWNER TO club_simulator;
 GRANT EXECUTE ON FUNCTION club.simulate_refunds(int,int) TO club_dispatch;

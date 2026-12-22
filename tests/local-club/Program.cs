@@ -129,11 +129,12 @@ await Probe(1,1,"admin",1,"SELECT * FROM club.court_line","42501");
 await Probe(1,1,"guest",0,"SELECT * FROM club.line_log","42501");
 await Probe(1,1,"finance",0,"SELECT * FROM club.play_log","42501",report:true);
 await Probe(1,1,"finance",0,"SELECT * FROM club.game_refund","42501",report:true);
+await Probe(1,1,"finance",0,"SELECT * FROM club.game_refund_ack","42501",report:true);
 await Run(init, """
     INSERT INTO club.game(tenant,venue,id,starts,court,coach,revision,roster)
     SELECT tenant,venue,id,starts,court,coach,1,'{}'::jsonb FROM club.entry;
-    INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount)
-    SELECT tenant,venue,id,gen_random_uuid(),'player',100 FROM club.game;
+    INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
+    SELECT tenant,venue,id,gen_random_uuid(),'player',100,2 FROM club.game;
     INSERT INTO club.court_line(tenant,venue,id,starts,court,coach,policy,waiting,revision,offer_id,offered_to,expires)
     SELECT tenant,venue,id,'2099-01-01 09:00Z',court,coach,'{"Order":"manual"}','{}',1,
         '00000000-0000-0000-0000-000000000001','guest','2099-01-01 08:00Z' FROM club.game;
@@ -179,7 +180,7 @@ await using (var play = new NpgsqlConnection(games.ConnectionString))
 }
 await Run(init,"DELETE FROM club.line_log; DELETE FROM club.court_line; DELETE FROM club.game_refund; DELETE FROM club.game");
 // Separate payment and refund evidence in two clubs and two venues, using the same seat ID.
-await Run(init, """
+const string paidSeatFixture = """
     INSERT INTO club.access(tenant,venue,actor,enabled) VALUES (2,1,'openplay',false),(1,2,'openplay',false);
     INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)
     SELECT tenant,venue,gen_random_uuid(),'openplay',2,false,'2001-01-01 10:00Z','2001-01-01 11:00Z',
@@ -191,9 +192,10 @@ await Run(init, """
     INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount)
     SELECT tenant,venue,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),id,2,'join',
         '00000000-0000-0000-0000-000000000005',500 FROM club.game;
-    INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount)
-    SELECT tenant,venue,game_id,seat_id,actor,amount FROM club.play_log;
-    """);
+    INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
+    SELECT tenant,venue,game_id,seat_id,actor,amount,3 FROM club.play_log;
+    """;
+await Run(init,paidSeatFixture);
 await using (var c = await pool.OpenConnectionAsync())
 {
     await using var tx = await c.BeginTransactionAsync();
@@ -215,11 +217,12 @@ await using (var c = await pool.OpenConnectionAsync())
     await Check(c,"SELECT count(*)::int" + statements,0);
     await tx.RollbackAsync();
 }
-await Run(init,"""
+const string clearSeats = """
     DELETE FROM club.game_refund; DELETE FROM club.play_log; DELETE FROM club.game;
     DELETE FROM club.entry WHERE customer='openplay';
     DELETE FROM club.access WHERE actor='openplay' AND (tenant<>1 OR venue<>1);
-    """);
+    """;
+await Run(init,clearSeats);
 await Probe(1,1,"admin",1);
 await Probe(1,1,"owner",0,insert,"42501",report:true);
 await Probe(1,1,"finance",0,insert,"42501",report:true);
@@ -390,7 +393,59 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await VerifyReconciliation(false);
     await Run(init,"DELETE FROM club.refund_ack; DELETE FROM club.receipt; DELETE FROM club.entry; DELETE FROM club.outbox");
     Console.WriteLine("Local refund: payment amount, two clubs, branch isolation, concurrent ACK and discrepancy OK.");
+    await Run(init,paidSeatFixture);
+    await Run(init,"UPDATE club.game_refund SET requested_at=now()-interval '30 seconds'");
+    const string countSeatAck = "SELECT count(*)::int FROM club.game_refund_ack";
+    await queue.SettleTestRefunds(ct);
+    await Check(init,countSeatAck,0); // No decision in the log yet.
+    await Run(init,"""
+        INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action)
+        SELECT tenant,venue,'admin',gen_random_uuid(),decode(repeat('00',32),'hex'),id,3,'cancel' FROM club.game;
+        UPDATE club.game_refund SET customer='guest' WHERE tenant=1 AND venue=1;
+        """);
+    await queue.SettleTestRefunds(ct);
+    await Check(init,countSeatAck,0);
+    await Run(init,"UPDATE club.game_refund SET customer='player',amount=501 WHERE tenant=1 AND venue=1");
+    await queue.SettleTestRefunds(ct);
+    await Check(init,countSeatAck,0);
+    await Run(init,"UPDATE club.game_refund SET amount=500,release_revision=2 WHERE tenant=1 AND venue=1");
+    await queue.SettleTestRefunds(ct);
+    await Check(init,countSeatAck,0);
+    await Run(init,"UPDATE club.game_refund SET release_revision=3 WHERE tenant=1 AND venue=1");
+    await Task.WhenAll(queue.SettleTestRefunds(ct),queue.SettleTestRefunds(ct));
+    await queue.SettleTestRefunds(ct);
+    await Check(init,countSeatAck,1);
+    await Check(init,"SELECT tenant=1 AND venue=1 AND amount=500 AND customer='player' AND currency='RUB' FROM club.game_refund_ack",true);
+    await using (var read = new NpgsqlConnection(games.ConnectionString))
+    {
+        await read.OpenAsync();
+        await Check(read,countSeatAck,0);
+        await Run(read,"SET club.tenant='1';SET club.venue='1';SET club.actor='player'");
+        await Check(read,countSeatAck,1);
+        await Run(read,"SET club.actor='guest'");
+        await Check(read,countSeatAck,0);
+        await Run(read,"SET club.actor='admin'");
+        await Check(read,countSeatAck,1);
+        await Check(read,"SELECT NOT has_table_privilege('club.game_refund_ack','INSERT') AND NOT has_function_privilege('club.simulate_refunds(int,int)','EXECUTE')",true);
+        await Run(read,"SET club.tenant='2'");
+        await Check(read,countSeatAck,0);
+        await Run(read,"SET club.tenant='1';SET club.venue='2'");
+        await Check(read,countSeatAck,0);
+    }
+    await using (var read = await pool.OpenConnectionAsync())
+    {
+        await using var tx = await read.BeginTransactionAsync();
+        await Run(read,"SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'");
+        const string paid = " FROM club.seat_reconciliation(1,1,'2001-01-01 10:00Z','2001-01-01 11:00Z')";
+        await Check(read,"SELECT matched AND payment_state='refunded' AND amount=500" + paid,true);
+        await Run(init,"UPDATE club.play_log SET amount=499 WHERE action='join' AND tenant=1 AND venue=1");
+        await Check(read,"SELECT NOT matched AND payment_state<>'refunded'" + paid,true);
+        await tx.RollbackAsync();
+    }
+    await Run(init,"DELETE FROM club.game_refund_ack;" + clearSeats);
+    Console.WriteLine("Seat refunds: cancellation log, actor, amount, version, competing workers, finance and scope OK.");
 }
+await Probe(1,1,"admin",0,"INSERT INTO club.game_refund_ack DEFAULT VALUES","42501");
 await Probe(1,1,"player",0,"SELECT * FROM club.outbox","42501");
 await Probe(1,1,"admin",0,"SELECT club.simulate_refunds(1,1)","42501");
 await Probe(1,1,"finance",0,"SELECT club.simulate_refunds(1,1)","42501");

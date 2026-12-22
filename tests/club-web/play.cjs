@@ -117,9 +117,18 @@ async function capture(page, name) {
     await refresh(player);
     await expect(game(player,1)).toContainText("Запрошен возврат");
     await expect(game(player,2)).toContainText("Игра состоится");
+    await expect(game(player,3)).toContainText(/Возвращено 500/);
+    await expect(game(player,3)).not.toContainText("Запрошен возврат");
+    const mixed = await staff.request.post(base + "/reports/data", {
+      headers: {Origin:new URL(base).origin}, data: {actor:"finance",date:null},
+    });
+    assert.equal(mixed.status(),200);
+    const mixedSeats = (await mixed.json()).rows.filter(row=>row.seat);
+    assert.deepEqual(mixedSeats.map(r=>r.payment).sort(),["paid","paid","refunded","requested"]);
     await capture(player,"play-refund");
     await refresh(guest);
     await expect(game(guest,1)).not.toContainText("Запрошен возврат");
+    await expect(game(guest,3)).not.toContainText("Возвращено");
     await expect.poll(async () => (await inbox("player")).filter(n=>n.kind==="refund_requested").length,
       {timeout:5000}).toBe(2);
     const events = await inbox("player");
@@ -151,6 +160,16 @@ async function capture(page, name) {
     await player.locator("details summary").click();
     await expect(player.locator("details")).toContainText("Запрошен полный возврат за место");
     await capture(player,"inbox-player");
+    await guest.goto(base + "/play");
+    await ready(guest);
+    await role(guest,"player");
+    await ready(guest);
+    await expect.poll(async () => {
+      await refresh(guest);
+      return game(guest,1).innerText();
+    }, {timeout:26000,intervals:[500,1000]}).toContain("Возвращено 500");
+    await expect(game(guest,1)).not.toContainText("Запрошен возврат");
+    await capture(guest,"play-confirmed-320");
     for (const page of [staff, player, guest]) {
       await page.goto(base + "/reports");
       await page.locator("[data-club-report=owner]").waitFor();
@@ -163,17 +182,21 @@ async function capture(page, name) {
       assert.equal(report.date,date);
       const seats = report.rows.filter(row => row.seat);
       assert.equal(seats.length,4);
-      assert.equal(seats.filter(r=>r.payment==="requested").length,2);
+      assert.equal(seats.filter(r=>r.payment==="refunded").length,2);
       assert(seats.every(r=>r.matched && r.price===50000 && r.number.startsWith("OP-")));
-      assert.equal(report.total.requested,100000);
+      assert.equal(report.total.requested,0);
+      assert.equal(report.total.refunded,100000);
+      assert.equal(report.total.collected,200000);
+      assert.equal(report.total.net,100000);
       assert.equal(report.total.net, report.total.collected - report.total.refunded);
-      await expect(page.locator("tbody tr").filter({hasText:"Запрошен возврат"})).toHaveCount(2);
-      await expect(page.getByText(/Запрошен возврат на сумму/)).toContainText(/1\s?000/);
-      assert.equal((report.csv.match(/Запрошен возврат/g)||[]).length,2);
+      await expect(page.locator("tbody tr").filter({hasText:"Возвращено"})).toHaveCount(2);
+      await expect(page.getByText(/Запрошен возврат на сумму/)).toHaveCount(0);
+      assert.equal((report.csv.match(/Возвращено/g)||[]).length,2);
+      assert.doesNotMatch(report.csv,/Запрошен возврат/);
       assert.doesNotMatch(report.csv,/Саша|Женя|player|guest/);
       await capture(page,"play-finance-" + page.viewportSize().width);
     }
     assert.deepEqual(errors,[]);
-    console.log("Open Play: manual offer, deadline, two decisions, pending refunds, calendar, finance, CSV and axe OK");
+    console.log("Open Play: manual offer, deadline, two decisions, pending and settled refunds, calendar, finance, CSV and axe OK");
   } finally { await desktop.close(); await mobile.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

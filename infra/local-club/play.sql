@@ -49,8 +49,10 @@ GRANT SELECT, INSERT ON club.play_log TO club_play;
 CREATE TABLE club.game_refund (
     tenant int NOT NULL, venue int NOT NULL, game_id uuid NOT NULL, seat_id uuid NOT NULL,
     customer text NOT NULL CHECK (customer IN ('player','guest')), amount bigint NOT NULL CHECK(amount>0),
+    release_revision int NOT NULL CHECK(release_revision>1),
     requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY(tenant,venue,game_id,seat_id),
+    UNIQUE(tenant,venue,game_id,seat_id,customer,amount,release_revision),
     FOREIGN KEY(tenant,venue,game_id) REFERENCES club.game(tenant,venue,id)
 );
 ALTER TABLE club.game_refund ENABLE ROW LEVEL SECURITY;
@@ -59,6 +61,25 @@ CREATE POLICY own_refunds ON club.game_refund TO club_play
     USING (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'))
     WITH CHECK (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'));
 GRANT SELECT, INSERT ON club.game_refund TO club_play;
+CREATE INDEX game_refund_due ON club.game_refund(tenant,venue,requested_at,game_id,seat_id);
+
+-- Only the isolated simulator can acknowledge the exact request. Never overwrite the roster.
+CREATE TABLE club.game_refund_ack (
+    tenant int NOT NULL, venue int NOT NULL, game_id uuid NOT NULL, seat_id uuid NOT NULL,
+    customer text NOT NULL, amount bigint NOT NULL, release_revision int NOT NULL,
+    currency text NOT NULL CHECK(currency='RUB'),
+    confirmed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant,venue,game_id,seat_id),
+    FOREIGN KEY (tenant,venue,game_id,seat_id,customer,amount,release_revision)
+        REFERENCES club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
+);
+ALTER TABLE club.game_refund_ack ENABLE ROW LEVEL SECURITY;
+ALTER TABLE club.game_refund_ack FORCE ROW LEVEL SECURITY;
+CREATE POLICY own_seat_ack ON club.game_refund_ack FOR SELECT TO club_play
+    USING (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'));
+CREATE POLICY report_seat_ack ON club.game_refund_ack FOR SELECT TO club_reports
+    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount) ON club.game_refund_ack TO club_play,club_reports;
 
 -- Cross-check the immutable seat purchase, current roster and requested refund in one snapshot.
 -- Never return participant IDs or names. A game itself remains a single occupancy, not a second payment.
@@ -85,19 +106,24 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         SELECT l.game_id,l.seat_id,l.actor,l.amount FROM club.play_log l JOIN games g ON g.id=l.game_id
         WHERE l.tenant=t AND l.venue=v AND l.seat_id IS NOT NULL
     ), requests AS (
-        SELECT f.game_id,f.seat_id,f.customer,f.amount FROM club.game_refund f JOIN games g ON g.id=f.game_id
+        SELECT f.game_id,f.seat_id,f.customer,f.amount,a.seat_id IS NOT NULL AS settled
+        FROM club.game_refund f JOIN games g ON g.id=f.game_id
+        LEFT JOIN club.game_refund_ack a USING(tenant,venue,game_id,seat_id,customer,amount)
         WHERE f.tenant=t AND f.venue=v
     ), roster AS (
         SELECT g.id AS game_id,(s.item->>'Id')::uuid AS seat_id,s.item,s.idx
         FROM games g CROSS JOIN LATERAL jsonb_array_elements(g.roster->'Seats') WITH ORDINALITY AS s(item,idx)
     ), history AS (
-        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,f.customer,f.amount AS request_amount
+        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,f.customer,f.amount AS request_amount,f.settled
         FROM roster r FULL JOIN charges c USING(game_id,seat_id)
         FULL JOIN requests f USING(game_id,seat_id)
     )
     SELECT g.number,g.starts,coalesce(h.amount,0),
         CASE WHEN h.item->>'State'='confirmed' THEN 'confirmed' ELSE 'cancelled' END,
-        CASE WHEN h.request_amount IS NOT NULL THEN 'requested'
+        CASE WHEN h.settled AND h.customer=h.actor AND h.request_amount=h.amount
+               AND h.item @> jsonb_build_object('State','refund_requested','Actor',h.actor,'Amount',h.amount)
+               AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount) THEN 'refunded'
+             WHEN h.request_amount IS NOT NULL THEN 'requested'
              WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
         coalesce(h.item IS NOT NULL AND h.amount IS NOT NULL
             AND h.item @> jsonb_build_object('Amount',h.amount,'Actor',h.actor)
