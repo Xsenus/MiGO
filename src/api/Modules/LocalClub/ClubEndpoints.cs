@@ -1,0 +1,77 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Npgsql;
+
+namespace MiGO.Api.Modules.LocalClub;
+
+internal static class ClubEndpoints
+{
+    private static string Secret(string name)
+    {
+        if (Environment.GetEnvironmentVariable(name) is not { Length: 64 } value ||
+            !value.All(char.IsAsciiHexDigit)) throw new InvalidOperationException("Run the private club launcher.");
+        return value;
+    }
+
+    internal static void AddLocalClub(this IServiceCollection services)
+    {
+        var settings = new NpgsqlConnectionStringBuilder
+        {
+            Host = "127.0.0.1", Port = int.Parse(Environment.GetEnvironmentVariable("CLUB_PORT")!),
+            Username = "club_runtime", Password = Secret("CLUB_PASSWORD"), Database = "postgres",
+            SslMode = SslMode.Disable, MaxPoolSize = 12, Timeout = 4, CommandTimeout = 5
+        };
+        services.AddSingleton(_ => NpgsqlDataSource.Create(settings.ConnectionString));
+        services.AddSingleton<ClubStore>();
+    }
+
+    internal static void MapLocalClub(this WebApplication app)
+    {
+        var key = Encoding.ASCII.GetBytes(Secret("CLUB_KEY"));
+        app.MapPost("/local/club", async (HttpContext http, ClubStore store, CancellationToken ct) =>
+        {
+            var req = http.Request;
+            http.Response.Headers.CacheControl = "no-store";
+            if (req.Headers.ContainsKey("Origin") || !CryptographicOperations.FixedTimeEquals(key,
+                    Encoding.UTF8.GetBytes(req.Headers["X-Club-Key"].ToString())))
+            {
+                http.Response.ContentLength = 0;
+                return Results.NotFound();
+            }
+            if (!req.HasJsonContentType() || req.ContentLength is not (>= 1 and <= 4096))
+                return Results.Json(new { error = "invalid" }, statusCode: 400);
+            ClubRequest? input;
+            try { input = await req.ReadFromJsonAsync<ClubRequest>(ct); }
+            catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
+            if (input?.Actor is not ("player" or "guest" or "admin" or "coach"))
+                return Results.Json(new { error = "denied" }, statusCode: 403);
+            try
+            {
+                ClubResult? result = null;
+                string? error = null;
+                try
+                {
+                    if (input.Command is { } cmd) result = await store.Execute(input.Actor, cmd, ct);
+                }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ExclusionViolation)
+                {
+                    error = "busy";
+                }
+                catch (ClubFailure ex) when (ex.Code == "stale") { error = "stale"; }
+                var calendar = await store.Calendar(input.Actor, ct);
+                return error is null
+                    ? Results.Json(new { result, calendar })
+                    : Results.Json(new { error, calendar }, statusCode: 409);
+            }
+            catch (ClubFailure ex)
+            {
+                return Results.Json(new { error = ex.Code }, statusCode: ex.Code == "denied" ? 403 : 400);
+            }
+            catch (NpgsqlException)
+            {
+                return Results.Json(new { error = "unavailable" }, statusCode: 503);
+            }
+        }).ExcludeFromDescription();
+    }
+}

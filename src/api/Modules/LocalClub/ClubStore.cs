@@ -1,0 +1,168 @@
+using System.Data;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Npgsql;
+
+namespace MiGO.Api.Modules.LocalClub;
+
+internal sealed record ClubResult(Guid Id, string Number, int Version);
+
+internal sealed class ClubStore(NpgsqlDataSource data)
+{
+    // One fixed synthetic venue. There is no tenant, venue, or user ID parameter on a public route.
+    private static async Task Bind(NpgsqlConnection c, string actor, CancellationToken ct)
+    {
+        await using var scope = new NpgsqlCommand("""
+            SELECT set_config('club.tenant','1',true), set_config('club.venue','1',true),
+                   set_config('club.actor',$1,true), set_config('lock_timeout','2500ms',true)
+            """, c);
+        scope.Parameters.AddWithValue(actor);
+        await scope.ExecuteNonQueryAsync(ct);
+        await using var access = new NpgsqlCommand("SELECT club.authorize()", c);
+        if (await access.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("denied");
+    }
+
+    private static async Task<DateTimeOffset> Now(NpgsqlConnection c, CancellationToken ct)
+    {
+        await using var time = new NpgsqlCommand("SELECT clock_timestamp()",c);
+        return new((DateTime)(await time.ExecuteScalarAsync(ct))!);
+    }
+
+    private const string Fields = "id,number,customer,starts,court,coach,price,status,payment,version";
+    private static ClubEntry Read(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetInt64(1), r.GetString(2),
+        new DateTimeOffset(r.GetDateTime(3)), r.GetInt32(4), r.GetBoolean(5), r.GetInt64(6),
+        r.GetString(7), r.GetString(8), r.GetInt32(9));
+
+    internal async Task<object> Calendar(string actor, CancellationToken ct)
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await Bind(c, actor, ct);
+        var now = await Now(c, ct);
+        var first = ClubRules.Midnight(now);
+        var last = first.AddDays(7);
+        var entries = new List<object>();
+        await using (var bookings = new NpgsqlCommand($"""
+            SELECT {Fields} FROM club.entry WHERE tenant=1 AND venue=1 AND starts >= $1 AND starts < $2
+            ORDER BY starts,id
+            """,c))
+        {
+            bookings.Parameters.AddWithValue(first.UtcDateTime);
+            bookings.Parameters.AddWithValue(last.UtcDateTime);
+            await using var reader = await bookings.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) entries.Add(Read(reader).Show(actor, now));
+        }
+        var taken = new HashSet<(DateTime, int)>();
+        var lessons = new HashSet<DateTime>();
+        await using (var busy = new NpgsqlCommand("SELECT * FROM club.busy(1,1,$1,$2)",c))
+        {
+            busy.Parameters.AddWithValue(first.UtcDateTime);
+            busy.Parameters.AddWithValue(last.UtcDateTime);
+            await using var reader = await busy.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var time = reader.GetDateTime(0);
+                taken.Add((time, reader.GetInt32(1)));
+                if (reader.GetBoolean(2)) lessons.Add(time);
+            }
+        }
+        await tx.CommitAsync(ct);
+
+        var days = new List<string>(7);
+        var slots = new List<object>(252);
+        for (int d = 0; d < 7; d++)
+        {
+            var day = first.AddDays(d);
+            var date = ClubRules.Date(day);
+            days.Add(date);
+            for (int h = 9; h < 21; h++)
+            {
+                var start = day.AddHours(h);
+                var price = ClubRules.Price(start);
+                for (int court = 1; court <= 3; court++)
+                {
+                    bool available = start > now && !taken.Contains((start.UtcDateTime, court));
+                    slots.Add(new
+                    {
+                        date, start = ClubRules.Time(start), court, available, price, elapsed = start <= now,
+                        withCoach = available && !lessons.Contains(start.UtcDateTime),
+                        coachedPrice = price + ClubRules.Coaching
+                    });
+                }
+            }
+        }
+        return new { days, slots, bookings = entries, coachName = "Алексей", zone = ClubRules.Zone };
+    }
+
+    internal async Task<ClubResult> Execute(string actor, ClubCommand cmd, CancellationToken ct)
+    {
+        if (actor == "coach" || actor != "admin" && (cmd.Action is "repair" or "attend" || cmd.Customer != null)
+            || actor == "admin" && cmd.Action == "pay") throw new ClubFailure("denied");
+        if (!cmd.ValidFor(actor)) throw new ClubFailure("invalid");
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await Bind(c, actor, ct);
+        // Same intent cannot run concurrently. A lock hash collision only serializes unrelated requests.
+        await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", c))
+        {
+            gate.Parameters.AddWithValue(actor + cmd.Key);
+            await gate.ExecuteNonQueryAsync(ct);
+        }
+        var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
+        await using (var replay = new NpgsqlCommand("""
+            SELECT fingerprint,entry_id,(snapshot->>'number')::bigint,version
+            FROM club.receipt WHERE tenant=1 AND venue=1 AND actor=club.actor() AND request_id=$1
+            """, c))
+        {
+            replay.Parameters.AddWithValue(cmd.Key);
+            await using var r = await replay.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
+                return new(r.GetGuid(1), ClubEntry.Reference(r.GetInt64(2)), r.GetInt32(3));
+            }
+        }
+        ClubEntry? old = null;
+        if (cmd.Id is Guid id)
+        {
+            await using var current = new NpgsqlCommand(
+                $"SELECT {Fields} FROM club.entry WHERE tenant=1 AND venue=1 AND id=$1 FOR UPDATE",c);
+            current.Parameters.AddWithValue(id);
+            await using var r = await current.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct)) old = Read(r);
+        }
+        var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct));
+        var sql = old is null ? """
+            INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer)
+            VALUES(1,1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING number
+            """ : """
+            UPDATE club.entry SET court=$2,coach=$3,starts=$4,ends=$5,price=$6,status=$7,payment=$8,version=$9
+            WHERE tenant=1 AND venue=1 AND id=$1 AND version=$10 RETURNING number
+            """;
+        await using var change = new NpgsqlCommand(sql,c);
+        change.Parameters.AddWithValue(next.Id);
+        change.Parameters.AddWithValue(next.Court);
+        change.Parameters.AddWithValue(next.Coach);
+        change.Parameters.AddWithValue(next.Starts.UtcDateTime);
+        change.Parameters.AddWithValue(next.Starts.AddHours(1).UtcDateTime);
+        change.Parameters.AddWithValue(next.Price);
+        change.Parameters.AddWithValue(next.Status);
+        change.Parameters.AddWithValue(next.Payment);
+        change.Parameters.AddWithValue(next.Version);
+        change.Parameters.AddWithValue(old is null ? (object)next.Customer : old.Version);
+        if (await change.ExecuteScalarAsync(ct) is not long number) throw new ClubFailure("stale");
+
+        await using var audit = new NpgsqlCommand("""
+            INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+            SELECT 1,1,club.actor(),$1,$2,$3,id,version,to_jsonb(e) FROM club.entry e
+            WHERE tenant=1 AND venue=1 AND id=$4
+            """, c);
+        audit.Parameters.AddWithValue(cmd.Key);
+        audit.Parameters.AddWithValue(fingerprint);
+        audit.Parameters.AddWithValue(cmd.Action);
+        audit.Parameters.AddWithValue(next.Id);
+        if (await audit.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("denied");
+        await tx.CommitAsync(ct);
+        return new(next.Id, ClubEntry.Reference(number), next.Version);
+    }
+}

@@ -1,0 +1,72 @@
+using System.Text.Json;
+using MiGO.Api.Modules.LocalClub;
+using Xunit;
+
+namespace MiGO.Api.Tests;
+
+public sealed class LocalClubTests
+{
+    private static readonly DateTimeOffset Noon = new(2026, 12, 22, 12, 0, 0, TimeSpan.FromHours(7));
+    private static readonly ClubEntry Visit = new(Guid.NewGuid(), 42, "player", Noon.ToUniversalTime(),
+        1, true, 200000, "confirmed", "paid", 2);
+
+    private static ClubCommand Existing(string action) =>
+        new(Guid.NewGuid(), action, Visit.Id, Visit.Version, null, null, null, null, null, null);
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(3599, true)]
+    [InlineData(3600, false)]
+    public void AttendanceRequiresAdminAndAnActiveSession(int seconds, bool allowed)
+    {
+        var cmd = Existing("attend");
+        Assert.False(cmd.ValidFor("player"));
+        Assert.True(cmd.ValidFor("admin"));
+        var now = Noon.AddSeconds(seconds);
+        Assert.Equal(allowed,Visit.CanAttend(now));
+        if (allowed)
+        {
+            var result = ClubRules.Apply(cmd, "admin", Visit, now);
+            Assert.Equal("attended", result.Status);
+            Assert.False(result.CanAttend(now));
+            Assert.False(result.CanChange(now));
+        }
+        else Assert.Throws<ClubFailure>(() => ClubRules.Apply(cmd, "admin", Visit, now));
+    }
+
+    [Theory]
+    [InlineData(86399, "review")]
+    [InlineData(86400, "refunded")]
+    public void SimulatedRefundUsesOriginalStart(int seconds, string state)
+    {
+        var result = ClubRules.Apply(Existing("cancel"), "player", Visit, Noon.AddSeconds(-seconds));
+        Assert.Equal(state, result.Payment);
+        Assert.Equal("cancelled", result.Status);
+        Assert.Equal(3, result.Version);
+    }
+
+    [Fact]
+    public void PaidTransferCannotChangePrice()
+    {
+        var cmd = Existing("move") with { Date = "2026-12-23", Start = "17:00", Court = 3,
+            Coach = true, Price = 260000 };
+        Assert.Equal("stale", Assert.Throws<ClubFailure>(
+            () => ClubRules.Apply(cmd, "player", Visit, Noon.AddHours(-1))).Code);
+        Assert.Equal(120000, ClubRules.Price(Noon.AddHours(4)));
+        Assert.Equal(180000, ClubRules.Price(Noon.AddHours(5)));
+    }
+
+    [Fact]
+    public void CannotSupplyScopeOrGrantInRequest()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ClubRequest>(
+            """{"actor":"player","tenant":2}""", options));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ClubRequest>(
+            """{"actor":"player","command":{"venue":2}}""", options));
+        Assert.False(Existing("pay").ValidFor("admin"));
+        Assert.False(Existing("cancel").ValidFor("coach"));
+        Assert.False((Existing("cancel") with { Customer = "guest" }).ValidFor("player"));
+    }
+}

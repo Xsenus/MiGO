@@ -1,0 +1,207 @@
+import { useEffect, useRef, useState } from "react";
+import { requestClub } from "./contract";
+import type { Actor, Booking, Calendar, Command, Slot } from "./contract";
+
+export const roles = {
+  player: "Игрок · Саша", guest: "Второй игрок · Женя", admin: "Администратор", coach: "Тренер",
+};
+export const actions = {
+  book: "Забронировать корт", move: "Подтвердить перенос", cancel: "Отменить бронь",
+  repair: "Закрыть на ремонт", attend: "Отметить посещение", pay: "Подтвердить тестовую оплату",
+};
+const outcomes = {
+  book: "Бронь подтверждена", move: "Бронь перенесена", cancel: "Запись отменена",
+  repair: "Корт закрыт на ремонт", attend: "Посещение отмечено", pay: "Тестовая оплата прошла",
+};
+const problems = {
+  busy: "Это время уже заняли. Выберите другой корт или время.",
+  stale: "Данные изменились. Проверьте расписание и сумму перед подтверждением.",
+  invalid: "Не удалось выполнить действие. Проверьте время, стоимость и состояние записи.",
+  denied: "Нет доступа к этой записи. Обновите расписание или смените роль.",
+};
+
+export type Draft = {
+  date?: string;
+  court?: number;
+  start?: string;
+  coach: boolean;
+  repair: boolean;
+  customer: "player" | "guest";
+  move?: Pick<Command, "id" | "version">;
+};
+export const initial: Draft = { coach: false, repair: false, customer: "player" };
+type Notice = { text: string; error?: boolean; id?: string };
+
+export function available(slot: Slot, draft: Draft, moving?: Booking) {
+  const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start;
+  return slot.available && (!draft.coach || slot.withCoach || !!sameLesson);
+}
+
+export function selected(calendar: Calendar, draft: Draft) {
+  const moving = draft.move && calendar.bookings.find(b => b.id === draft.move?.id);
+  return calendar.slots.find(slot => slot.date === draft.date &&
+    slot.start === draft.start && slot.court === draft.court && available(slot, draft, moving));
+}
+
+// Вкладки независимы. В хранилище только выбор и неподтверждённая команда
+// синтетического клуба. Результат и права каждый раз приходят с сервера.
+const prefix = "migo.local-club.v1.";
+function read(name: string) {
+  try { return JSON.parse(sessionStorage.getItem(prefix + name) ?? "null"); }
+  catch { return null; }
+}
+
+function save(name: string, value: unknown) {
+  try {
+    if (value) sessionStorage.setItem(prefix + name, JSON.stringify(value));
+    else sessionStorage.removeItem(prefix + name);
+    return true;
+  } catch { return false; }
+}
+
+function restore(actor: Actor): Draft {
+  const d = read(actor);
+  if (!d || actor === "coach") return initial;
+  const move = typeof d.move?.id === "string" && Number.isInteger(d.move.version)
+    ? { id: d.move.id, version: d.move.version } : undefined;
+  const repair = actor === "admin" && !move && d.repair === true;
+  return {
+    date: typeof d.date === "string" ? d.date : undefined,
+    court: Number.isInteger(d.court) ? d.court : undefined,
+    start: typeof d.start === "string" ? d.start : undefined,
+    customer: actor === "admin" && d.customer === "guest" ? "guest" : "player",
+    coach: !repair && d.coach === true, move, repair,
+  };
+}
+
+function reconcile(calendar: Calendar, draft: Draft) {
+  const date = draft.date && calendar.days.includes(draft.date) ? draft.date :
+    calendar.slots.find(slot => available(slot, draft))?.date ?? calendar.days[0];
+  const move = draft.move;
+  if (move && !calendar.bookings.some(b => b.id === move.id && b.version === move.version && b.canChange)) {
+    return { draft: { ...initial, date }, warning: "Исходная запись изменилась. Выберите её заново для переноса." };
+  }
+  if (draft.start && !selected(calendar, draft)) {
+    return { draft: { ...draft, date, start: undefined }, warning: problems.busy };
+  }
+  return { draft: { ...draft, date } };
+}
+
+export function useCalendar() {
+  const [actor, setActor] = useState<Actor>("player");
+  const [calendar, setCalendar] = useState<Calendar>();
+  const [draft, setDraft] = useState<Draft>(initial);
+  const [pending, setPending] = useState<Command>();
+  const [busy, setBusy] = useState(true);
+  const [notice, setNotice] = useState<Notice>();
+  const [volatile, setVolatile] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const seq = useRef(0);
+  const writing = useRef(false);
+  const feedback = useRef<HTMLDivElement>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
+
+  // React may commit the response after the next animation frame. Wait for the actual status node.
+  useEffect(() => {
+    if (busy) return;
+    if (feedback.current) feedback.current.focus();
+    else if (document.activeElement === document.body && restoreFocus.current?.isConnected) {
+      restoreFocus.current.focus();
+    }
+    restoreFocus.current = null;
+  }, [busy, notice, pending]);
+
+  function change(next: Draft, role = actor) {
+    setDraft(next);
+    if (!save(role, next)) setVolatile(true);
+  }
+
+  async function run(role: Actor, choice: Draft, command?: Command) {
+    if (writing.current) return;
+    const token = ++seq.current;
+    restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement : null;
+    const key = role + ".pending";
+    if (command) {
+      writing.current = true;
+      if (!save(key, command)) setVolatile(true);
+      setPending(command);
+    }
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const { calendar: updated, error, result } = await requestClub(role, command);
+      if (token !== seq.current) return;
+      if (error === "unavailable" || (!error && (!updated || (command && !result)))) {
+        throw new Error("unavailable");
+      }
+      if (command) {
+        save(key, null);
+        setPending(undefined);
+      }
+      if (error === "denied") setCalendar(undefined);
+      else if (updated) setCalendar(updated);
+      let next = choice;
+      if (command && result) {
+        const row = updated?.bookings.find(b => b.id === result.id);
+        const outcome = row?.version !== result.version ? "Запрос уже обработан. Статус записи изменился" :
+          command.action === "cancel" && row.payment === "review" ? "Запись отменена. Возврат на проверке" :
+          command.action === "cancel" && row.payment === "refunded" ? "Запись отменена. Тестовая сумма возвращена" :
+          outcomes[command.action];
+        setNotice({ text: outcome + " · № " + result.number, id: result.id });
+        if (command.date) next = { ...initial, date: command.date };
+      } else if (error) {
+        setNotice({ text: problems[error], error: true });
+        if (error === "busy") next = { ...choice, start: undefined };
+      }
+      if (updated) {
+        if (!next.date && (role === "admin" || role === "coach")) next = { ...next, date: updated.days[0] };
+        const { draft: checked, warning } = reconcile(updated, next);
+        change(checked, role);
+        if (warning && !result && !error) setNotice({ text: warning, error: true });
+      }
+    } catch {
+      if (token === seq.current && !command) {
+        setNotice({ text: "Не удалось обновить расписание. Проверьте соединение и повторите запрос.", error: true });
+      }
+    } finally {
+      if (token === seq.current) {
+        setBusy(false);
+        writing.current = false;
+      }
+    }
+  }
+
+  function switchRole(role: Actor) {
+    if (writing.current || !Object.hasOwn(roles, role)) return;
+    setActor(role);
+    save("role", role);
+    setCalendar(undefined);
+    const previous = read(role + ".pending");
+    setPending(previous && typeof previous.key === "string" && Object.hasOwn(actions, previous.action)
+      ? previous : undefined);
+    const choice = restore(role);
+    setDraft(choice);
+    void run(role, choice);
+  }
+
+  useEffect(() => {
+    const saved = read("role");
+    switchRole(typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
+    const network = () => setOffline(!navigator.onLine);
+    network();
+    window.addEventListener("offline", network);
+    window.addEventListener("online", network);
+    return () => {
+      seq.current++;
+      window.removeEventListener("offline", network);
+      window.removeEventListener("online", network);
+    };
+  }, []);
+
+  return {
+    actor, calendar, draft, change, pending, busy, offline, volatile, feedback, notice, switchRole,
+    refresh: () => run(actor, draft),
+    submit: (command: Command) => run(actor, draft, command),
+  };
+}

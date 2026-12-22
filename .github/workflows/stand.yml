@@ -13,6 +13,10 @@ on:
       - 'tests/catalog-pool/**'
       - 'tests/schedule-read/**'
       - 'tests/booking-race/**'
+      - 'tests/local-club/**'
+      - 'infra/local-club/**'
+      - 'scripts/run_local_club.py'
+      - 'scripts/check_local_club.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
@@ -119,6 +123,8 @@ jobs:
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-promotion
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-holder
           python3 scripts/smoke_api_contract.py
+      - name: Verify the disposable local club and concurrent reservations
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
       - name: Test, build and typecheck Web
         working-directory: src/web
         run: |

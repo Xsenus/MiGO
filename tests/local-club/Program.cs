@@ -1,0 +1,116 @@
+using System.Reflection;
+using Npgsql;
+
+static string Required(string name) =>
+    Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException(name);
+
+var bootstrap = Required("CLUB_INIT");
+var password = Required("CLUB_PASSWORD");
+if (bootstrap.Length != 64 || password.Length != 64 ||
+    !bootstrap.All(char.IsAsciiHexDigit) || !password.All(char.IsAsciiHexDigit))
+    throw new InvalidOperationException("Run the isolated launcher.");
+
+var settings = new NpgsqlConnectionStringBuilder
+{
+    Host = "127.0.0.1", Port = int.Parse(Required("CLUB_PORT")), Database = "postgres",
+    Username = "init_" + bootstrap[..16], Password = bootstrap, SslMode = SslMode.Disable,
+    Pooling = false, Timeout = 3, CommandTimeout = 10
+};
+await using var init = new NpgsqlConnection(settings.ConnectionString);
+await init.OpenAsync();
+if (init.PostgreSqlVersion.Major != 18 ||
+    !string.Equals((string?)await new NpgsqlCommand("SHOW data_directory",init).ExecuteScalarAsync(),
+        Required("CLUB_PRIVATE_PATH"), StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("Expected private PostgreSQL 18 instance.");
+
+static async Task Run(NpgsqlConnection connection, string sql) =>
+    await new NpgsqlCommand(sql, connection).ExecuteNonQueryAsync();
+
+using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("fixture.sql")!;
+using var fixture = new StreamReader(stream);
+await using (var setup = await init.BeginTransactionAsync())
+{
+    await Run(init, await fixture.ReadToEndAsync());
+    await using var set = new NpgsqlCommand("SELECT set_config('club.pass',$1,true)", init);
+    set.Parameters.AddWithValue(password);
+    await set.ExecuteNonQueryAsync();
+    await Run(init, """
+        DO $$ BEGIN
+          EXECUTE format('ALTER ROLE club_runtime PASSWORD %L',current_setting('club.pass'));
+        END $$;
+        """);
+    await setup.CommitAsync();
+}
+
+settings.Username = "club_runtime";
+settings.Password = password;
+settings.Pooling = true;
+settings.MaxPoolSize = 1;
+await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
+
+const string insert = """
+    INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)
+    VALUES(1,1,gen_random_uuid(),'player',1,true,'2001-01-01 09:00Z','2001-01-01 10:00Z',120000,'confirmed','unpaid',1);
+    """;
+const string rows = "SELECT count(*)::int FROM club.entry";
+static async Task Check(NpgsqlConnection c, string sql, object expected)
+{
+    if (!Equals(expected, await new NpgsqlCommand(sql,c).ExecuteScalarAsync()))
+        throw new InvalidOperationException("Fixture isolation assertion failed.");
+}
+
+int? pid = null;
+async Task Probe(int tenant, int venue, string profile, int visible, string? sql = null,
+    string? failure = null, bool commit = false)
+{
+    await using var c = await pool.OpenConnectionAsync();
+    pid ??= c.ProcessID;
+    if (pid != c.ProcessID) throw new InvalidOperationException("Expected connection reuse.");
+    await using var tx = await c.BeginTransactionAsync();
+    await Check(c, rows, 0);
+    await Check(c, "SELECT NOT (rolsuper OR rolbypassrls) FROM pg_roles WHERE rolname=current_user", true);
+    await using var bind = new NpgsqlCommand("""
+        SELECT set_config('club.tenant',$1,true),set_config('club.venue',$2,true),set_config('club.actor',$3,true)
+        """,c);
+    bind.Parameters.AddWithValue(tenant.ToString());
+    bind.Parameters.AddWithValue(venue.ToString());
+    bind.Parameters.AddWithValue(profile);
+    await bind.ExecuteNonQueryAsync();
+    await Check(c, rows, visible);
+    await Check(c, "SELECT count(*)::int FROM club.busy(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",
+        tenant == 1 && venue == 1 && (visible > 0 || profile == "guest") ? 1 : 0);
+    await Check(c, "SELECT count(*)::int FROM club.receipt",
+        tenant == 1 && venue == 1 && profile == "player" && visible > 0 ? 1 : 0);
+    if (sql is not null)
+    {
+        try
+        {
+            await Run(c, sql);
+            if (failure is not null) throw new InvalidOperationException("Expected SQL denial.");
+        }
+        catch (PostgresException e) when (failure == e.SqlState) { }
+    }
+    if (commit) await tx.CommitAsync();
+    else await tx.RollbackAsync();
+}
+
+await Probe(1,1,"player",0,insert + """
+    INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+    SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'book',id,version,to_jsonb(e)
+    FROM club.entry e;
+    """,commit:true);
+await Probe(1,2,"admin",0,insert,"42501");
+await Probe(2,1,"admin",0,insert,"42501");
+await Probe(1,2,"player",0,insert.Replace("VALUES(1,1,", "VALUES(1,2,"),commit:true);
+await Probe(2,1,"player",0,insert.Replace("VALUES(1,1,", "VALUES(2,1,"),commit:true);
+await Probe(1,2,"player",1);
+await Probe(2,1,"player",1);
+await Probe(1,1,"guest",0);
+await Probe(1,1,"coach",1,insert,"42501");
+await Probe(1,1,"player",1,insert,"23P01");
+await Probe(1,1,"admin",1);
+await Run(init,"UPDATE club.access SET enabled=false WHERE actor='player' AND tenant=1 AND venue=1");
+await Probe(1,1,"player",0,insert,"42501");
+await Run(init,"UPDATE club.access SET enabled=true; DELETE FROM club.receipt; DELETE FROM club.entry WHERE starts='2001-01-01 09:00Z'");
+await Probe(1,1,"player",0);
+Console.WriteLine("Private PG18: roles, two clubs, branch, revoke and pooled connection after commit, rollback and error OK.");

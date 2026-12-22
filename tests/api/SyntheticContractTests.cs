@@ -218,6 +218,18 @@ public sealed class SyntheticContractTests : IClassFixture<WebApplicationFactory
         await AssertProblem(schema, 404, "not_found");
     }
 
+    [Theory]
+    [InlineData("Development")]
+    [InlineData("InternalStand")]
+    [InlineData("Production")]
+    public async Task PrivateClubCommandsAreAbsentFromOtherHosts(string environment)
+    {
+        using var app = InEnvironment(environment);
+        using var client = app.CreateClient();
+        using var response = await client.PostAsJsonAsync("/local/club", new { actor = "admin" });
+        await AssertProblem(response, 404, "not_found");
+    }
+
     private WebApplicationFactory<Program> InEnvironment(string environment) =>
         _factory.WithWebHostBuilder(builder =>
         {
