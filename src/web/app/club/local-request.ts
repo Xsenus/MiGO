@@ -1,6 +1,6 @@
 // The disposable runner binds both processes to 127.0.0.1. No browser-supplied URL,
 // forwarding headers, credentials, or query parameters reach the private API.
-export async function forwardLocal(request: Request, path: "/local/club" | "/local/club/report") {
+export async function forwardLocal(request: Request, path: "/local/club" | "/local/club/report" | "/local/club/play") {
   const { CLUB_KEY: key, CLUB_WEB_PORT: web, CLUB_API_PORT: api } = process.env;
   const host = "127.0.0.1:" + web;
   const headers = request.headers;

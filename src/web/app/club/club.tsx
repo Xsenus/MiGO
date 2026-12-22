@@ -110,7 +110,8 @@ function Reservation({ booking, actor, blocked, move, review }: {
       <p>Корт {booking.court}{!repair && <>
         {booking.player && " · " + booking.player}{booking.coach && " · С тренером"}
       </>}</p>
-      {!locked && !repair && <div className={s.line}>
+      {booking.game && admin && <a href="/club/play">К открытым играм</a>}
+      {!locked && !repair && !booking.game && <div className={s.line}>
         <span>{payments[payment]}</span><strong>{price(booking.price)}</strong>
       </div>}
       {!locked && (booking.canChange || booking.canAttend) &&
@@ -173,6 +174,7 @@ export default function Club() {
           </select>
         </label>
         {calendar && <a className={s.jump} href="#records">{heading}</a>}
+        <a className={s.jump} href="/club/play">Открытые игры</a>
         <a className={s.jump} href="/club/reports">Отчёты</a>
       </header>
 

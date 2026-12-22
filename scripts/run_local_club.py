@@ -63,7 +63,8 @@ def process(args, cwd, env):
 def run(args, base, directory):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
-    private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32))
+    private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
+                   CLUB_PLAY_PASSWORD=secrets.token_hex(32))
     password_file = db.parent / "initial"
     password_file.write_text(init + "\n", encoding="ascii")
     try:

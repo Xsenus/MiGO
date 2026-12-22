@@ -55,7 +55,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         FROM club.receipt r
         WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id)
     ) history
-    WHERE club.actor()='finance' AND e.tenant=t AND e.venue=v AND e.customer<>'admin'
+    WHERE club.actor()='finance' AND e.tenant=t AND e.venue=v AND e.customer NOT IN ('admin','openplay')
         AND e.starts >= first_slot AND e.starts < until_slot AND until_slot <= first_slot + interval '168 hours'
     ORDER BY e.starts,e.id LIMIT 501
 $$;

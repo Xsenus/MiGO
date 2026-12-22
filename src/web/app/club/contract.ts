@@ -10,6 +10,7 @@ export type Slot = {
   coachedPrice: number;
 };
 export type Booking = {
+  game: boolean;
   id: string;
   number: string;
   date: string;

@@ -14,13 +14,15 @@ ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 CREATE TABLE club.access (
     tenant int NOT NULL,
     venue int NOT NULL,
-    actor text NOT NULL CHECK (actor IN ('player','guest','admin','coach','owner','finance')),
+    actor text NOT NULL CHECK (actor IN ('player','guest','admin','coach','owner','finance','openplay')),
     enabled boolean NOT NULL DEFAULT true,
     PRIMARY KEY (tenant,venue,actor)
 );
 INSERT INTO club.access(tenant,venue,actor)
 SELECT t,v,a FROM (VALUES (1,1),(1,2),(2,1)) AS sites(t,v)
 CROSS JOIN unnest(ARRAY['player','guest','admin','coach','owner','finance']) AS a;
+-- Resource holder only. There is no corresponding login or selectable user.
+INSERT INTO club.access(tenant,venue,actor,enabled) VALUES (1,1,'openplay',false);
 
 CREATE FUNCTION club.actor() RETURNS text LANGUAGE sql STABLE AS $$
     SELECT nullif(current_setting('club.actor', true), '')
@@ -66,7 +68,8 @@ CREATE TABLE club.entry (
     PRIMARY KEY(tenant,venue,id),
     FOREIGN KEY(tenant,venue,customer) REFERENCES club.access(tenant,venue,actor),
     CHECK (customer IN ('player','guest') AND status <> 'maintenance' OR
-        customer = 'admin' AND NOT coach AND status IN ('maintenance','cancelled') AND price=0 AND payment='unpaid'),
+        customer = 'admin' AND NOT coach AND status IN ('maintenance','cancelled') AND price=0 AND payment='unpaid' OR
+        customer = 'openplay' AND status IN ('confirmed','cancelled') AND price=0 AND payment='unpaid'),
     EXCLUDE USING gist (tenant WITH =,venue WITH =,court WITH =,tstzrange(starts,ends,'[)') WITH &&)
         WHERE (status <> 'cancelled'),
     EXCLUDE USING gist (tenant WITH =,venue WITH =,tstzrange(starts,ends,'[)') WITH &&)
@@ -77,7 +80,7 @@ ALTER TABLE club.entry ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.entry FORCE ROW LEVEL SECURITY;
 CREATE POLICY profiles ON club.entry TO club_runtime
     USING (club.allowed(tenant,venue) AND (club.actor() IN (customer,'admin') OR (club.actor()='coach' AND coach)))
-    WITH CHECK (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'));
+    WITH CHECK (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin') AND customer<>'openplay');
 GRANT SELECT, INSERT ON club.entry TO club_runtime;
 GRANT UPDATE(court,coach,starts,ends,price,status,payment,version) ON club.entry TO club_runtime;
 

@@ -228,6 +228,8 @@ public sealed class SyntheticContractTests : IClassFixture<WebApplicationFactory
         using var client = app.CreateClient();
         using var response = await client.PostAsJsonAsync("/local/club", new { actor = "admin" });
         await AssertProblem(response, 404, "not_found");
+        using var play = await client.PostAsJsonAsync("/local/club/play", new { actor = "admin" });
+        await AssertProblem(play, 404, "not_found");
     }
 
     private WebApplicationFactory<Program> InEnvironment(string environment) =>

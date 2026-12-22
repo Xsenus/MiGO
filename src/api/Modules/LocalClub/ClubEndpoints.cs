@@ -23,6 +23,11 @@ internal static class ClubEndpoints
             SslMode = SslMode.Disable, MaxPoolSize = 12, Timeout = 4, CommandTimeout = 5
         };
         services.AddSingleton(_ => NpgsqlDataSource.Create(settings.ConnectionString));
+        var play = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+        {
+            Username = "club_play", Password = Secret("CLUB_PLAY_PASSWORD"), MaxPoolSize = 6
+        };
+        services.AddKeyedSingleton<NpgsqlDataSource>("play", (_, _) => NpgsqlDataSource.Create(play.ConnectionString));
         services.AddSingleton<ClubStore>();
     }
 
@@ -48,6 +53,9 @@ internal static class ClubEndpoints
             return await next(context);
         });
         routes.MapPost("/report", ClubReports.Read).ExcludeFromDescription();
+        routes.MapPost("/play", (HttpContext http, CancellationToken ct) =>
+            ClubStore.Play(http, http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("play"), run, ct))
+            .ExcludeFromDescription();
         routes.MapPost("", async (HttpContext http, ClubStore store, CancellationToken ct) =>
         {
             var req = http.Request;

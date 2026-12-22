@@ -111,6 +111,16 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         return keys.ToArray();
     }
 
+    private static async Task LockResources(NpgsqlConnection c, ClubEntry? old, ClubCommand cmd, CancellationToken ct)
+    {
+        await using var resources = new NpgsqlCommand("""
+            SELECT pg_advisory_xact_lock(hashtext('club:1:1'), resource)
+            FROM unnest($1::integer[]) AS claims(resource) ORDER BY resource
+            """, c);
+        resources.Parameters.AddWithValue(ResourceKeys(old, cmd));
+        await resources.ExecuteNonQueryAsync(ct);
+    }
+
     internal async Task<ClubResult?> Execute(string actor, ClubCommand cmd, bool lookupOnly, CancellationToken ct)
     {
         if (actor == "coach" || actor != "admin" && (cmd.Action is "repair" or "attend" || cmd.Customer != null)
@@ -154,14 +164,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         }
         // Two GiST inserts can otherwise wait for each other while checking exclusion.
         // Two-int advisory keys are disjoint from the bigint request key. Keep the constraints authoritative.
-        await using (var resources = new NpgsqlCommand("""
-            SELECT pg_advisory_xact_lock(hashtext('club:1:1'), resource)
-            FROM unnest($1::integer[]) AS claims(resource) ORDER BY resource
-            """, c))
-        {
-            resources.Parameters.AddWithValue(ResourceKeys(old, cmd));
-            await resources.ExecuteNonQueryAsync(ct);
-        }
+        await LockResources(c, old, cmd, ct);
         // Re-evaluate the clock and all transition rules only after the locks have been acquired.
         var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct));
         var sql = old is null ? """

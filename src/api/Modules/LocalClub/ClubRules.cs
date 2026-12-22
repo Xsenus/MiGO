@@ -37,8 +37,8 @@ internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Versi
 internal sealed record ClubEntry(Guid Id, long Number, string Customer, DateTimeOffset Starts, int Court,
     bool Coach, long Price, string Status, string Payment, int Version)
 {
-    internal bool CanChange(DateTimeOffset now) => Starts > now && Status is "confirmed" or "maintenance";
-    internal bool CanAttend(DateTimeOffset now) => Status == "confirmed" && now >= Starts && now < Starts.AddHours(1);
+    internal bool CanChange(DateTimeOffset now) => Customer != "openplay" && Starts > now && Status is "confirmed" or "maintenance";
+    internal bool CanAttend(DateTimeOffset now) => Customer != "openplay" && Status == "confirmed" && now >= Starts && now < Starts.AddHours(1);
     internal bool FullRefund(DateTimeOffset now) => Starts - now >= TimeSpan.FromDays(1);
     internal static string Reference(long number) => FormattableString.Invariant($"MG-{number:0000}");
     internal object Show(string actor, DateTimeOffset now)
@@ -47,7 +47,8 @@ internal sealed record ClubEntry(Guid Id, long Number, string Customer, DateTime
         return new
         {
             Id, number = Reference(Number), date = ClubRules.Date(local), start = ClubRules.Time(local), Court, Coach,
-            player = Customer switch { "player" => "Саша", "guest" => "Женя", _ => "Ремонт" },
+            game = Customer == "openplay",
+            player = Customer switch { "player" => "Саша", "guest" => "Женя", "openplay" => "Open Play", _ => "Ремонт" },
             price = actor == "coach" ? 0 : Price, Status, Version,
             payment = actor == "coach" ? "unpaid" : Payment,
             canChange = actor != "coach" && CanChange(now),

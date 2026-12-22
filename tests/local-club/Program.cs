@@ -33,12 +33,18 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await fixture.ReadToEndAsync());
     using var reportSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("reports.sql")!);
     await Run(init, await reportSql.ReadToEndAsync());
+    using var playSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("play.sql")!);
+    await Run(init, await playSql.ReadToEndAsync());
+    await using var play = new NpgsqlCommand("SELECT set_config('club.play_pass',$1,true)", init);
+    play.Parameters.AddWithValue(Required("CLUB_PLAY_PASSWORD"));
+    await play.ExecuteNonQueryAsync();
     await using var set = new NpgsqlCommand("SELECT set_config('club.pass',$1,true)", init);
     set.Parameters.AddWithValue(password);
     await set.ExecuteNonQueryAsync();
     await Run(init, """
         DO $$ BEGIN
           EXECUTE format('ALTER ROLE club_runtime PASSWORD %L',current_setting('club.pass'));
+          EXECUTE format('ALTER ROLE club_play PASSWORD %L',current_setting('club.play_pass'));
         END $$;
         """);
     await setup.CommitAsync();
@@ -116,6 +122,32 @@ await Probe(2,1,"player",1);
 await Probe(1,1,"guest",0);
 await Probe(1,1,"coach",1,insert,"42501");
 await Probe(1,1,"player",1,insert,"23P01");
+await Probe(1,1,"admin",1,"SELECT * FROM club.game","42501");
+await Probe(1,1,"player",1,"SELECT * FROM club.game_refund","42501");
+await Run(init, """
+    INSERT INTO club.game(tenant,venue,id,starts,court,coach,revision,roster)
+    SELECT tenant,venue,id,starts,court,coach,1,'{}'::jsonb FROM club.entry;
+    INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount)
+    SELECT tenant,venue,id,gen_random_uuid(),'player',100 FROM club.game;
+    """);
+var games = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+    { Username="club_play", Password=Required("CLUB_PLAY_PASSWORD"), Pooling=false };
+await using (var play = new NpgsqlConnection(games.ConnectionString))
+{
+    await play.OpenAsync();
+    await Check(play,"SELECT count(*)::int FROM club.game",0);
+    await Run(play,"SET club.tenant='1'; SET club.venue='1'; SET club.actor='player'");
+    await Check(play,"SELECT count(*)::int FROM club.game",1);
+    await Check(play,"SELECT count(*)::int FROM club.game WHERE tenant=2 OR venue=2",0);
+    await Check(play,"SELECT sum(amount)::int FROM club.game_refund",100);
+    await Check(play,"WITH q AS (UPDATE club.game SET revision=2 WHERE tenant=2 OR venue=2 RETURNING 1) SELECT count(*)::int FROM q",0);
+    await Run(play,"SET club.actor='guest'");
+    await Check(play,"SELECT count(*)::int FROM club.game_refund",0);
+    await Run(init,"UPDATE club.access SET enabled=false WHERE actor='guest' AND tenant=1 AND venue=1");
+    await Check(play,"SELECT count(*)::int FROM club.game",0);
+    await Run(init,"UPDATE club.access SET enabled=true WHERE actor='guest' AND tenant=1 AND venue=1");
+}
+await Run(init,"DELETE FROM club.game_refund; DELETE FROM club.game");
 await Probe(1,1,"admin",1);
 await Probe(1,1,"owner",0,insert,"42501",report:true);
 await Probe(1,1,"finance",0,insert,"42501",report:true);
@@ -158,6 +190,6 @@ await Probe(1,1,"finance",0);
 await Probe(1,1,"owner",0);
 await Run(init,"UPDATE club.access SET enabled=false WHERE actor='player' AND tenant=1 AND venue=1");
 await Probe(1,1,"player",0,insert,"42501");
-await Run(init,"UPDATE club.access SET enabled=true; DELETE FROM club.receipt; DELETE FROM club.entry WHERE starts='2001-01-01 09:00Z'");
+await Run(init,"UPDATE club.access SET enabled=true WHERE actor<>'openplay'; DELETE FROM club.receipt; DELETE FROM club.entry WHERE starts='2001-01-01 09:00Z'");
 await Probe(1,1,"player",0);
 Console.WriteLine("Private PG18: roles, two clubs, branch, revoke and pooled connection after commit, rollback and error OK.");

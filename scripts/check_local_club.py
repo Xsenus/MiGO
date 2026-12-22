@@ -301,3 +301,5 @@ def check(port: int, secret: str) -> None:
     print("LocalClub HTTP: court and coach races, permissions, moves, payment, refund, retry and repair OK.")
     from check_club_reports import check_reports
     check_reports(api, later, cancelled, replacement)
+    from check_club_play import check_play
+    check_play(api)
