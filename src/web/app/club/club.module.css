@@ -365,6 +365,8 @@
 .warning { color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); }
 .success { color: var(--ring); background: var(--selected); font-weight: 650; }
 .warning button { flex-shrink: 0; }
+.request { flex: 1 1 28rem; min-width: 0; overflow-wrap: anywhere; }
+.request strong { display: block; margin-bottom: 4px; }
 
 .review {
   color: var(--ink);

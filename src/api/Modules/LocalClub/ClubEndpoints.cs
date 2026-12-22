@@ -29,6 +29,8 @@ internal static class ClubEndpoints
     internal static void MapLocalClub(this WebApplication app)
     {
         var key = Encoding.ASCII.GetBytes(Secret("CLUB_KEY"));
+        // Public identifier for this disposable run. Never use as a credential.
+        var run = Guid.NewGuid();
         var routes = app.MapGroup("/local/club");
         routes.AddEndpointFilter(async (context, next) =>
         {
@@ -54,13 +56,21 @@ internal static class ClubEndpoints
             catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
             if (input?.Actor is not ("player" or "guest" or "admin" or "coach"))
                 return Results.Json(new { error = "denied" }, statusCode: 403);
+            if (input.Command is not null && input.Lookup is not null)
+                return Results.Json(new { error = "invalid" }, statusCode: 400);
+            var cmd = input.Command ?? input.Lookup;
+            bool lookup = input.Lookup is not null;
             try
             {
                 ClubResult? result = null;
                 string? error = null;
                 try
                 {
-                    if (input.Command is { } cmd) result = await store.Execute(input.Actor, cmd, ct);
+                    if (cmd is not null)
+                    {
+                        if (input.Run != run) error = "reset";
+                        else result = await store.Execute(input.Actor, cmd, lookup, ct);
+                    }
                 }
                 catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ExclusionViolation)
                 {
@@ -69,8 +79,8 @@ internal static class ClubEndpoints
                 catch (ClubFailure ex) when (ex.Code == "stale") { error = "stale"; }
                 var calendar = await store.Calendar(input.Actor, ct);
                 return error is null
-                    ? Results.Json(new { result, calendar })
-                    : Results.Json(new { error, calendar }, statusCode: 409);
+                    ? Results.Json(new { run, key = cmd?.Key, lookup, result, calendar })
+                    : Results.Json(new { run, key = cmd?.Key, lookup, error, calendar }, statusCode: 409);
             }
             catch (ClubFailure ex)
             {

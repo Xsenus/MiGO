@@ -14,6 +14,23 @@ const statuses = {
 const payments = {
   unpaid: "Без оплаты", paid: "Оплачено", refunded: "Полный возврат", review: "Возврат на проверке",
 };
+const requests = {
+  book: "Бронирование", move: "Перенос", cancel: "Отмена", repair: "Ремонт",
+  attend: "Отметка о посещении", pay: "Тестовая оплата",
+};
+
+function RequestSummary({ command, booking }: { command: Command; booking?: Booking }) {
+  const date = command.date ?? booking?.date;
+  const start = command.start ?? booking?.start;
+  const court = command.court ?? booking?.court;
+  const cost = command.price ?? (booking?.version === command.version ? booking?.price : undefined);
+  return <strong>
+    {requests[command.action]}{booking && <> № {booking.number}</>}
+    {typeof date === "string" && typeof start === "string" && typeof court === "number" &&
+      Number.isFinite(Date.parse(date)) && <> · {day(date)}, {start} · Корт {court}</>}
+    {typeof cost === "number" && cost > 0 && <> · {price(cost)}</>}
+  </strong>;
+}
 
 function ReviewDialog({ review, coachName, close, submit }: {
   review: Review; coachName: string; close: () => void; submit: (command: Command) => void;
@@ -147,7 +164,7 @@ export default function Club() {
       <header className={s.top}>
         <div className={s.brand}><Wordmark/><span>Тестовый клуб</span></div>
         <label className={s.role}><span>Сменить роль</span>
-          <select name="role" aria-label="Сменить роль" value={actor} disabled={busy}
+          <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || (club.volatile && !!pending)}
             onChange={event => {
               setReview(undefined);
               club.switchRole(event.target.value as Actor);
@@ -162,13 +179,20 @@ export default function Club() {
       <main className={s.main} id="club" tabIndex={-1}>
         {club.volatile && <p className={s.warning} role="status">Браузер запретил сохранение. Не закрывайте вкладку до получения результата.</p>}
         {offline && <p className={s.warning} role="status">Нет сети. Данные могут устареть. После подключения обновите расписание.</p>}
-        {busy ? <p className={s.progress} role="status">{pending ? "Сохраняем изменения…" : "Обновляем расписание…"}</p> :
+        {busy ? <p className={s.progress} role="status">{club.checking ? "Проверяем результат…" :
+          pending ? "Сохраняем изменения…" : "Обновляем расписание…"}</p> :
           pending || notice ? (
             <div className={pending || notice?.error ? s.warning : s.success} ref={club.feedback} tabIndex={-1} role="status">
               {pending ? <>
-                <p>Ответ не получен. Результат действия «{actions[pending.action]}» пока неизвестен.
-                  Повтор с тем же номером запроса не создаст дубль.</p>
-                <button type="button" disabled={offline} onClick={() => club.submit(pending)}>Повторить запрос</button>
+                <div className={s.request}>
+                  <RequestSummary command={pending.command}
+                    booking={calendar?.bookings.find(b => b.id === pending.command.id)}/>
+                  <p>{club.missing
+                    ? "Подтверждения пока нет. Можно проверить ещё раз или повторить тот же запрос."
+                    : "Ответ не получен. Проверьте результат без повторной отправки."}</p>
+                </div>
+                <button type="button" disabled={offline} onClick={club.checkPending}>Проверить результат</button>
+                {club.missing && <button type="button" disabled={offline} onClick={club.retry}>Повторить запрос</button>}
               </> : <>
                 <p>{notice?.text}</p>
                 {notice?.error

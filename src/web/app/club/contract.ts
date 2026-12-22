@@ -44,20 +44,74 @@ export type Command = {
   price?: number;
   customer?: "player" | "guest";
 };
-export type Reply = {
+export type Pending = { run: string; command: Command };
+type Reply = {
+  run?: string;
+  key?: string | null;
+  lookup?: boolean;
   calendar?: Calendar;
-  result?: { id: string; number: string; version: number };
-  error?: "busy" | "stale" | "invalid" | "denied" | "unavailable";
+  result?: { id: string; number: string; version: number } | null;
+  error?: "busy" | "stale" | "invalid" | "denied" | "reset";
 };
 
-export async function requestClub(actor: Actor, command?: Command): Promise<Reply> {
+const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+const money = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const flags = (...values: boolean[]) => values.every(value => typeof value === "boolean");
+
+function validCalendar(c: Calendar | undefined) {
+  if (!c || !Array.isArray(c.days) || !c.days.length || !Array.isArray(c.slots) || !Array.isArray(c.bookings) ||
+      typeof c.coachName !== "string" || typeof c.zone !== "string") return false;
+  const days = new Set(c.days);
+  const slot = (s: Slot | Booking) => days.has(s.date) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s.start) &&
+    Number.isInteger(s.court) && s.court > 0 && money(s.price);
+  return c.days.every(d => typeof d === "string" && /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d))) &&
+    c.slots.every(s => slot(s) && money(s.coachedPrice) && flags(s.available, s.elapsed, s.withCoach)) &&
+    c.bookings.every(b => slot(b) && uuid.test(b.id) && /^MG-\d+$/.test(b.number) &&
+      Number.isSafeInteger(b.version) && b.version > 0 && typeof b.player === "string" &&
+      flags(b.coach, b.canAttend, b.canChange, b.fullRefund) &&
+      ["confirmed", "cancelled", "attended", "maintenance"].includes(b.status) &&
+      ["unpaid", "paid", "refunded", "review"].includes(b.payment));
+}
+
+// An ambiguous response must leave the saved request intact. A lookup never sends a write.
+export function checkedReply(status: number, reply: Reply, pending?: Pending, lookup = false): Reply {
+  const { calendar, result, error, key, run } = reply;
+  const cmd = pending?.command;
+  if ((status === 400 && error === "invalid" || status === 403 && error === "denied") &&
+      !calendar && !result) return reply;
+  if (!run || !uuid.test(run) || !validCalendar(calendar) || key !== (cmd?.key ?? null) ||
+      reply.lookup !== lookup) throw new Error("unverified response");
+  if (status === 409 && pending && !result && (run !== pending.run
+    ? error === "reset" : !lookup && (error === "busy" || error === "stale"))) return reply;
+  if (status !== 200 || error !== undefined || (pending && run !== pending.run)) throw new Error("unexpected status");
+  if (result === null && (!cmd || lookup)) return reply;
+  if (!cmd || !result || !uuid.test(result.id) || !/^MG-\d+$/.test(result.number) ||
+      (cmd.id && cmd.id !== result.id) || result.version !== (cmd.version ?? 0) + 1)
+    throw new Error("wrong receipt");
+  const row = calendar!.bookings.find(b => b.id === result.id);
+  if (row && (row.number !== result.number || row.version < result.version)) throw new Error("stale calendar");
+  if (row && row.version === result.version) {
+    const differentSlot = cmd.date && (row.date !== cmd.date || row.start !== cmd.start || row.court !== cmd.court);
+    const differentQuote = cmd.price != null && (row.price !== cmd.price || row.coach !== cmd.coach);
+    const expected = { book: "confirmed", move: "confirmed", repair: "maintenance", cancel: "cancelled",
+      attend: "attended", pay: "confirmed" }[cmd.action];
+    if (differentSlot || differentQuote || row.status !== expected || (cmd.action === "pay" && row.payment !== "paid"))
+      throw new Error("inconsistent result");
+  }
+  return reply;
+}
+
+export async function requestClub(actor: Actor, pending?: Pending, lookup = false): Promise<Reply> {
   const response = await fetch("/club/gateway", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor, command }),
+    body: JSON.stringify(pending
+      ? { actor, run: pending.run, [lookup ? "lookup" : "command"]: pending.command }
+      : { actor }),
     cache: "no-store",
+    redirect: "error",
     signal: AbortSignal.timeout(10000),
   });
   if (response.status >= 500) throw new Error("unavailable");
-  return response.json();
+  return checkedReply(response.status, await response.json(), pending, lookup);
 }

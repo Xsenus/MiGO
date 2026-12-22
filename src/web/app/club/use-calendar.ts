@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { requestClub } from "./contract";
-import type { Actor, Booking, Calendar, Command, Slot } from "./contract";
+import type { Actor, Booking, Calendar, Command, Pending, Slot } from "./contract";
 
 export const roles = {
   player: "Игрок · Саша", guest: "Второй игрок · Женя", admin: "Администратор", coach: "Тренер",
@@ -18,6 +18,7 @@ const problems = {
   stale: "Данные изменились. Проверьте расписание и сумму перед подтверждением.",
   invalid: "Не удалось выполнить действие. Проверьте время, стоимость и состояние записи.",
   denied: "Нет доступа к этой записи. Обновите расписание или смените роль.",
+  reset: "Тестовый клуб перезапущен. Предыдущий запрос не перенесён. Выберите время заново.",
 };
 
 export type Draft = {
@@ -91,7 +92,10 @@ export function useCalendar() {
   const [actor, setActor] = useState<Actor>("player");
   const [calendar, setCalendar] = useState<Calendar>();
   const [draft, setDraft] = useState<Draft>(initial);
-  const [pending, setPending] = useState<Command>();
+  const [pending, setPending] = useState<Pending>();
+  const [checking, setChecking] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const session = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState<Notice>();
   const [volatile, setVolatile] = useState(false);
@@ -116,31 +120,39 @@ export function useCalendar() {
     if (!save(role, next)) setVolatile(true);
   }
 
-  async function run(role: Actor, choice: Draft, command?: Command) {
+  async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false) {
     if (writing.current) return;
     const token = ++seq.current;
+    const command = attempt?.command;
     restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
       ? document.activeElement : null;
     const key = role + ".pending";
-    if (command) {
+    setChecking(lookup);
+    setMissing(false);
+    if (attempt && !lookup) {
       writing.current = true;
-      if (!save(key, command)) setVolatile(true);
-      setPending(command);
+      if (!save(key, attempt)) setVolatile(true);
+      setPending(attempt);
     }
     setBusy(true);
     setNotice(undefined);
     try {
-      const { calendar: updated, error, result } = await requestClub(role, command);
+      const { calendar: updated, error, result, run: current } = await requestClub(role, attempt, lookup);
       if (token !== seq.current) return;
-      if (error === "unavailable" || (!error && (!updated || (command && !result)))) {
-        throw new Error("unavailable");
+      if (error === "denied") setCalendar(undefined);
+      else if (updated) {
+        session.current = current;
+        setCalendar(updated);
+      }
+      if (lookup && !error && !result) {
+        setMissing(true);
+        change(reconcile(updated!, choice).draft, role);
+        return;
       }
       if (command) {
-        save(key, null);
+        if (!save(key, null)) setVolatile(true);
         setPending(undefined);
       }
-      if (error === "denied") setCalendar(undefined);
-      else if (updated) setCalendar(updated);
       let next = choice;
       if (command && result) {
         const row = updated?.bookings.find(b => b.id === result.id);
@@ -153,6 +165,7 @@ export function useCalendar() {
       } else if (error) {
         setNotice({ text: problems[error], error: true });
         if (error === "busy") next = { ...choice, start: undefined };
+        if (error === "reset") next = initial;
       }
       if (updated) {
         if (!next.date && (role === "admin" || role === "coach")) next = { ...next, date: updated.days[0] };
@@ -177,12 +190,16 @@ export function useCalendar() {
     setActor(role);
     save("role", role);
     setCalendar(undefined);
+    session.current = undefined;
     const previous = read(role + ".pending");
-    setPending(previous && typeof previous.key === "string" && Object.hasOwn(actions, previous.action)
-      ? previous : undefined);
+    // Older builds stored a bare command. It has no valid run and can only be checked, never resubmitted.
+    const command = previous?.command ?? previous;
+    const saved = command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
+      ? { command, run: previous?.run ?? "00000000-0000-0000-0000-000000000000" } : undefined;
+    setPending(saved);
     const choice = restore(role);
     setDraft(choice);
-    void run(role, choice);
+    void run(role, choice, saved, !!saved);
   }
 
   useEffect(() => {
@@ -200,8 +217,10 @@ export function useCalendar() {
   }, []);
 
   return {
-    actor, calendar, draft, change, pending, busy, offline, volatile, feedback, notice, switchRole,
+    actor, calendar, draft, change, pending, checking, missing, busy, offline, volatile, feedback, notice, switchRole,
     refresh: () => run(actor, draft),
-    submit: (command: Command) => run(actor, draft, command),
+    checkPending: () => pending && run(actor, draft, pending, true),
+    retry: () => pending && missing && run(actor, draft, pending),
+    submit: (command: Command) => session.current && run(actor, draft, { command, run: session.current }),
   };
 }

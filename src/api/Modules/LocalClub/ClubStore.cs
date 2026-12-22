@@ -94,7 +94,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         return new { days, slots, bookings = entries, coachName = "Алексей", zone = ClubRules.Zone };
     }
 
-    internal async Task<ClubResult> Execute(string actor, ClubCommand cmd, CancellationToken ct)
+    internal async Task<ClubResult?> Execute(string actor, ClubCommand cmd, bool lookupOnly, CancellationToken ct)
     {
         if (actor == "coach" || actor != "admin" && (cmd.Action is "repair" or "attend" || cmd.Customer != null)
             || actor == "admin" && cmd.Action == "pay") throw new ClubFailure("denied");
@@ -122,6 +122,9 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                 return new(r.GetGuid(1), ClubEntry.Reference(r.GetInt64(2)), r.GetInt32(3));
             }
         }
+        // A lookup takes the same authorization and request locks as a replay, but never starts a write.
+        // A missing receipt is inconclusive: the original request may still be in transit.
+        if (lookupOnly) return null;
         ClubEntry? old = null;
         if (cmd.Id is Guid id)
         {

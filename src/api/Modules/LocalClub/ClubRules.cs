@@ -6,7 +6,7 @@ using MiGO.Api.Modules.Schedule;
 namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record ClubRequest(string Actor, ClubCommand? Command);
+internal sealed record ClubRequest(string Actor, ClubCommand? Command, ClubCommand? Lookup, Guid? Run);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Version, string? Date, string? Start,

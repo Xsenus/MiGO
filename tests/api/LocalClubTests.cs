@@ -13,6 +13,17 @@ public sealed class LocalClubTests
     private static ClubCommand Existing(string action) =>
         new(Guid.NewGuid(), action, Visit.Id, Visit.Version, null, null, null, null, null, null);
 
+    [Fact]
+    public void CalendarUsesClubDayWhenThePlayersClockIsAlreadyTomorrow()
+    {
+        var client = new DateTimeOffset(2027, 1, 1, 1, 30, 0, TimeSpan.FromHours(12));
+        var local = ClubRules.Local(client);
+        Assert.Equal("2026-12-31", ClubRules.Date(local));
+        Assert.Equal("20:30", ClubRules.Time(local));
+        Assert.Equal(new DateTimeOffset(2026, 12, 30, 17, 0, 0, TimeSpan.Zero), ClubRules.Midnight(client));
+        Assert.Equal("2027-01-01", ClubRules.Date(ClubRules.Local(client.AddHours(3.5))));
+    }
+
     [Theory]
     [InlineData(-1, false)]
     [InlineData(0, true)]

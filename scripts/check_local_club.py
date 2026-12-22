@@ -48,13 +48,17 @@ class Club:
     def __init__(self, port, secret):
         require(type(port) is int and 0 < port < 65536 and secret, "Expected local runner credentials")
         self.port = port
+        self.run = None
         self.headers = {"Content-Type": "application/json", "X-Club-Key": secret}
 
-    def post(self, actor, cmd=None, *, gate=None, statuses=(200,)):
+    def post(self, actor, cmd=None, *, gate=None, statuses=(200,), lookup=False, run=None, both=False):
         # A separate direct socket per client, with no system proxies or automatic redirects.
         body = {"actor": actor}
         if cmd is not None:
-            body["command"] = cmd
+            body["run"] = run or self.run
+            body["lookup" if lookup else "command"] = cmd
+            if both:
+                body["command"] = cmd
         connection = HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             connection.connect()
@@ -68,16 +72,20 @@ class Club:
             reply = json.loads(data) if data else {}
             if not reply and response.status == 404:
                 return {}
+            if response.status in (200, 409):
+                require(reply.get("run") and (self.run is None or self.run == reply["run"]), "Wrong club run")
+                self.run = reply["run"]
+                require(reply.get("key") == (cmd and cmd["key"]) and reply["lookup"] == lookup, "Wrong command")
             if response.status == 200:
                 require(not reply.get("error") and reply.get("calendar"), "Success without a calendar")
-                if cmd is not None:
+                if cmd is not None and not lookup:
                     require(reply.get("result"), "Successful command without a receipt")
             else:
                 require(not reply.get("result") and reply.get("error"), "Unexpected failed command receipt")
                 if response.status == 400:
                     require(reply["error"] == "invalid" and not reply.get("calendar"), "Invalid request leaked data")
                 if response.status == 409:
-                    require(reply["error"] in ("busy", "stale") and reply.get("calendar"),
+                    require(reply["error"] in ("busy", "stale", "reset") and reply.get("calendar"),
                             "Conflict without a current calendar")
             return reply
         finally:
@@ -171,7 +179,19 @@ def check(port: int, secret: str) -> None:
     tampered = api.post("player", command("book", **{**original, "price": 1}), statuses=(409,))
     require(tampered["error"] == "stale", "Tampered price did not trigger a new quote")
     create = command("book", **original)
+    api.post("player", create, lookup=True, both=True, statuses=(400,))
+    for lookup in (False, True):
+        reset = api.post("player", create, lookup=lookup, run=str(uuid4()), statuses=(409,))
+        require(reset["error"] == "reset", "Accepted a command from a prior run")
+    missing = api.post("player", create, lookup=True)
+    require(missing["result"] is None and slot(missing["calendar"], later, "11:00", 1)["available"],
+            "Checking an unknown command created a booking")
     first = api.write("player", create)
+    receipt = api.post("player", create, lookup=True)["result"]
+    require(find(api.read("player"), receipt) == first, "Lookup lost the committed result")
+    require(api.post("guest", create, lookup=True)["result"] is None, "Lookup exposed another player's receipt")
+    api.post("coach", create, lookup=True, statuses=(403,))
+    api.post("player", {**create, **evening}, lookup=True, statuses=(400,))
     require(first["price"] == original["price"] and first["canChange"], "Wrong price or permissions")
     api.post("player", {**create, **evening}, statuses=(400,))
     require(slot(api.read("admin"), later, "18:00", 2)["withCoach"], "Key reuse caused another write")
@@ -231,6 +251,10 @@ def check(port: int, secret: str) -> None:
     require(api.write("player", cancel) == cancelled, "Repeated cancellation changed the record")
     require(slot(api.read("admin"), later, "19:00", 3)["withCoach"], "Cancellation did not free both resources")
     replacement = api.write("guest", command("book", **target))
+    historical = api.post("player", pay, lookup=True)
+    require(historical["result"]["version"] == paid["version"]
+            and find(historical["calendar"], cancelled)["payment"] == "refunded",
+            "Checking a historical payment lost the current refund")
     require(api.post("player", pay)["result"]["version"] == paid["version"], "Late retry lost its receipt")
     after_retry = api.read("admin")
     require(find(after_retry, cancelled)["payment"] == "refunded"

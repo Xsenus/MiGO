@@ -30,7 +30,9 @@ async function scenario(engine, width, index) {
   const browser = await engine.launch(engine === chromium ? { channel: "chrome" } : {});
   try {
     const viewport = { width, height: 900 };
-    const context = await browser.newContext({ viewport, locale: "ru-RU", reducedMotion: "reduce" });
+    // At 20:00 club time it is already tomorrow in this browser.
+    const context = await browser.newContext({ viewport, locale: "ru-RU", reducedMotion: "reduce",
+      timezoneId: "Asia/Anadyr" });
     context.setDefaultTimeout(5000);
     const player = await context.newPage();
     const rival = await context.newPage();
@@ -44,11 +46,14 @@ async function scenario(engine, width, index) {
     for (const page of [player, rival]) {
       await date(page, index);
       await page.locator("select[name=coach]").selectOption("coach");
-      await choose(page, "11:00-1");
+      await choose(page, "20:00-1");
     }
     await player.reload();
     await ready(player);
-    await expect(player.locator('input[name=slot]:checked')).toHaveValue("11:00-1");
+    await expect(player.locator('input[name=slot]:checked')).toHaveValue("20:00-1");
+    const clubDay = await player.locator('input[name=date]:checked').inputValue();
+    const label = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: "UTC" })
+      .format(new Date(clubDay));
     await button(player, "К проверке").focus();
     await player.keyboard.press("Enter");
     await capture(player, name + "-dialog");
@@ -56,19 +61,28 @@ async function scenario(engine, width, index) {
     await expect(player.getByRole("dialog")).toHaveCount(0);
     await expect(button(player, "К проверке")).toBeFocused();
     await button(player, "К проверке").click();
-    // Drop a real success response after the API has committed. Reload then repeat the exact command.
+    // Drop a real success after commit. Reload must check the receipt without a second write.
+    const calls = [];
+    player.on("request", req => {
+      if (req.url() === url + "/gateway" && req.method() === "POST") calls.push(req.postDataJSON());
+    });
     await player.route("**/club/gateway", async route => {
       const result = await route.fetch();
       assert.equal(result.status(), 200);
       await route.abort("failed");
     }, { times: 1 });
     await button(player, "Забронировать корт").click();
-    await button(player, "Повторить запрос").waitFor();
+    await button(player, "Проверить результат").waitFor();
+    await expect(button(player, "Повторить запрос")).toHaveCount(0);
+    await expect(player.getByRole("status").filter({ hasText: "Ответ не получен" })).toBeFocused();
+    await capture(player, name + "-unknown");
     await player.reload();
     await ready(player);
-    await button(player, "Повторить запрос").click();
     await player.getByText(/Бронь подтверждена/).waitFor();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], { actor: "player", run: calls[0].run, lookup: calls[0].command });
     await expect(player.locator("article").filter({ hasText: "Подтверждена" })).toHaveCount(1);
+    await expect(player.locator("article").filter({ hasText: "Подтверждена" })).toContainText(label);
     const ref = (await player.locator("article").filter({ hasText: "Подтверждена" }).textContent()).match(/MG-\d+/)[0];
 
     await button(rival, "К проверке").click();
@@ -85,7 +99,7 @@ async function scenario(engine, width, index) {
     await expect(staffRow).toContainText("Саша");
     await capture(rival, name + "-admin");
     await button(staffRow, "Перенести").click();
-    await choose(rival, "11:00-2");
+    await choose(rival, "20:00-2");
     await button(rival, "К проверке").click();
     await button(rival, "Подтвердить перенос").click();
     await expect(staffRow).toContainText("Корт 2");
@@ -100,8 +114,18 @@ async function scenario(engine, width, index) {
     await player.getByRole("link", { name: "Мои брони" }).click();
     await expect(button(row, "Оплатить")).toBeInViewport();
     await button(row, "Оплатить").click();
+    // Drop the outgoing command before it reaches the server. An explicit replay is now necessary.
+    await player.route("**/club/gateway", route => route.abort("failed"), { times: 1 });
     await button(player, "Подтвердить тестовую оплату").click();
+    await button(player, "Проверить результат").click();
+    await button(player, "Повторить запрос").waitFor();
+    await expect(row).toContainText("Без оплаты");
+    await capture(player, name + "-missing");
+    await button(player, "Повторить запрос").click();
     await expect(row).toContainText("Оплачено");
+    const [original, lookup, retry] = calls.slice(-3);
+    assert.deepEqual(lookup, { actor: "player", run: original.run, lookup: original.command });
+    assert.deepEqual(retry, original);
     await button(row, "Отменить").click();
     await button(player, "Отменить бронь").click();
     await expect(row).toContainText("Полный возврат");
@@ -110,7 +134,7 @@ async function scenario(engine, width, index) {
     await expect(player.getByText(/Нет сети/)).toBeVisible();
     await context.setOffline(false);
     await button(player, "Обновить").click();
-    await expect(player.locator('input[name=slot][value="11:00-2"]')).toHaveCount(1);
+    await expect(player.locator('input[name=slot][value="20:00-2"]')).toHaveCount(1);
     await player.getByRole("link", { name: "Отчёты" }).click();
     const owner = player.locator("[data-club-report=owner]");
     await expect(owner.locator("tbody tr")).toHaveCount(21);
@@ -121,6 +145,9 @@ async function scenario(engine, width, index) {
     const accounting = player.locator("[data-club-report=finance]");
     await player.locator("select[name=role]").selectOption("finance");
     await expect(accounting).toContainText(ref);
+    const time = accounting.locator("tr").filter({ hasText: ref }).locator("time");
+    await expect(time).toHaveAttribute("datetime", clubDay + "T20:00");
+    await expect(time).toContainText(label);
     await expect(accounting).toContainText("Возвращено");
     await expect(accounting).toContainText("Совпадает");
     await capture(player, name + "-finance");
