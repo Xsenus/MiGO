@@ -28,7 +28,7 @@ internal static partial class MoveReceiptProof
         internal bool Pause { get; } = pause;
         internal TaskCompletionSource<VenueBookingPendingAttempt> Pending { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource RequestAborted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal StandNativeRequestAbort RequestAborted { get; } = new();
         internal TaskCompletionSource<RequestFinish?> Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -77,7 +77,7 @@ internal static partial class MoveReceiptProof
                 return Reject();
 
             Interlocked.Increment(ref accepted);
-            using var nativeAbort = http.RequestAborted.Register(() => ticket.RequestAborted.TrySetResult());
+            ticket.RequestAborted.Bind(http.RequestAborted);
             RequestFinish? finished = null;
             try
             {
@@ -163,10 +163,10 @@ internal static partial class MoveReceiptProof
                 Require(ReferenceEquals(firstSignal, interrupted.Pending.Task), "Move завершился, не дойдя до барьера C4.");
                 aborted = await interrupted.Pending.Task;
                 Require(aborted.BackendPid == writerPid && aborted.BackendPid != observe.ProcessID &&
-                        !interrupted.Finished.Task.IsCompleted && !interrupted.RequestAborted.Task.IsCompleted,
+                        !interrupted.Finished.Task.IsCompleted && !interrupted.RequestAborted.IsRequested,
                     "Не наблюдалась активная транзакция после CAS/claim, но до обрыва.");
                 await RequireSnapshotsAsync(b1);
-                Require(!interrupted.Finished.Task.IsCompleted && !interrupted.RequestAborted.Task.IsCompleted,
+                Require(!interrupted.Finished.Task.IsCompleted && !interrupted.RequestAborted.IsRequested,
                     "Запрос завершился до закрытия клиентского сокета.");
                 // Живой IPv4 loopback TCP: клиент закрывает именно этот сокет с RST. Не HttpContext.Abort и не Cancel().
                 socket.LingerState = new(true, 0);
@@ -174,7 +174,7 @@ internal static partial class MoveReceiptProof
             }
             Require(await interrupted.Finished.Task.WaitAsync(ct) is { RequestCanceled: true, Move: null },
                 "Нативная отмена запроса не завершила Move до COMMIT.");
-            await interrupted.RequestAborted.Task.WaitAsync(ct);
+            await interrupted.RequestAborted.WaitAsync(ct);
             await RequireSnapshotsAsync(b1);
             Require(await PersistentBookingMoveProof.CleanWriterAsync(writer, run, ct) == writerPid,
                 "После RequestAborted ожидался тот же backend, без reset, tenant/principal/venue и видимых строк.");
