@@ -1,4 +1,5 @@
 using System.Reflection;
+using MiGO.Api.Modules.LocalClub;
 using Npgsql;
 
 static string Required(string name) =>
@@ -264,3 +265,89 @@ await Probe(1,1,"player",0,insert,"42501");
 await Run(init,"UPDATE club.access SET enabled=true WHERE actor<>'openplay'; DELETE FROM club.receipt; DELETE FROM club.entry WHERE starts='2001-01-01 09:00Z'");
 await Probe(1,1,"player",0);
 Console.WriteLine("Private PG18: roles, two clubs, branch, revoke and pooled connection after commit, rollback and error OK.");
+
+// No background process runs during bootstrap. Simulate crashes on both sides of the inbox commit.
+using (var notices = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("notices.sql")!))
+    await Run(init,await notices.ReadToEndAsync());
+await using (var setDispatch = new NpgsqlCommand("SELECT set_config('club.worker_pass',$1,false)",init))
+{
+    setDispatch.Parameters.AddWithValue(Required("CLUB_WORKER_PASSWORD"));
+    await setDispatch.ExecuteNonQueryAsync();
+}
+await Run(init,"""
+    DO $$ BEGIN
+      EXECUTE format('ALTER ROLE club_dispatch PASSWORD %L',current_setting('club.worker_pass'));
+    END $$;
+    """);
+var worker = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+    { Username="club_dispatch",Password=Required("CLUB_WORKER_PASSWORD"),MaxPoolSize=3 };
+await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
+{
+    var queue = new NoticeQueue(dispatch,1,1);
+    var neighbor = new NoticeQueue(dispatch,2,1);
+    var ct = CancellationToken.None;
+    await Run(init,"""
+        INSERT INTO club.outbox(tenant,venue,recipient,kind,starts,court)
+        VALUES(1,1,'player','book',now(),1),(2,1,'guest','move',now(),1),(1,2,'player','cancel',now(),1);
+        """);
+    var claims = await Task.WhenAll(queue.Claim(ct),queue.Claim(ct));
+    var lost = claims.SelectMany(x => x).Single();
+    if ((await queue.Claim(ct)).Count!=0 || await neighbor.Deliver(lost,ct)!=0 || await neighbor.Finish(lost,true,ct)!=0)
+        throw new InvalidOperationException("Competing or foreign lease");
+    const string expire = "UPDATE club.outbox SET available_at=now()-interval '1 second' WHERE tenant=1 AND venue=1";
+    await Run(init,expire);
+    var reacquired = (await queue.Claim(ct)).Single();
+    if (reacquired.Token==lost.Token || lost.Id!=reacquired.Id || await queue.Finish(lost,true,ct)!=0 ||
+        await queue.Deliver(lost,ct)!=0 || await queue.Deliver(reacquired,ct)!=1)
+        throw new InvalidOperationException("Stale delivery after lease turnover");
+    await Run(init,expire);
+    var retry = (await queue.Claim(ct)).Single();
+    if (await queue.Deliver(retry,ct)!=0 || await queue.Finish(retry,true,ct)!=1 ||
+        await queue.Finish(reacquired,true,ct)!=0) throw new InvalidOperationException("Duplicate after lost ACK");
+    await Check(init,"SELECT count(*)::int FROM club.inbox",1);
+    await Check(init,"SELECT count(*)::int FROM club.outbox WHERE state='ready' AND attempts=0",2);
+    await using (var c = await pool.OpenConnectionAsync())
+    {
+        await using var tx = await c.BeginTransactionAsync();
+        const string inbox = "SELECT count(*)::int FROM club.inbox";
+        await Check(c,inbox,0);
+        await Run(c,"SET LOCAL club.tenant='1';SET LOCAL club.venue='1';SET LOCAL club.actor='player'");
+        await Check(c,inbox,1);
+        await Run(c,"SET LOCAL club.actor='guest'");
+        await Check(c,inbox,0);
+        await Run(c,"SET LOCAL club.actor='player';SET LOCAL club.tenant='2'");
+        await Check(c,inbox,0);
+        await Run(c,"SET LOCAL club.tenant='1';SET LOCAL club.venue='2'");
+        await Check(c,inbox,0);
+        await Run(c,"SET LOCAL club.venue='1'");
+        await Run(init,"UPDATE club.access SET enabled=false WHERE actor='player' AND tenant=1 AND venue=1");
+        await Check(c,inbox,0);
+        await Run(init,"UPDATE club.access SET enabled=true WHERE actor='player' AND tenant=1 AND venue=1");
+        await tx.RollbackAsync();
+    }
+    await Run(init,"""
+        INSERT INTO club.outbox(tenant,venue,recipient,kind,starts,court)
+        VALUES(1,1,'guest','pay',now(),2);
+        """);
+    for (int i=0;i<4;i++)
+    {
+        var failed = (await queue.Claim(ct)).Single();
+        if (await queue.Finish(failed,false,ct)!=1 || (await queue.Claim(ct)).Count!=0)
+            throw new InvalidOperationException("Retry backoff lost");
+        await Run(init,expire);
+    }
+    await Check(init,"SELECT count(*)::int FROM club.outbox WHERE state='dead' AND attempts=4",1);
+    if ((await queue.Claim(ct)).Count!=0) throw new InvalidOperationException("Unbounded retries");
+    var quiet = (await neighbor.Claim(ct)).Single();
+    if (await neighbor.Deliver(quiet,ct)!=1 || await neighbor.Finish(quiet,true,ct)!=1)
+        throw new InvalidOperationException("Neighbor unable to progress");
+    await Run(init,"DELETE FROM club.inbox; DELETE FROM club.outbox");
+}
+await Probe(1,1,"player",0,"SELECT * FROM club.outbox","42501");
+await Probe(1,1,"player",0,insert + """
+    INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+    SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'book',id,version,to_jsonb(e)
+    FROM club.entry e;
+    """);
+await Check(init,"SELECT count(*)::int FROM club.outbox",0);
+Console.WriteLine("Local outbox: isolation, rollback, competing claims, lease loss, deduplication and dead letters OK.");

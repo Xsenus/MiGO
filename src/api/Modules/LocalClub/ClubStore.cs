@@ -66,6 +66,21 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                 if (reader.GetBoolean(2)) lessons.Add(time);
             }
         }
+        var notices = new List<object>();
+        await using (var inbox = Query(c, """
+            SELECT kind,starts,court,created FROM club.inbox
+            WHERE tenant=1 AND venue=1 AND recipient=club.actor()
+              AND (expires IS NULL OR expires>statement_timestamp())
+            ORDER BY created DESC,id LIMIT 12
+            """))
+        await using (var reader = await inbox.ExecuteReaderAsync(ct))
+            while (await reader.ReadAsync(ct))
+            {
+                var local = ClubRules.Local(new(reader.GetDateTime(1)));
+                notices.Add(new { kind = reader.GetString(0), date = ClubRules.Date(local),
+                    start = ClubRules.Time(local), court = reader.GetInt32(2),
+                    created = ClubRules.Local(new(reader.GetDateTime(3))) });
+            }
         await tx.CommitAsync(ct);
 
         var days = new List<string>(7);
@@ -91,7 +106,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                 }
             }
         }
-        return new { days, slots, bookings = entries, coachName = "Алексей", zone = ClubRules.Zone };
+        return new { days, slots, bookings = entries, notices, coachName = "Алексей", zone = ClubRules.Zone };
     }
 
     // LocalClub has exactly four resources per whole hour: the coach (0) and courts 1..3.

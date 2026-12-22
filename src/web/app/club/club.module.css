@@ -90,6 +90,27 @@
 
 .top, .main, .footer { margin-inline: auto; max-width: 75rem; }
 .main { padding: clamp(16px, 3vw, 32px) 0 0; }
+.inbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding-inline: 16px;
+  margin-bottom: 20px;
+}
+.inbox summary { padding-block: 12px; cursor: pointer; font-weight: 680; color: var(--strong); }
+.inbox p, .inbox time, .inbox li span { color: var(--muted); font-size: .9rem; }
+.inbox ol { margin: 14px 0 0; padding: 0; list-style: none; }
+.inbox li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  border-top: 1px solid var(--line);
+  padding-block: 12px;
+}
+.inbox li div { display: grid; gap: 4px; }
+.inbox a { font-size: .9375rem; scroll-margin-block-end: 10rem; }
 .club .skip {
   position: absolute;
   z-index: 4;

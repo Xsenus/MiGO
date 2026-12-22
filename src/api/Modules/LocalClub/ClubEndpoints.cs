@@ -28,6 +28,12 @@ internal static class ClubEndpoints
             Username = "club_play", Password = Secret("CLUB_PLAY_PASSWORD"), MaxPoolSize = 6
         };
         services.AddKeyedSingleton<NpgsqlDataSource>("play", (_, _) => NpgsqlDataSource.Create(play.ConnectionString));
+        var worker = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+        {
+            Username = "club_dispatch", Password = Secret("CLUB_WORKER_PASSWORD"), MaxPoolSize = 2
+        };
+        services.AddKeyedSingleton<NpgsqlDataSource>("dispatch", (_, _) => NpgsqlDataSource.Create(worker.ConnectionString));
+        services.AddHostedService<ClubWorker>();
         services.AddSingleton<ClubStore>();
     }
 

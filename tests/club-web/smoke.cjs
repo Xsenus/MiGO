@@ -78,7 +78,7 @@ async function scenario(engine, width, index) {
     await capture(player, name + "-unknown");
     await player.reload();
     await ready(player);
-    await player.getByText(/Бронь подтверждена/).waitFor();
+    await expect(player.getByRole("status").filter({hasText:/Бронь подтверждена · № MG-\d+/})).toBeVisible();
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[1], { actor: "player", run: calls[0].run, lookup: calls[0].command });
     await expect(player.locator("article").filter({ hasText: "Подтверждена" })).toHaveCount(1);

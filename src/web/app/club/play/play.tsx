@@ -220,7 +220,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
 
   useEffect(() => {
     let saved: Pending | undefined;
+    let recipient: Actor = "player";
     try {
+      const link = (courts ? "migo.wait" : "migo.play") + ".recipient";
+      const fromInbox = sessionStorage.getItem(link);
+      if (fromInbox === "guest" || fromInbox === "admin") recipient = fromInbox;
+      // Strict Mode can replay this effect. Keep the chosen test profile for this tab.
       const old = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
       if (old?.command?.key && old.run && ["admin", "player", "guest"].includes(old.actor)) saved = old;
     } catch { setVolatile(true); }
@@ -232,7 +237,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         setBusy(false);
         setError("Остался запрос без ответа. Повтор выполнит действие, если оно ещё не прошло.");
       }
-    } else void load("player");
+    } else void load(recipient);
     return () => { seq.current++; };
   }, []);
 

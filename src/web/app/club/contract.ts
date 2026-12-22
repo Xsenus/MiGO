@@ -26,7 +26,16 @@ export type Booking = {
   payment: "unpaid" | "paid" | "refunded" | "review";
   fullRefund: boolean;
 };
+export type ClubNotice = {
+  kind: "book" | "move" | "cancel" | "pay" | "seat_offer" | "court_offer" | "decision" |
+    "hold" | "game_cancelled" | "refund_requested";
+  date: string;
+  start: string;
+  court: number;
+  created: string;
+};
 export type Calendar = {
+  notices?: ClubNotice[];
   days: string[];
   slots: Slot[];
   bookings: Booking[];

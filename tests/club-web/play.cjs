@@ -91,6 +91,16 @@ async function capture(page, name) {
     const remaining = Math.max(...deadlines) - Date.now();
     assert(remaining < 61000);
     if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining + 100));
+    // No refresh of the game board yet. Expiration and delivery must also work in the background.
+    const inbox = async actor => {
+      const response = await staff.request.post(base + "/gateway", {
+        headers: {Origin:new URL(base).origin}, data: {actor},
+      });
+      assert.equal(response.status(),200);
+      return (await response.json()).calendar.notices;
+    };
+    await expect.poll(async () => (await inbox("admin")).filter(n => n.kind==="decision").length,
+      {timeout:9500}).toBe(2);
     await refresh(staff);
     await expect(staff.getByText("Ждём решения",{exact:true})).toHaveCount(2);
     await capture(staff,"play-decision");
@@ -110,6 +120,12 @@ async function capture(page, name) {
     await capture(player,"play-refund");
     await refresh(guest);
     await expect(game(guest,1)).not.toContainText("Запрошен возврат");
+    await expect.poll(async () => (await inbox("player")).filter(n=>n.kind==="refund_requested").length,
+      {timeout:5000}).toBe(2);
+    const events = await inbox("player");
+    for (const kind of ["hold","game_cancelled"])
+      assert.equal(events.filter(n=>n.kind===kind).length,1);
+    assert(!(await inbox("guest")).some(n=>["refund_requested","game_cancelled","hold","decision"].includes(n.kind)));
     await expect(game(guest,2).getByRole("button",{name:/Записаться за/})).toBeVisible();
     await guest.route("**/club/play/data",r=>r.abort("failed"),{times:1});
     await button(guest,"Обновить").click();
@@ -122,6 +138,19 @@ async function capture(page, name) {
     await expect(staff.locator('input[name=slot][value="' + starts[1] + '-1"]')).toHaveCount(1);
     await expect(staff.locator('input[name=slot][value="' + starts[2] + '-2"]')).toHaveCount(0);
     const date = await staff.locator("input[name=date]:checked").inputValue();
+    await role(staff,"admin");
+    const messages = staff.locator("details");
+    await messages.locator("summary").focus();
+    await staff.keyboard.press("Enter");
+    await expect(messages.getByText("Недобор участников",{exact:true})).toHaveCount(2);
+    await capture(staff,"inbox-admin");
+    await messages.getByRole("link",{name:"К играм"}).first().click();
+    await ready(staff);
+    await expect(staff.locator("select[name=role]")).toHaveValue("admin");
+    await player.goto(base);
+    await player.locator("details summary").click();
+    await expect(player.locator("details")).toContainText("Запрошен полный возврат за место");
+    await capture(player,"inbox-player");
     for (const page of [staff, player, guest]) {
       await page.goto(base + "/reports");
       await page.locator("[data-club-report=owner]").waitFor();

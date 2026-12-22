@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
+import time
 from threading import Barrier
 from uuid import uuid4
 
@@ -101,4 +102,17 @@ def check_play(api):
                 "Seat report exposed personal data or falsely confirmed refund")
     finally:
         client.close()
+    # Calendar reads do not process jobs. Wait only for this dedicated local inbox.
+    deadline = time.monotonic() + 8
+    while True:
+        def notices(actor):
+            return [n["kind"] for n in api.read(actor)["notices"]
+                    if n["date"] == day and n["start"] == "18:00" and n["court"] == 2]
+        recipient, withdrawn = notices(other), notices(first)
+        if "seat_offer" in recipient and "refund_requested" in withdrawn:
+            break
+        require(time.monotonic() < deadline, "No local delivery after roster commit")
+        time.sleep(0.15)
+    require(recipient == ["seat_offer"] and withdrawn == ["refund_requested"] and not notices("admin"),
+            "Private local notice missing, duplicated or sent to the wrong role")
     print("Open Play: atomic calendar claims, last seat, queue, private invitation, replay and refund request OK.")
