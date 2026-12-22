@@ -64,6 +64,19 @@ export function rememberCalendarRole(actor: Actor) {
   return save("role", actor);
 }
 
+// Only request browser protection while this tab is the sole copy of a pending write.
+export function usePendingNavigation(unsafe: boolean) {
+  useEffect(() => {
+    if (!unsafe) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsafe]);
+}
+
 function restore(actor: Actor): Draft {
   const d = read(actor);
   if (!d || actor === "coach") return initial;
@@ -141,8 +154,16 @@ export function useCalendar() {
     setBusy(true);
     setNotice(undefined);
     try {
-      const { calendar: updated, error, result, run: current } = await requestClub(role, attempt, lookup);
+      const { calendar: updated, error, result, run: current, unresolved } = await requestClub(role, attempt, lookup);
       if (token !== seq.current) return;
+      if (unresolved) {
+        setCalendar(undefined);
+        session.current = undefined;
+        setNotice({ error: true, text: error === "denied"
+          ? "Доступ ограничен. После восстановления доступа проверьте результат исходного запроса."
+          : "Статус запроса не подтверждён. Проверьте результат без повторной отправки." });
+        return;
+      }
       if (error === "denied") setCalendar(undefined);
       else if (updated) {
         session.current = current;

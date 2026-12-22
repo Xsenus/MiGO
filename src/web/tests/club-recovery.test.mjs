@@ -12,6 +12,18 @@ const booking = { ...result, date: "2026-12-31", start: "20:00", price: 180000, 
 const calendar = { days: [booking.date], slots: [], bookings: [booking], zone: "Asia/Novosibirsk", coachName: "Алексей" };
 const reply = { run, key, lookup: true, result, calendar };
 
+test("an unbound rejection cannot discard a saved write or expose cached data", () => {
+  for (const [status, error] of [[400, "invalid"], [403, "denied"]]) {
+    for (const lookup of [true, false]) {
+      const refusal = checkedReply(status, {error}, pending, lookup);
+      assert.equal(refusal.unresolved, true);
+      assert.equal(refusal.calendar, undefined);
+      assert.equal(refusal.result, undefined);
+    }
+    assert.deepEqual(checkedReply(status, {error}), {error});
+  }
+});
+
 test("only an explicit lookup can return a missing receipt for a command", () => {
   const unknown = { ...reply, result: null };
   assert.equal(checkedReply(200, unknown, pending, true).result, null);

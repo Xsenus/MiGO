@@ -76,11 +76,22 @@ async function scenario(engine, width, index) {
     await expect(button(player, "Повторить запрос")).toHaveCount(0);
     await expect(player.getByRole("status").filter({ hasText: "Ответ не получен" })).toBeFocused();
     await capture(player, name + "-unknown");
+    // The write committed. Neither temporary denial nor an unbound bad request is proof of no booking.
+    for (const [status,error] of [[403,"denied"],[400,"invalid"]]) {
+      await player.route("**/club/gateway", route => route.fulfill({ status, json:{error} }), { times:1 });
+      await button(player, "Проверить результат").click();
+      await expect(player.getByRole("status").filter({hasText:status===403?/Доступ ограничен/:/Статус запроса/})).toBeFocused();
+      await expect(player.locator("[data-club-calendar]")).toHaveCount(0);
+      await expect(button(player,"Повторить запрос")).toHaveCount(0);
+      await expect(player.locator("article")).toHaveCount(0);
+      await expect(player.getByRole("status")).not.toContainText("20:00");
+    }
     await player.reload();
     await ready(player);
     await expect(player.getByRole("status").filter({hasText:/Бронь подтверждена · № MG-\d+/})).toBeVisible();
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1], { actor: "player", run: calls[0].run, lookup: calls[0].command });
+    assert.equal(calls.length, 4);
+    for (const lookup of calls.slice(1))
+      assert.deepEqual(lookup, { actor: "player", run: calls[0].run, lookup: calls[0].command });
     await expect(player.locator("article").filter({ hasText: "Подтверждена" })).toHaveCount(1);
     await expect(player.locator("article").filter({ hasText: "Подтверждена" })).toContainText(label);
     const ref = (await player.locator("article").filter({ hasText: "Подтверждена" }).textContent()).match(/MG-\d+/)[0];

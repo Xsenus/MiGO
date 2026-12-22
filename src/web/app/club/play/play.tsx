@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { day, period, price } from "../club-schedule";
 import { requestClub, type Calendar } from "../contract";
-import { roles } from "../use-calendar";
+import { roles, usePendingNavigation } from "../use-calendar";
 import { LineCard, NewLine, QueueFields, names, stamp, readPolicy,
   type Accept, type Actor, type Line, type Player, type Policy } from "./queue";
 import c from "../club.module.css";
@@ -134,6 +134,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const writing = useRef(false);
   const restore = useRef<HTMLElement | null>(null);
   const [missing, setMissing] = useState(false);
+  const keepPage = volatile && !!pending;
+  usePendingNavigation(keepPage);
 
   function clearPending() {
     setPending(undefined);
@@ -160,6 +162,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       if (courts && attempt?.command.action === "book") {
         const reply = await requestClub(role, { run: attempt.run, command: attempt.command }, lookup);
         if (seq.current !== serial) return;
+        if (reply.unresolved) {
+          setData(undefined);
+          setCalendar(undefined);
+          setError("Нет подтверждения операции. После восстановления доступа проверьте бронь.");
+          return;
+        }
         if (lookup && !reply.error && !reply.result) {
           setMissing(true);
           setError("Подтверждения пока нет. Можно повторить ту же заявку, пока приглашение действует.");
@@ -262,12 +270,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {(["player","guest","admin"] as const).map(r => <option value={r} key={r}>{roles[r]}</option>)}
         </select>
       </label>
-      <nav className={s.links} aria-label="Разделы клуба">
+      {!keepPage && <nav className={s.links} aria-label="Разделы клуба">
         <a href="/club" className={c.jump}>Расписание</a>
         <a href={courts ? "/club/play" : "/club/wait"} className={c.jump}>
           {courts ? "Открытые игры" : "Очередь на корт"}
         </a>
-      </nav>
+      </nav>}
     </header>
     <main className={c.main} data-club-play={courts ? undefined : ""} data-club-wait={courts ? "" : undefined}>
       <div className={s.intro}>
@@ -284,7 +292,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
             {verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
           </button>}
         </div>}
-      {data && <fieldset className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending}
+      {data && !keepPage && <fieldset className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>
         <div className={s.list}>
           {!data.board.length && courts && <div className={s.empty}>

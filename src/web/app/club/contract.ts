@@ -57,6 +57,7 @@ export type Command = {
 };
 export type Pending = { run: string; command: Command };
 type Reply = {
+  unresolved?: boolean;
   run?: string;
   key?: string | null;
   lookup?: boolean;
@@ -89,7 +90,7 @@ export function checkedReply(status: number, reply: Reply, pending?: Pending, lo
   const { calendar, result, error, key, run } = reply;
   const cmd = pending?.command;
   if ((status === 400 && error === "invalid" || status === 403 && error === "denied") &&
-      !calendar && !result) return reply;
+      !calendar && !result) return pending ? { error, unresolved: true } : { error };
   if (!run || !uuid.test(run) || !validCalendar(calendar) || key !== (cmd?.key ?? null) ||
       reply.lookup !== lookup) throw new Error("unverified response");
   if (status === 409 && pending && !result && (run !== pending.run

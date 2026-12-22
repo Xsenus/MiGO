@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Actor, Booking, ClubNotice, Command } from "./contract";
-import { actions, initial, roles, selected, useCalendar } from "./use-calendar";
+import { actions, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
 import { Poster, Wordmark } from "./club-art";
 import { amount, day, Dates, period, price, Schedule } from "./club-schedule";
 import s from "./club.module.css";
@@ -50,12 +50,14 @@ const requests = {
 };
 
 function RequestSummary({ command, booking }: { command: Command; booking?: Booking }) {
-  const date = command.date ?? booking?.date;
-  const start = command.start ?? booking?.start;
-  const court = command.court ?? booking?.court;
-  const cost = command.price ?? (booking?.version === command.version ? booking?.price : undefined);
+  const original = booking && booking.id === command.id && booking.version === command.version ? booking : undefined;
+  const date = command.date ?? original?.date;
+  const start = command.start ?? original?.start;
+  const court = command.court ?? original?.court;
+  const cost = command.price ?? original?.price;
   return <strong>
-    {requests[command.action]}{booking && <> № {booking.number}</>}
+    {requests[command.action]}{original && <> № {original.number}</>}
+    {booking && !original && !command.date && " · исходная версия записи изменилась"}
     {typeof date === "string" && typeof start === "string" && typeof court === "number" &&
       Number.isFinite(Date.parse(date)) && <> · {day(date)}, {start} · Корт {court}</>}
     {typeof cost === "number" && cost > 0 && <> · {price(cost)}</>}
@@ -140,7 +142,7 @@ function Reservation({ booking, actor, blocked, move, review }: {
       <p>Корт {booking.court}{!repair && <>
         {booking.player && " · " + booking.player}{booking.coach && " · С тренером"}
       </>}</p>
-      {booking.game && admin && <a href="/club/play">К открытым играм</a>}
+      {booking.game && admin && !blocked && <a href="/club/play">К открытым играм</a>}
       {!locked && !repair && !booking.game && <div className={s.line}>
         <span>{payments[payment]}</span><strong>{price(booking.price)}</strong>
       </div>}
@@ -169,6 +171,8 @@ export default function Club() {
   const trainer = actor === "coach";
   const player = !admin && !trainer;
   const locked = busy || !!pending || offline;
+  const keepPage = club.volatile && !!pending;
+  usePendingNavigation(keepPage);
   const slot = calendar && selected(calendar, draft);
   const moving = draft.move && calendar?.bookings.find(b => b.id === draft.move?.id);
   const total = slot && !draft.repair ? amount(slot, draft) : undefined;
@@ -204,9 +208,11 @@ export default function Club() {
           </select>
         </label>
         {calendar && <a className={s.jump} href="#records">{heading}</a>}
-        <a className={s.jump} href="/club/play">Открытые игры</a>
-        <a className={s.jump} href="/club/wait">Очередь на корт</a>
-        <a className={s.jump} href="/club/reports">Отчёты</a>
+        {!keepPage && <>
+          <a className={s.jump} href="/club/play">Открытые игры</a>
+          <a className={s.jump} href="/club/wait">Очередь на корт</a>
+          <a className={s.jump} href="/club/reports">Отчёты</a>
+        </>}
       </header>
 
       <main className={s.main} id="club" tabIndex={-1}>
@@ -218,11 +224,11 @@ export default function Club() {
             <div className={pending || notice?.error ? s.warning : s.success} ref={club.feedback} tabIndex={-1} role="status">
               {pending ? <>
                 <div className={s.request}>
-                  <RequestSummary command={pending.command}
-                    booking={calendar?.bookings.find(b => b.id === pending.command.id)}/>
-                  <p>{club.missing
+                  {calendar && <RequestSummary command={pending.command}
+                    booking={calendar.bookings.find(b => b.id === pending.command.id)}/>}
+                  <p>{notice?.text ?? (club.missing
                     ? "Подтверждения пока нет. Можно проверить ещё раз или повторить тот же запрос."
-                    : "Ответ не получен. Проверьте результат без повторной отправки."}</p>
+                    : "Ответ не получен. Проверьте результат без повторной отправки.")}</p>
                 </div>
                 <button type="button" disabled={offline} onClick={club.checkPending}>Проверить результат</button>
                 {club.missing && <button type="button" disabled={offline} onClick={club.retry}>Повторить запрос</button>}
@@ -234,7 +240,7 @@ export default function Club() {
               </>}
             </div>
           ) : null}
-        {!!calendar?.notices?.length && <Inbox key={actor} notices={calendar.notices} actor={actor}/>}
+        {!keepPage && !!calendar?.notices?.length && <Inbox key={actor} notices={calendar.notices} actor={actor}/>}
         <div className={s.layout} data-view={player ? "player" : actor}>
           {player ? <Poster/> : <h1 className={s.staffTitle}>{trainer ? "Тренировки" : "Расписание"}</h1>}
           {calendar && <>
