@@ -174,10 +174,13 @@ internal sealed partial class ClubStore
             }
         }
         var result = cmd.Action == "create" ? await CreateGame(c, cmd, ct) : await UpdateGame(c, actor, cmd, ct);
+        Seat? purchased = cmd.Action is "join" or "accept" ? result.Game.Seats[^1] : null;
         await using var log = Query(c, """
-            INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action)
-            VALUES(1,1,club.actor(),$1,$2,$3,$4,$5)
+            INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount)
+            VALUES(1,1,club.actor(),$1,$2,$3,$4,$5,$6,$7)
             """, cmd.Key, fingerprint, result.Id, result.Revision, cmd.Action);
+        log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)purchased?.Id ?? DBNull.Value);
+        log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bigint, (object?)purchased?.Amount ?? DBNull.Value);
         await log.ExecuteNonQueryAsync(ct);
         return result.Id;
     }

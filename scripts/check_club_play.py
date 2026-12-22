@@ -82,4 +82,23 @@ def check_play(api):
     require(send(other, accept)["board"][0]["registered"], "Recipient could not accept")
     require(send(other, accept)["board"][0]["count"] == 1, "Offer retry exceeded capacity")
     require(not slot(api.read("player"), day, "18:00", 2)["available"], "Leaving a seat freed the court")
+    client = HTTPConnection("127.0.0.1", api.port, timeout=10)
+    try:
+        client.request("POST", "/local/club/report", json.dumps(dict(actor="finance", date=day)), api.headers)
+        result = client.getresponse()
+        require(result.status == 200, "Missing game report")
+        raw = result.read().decode()
+        report = json.loads(raw)
+        require(report["total"] == dict(collected=90000, refunded=0, review=0, requested=45000,
+                                        net=90000, discrepancies=0), "Pending refund counted as completed")
+        tickets = report["rows"]
+        require(len(tickets) == 2 and [r["payment"] for r in tickets] == ["requested", "paid"]
+                and len({r["number"] for r in tickets}) == 2
+                and all(r["seat"] and r["matched"] and r["number"].startswith("OP-")
+                        and report["csv"].count(r["number"]) == 1 for r in tickets), "Seat records duplicated")
+        require("Запрошен возврат" in report["csv"] and "Возвращено" not in report["csv"]
+                and not any(x in raw for x in ("player", "guest", "Саша", "Женя", game["id"], accept["offer"])),
+                "Seat report exposed personal data or falsely confirmed refund")
+    finally:
+        client.close()
     print("Open Play: atomic calendar claims, last seat, queue, private invitation, replay and refund request OK.")

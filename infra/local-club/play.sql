@@ -29,9 +29,13 @@ CREATE TABLE club.play_log (
     tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL,
     request_id uuid NOT NULL, fingerprint bytea NOT NULL CHECK (octet_length(fingerprint)=32),
     game_id uuid NOT NULL, revision int NOT NULL, action text NOT NULL,
+    seat_id uuid, amount bigint,
+    CHECK (CASE WHEN action IN ('join','accept') THEN seat_id IS NOT NULL AND amount IS NOT NULL
+        AND amount BETWEEN 0 AND 100000000 ELSE seat_id IS NULL AND amount IS NULL END),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY(tenant,venue,actor,request_id),
     UNIQUE(tenant,venue,game_id,revision),
+    UNIQUE(tenant,venue,game_id,seat_id),
     FOREIGN KEY (tenant,venue,game_id) REFERENCES club.game(tenant,venue,id)
 );
 ALTER TABLE club.play_log ENABLE ROW LEVEL SECURITY;
@@ -55,6 +59,61 @@ CREATE POLICY own_refunds ON club.game_refund TO club_play
     USING (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'))
     WITH CHECK (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'));
 GRANT SELECT, INSERT ON club.game_refund TO club_play;
+
+-- Cross-check the immutable seat purchase, current roster and requested refund in one snapshot.
+-- Never return participant IDs or names. A game itself remains a single occupancy, not a second payment.
+CREATE POLICY report_game ON club.game FOR SELECT TO club_reports
+    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+CREATE POLICY report_log ON club.play_log FOR SELECT TO club_reports
+    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+CREATE POLICY report_refund ON club.game_refund FOR SELECT TO club_reports
+    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+GRANT SELECT(tenant,venue,id,starts,roster) ON club.game TO club_reports;
+GRANT SELECT(tenant,venue,game_id,seat_id,actor,amount) ON club.play_log TO club_reports;
+GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount) ON club.game_refund TO club_reports;
+
+CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
+RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
+              matched boolean, seat_no bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+    WITH games AS (
+        SELECT e.number,g.id,g.starts,g.roster,e.status FROM club.game g JOIN club.entry e
+          ON (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
+        WHERE club.actor()='finance' AND g.tenant=t AND g.venue=v AND e.customer='openplay'
+            AND g.starts>=first_slot AND g.starts<until_slot AND until_slot<=first_slot+interval '168 hours'
+    ), charges AS (
+        SELECT l.game_id,l.seat_id,l.actor,l.amount FROM club.play_log l JOIN games g ON g.id=l.game_id
+        WHERE l.tenant=t AND l.venue=v AND l.seat_id IS NOT NULL
+    ), requests AS (
+        SELECT f.game_id,f.seat_id,f.customer,f.amount FROM club.game_refund f JOIN games g ON g.id=f.game_id
+        WHERE f.tenant=t AND f.venue=v
+    ), roster AS (
+        SELECT g.id AS game_id,(s.item->>'Id')::uuid AS seat_id,s.item,s.idx
+        FROM games g CROSS JOIN LATERAL jsonb_array_elements(g.roster->'Seats') WITH ORDINALITY AS s(item,idx)
+    ), history AS (
+        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,f.customer,f.amount AS request_amount
+        FROM roster r FULL JOIN charges c USING(game_id,seat_id)
+        FULL JOIN requests f USING(game_id,seat_id)
+    )
+    SELECT g.number,g.starts,coalesce(h.amount,0),
+        CASE WHEN h.item->>'State'='confirmed' THEN 'confirmed' ELSE 'cancelled' END,
+        CASE WHEN h.request_amount IS NOT NULL THEN 'requested'
+             WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
+        coalesce(h.item IS NOT NULL AND h.amount IS NOT NULL
+            AND h.item @> jsonb_build_object('Amount',h.amount,'Actor',h.actor)
+            AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount)
+            AND (g.status='cancelled')=(g.roster->>'Phase'='cancelled')
+            AND CASE h.item->>'State'
+                WHEN 'confirmed' THEN g.status='confirmed' AND h.request_amount IS NULL
+                WHEN 'cancelled' THEN h.amount=0 AND h.request_amount IS NULL
+                WHEN 'refund_requested' THEN h.amount>0 AND h.request_amount=h.amount AND h.customer=h.actor
+                ELSE false END, false),
+        row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id)
+    FROM games g JOIN history h ON g.id=h.game_id
+    ORDER BY g.starts,g.number,7 LIMIT 501
+$$;
+ALTER FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) OWNER TO club_reports;
+GRANT EXECUTE ON FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) TO club_runtime;
 
 -- A line is for an exact time and resource bundle. A seat invitation never enters this table.
 CREATE TABLE club.court_line (

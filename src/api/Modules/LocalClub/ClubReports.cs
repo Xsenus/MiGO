@@ -51,7 +51,11 @@ internal sealed partial class ClubStore
         bool owner = filter.Actor == "owner";
         await using var cmd = new NpgsqlCommand(owner
             ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
-            : "SELECT * FROM club.reconciliation(1,1,$1,$2)",c);
+            : """
+              SELECT *,NULL::bigint AS seat_no FROM club.reconciliation(1,1,$1,$2)
+              UNION ALL SELECT * FROM club.seat_reconciliation(1,1,$1,$2)
+              ORDER BY slot,ref,seat_no LIMIT 501
+              """,c);
         cmd.Parameters.AddWithValue(first.UtcDateTime);
         cmd.Parameters.AddWithValue(first.AddDays(length).UtcDateTime);
         object report;
@@ -100,14 +104,16 @@ internal sealed partial class ClubStore
     private static async Task<object> Finance(NpgsqlDataReader reader, ReportFilter filter, string[] days,
         CancellationToken ct)
     {
-        long collected = 0, refunded = 0, review = 0;
+        long collected = 0, refunded = 0, review = 0, requested = 0;
         int discrepancies = 0;
         var rows = new List<object>();
         var output = new StringBuilder("Номер;Дата игры;Время;Стоимость (коп.);Бронь;Оплата;Сверка;Чек\r\n");
         while (await reader.ReadAsync(ct))
         {
             if (rows.Count == 500) throw new ClubFailure("limit");
-            var number = ClubEntry.Reference(reader.GetInt64(0));
+            bool seat = !reader.IsDBNull(6);
+            var number = seat ? FormattableString.Invariant($"OP-{reader.GetInt64(0):0000}-{reader.GetInt64(6)}")
+                : ClubEntry.Reference(reader.GetInt64(0));
             var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
             string date = ClubRules.Date(slot), start = ClubRules.Time(slot);
             var price = reader.GetInt64(2);
@@ -116,20 +122,23 @@ internal sealed partial class ClubStore
             if (payment != "unpaid") collected = checked(collected + price);
             if (payment == "refunded") refunded = checked(refunded + price);
             if (payment == "review") review = checked(review + price);
+            if (payment == "requested") requested = checked(requested + price);
             if (!matched) discrepancies++;
-            rows.Add(new { number, date, start, price, status, payment, matched });
+            rows.Add(new { number, date, start, price, status, payment, matched, seat });
             // Closed enum values and server-generated cells only. No submitted strings or customer data.
             var state = status switch { "attended" => "Посещение", "confirmed" => "Подтверждена", _ => "Отменена" };
+            if (seat) state = status == "confirmed" ? "Место подтверждено" : "Место отменено";
             var pay = payment switch
             {
                 "paid" => "Оплачено", "refunded" => "Возвращено",
-                "review" => "Возврат на проверке", _ => "Без оплаты"
+                "review" => "Возврат на проверке", "requested" => "Запрошен возврат",
+                _ => seat && price == 0 && matched ? "Бесплатно" : "Без оплаты"
             };
             var check = matched ? "Совпадает" : "Расхождение";
             output.Append(CultureInfo.InvariantCulture,
                 $"{number};{date};{start};{price};{state};{pay};{check};Не выпускался\r\n");
         }
-        var total = new { collected, refunded, review, net = collected - refunded, discrepancies };
+        var total = new { collected, refunded, review, requested, net = collected - refunded, discrepancies };
         return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };
     }
 }

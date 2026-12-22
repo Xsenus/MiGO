@@ -46,7 +46,7 @@ def check_reports(api, day, cancelled, replacement):
     require(sum(int(row[3]) for row in exported if row[5] == "Возвращено") == cancelled["price"],
             "Exported refund disagrees with booking")
     require(finance["total"] == {"collected": cancelled["price"], "refunded": cancelled["price"],
-                                 "review": 0, "net": 0, "discrepancies": 0}, "Payment did not reconcile")
+                                 "review": 0, "requested": 0, "net": 0, "discrepancies": 0}, "Payment did not reconcile")
     require(all(b["matched"] for b in finance["rows"]), "Missing event evidence")
     week, _ = read("owner")
     require(week["total"]["capacity"] == 252 and len(week["rows"]) == 21, "Seven-day capacity")

@@ -18,6 +18,7 @@ type Money = {
   collected: number; // simulated payments including subsequently refunded
   refunded: number;
   review: number; // manual refund review
+  requested: number; // full test refunds requested for paid seats, no confirmation yet
   net: number; // collected - refunded
   discrepancies: number;
 };
@@ -37,7 +38,8 @@ export type ReportData = Period & (
         start: string;
         price: number;
         status: "confirmed" | "cancelled" | "attended";
-        payment: "paid" | "unpaid" | "refunded" | "review";
+        payment: "paid" | "unpaid" | "refunded" | "review" | "requested";
+        seat: boolean;
         matched: boolean; // entry vs event journal, NOT provider
       }[];
     }

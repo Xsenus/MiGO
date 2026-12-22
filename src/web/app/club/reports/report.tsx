@@ -16,7 +16,8 @@ type View = {
 };
 
 const status = { confirmed: "Подтверждена", attended: "Посещение отмечено", cancelled: "Отменена" };
-const payment = { paid: "Оплачено", unpaid: "Без оплаты", refunded: "Возвращено", review: "Возврат на проверке" };
+const payment = { paid: "Оплачено", unpaid: "Без оплаты", refunded: "Возвращено",
+  review: "Возврат на проверке", requested: "Запрошен возврат" };
 const count = new Intl.NumberFormat("ru-RU").format;
 const dayOption = new Intl.DateTimeFormat("ru-RU", {
   weekday: "short", day: "numeric", month: "long", timeZone: "UTC",
@@ -70,7 +71,7 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
   return (
     <>
       {total.discrepancies > 0 && <p className={club.warning} role="alert">
-        Есть расхождения с журналом событий. Суммы в отчёте рассчитаны по текущим статусам платежей.
+        Есть расхождения с журналом событий. Проверьте отмеченные строки перед использованием итогов.
       </p>}
       <dl className={s.summary + " " + s.money}>
         <div><dt>После возвратов</dt><dd>{price(total.net)}</dd></div>
@@ -80,25 +81,33 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
         <div><dt>Расхождения</dt><dd>{count(total.discrepancies)}</dd></div>
       </dl>
       <p className={s.help}>
-        Сверка по журналу событий клуба. Возвраты на проверке ещё не вычтены из оплат.
+        Номера MG относятся к броням, OP — к местам в открытых играх.
+        Запрошенные возвраты и суммы на проверке пока входят в остаток.
         Платежи тестовые, кассовые чеки не выпускаются.
       </p>
-      {rows.length === 0 ? <p className={s.empty}>За этот период нет броней для сверки. Выберите другую дату.</p> :
+      {total.requested > 0 && <p className={club.warning}>
+        <span>За места в открытых играх запрошен возврат <strong>{price(total.requested)}</strong>. Подтверждения ещё нет.</span>
+      </p>}
+      {rows.length === 0 ? <p className={s.empty}>За этот период нет записей для сверки. Выберите другую дату.</p> :
         <table className={s.table} aria-label="Сверка броней и платежей">
           <thead><tr>
-            <th scope="col">Бронь</th><th scope="col">Дата игры</th>
-            <th scope="col">Статус брони</th><th scope="col">Платёж</th>
-            <th scope="col" className={s.num}>Цена брони</th><th scope="col">Сверка</th>
+            <th scope="col">Номер</th><th scope="col">Дата игры</th>
+            <th scope="col">Статус записи</th><th scope="col">Платёж</th>
+            <th scope="col" className={s.num}>Стоимость</th><th scope="col">Сверка</th>
           </tr></thead>
           <tbody>{rows.map(row => (
             <tr key={row.number}>
               <th scope="row" translate="no">№ {row.number}</th>
               <td><time dateTime={row.date + "T" + row.start}>{day(row.date)} · {row.start}</time></td>
-              <td><span className={s.label} aria-hidden="true">Статус брони</span>{status[row.status]}</td>
-              <td><span className={s.label} aria-hidden="true">Платёж</span>
-                <span className={row.payment === "review" ? s.warn : undefined}>{payment[row.payment]}</span>
+              <td><span className={s.label} aria-hidden="true">Статус записи</span>
+                {row.seat ? (row.status === "confirmed" ? "Место подтверждено" : "Место отменено") : status[row.status]}
               </td>
-              <td className={s.num}><span className={s.label} aria-hidden="true">Цена брони</span>{price(row.price)}</td>
+              <td><span className={s.label} aria-hidden="true">Платёж</span>
+                <span className={row.payment === "review" || row.payment === "requested" ? s.warn : undefined}>
+                  {row.seat && !row.price && row.matched ? "Бесплатно" : payment[row.payment]}
+                </span>
+              </td>
+              <td className={s.num}><span className={s.label} aria-hidden="true">Стоимость</span>{price(row.price)}</td>
               <td><span className={s.label} aria-hidden="true">Сверка</span>
                 <span className={row.matched ? s.match : s.warn}>{row.matched ? "Совпадает" : "Расхождение"}</span>
               </td>

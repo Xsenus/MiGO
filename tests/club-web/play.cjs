@@ -121,7 +121,30 @@ async function capture(page, name) {
     await staff.locator("input[name=date]").nth(1).check();
     await expect(staff.locator('input[name=slot][value="' + starts[1] + '-1"]')).toHaveCount(1);
     await expect(staff.locator('input[name=slot][value="' + starts[2] + '-2"]')).toHaveCount(0);
+    const date = await staff.locator("input[name=date]:checked").inputValue();
+    for (const page of [staff, player, guest]) {
+      await page.goto(base + "/reports");
+      await page.locator("[data-club-report=owner]").waitFor();
+      await page.locator("select[name=date]").selectOption(date);
+      await page.locator("[data-club-report=owner]").waitFor();
+      const request = page.waitForResponse(r => r.url() === base + "/reports/data" &&
+        r.request().postDataJSON().actor === "finance");
+      await role(page,"finance");
+      const report = await (await request).json();
+      assert.equal(report.date,date);
+      const seats = report.rows.filter(row => row.seat);
+      assert.equal(seats.length,4);
+      assert.equal(seats.filter(r=>r.payment==="requested").length,2);
+      assert(seats.every(r=>r.matched && r.price===50000 && r.number.startsWith("OP-")));
+      assert.equal(report.total.requested,100000);
+      assert.equal(report.total.net, report.total.collected - report.total.refunded);
+      await expect(page.locator("tbody tr").filter({hasText:"Запрошен возврат"})).toHaveCount(2);
+      await expect(page.getByText(/За места в открытых играх/)).toContainText(/1\s?000/);
+      assert.equal((report.csv.match(/Запрошен возврат/g)||[]).length,2);
+      assert.doesNotMatch(report.csv,/Саша|Женя|player|guest/);
+      await capture(page,"play-finance-" + page.viewportSize().width);
+    }
     assert.deepEqual(errors,[]);
-    console.log("Open Play: manual offer, real deadline, pause, two decisions, refund request, calendar and axe OK");
+    console.log("Open Play: manual offer, deadline, two decisions, pending refunds, calendar, finance, CSV and axe OK");
   } finally { await desktop.close(); await mobile.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});
