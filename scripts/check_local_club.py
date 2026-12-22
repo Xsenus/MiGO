@@ -247,3 +247,5 @@ def check(port: int, secret: str) -> None:
     api.post("admin", command("cancel", closure))
     require(slot(api.read("guest"), later, "15:00", 3)["available"], "Repair cancellation kept the court")
     print("LocalClub HTTP: court and coach races, permissions, moves, payment, refund, retry and repair OK.")
+    from check_club_reports import check_reports
+    check_reports(api, later, cancelled, replacement)

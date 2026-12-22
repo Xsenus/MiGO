@@ -1,0 +1,135 @@
+using System.Data;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Npgsql;
+
+namespace MiGO.Api.Modules.LocalClub;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record ReportFilter(string Actor, string? Date);
+
+internal static class ClubReports
+{
+    internal static async Task<IResult> Read(HttpContext http, ClubStore store, CancellationToken ct)
+    {
+        try
+        {
+            var filter = await http.Request.ReadFromJsonAsync<ReportFilter>(ct);
+            if (filter?.Actor is not ("owner" or "finance")) throw new ClubFailure("denied");
+            return Results.Json(await store.Report(filter, ct));
+        }
+        catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
+        catch (ClubFailure error)
+        {
+            var status = error.Code switch { "limit" => 413, "denied" => 403, _ => 400 };
+            return Results.Json(new { error = error.Code }, statusCode: status);
+        }
+        catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
+    }
+}
+
+internal sealed record CourtUsage(int Booked = 0, int Attended = 0, int Maintenance = 0, int Cancelled = 0)
+{
+    internal int Capacity => 12 - Maintenance;
+}
+
+internal sealed partial class ClubStore
+{
+    internal async Task<object> Report(ReportFilter filter, CancellationToken ct)
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await Bind(c, filter.Actor, ct);
+        var today = ClubRules.Midnight(await Now(c,ct));
+        var days = Enumerable.Range(0,7).Select(i => ClubRules.Date(today.AddDays(i))).ToArray();
+        int offset = filter.Date is null ? 0 : Array.IndexOf(days,filter.Date);
+        if (offset < 0) throw new ClubFailure("invalid");
+        var first = today.AddDays(offset);
+        int length = filter.Date is null ? days.Length : 1;
+        bool owner = filter.Actor == "owner";
+        await using var cmd = new NpgsqlCommand(owner
+            ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
+            : "SELECT * FROM club.reconciliation(1,1,$1,$2)",c);
+        cmd.Parameters.AddWithValue(first.UtcDateTime);
+        cmd.Parameters.AddWithValue(first.AddDays(length).UtcDateTime);
+        object report;
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+            report = owner
+                ? await Usage(reader, filter, days, offset, length, ct)
+                : await Finance(reader, filter, days, ct);
+        await tx.CommitAsync(ct);
+        return report;
+    }
+
+    private static async Task<object> Usage(NpgsqlDataReader reader, ReportFilter filter, string[] days,
+        int offset, int length, CancellationToken ct)
+    {
+        var activity = new Dictionary<(string,int),CourtUsage>();
+        while (await reader.ReadAsync(ct))
+        {
+            var date = reader.GetFieldValue<DateOnly>(0).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            activity.Add((date,reader.GetInt32(1)),new(reader.GetInt32(2),reader.GetInt32(3),
+                reader.GetInt32(4),reader.GetInt32(5)));
+        }
+
+        var rows = new List<object>();
+        var output = new StringBuilder("Дата игры;Корт;Часы брони;Посещения;Часы ремонта;Отмены;Часы без ремонта\r\n");
+        for (int day = offset; day < offset + length; day++)
+        {
+            var date = days[day];
+            for (int court = 1; court <= 3; court++)
+            {
+                var u = activity.GetValueOrDefault((date,court)) ?? new CourtUsage();
+                rows.Add(new { date, court, u.Booked, u.Attended, u.Maintenance, u.Cancelled, u.Capacity });
+                output.Append(CultureInfo.InvariantCulture,
+                    $"{date};{court};{u.Booked};{u.Attended};{u.Maintenance};{u.Cancelled};{u.Capacity}\r\n");
+            }
+        }
+        var values = activity.Values;
+        int maintenance = values.Sum(s => s.Maintenance);
+        var total = new
+        {
+            booked = values.Sum(s => s.Booked), attended = values.Sum(s => s.Attended),
+            maintenance, cancelled = values.Sum(s => s.Cancelled), capacity = rows.Count * 12 - maintenance
+        };
+        return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };
+    }
+
+    private static async Task<object> Finance(NpgsqlDataReader reader, ReportFilter filter, string[] days,
+        CancellationToken ct)
+    {
+        long collected = 0, refunded = 0, review = 0;
+        int discrepancies = 0;
+        var rows = new List<object>();
+        var output = new StringBuilder("Номер;Дата игры;Время;Стоимость (коп.);Бронь;Оплата;Сверка;Чек\r\n");
+        while (await reader.ReadAsync(ct))
+        {
+            if (rows.Count == 500) throw new ClubFailure("limit");
+            var number = ClubEntry.Reference(reader.GetInt64(0));
+            var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
+            string date = ClubRules.Date(slot), start = ClubRules.Time(slot);
+            var price = reader.GetInt64(2);
+            string status = reader.GetString(3), payment = reader.GetString(4);
+            bool matched = reader.GetBoolean(5);
+            if (payment != "unpaid") collected = checked(collected + price);
+            if (payment == "refunded") refunded = checked(refunded + price);
+            if (payment == "review") review = checked(review + price);
+            if (!matched) discrepancies++;
+            rows.Add(new { number, date, start, price, status, payment, matched });
+            // Closed enum values and server-generated cells only. No submitted strings or customer data.
+            var state = status switch { "attended" => "Посещение", "confirmed" => "Подтверждена", _ => "Отменена" };
+            var pay = payment switch
+            {
+                "paid" => "Оплачено", "refunded" => "Возвращено",
+                "review" => "Возврат на проверке", _ => "Без оплаты"
+            };
+            var check = matched ? "Совпадает" : "Расхождение";
+            output.Append(CultureInfo.InvariantCulture,
+                $"{number};{date};{start};{price};{state};{pay};{check};Не выпускался\r\n");
+        }
+        var total = new { collected, refunded, review, net = collected - refunded, discrepancies };
+        return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };
+    }
+}

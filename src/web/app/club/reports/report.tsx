@@ -1,0 +1,213 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Wordmark } from "../club-art";
+import { day, price } from "../club-schedule";
+import { downloadReport, loadReport, type ReportData, type Role } from "./contract";
+import club from "../club.module.css";
+import s from "./report.module.css";
+
+type Query = { actor: Role; date: string | null };
+type View = {
+  query: Query;
+  days: string[];
+  report?: ReportData;
+  error?: "limit" | "unavailable";
+};
+
+const status = { confirmed: "Подтверждена", attended: "Посещение отмечено", cancelled: "Отменена" };
+const payment = { paid: "Оплачено", unpaid: "Без оплаты", refunded: "Возвращено", review: "Возврат на проверке" };
+const count = new Intl.NumberFormat("ru-RU").format;
+const dayOption = new Intl.DateTimeFormat("ru-RU", {
+  weekday: "short", day: "numeric", month: "long", timeZone: "UTC",
+});
+
+function Usage({ report }: { report: Extract<ReportData, { actor: "owner" }> }) {
+  const { rows, total } = report;
+  return (
+    <>
+      <dl className={s.summary + " " + s.usage}>
+        <div><dt>Занято часов</dt><dd>{count(total.booked)} из {count(total.capacity)}</dd></div>
+        <div><dt>Посещения</dt><dd>{count(total.attended)}</dd></div>
+        <div><dt>Ремонт</dt><dd>{count(total.maintenance)} ч</dd></div>
+        <div><dt>Отмены броней</dt><dd>{count(total.cancelled)}</dd></div>
+      </dl>
+      <p className={s.help}>
+        В занятые часы входят подтверждённые брони и посещения. Время ремонта исключено из доступных часов.
+      </p>
+      {rows.length === 0 ? <p className={s.empty}>За этот период данных по кортам нет. Выберите другую дату.</p> :
+        <table className={s.table} aria-label="Загрузка по дням и кортам">
+          <thead><tr>
+            <th scope="col">Дата игры</th><th scope="col">Корт</th>
+            <th scope="col">Занято часов</th>
+            <th scope="col" className={s.num}>Посещения</th>
+            <th scope="col" className={s.num}>Ремонт, ч</th>
+            <th scope="col" className={s.num}>Отмены</th>
+          </tr></thead>
+          <tbody>{rows.map(row => (
+            <tr key={row.date + "/" + row.court}>
+              <th scope="row"><time dateTime={row.date}>{day(row.date)}</time></th>
+              <td>Корт {row.court}</td>
+              <td>
+                <span className={s.label} aria-hidden="true">Занято часов</span>
+                <div className={s.load}>
+                  {row.capacity > 0 && <meter aria-hidden="true" min={0} max={row.capacity} value={row.booked}/>}
+                  <span>{count(row.booked)} из {count(row.capacity)}</span>
+                </div>
+              </td>
+              <td className={s.num}><span className={s.label} aria-hidden="true">Посещения</span>{count(row.attended)}</td>
+              <td className={s.num}><span className={s.label} aria-hidden="true">Ремонт, ч</span>{count(row.maintenance)}</td>
+              <td className={s.num}><span className={s.label} aria-hidden="true">Отмены</span>{count(row.cancelled)}</td>
+            </tr>
+          ))}</tbody>
+        </table>}
+    </>
+  );
+}
+
+function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }> }) {
+  const { rows, total } = report;
+  return (
+    <>
+      {total.discrepancies > 0 && <p className={club.warning} role="alert">
+        Есть расхождения с журналом событий. Суммы в отчёте рассчитаны по текущим статусам платежей.
+      </p>}
+      <dl className={s.summary + " " + s.money}>
+        <div><dt>После возвратов</dt><dd>{price(total.net)}</dd></div>
+        <div><dt>Всего оплачено</dt><dd>{price(total.collected)}</dd></div>
+        <div><dt>Возвращено</dt><dd>{price(total.refunded)}</dd></div>
+        <div><dt>Возвраты на проверке</dt><dd>{price(total.review)}</dd></div>
+        <div><dt>Расхождения</dt><dd>{count(total.discrepancies)}</dd></div>
+      </dl>
+      <p className={s.help}>
+        Сверка по журналу событий клуба. Возвраты на проверке ещё не вычтены из оплат.
+        Платежи тестовые, кассовые чеки не выпускаются.
+      </p>
+      {rows.length === 0 ? <p className={s.empty}>За этот период нет броней для сверки. Выберите другую дату.</p> :
+        <table className={s.table} aria-label="Сверка броней и платежей">
+          <thead><tr>
+            <th scope="col">Бронь</th><th scope="col">Дата игры</th>
+            <th scope="col">Статус брони</th><th scope="col">Платёж</th>
+            <th scope="col" className={s.num}>Цена брони</th><th scope="col">Сверка</th>
+          </tr></thead>
+          <tbody>{rows.map(row => (
+            <tr key={row.number}>
+              <th scope="row" translate="no">№ {row.number}</th>
+              <td><time dateTime={row.date + "T" + row.start}>{day(row.date)} · {row.start}</time></td>
+              <td><span className={s.label} aria-hidden="true">Статус брони</span>{status[row.status]}</td>
+              <td><span className={s.label} aria-hidden="true">Платёж</span>
+                <span className={row.payment === "review" ? s.warn : undefined}>{payment[row.payment]}</span>
+              </td>
+              <td className={s.num}><span className={s.label} aria-hidden="true">Цена брони</span>{price(row.price)}</td>
+              <td><span className={s.label} aria-hidden="true">Сверка</span>
+                <span className={row.matched ? s.match : s.warn}>{row.matched ? "Совпадает" : "Расхождение"}</span>
+              </td>
+            </tr>
+          ))}</tbody>
+        </table>}
+    </>
+  );
+}
+
+export default function Report() {
+  const [{ query, days, report, error }, setView] = useState<View>({
+    query: { actor: "owner", date: null }, days: [],
+  });
+  const [exportError, setExportError] = useState(false);
+  const loading = !report && !error;
+
+  function select(next: Query) {
+    // Переносим только список дат. Итоги, строки и CSV меняются одним снимком.
+    setView({ query: next, days });
+    setExportError(false);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadReport(query.actor, query.date, signal).then(data => {
+      if (signal.aborted) return;
+      setView(current => current.query === query ? { query, days: data.days, report: data } : current);
+    }).catch(reason => {
+      if (signal.aborted) return;
+      const failure: View["error"] = reason instanceof Error && reason.message === "limit" ? "limit" : "unavailable";
+      setView(current => current.query === query ? { ...current, error: failure } : current);
+    });
+    return () => controller.abort();
+  }, [query]);
+
+  function download() {
+    if (!report) return;
+    try {
+      downloadReport(report);
+      setExportError(false);
+    } catch {
+      setExportError(true);
+    }
+  }
+
+  return (
+    <div className={club.club}>
+      <a href="#report" className={club.skip}>К отчёту</a>
+      <header className={club.top}>
+        <div className={club.brand}><Wordmark/><span>Тестовый клуб</span></div>
+        <label className={club.role}><span>Сменить роль</span>
+          <select name="role" aria-label="Сменить роль" value={query.actor}
+            onChange={event => select({ ...query, actor: event.target.value as Role })}>
+            <option value="owner">Владелец</option>
+            <option value="finance">Финансы</option>
+          </select>
+        </label>
+        <a href="/club" className={club.jump}>К расписанию</a>
+      </header>
+      <main className={club.main} id="report" tabIndex={-1}>
+        <div className={s.heading}>
+          <div>
+            <h1 className={club.staffTitle}>{query.actor === "owner" ? "Загрузка кортов" : "Сверка платежей"}</h1>
+            <p className={s.period}>
+              {query.date ? day(query.date) : days.length ? day(days[0]) + " — " + day(days[days.length - 1]) : "7 дней"}
+              {" · Время клуба"}
+            </p>
+          </div>
+          <div className={s.filters}>
+            <label>Дата игры
+              {days.length === 0 && (error === "limit" || query.date) ?
+                <input type="date" name="date" value={query.date ?? ""}
+                  onChange={event => select({ ...query, date: event.target.value || null })}/> :
+                <select name="date" value={query.date ?? ""} onChange={event => select({ ...query, date: event.target.value || null })}>
+                  <option value="">Все 7 дней</option>
+                  {days.map(date => <option key={date} value={date}>{dayOption.format(new Date(date))}</option>)}
+                </select>}
+            </label>
+            <button type="button" aria-disabled={loading} onClick={() => !loading && select({ ...query })}>
+              {error ? "Повторить" : "Обновить"}
+            </button>
+            <button type="button" className={s.export} disabled={!report} onClick={download}>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+              </svg>
+              Скачать CSV
+            </button>
+          </div>
+        </div>
+        <div role="status" aria-atomic="true">
+          {loading && <p className={club.progress}>Загружаем отчёт…</p>}
+          {error && <p className={club.warning}>{error === "limit"
+            ? query.date
+              ? "За этот день больше 500 строк. Отчёт и выгрузка недоступны. Выберите другую дату."
+              : "Больше 500 строк. Чтобы увидеть полные итоги и скачать CSV, выберите один день."
+            : "Не удалось получить отчёт. Проверьте соединение и нажмите «Повторить»."}</p>}
+          {exportError && <p className={club.warning}>Не удалось скачать CSV. Проверьте настройки браузера и попробуйте ещё раз.</p>}
+          {report && !exportError && <span className={s.sr}>
+            {report.rows.length ? "Отчёт обновлён." : "За этот период нет записей."}
+          </span>}
+        </div>
+        {report && <div data-club-report={report.actor}>
+          {report.actor === "owner" ? <Usage report={report}/> : <Finance report={report}/>}
+        </div>}
+      </main>
+      <footer className={club.footer}>Тестовые данные · CSV содержит отчёт для выбранной роли и периода</footer>
+    </div>
+  );
+}

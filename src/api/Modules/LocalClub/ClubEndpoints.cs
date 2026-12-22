@@ -29,8 +29,10 @@ internal static class ClubEndpoints
     internal static void MapLocalClub(this WebApplication app)
     {
         var key = Encoding.ASCII.GetBytes(Secret("CLUB_KEY"));
-        app.MapPost("/local/club", async (HttpContext http, ClubStore store, CancellationToken ct) =>
+        var routes = app.MapGroup("/local/club");
+        routes.AddEndpointFilter(async (context, next) =>
         {
+            var http = context.HttpContext;
             var req = http.Request;
             http.Response.Headers.CacheControl = "no-store";
             if (req.Headers.ContainsKey("Origin") || !CryptographicOperations.FixedTimeEquals(key,
@@ -41,6 +43,12 @@ internal static class ClubEndpoints
             }
             if (!req.HasJsonContentType() || req.ContentLength is not (>= 1 and <= 4096))
                 return Results.Json(new { error = "invalid" }, statusCode: 400);
+            return await next(context);
+        });
+        routes.MapPost("/report", ClubReports.Read).ExcludeFromDescription();
+        routes.MapPost("", async (HttpContext http, ClubStore store, CancellationToken ct) =>
+        {
+            var req = http.Request;
             ClubRequest? input;
             try { input = await req.ReadFromJsonAsync<ClubRequest>(ct); }
             catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }

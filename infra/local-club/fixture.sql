@@ -14,13 +14,13 @@ ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 CREATE TABLE club.access (
     tenant int NOT NULL,
     venue int NOT NULL,
-    actor text NOT NULL CHECK (actor IN ('player','guest','admin','coach')),
+    actor text NOT NULL CHECK (actor IN ('player','guest','admin','coach','owner','finance')),
     enabled boolean NOT NULL DEFAULT true,
     PRIMARY KEY (tenant,venue,actor)
 );
 INSERT INTO club.access(tenant,venue,actor)
 SELECT t,v,a FROM (VALUES (1,1),(1,2),(2,1)) AS sites(t,v)
-CROSS JOIN unnest(ARRAY['player','guest','admin','coach']) AS a;
+CROSS JOIN unnest(ARRAY['player','guest','admin','coach','owner','finance']) AS a;
 
 CREATE FUNCTION club.actor() RETURNS text LANGUAGE sql STABLE AS $$
     SELECT nullif(current_setting('club.actor', true), '')
@@ -55,6 +55,9 @@ CREATE TABLE club.entry (
     coach boolean NOT NULL,
     starts timestamptz NOT NULL,
     ends timestamptz NOT NULL CHECK (ends = starts + interval '1 hour'),
+    CHECK (isfinite(starts) AND
+        date_trunc('hour',starts AT TIME ZONE 'Asia/Novosibirsk') = starts AT TIME ZONE 'Asia/Novosibirsk' AND
+        extract(hour FROM starts AT TIME ZONE 'Asia/Novosibirsk') BETWEEN 9 AND 20),
     price bigint NOT NULL CHECK (price >= 0),
     currency text NOT NULL DEFAULT 'RUB' CHECK (currency = 'RUB'),
     status text NOT NULL CHECK (status IN ('confirmed','cancelled','maintenance','attended')),
@@ -79,7 +82,8 @@ GRANT SELECT, INSERT ON club.entry TO club_runtime;
 GRANT UPDATE(court,coach,starts,ends,price,status,payment,version) ON club.entry TO club_runtime;
 
 -- A non-owner can project only occupancy in the current venue, never names, prices or ids.
-CREATE POLICY slots ON club.entry FOR SELECT TO club_projection USING (club.allowed(tenant,venue));
+CREATE POLICY slots ON club.entry FOR SELECT TO club_projection
+    USING (club.allowed(tenant,venue) AND club.actor() IN ('player','guest','admin','coach'));
 GRANT SELECT(tenant,venue,starts,court,coach,status) ON club.entry TO club_projection;
 CREATE FUNCTION club.busy(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(slot timestamptz, court_no int, coached boolean)
@@ -106,6 +110,6 @@ CREATE TABLE club.receipt (
 ALTER TABLE club.receipt ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.receipt FORCE ROW LEVEL SECURITY;
 CREATE POLICY personal ON club.receipt TO club_runtime
-    USING (club.allowed(tenant,venue) AND actor=club.actor())
-    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor() AND actor <> 'coach');
+    USING (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin'))
+    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin'));
 GRANT SELECT, INSERT ON club.receipt TO club_runtime;

@@ -7,7 +7,7 @@ namespace MiGO.Api.Modules.LocalClub;
 
 internal sealed record ClubResult(Guid Id, string Number, int Version);
 
-internal sealed class ClubStore(NpgsqlDataSource data)
+internal sealed partial class ClubStore(NpgsqlDataSource data)
 {
     // One fixed synthetic venue. There is no tenant, venue, or user ID parameter on a public route.
     private static async Task Bind(NpgsqlConnection c, string actor, CancellationToken ct)

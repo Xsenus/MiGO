@@ -4,7 +4,9 @@ const { AxeBuilder } = require("@axe-core/playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-const url = "http://127.0.0.1:3137/club";
+const port = process.env.CLUB_TEST_PORT || "3137";
+assert.match(port, /^[1-9]\d{0,4}$/);
+const url = "http://127.0.0.1:" + port + "/club";
 const ready = page => page.locator("[data-club-calendar]").waitFor();
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const role = async (page, value) => {
@@ -109,8 +111,35 @@ async function scenario(engine, width, index) {
     await context.setOffline(false);
     await button(player, "Обновить").click();
     await expect(player.locator('input[name=slot][value="11:00-2"]')).toHaveCount(1);
+    await player.getByRole("link", { name: "Отчёты" }).click();
+    const owner = player.locator("[data-club-report=owner]");
+    await expect(owner.locator("tbody tr")).toHaveCount(21);
+    await expect(owner).not.toContainText(ref);
+    await player.locator("select[name=date]").selectOption({ index: index + 1 });
+    await expect(owner.locator("tbody tr")).toHaveCount(3);
+    await capture(player, name + "-owner");
+    const accounting = player.locator("[data-club-report=finance]");
+    await player.locator("select[name=role]").selectOption("finance");
+    await expect(accounting).toContainText(ref);
+    await expect(accounting).toContainText("Возвращено");
+    await expect(accounting).toContainText("Совпадает");
+    await capture(player, name + "-finance");
+    const downloaded = player.waitForEvent("download");
+    await button(player, "Скачать CSV").click();
+    const csv = await downloaded;
+    const text = require("node:fs").readFileSync(await csv.path(), "utf8");
+    assert(text.includes(ref) && text.includes("Возвращено") && !text.includes("Саша"));
+    await player.route("**/reports/data", route => route.abort("failed"), { times: 1 });
+    await button(player, "Обновить").click();
+    await expect(button(player, "Скачать CSV")).toBeDisabled();
+    await expect(accounting).toHaveCount(0);
+    await button(player, "Повторить").click();
+    await expect(accounting).toContainText(ref);
+    await player.locator("select[name=role]").selectOption("owner");
+    await expect(owner).toBeVisible();
+    await expect(accounting).toHaveCount(0);
     assert.deepEqual(errors, []);
-    console.log(name, width, "booking, lost reply + retry, conflict, staff move, coach, payment, refund and axe OK");
+    console.log(name, width, "booking, retry, conflict, move, coach, payment, refund, reports, CSV and axe OK");
   } finally {
     await browser.close();
   }

@@ -1,0 +1,66 @@
+export type Role = "owner" | "finance";
+
+type Period = {
+  days: string[]; // YYYY-MM-DD
+  date: string | null; // null = all seven days
+  csv: string;
+};
+
+type Usage = {
+  booked: number; // hours, confirmed + attended
+  attended: number;
+  maintenance: number;
+  cancelled: number; // cancelled reservations, excluding repairs
+  capacity: number; // hours excluding repairs
+};
+
+type Money = {
+  collected: number; // simulated payments including subsequently refunded
+  refunded: number;
+  review: number; // manual refund review
+  net: number; // collected - refunded
+  discrepancies: number;
+};
+
+export type ReportData = Period & (
+  | {
+      actor: "owner";
+      total: Usage;
+      rows: (Usage & { court: number; date: string })[];
+    }
+  | {
+      actor: "finance";
+      total: Money;
+      rows: {
+        number: string;
+        date: string;
+        start: string;
+        price: number;
+        status: "confirmed" | "cancelled" | "attended";
+        payment: "paid" | "unpaid" | "refunded" | "review";
+        matched: boolean; // entry vs event journal, NOT provider
+      }[];
+    }
+);
+
+export async function loadReport(actor: Role, date: string | null, signal: AbortSignal): Promise<ReportData> {
+  const res = await fetch("/club/reports/data", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor, date }),
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (!res.ok) throw new Error(res.status === 413 ? "limit" : "unavailable");
+  const report: ReportData = await res.json();
+  if (report.actor !== actor || report.date !== date) throw new Error("unavailable");
+  return report;
+}
+
+export function downloadReport(report: ReportData) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\uFEFF", report.csv], { type: "text/csv;charset=utf-8" }));
+  link.download = ["MiGO", report.actor, report.date ?? report.days[0] + "_week"].join("-") + ".csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}

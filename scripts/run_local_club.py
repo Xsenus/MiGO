@@ -21,21 +21,28 @@ def port():
         return sock.getsockname()[1]
 
 
-def wait_ready(child, request):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for _ in range(100):
+class DirectOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def wait_ready(child, request, timeout=10):
+    deadline = time.monotonic() + timeout
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), DirectOnly())
+    while (remaining := deadline - time.monotonic()) > 0:
         if child.poll() is not None:
             raise RuntimeError("Local service exited")
         try:
-            with opener.open(request, timeout=2) as response:
-                if response.status == 200:
+            with opener.open(request, timeout=min(remaining, 2)) as response:
+                if response.status == 200 and time.monotonic() < deadline and child.poll() is None:
                     return
-        except ConnectionError:
+        except (ConnectionError, TimeoutError):
             pass
         except urllib.error.URLError as exc:
             if isinstance(exc, urllib.error.HTTPError):
                 raise
-        time.sleep(0.1)
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(remaining, 0.1))
     raise RuntimeError("Local service unavailable")
 
 

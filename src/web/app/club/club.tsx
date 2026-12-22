@@ -148,11 +148,15 @@ export default function Club() {
         <div className={s.brand}><Wordmark/><span>Тестовый клуб</span></div>
         <label className={s.role}><span>Сменить роль</span>
           <select name="role" aria-label="Сменить роль" value={actor} disabled={busy}
-            onChange={event => club.switchRole(event.target.value as Actor)}>
+            onChange={event => {
+              setReview(undefined);
+              club.switchRole(event.target.value as Actor);
+            }}>
             {Object.entries(roles).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
         {calendar && <a className={s.jump} href="#records">{heading}</a>}
+        <a className={s.jump} href="/club/reports">Отчёты</a>
       </header>
 
       <main className={s.main} id="club" tabIndex={-1}>

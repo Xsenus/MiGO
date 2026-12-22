@@ -63,7 +63,7 @@ function SlotCell({ slot, booking, draft, change, moving }: Pick<Props, "draft" 
         <span className={s.hiddenLabel}> № {booking.number}</span>
         <span aria-hidden="true">↗</span>
       </a>
-    ) : <span className={s.busySlot}>{time}<span>{reason}</span></span>;
+    ) : <span className={s.busySlot}>{time}<span className={s.desktopLabel}>{label} </span><span>{reason}</span></span>;
   }
   const value = draft.repair ? "Свободно" : price(amount(slot, draft));
   return (

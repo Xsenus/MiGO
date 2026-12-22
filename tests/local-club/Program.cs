@@ -31,6 +31,8 @@ using var fixture = new StreamReader(stream);
 await using (var setup = await init.BeginTransactionAsync())
 {
     await Run(init, await fixture.ReadToEndAsync());
+    using var reportSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("reports.sql")!);
+    await Run(init, await reportSql.ReadToEndAsync());
     await using var set = new NpgsqlCommand("SELECT set_config('club.pass',$1,true)", init);
     set.Parameters.AddWithValue(password);
     await set.ExecuteNonQueryAsync();
@@ -61,7 +63,7 @@ static async Task Check(NpgsqlConnection c, string sql, object expected)
 
 int? pid = null;
 async Task Probe(int tenant, int venue, string profile, int visible, string? sql = null,
-    string? failure = null, bool commit = false)
+    string? failure = null, bool commit = false, bool report = false)
 {
     await using var c = await pool.OpenConnectionAsync();
     pid ??= c.ProcessID;
@@ -81,6 +83,10 @@ async Task Probe(int tenant, int venue, string profile, int visible, string? sql
         tenant == 1 && venue == 1 && (visible > 0 || profile == "guest") ? 1 : 0);
     await Check(c, "SELECT count(*)::int FROM club.receipt",
         tenant == 1 && venue == 1 && profile == "player" && visible > 0 ? 1 : 0);
+    await Check(c, "SELECT count(*)::int FROM club.court_hours(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",
+        profile == "owner" && report ? 1 : 0);
+    await Check(c, "SELECT count(*)::int FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",
+        profile == "finance" && report ? 1 : 0);
     if (sql is not null)
     {
         try
@@ -94,6 +100,8 @@ async Task Probe(int tenant, int venue, string profile, int visible, string? sql
     else await tx.RollbackAsync();
 }
 
+await Probe(1,1,"player",0,insert.Replace(":00Z",":30Z"),"23514");
+await Probe(1,1,"player",0,insert.Replace("09:00Z","18:00Z").Replace("10:00Z","19:00Z"),"23514");
 await Probe(1,1,"player",0,insert + """
     INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
     SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'book',id,version,to_jsonb(e)
@@ -109,6 +117,45 @@ await Probe(1,1,"guest",0);
 await Probe(1,1,"coach",1,insert,"42501");
 await Probe(1,1,"player",1,insert,"23P01");
 await Probe(1,1,"admin",1);
+await Probe(1,1,"owner",0,insert,"42501",report:true);
+await Probe(1,1,"finance",0,insert,"42501",report:true);
+async Task VerifyReconciliation(bool expected)
+{
+    await using var c = await pool.OpenConnectionAsync();
+    await using var tx = await c.BeginTransactionAsync();
+    await Run(c, "SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'");
+    await Check(c, "SELECT matched FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",expected);
+    await tx.RollbackAsync();
+}
+await VerifyReconciliation(true);
+// Corrupt the disposable fixture as its owner. A matching latest snapshot alone is insufficient.
+await Run(init, """
+    UPDATE club.entry SET payment='paid',version=2 WHERE tenant=1 AND venue=1;
+    INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+    SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'pay',id,version,to_jsonb(e)
+    FROM club.entry e WHERE tenant=1 AND venue=1;
+    """);
+await VerifyReconciliation(true);
+await Run(init, """
+    UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','"bad"') WHERE version=2;
+    """);
+await VerifyReconciliation(false);
+await Run(init,"UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','120000') WHERE version=2");
+await VerifyReconciliation(true);
+await Run(init, """
+    UPDATE club.entry SET status='cancelled',version=3 WHERE tenant=1 AND venue=1;
+    INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+    SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'cancel',id,version,to_jsonb(e)
+    FROM club.entry e WHERE tenant=1 AND venue=1;
+    """);
+await VerifyReconciliation(false);
+await Probe(2,1,"owner",0);
+await Probe(1,2,"owner",0);
+await Probe(2,1,"finance",0);
+await Probe(1,2,"finance",0);
+await Run(init,"UPDATE club.access SET enabled=false WHERE actor IN ('finance','owner') AND tenant=1 AND venue=1");
+await Probe(1,1,"finance",0);
+await Probe(1,1,"owner",0);
 await Run(init,"UPDATE club.access SET enabled=false WHERE actor='player' AND tenant=1 AND venue=1");
 await Probe(1,1,"player",0,insert,"42501");
 await Run(init,"UPDATE club.access SET enabled=true; DELETE FROM club.receipt; DELETE FROM club.entry WHERE starts='2001-01-01 09:00Z'");
