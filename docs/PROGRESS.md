@@ -361,6 +361,10 @@
 | MIGO-105-05 | срез D1 подтверждён, критерий открыт | [Внутренние D1 сессии, admission и отзыв](data/DURABLE_SESSION_STORE.md) | [PR #51](https://github.com/Xsenus/MiGO/pull/51) exact `b4bbcfd7650b62aefc644834d279a54ed691425c`, [main](https://github.com/Xsenus/MiGO/commit/59b7e8db27be6e49f1e4c14e1ddceda8d5b63041), [Stand](https://github.com/Xsenus/MiGO/actions/runs/49936671976), [G0](https://github.com/Xsenus/MiGO/actions/runs/49936671858), [Foundation](https://github.com/Xsenus/MiGO/actions/runs/49936671496). Отдельный restore, точный raw RLS и активные FK/trigger | Не реальные провайдеры/роли, не продуктовый маршрут |
 | MIGO-105-05 | срез D2 на проверке | [D1 и право площадки в той же joined транзакции](data/JOINED_DURABLE_SESSION.md), отдельные Stand роли/manifest, no legacy fallback | Свежий Stand: общий lock, авторизация перед/после чтения и четырёх эффектов, A1/A2/B, revoke-first / write-first и RBAC после новой инкарнации; exact CI в PR | Не общий production revoke или допуск внешней записи; 105-05 открыт |
 
+## MIGO-105-05 · три результата D2 вместо счётчика строк
+
+Стенд больше не принимает три копии одного результата за завершение трёх разных сценариев. Положительный пример взят из [зелёного Stand](https://github.com/Xsenus/MiGO/actions/runs/50105855185/job/154489462452). Регрессии проверяют положительный отчёт, ненулевой код процесса, потерю этапа, повтор, перестановку, посторонний префикс/суффикс и вызов штатной очистки при отказе. В unit-тестах БД и дочерний процесс подменены; это не новый PostgreSQL-прогон. Актуальный CI и независимый review сверяются на SHA PR. Рантайм, роли и схема не изменены; 105-05 и G1 открыты, C8 этим изменением не проверялся.
+
 ## Версионированная книга подтверждённых бронирований
 
 | ID | Статус | Что сделано | Доказательство | Ограничения и следующий шаг |
