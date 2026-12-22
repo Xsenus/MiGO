@@ -127,6 +127,56 @@ public sealed class AvailabilityGateTests
         Assert.Equal(0, reader.Reads);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task CancellationWhileAwaitingLedgerWinsOverLateBusyOrTimeout(bool cancel, bool readerTimesOut)
+    {
+        var limit = TimeSpan.FromSeconds(5);
+        var demand = Window(600, 660);
+        var reader = new PendingReader();
+        using var caller = new CancellationTokenSource();
+        var token = caller.Token;
+        var start = Task.Run(() =>
+            new AvailabilityGate(reader).EvaluateAsync(Policy(), Trainer, demand, token));
+
+        try
+        {
+            // Дожидаемся возврата незавершённого ValueTask: метод уже приостановился на await.
+            var evaluation = (await start.WaitAsync(limit)).AsTask();
+            var request = await reader.Entered.Task.WaitAsync(limit);
+            Assert.Equal((Trainer, demand, token), request);
+            Assert.False(evaluation.IsCompleted);
+
+            // Читатель намеренно не прерывается сам: проверяем отмену на границе после await.
+            if (cancel)
+                caller.Cancel();
+
+            if (readerTimesOut)
+                reader.Reply.SetException(new TimeoutException());
+            else
+                reader.Reply.SetResult(new(Trainer, demand, LedgerFreshness.Current,
+                    [new(Trainer, Venue, demand, LedgerSource.Booking, LedgerState.Held)]));
+
+            if (cancel)
+            {
+                var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => evaluation.WaitAsync(limit));
+                Assert.Equal(token, error.CancellationToken);
+            }
+            else
+            {
+                Assert.Equal(AvailabilityDecision.Occupied, await evaluation.WaitAsync(limit));
+            }
+
+            Assert.Equal(1, reader.Reads);
+        }
+        finally
+        {
+            reader.Reply.TrySetResult(null); // Не оставляем ожидание при падении assertion до ответа.
+        }
+    }
+
     private static ValueTask<AvailabilityDecision> Evaluate(
         Reader reader, AvailabilityPolicy policy, ScheduleWindow demand, CancellationToken cancellation = default) =>
         new AvailabilityGate(reader).EvaluateAsync(policy, Trainer, demand, cancellation);
@@ -134,6 +184,24 @@ public sealed class AvailabilityGateTests
     private static Reader Current(params LedgerEntry[] entries) =>
         new(window => new ResourceLedgerSnapshot(Trainer, window, LedgerFreshness.Current,
             entries.Where(entry => entry.Window.Overlaps(window)).ToArray()));
+
+    private sealed class PendingReader : ICanonicalLedgerReader
+    {
+        private int reads;
+        internal int Reads => Volatile.Read(ref reads);
+        internal TaskCompletionSource<(CanonicalResource Resource, ScheduleWindow Window, CancellationToken Token)> Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<ResourceLedgerSnapshot?> Reply { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<ResourceLedgerSnapshot?> ReadAsync(
+            CanonicalResource resource, ScheduleWindow window, int take, CancellationToken cancellation)
+        {
+            Interlocked.Increment(ref reads);
+            Entered.TrySetResult((resource, window, cancellation));
+            return new(Reply.Task);
+        }
+    }
 
     private sealed class Reader(Func<ScheduleWindow, ResourceLedgerSnapshot?>? snapshot, Exception? error = null) : ICanonicalLedgerReader
     {
