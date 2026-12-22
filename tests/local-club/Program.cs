@@ -342,8 +342,59 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     if (await neighbor.Deliver(quiet,ct)!=1 || await neighbor.Finish(quiet,true,ct)!=1)
         throw new InvalidOperationException("Neighbor unable to progress");
     await Run(init,"DELETE FROM club.inbox; DELETE FROM club.outbox");
+    // Three identical amounts in separate scopes. A mismatching cancellation must remain pending.
+    await Run(init,"""
+        INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)
+        SELECT tenant,venue,gen_random_uuid(),'player',1,false,'2001-01-01 09:00Z','2001-01-01 10:00Z',
+            120000,'cancelled','requested',3 FROM club.access WHERE actor='player';
+        DO $$ DECLARE site record;
+        BEGIN
+            FOR site IN SELECT tenant,venue FROM club.access WHERE actor='player' LOOP
+                PERFORM set_config('club.tenant',site.tenant::text,true),
+                    set_config('club.venue',site.venue::text,true),set_config('club.actor','player',true);
+                INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot,recorded_at)
+                SELECT tenant,venue,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),x.action,id,x.v,
+                    to_jsonb(e)||jsonb_build_object('payment',x.payment,'status',x.state,'version',x.v),
+                    now()-interval '10 seconds'
+                FROM club.entry e CROSS JOIN (VALUES('book',1,'unpaid','confirmed'),('pay',2,'paid','confirmed'),
+                    ('cancel',3,'requested','cancelled')) AS x(action,v,payment,state)
+                WHERE e.tenant=site.tenant AND e.venue=site.venue;
+            END LOOP;
+        END $$;
+        UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','119999') WHERE tenant=1 AND venue=1 AND action='pay';
+        """);
+    await queue.SettleTestRefunds(ct);
+    await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
+    await VerifyReconciliation(false);
+    await Run(init,"UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','120000') WHERE action='pay'");
+    await VerifyReconciliation(true);
+    await Task.WhenAll(queue.SettleTestRefunds(ct),queue.SettleTestRefunds(ct));
+    await Check(init,"SELECT count(*)::int FROM club.refund_ack",1);
+    await Check(init,"SELECT tenant=1 AND venue=1 AND amount=120000 FROM club.refund_ack",true);
+    await VerifyReconciliation(true);
+    await using (var read = await pool.OpenConnectionAsync())
+    {
+        await using var tx = await read.BeginTransactionAsync();
+        const string visible = "SELECT count(*)::int FROM club.refund_ack";
+        await Run(read,"SET LOCAL club.tenant='1';SET LOCAL club.venue='1';SET LOCAL club.actor='player'");
+        await Check(read,visible,1);
+        await Run(read,"SET LOCAL club.actor='guest'");
+        await Check(read,visible,0);
+        await Run(read,"SET LOCAL club.actor='player';SET LOCAL club.tenant='2'");
+        await Check(read,visible,0);
+        await Run(read,"SET LOCAL club.tenant='1';SET LOCAL club.venue='2'");
+        await Check(read,visible,0);
+        await tx.RollbackAsync();
+    }
+    await Run(init,"UPDATE club.refund_ack SET amount=119999");
+    await VerifyReconciliation(false);
+    await Run(init,"DELETE FROM club.refund_ack; DELETE FROM club.receipt; DELETE FROM club.entry; DELETE FROM club.outbox");
+    Console.WriteLine("Local refund: payment amount, two clubs, branch isolation, concurrent ACK and discrepancy OK.");
 }
 await Probe(1,1,"player",0,"SELECT * FROM club.outbox","42501");
+await Probe(1,1,"admin",0,"SELECT club.simulate_refunds(1,1)","42501");
+await Probe(1,1,"finance",0,"SELECT club.simulate_refunds(1,1)","42501");
+await Probe(1,1,"player",0,"INSERT INTO club.refund_ack DEFAULT VALUES","42501");
 await Probe(1,1,"player",0,insert + """
     INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
     SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'book',id,version,to_jsonb(e)

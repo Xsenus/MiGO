@@ -1,6 +1,7 @@
 """HTTP checks for a fresh, disposable LocalClub instance started by the runner."""
 import json
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from threading import Barrier
@@ -274,11 +275,17 @@ def check(port: int, secret: str) -> None:
             "A move changed the paid amount")
     cancel = command("cancel", paid)
     cancelled = api.write("player", cancel)
-    require(cancelled["status"] == "cancelled" and cancelled["payment"] == "refunded",
-            "Early cancellation failed to refund the simulated payment")
+    require(cancelled["status"] == "cancelled" and cancelled["payment"] == "requested",
+            "Cancellation must request the refund before any simulated provider confirmation")
     require(api.write("player", cancel) == cancelled, "Repeated cancellation changed the record")
     require(slot(api.read("admin"), later, "19:00", 3)["withCoach"], "Cancellation did not free both resources")
     replacement = api.write("guest", command("book", **target))
+    deadline = time.monotonic() + 10
+    while find(api.read("player"), cancelled)["payment"] != "refunded":
+        require(time.monotonic() < deadline, "Missing independent local refund acknowledgement")
+        time.sleep(0.2)
+    require(api.write("player", cancel) == {**cancelled, "payment": "refunded"},
+            "Retry after provider acknowledgement created a second refund or lost the result")
     historical = api.post("player", pay, lookup=True)
     require(historical["result"]["version"] == paid["version"]
             and find(historical["calendar"], cancelled)["payment"] == "refunded",

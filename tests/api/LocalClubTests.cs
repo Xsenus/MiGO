@@ -75,7 +75,7 @@ public sealed class LocalClubTests
 
     [Theory]
     [InlineData(86399, "review")]
-    [InlineData(86400, "refunded")]
+    [InlineData(86400, "requested")]
     public void SimulatedRefundUsesOriginalStart(int seconds, string state)
     {
         var result = ClubRules.Apply(Existing("cancel"), "player", Visit, Noon.AddSeconds(-seconds));

@@ -18,7 +18,7 @@ type Money = {
   collected: number; // simulated payments including subsequently refunded
   refunded: number;
   review: number; // manual refund review
-  requested: number; // full test refunds requested for paid seats, no confirmation yet
+  requested: number; // pending test refunds for paid reservations and seats
   net: number; // collected - refunded
   discrepancies: number;
 };

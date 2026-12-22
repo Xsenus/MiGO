@@ -86,7 +86,7 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
         Платежи тестовые, кассовые чеки не выпускаются.
       </p>
       {total.requested > 0 && <p className={club.warning}>
-        <span>За места в открытых играх запрошен возврат <strong>{price(total.requested)}</strong>. Подтверждения ещё нет.</span>
+        <span>Запрошен возврат на сумму <strong>{price(total.requested)}</strong>. Подтверждения ещё нет.</span>
       </p>}
       {rows.length === 0 ? <p className={s.empty}>За этот период нет записей для сверки. Выберите другую дату.</p> :
         <table className={s.table} aria-label="Сверка броней и платежей">

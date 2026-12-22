@@ -112,7 +112,7 @@ internal static class ClubRules
             if (!old.CanChange(now)) throw new ClubFailure("stale");
             if (cmd.Action == "cancel")
                 return next with { Status = "cancelled", Payment = old.Payment != "paid"
-                    ? old.Payment : old.FullRefund(now) ? "refunded" : "review" };
+                    ? old.Payment : old.FullRefund(now) ? "requested" : "review" };
             if (old.Status != "confirmed") throw new ClubFailure("invalid");
             if (cmd.Action == "pay" && old.Payment == "unpaid") return next with { Payment = "paid" };
             if (cmd.Action != "move") throw new ClubFailure("invalid");

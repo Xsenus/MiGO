@@ -128,13 +128,19 @@ async function scenario(engine, width, index) {
     assert.deepEqual(retry, original);
     await button(row, "Отменить").click();
     await button(player, "Отменить бронь").click();
-    await expect(row).toContainText("Полный возврат");
-    await capture(player, name + "-refund");
+    await expect(row).toContainText("Запрошен полный возврат");
+    await expect(row).not.toContainText("возврат подтверждён");
+    await capture(player, name + "-pending-refund");
     await context.setOffline(true);
     await expect(player.getByText(/Нет сети/)).toBeVisible();
     await context.setOffline(false);
-    await button(player, "Обновить").click();
+    await expect.poll(async () => {
+      await button(player, "Обновить").click();
+      await expect(button(player,"Обновить")).toBeEnabled();
+      return row.textContent();
+    }, { timeout:10000, intervals:[350,650,1000] }).toContain("Полный возврат подтверждён");
     await expect(player.locator('input[name=slot][value="20:00-2"]')).toHaveCount(1);
+    await capture(player, name + "-refund");
     await player.getByRole("link", { name: "Отчёты" }).click();
     const owner = player.locator("[data-club-report=owner]");
     await expect(owner.locator("tbody tr")).toHaveCount(21);

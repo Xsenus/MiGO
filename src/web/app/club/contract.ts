@@ -23,7 +23,7 @@ export type Booking = {
   status: "confirmed" | "cancelled" | "attended" | "maintenance";
   canChange: boolean;
   canAttend: boolean;
-  payment: "unpaid" | "paid" | "refunded" | "review";
+  payment: "unpaid" | "paid" | "requested" | "refunded" | "review";
   fullRefund: boolean;
 };
 export type ClubNotice = {
@@ -81,7 +81,7 @@ function validCalendar(c: Calendar | undefined) {
       Number.isSafeInteger(b.version) && b.version > 0 && typeof b.player === "string" &&
       flags(b.coach, b.canAttend, b.canChange, b.fullRefund) &&
       ["confirmed", "cancelled", "attended", "maintenance"].includes(b.status) &&
-      ["unpaid", "paid", "refunded", "review"].includes(b.payment));
+      ["unpaid", "paid", "requested", "refunded", "review"].includes(b.payment));
 }
 
 // An ambiguous response must leave the saved request intact. A lookup never sends a write.

@@ -63,7 +63,7 @@ CREATE TABLE club.entry (
     price bigint NOT NULL CHECK (price >= 0),
     currency text NOT NULL DEFAULT 'RUB' CHECK (currency = 'RUB'),
     status text NOT NULL CHECK (status IN ('confirmed','cancelled','maintenance','attended')),
-    payment text NOT NULL CHECK (payment IN ('unpaid','paid','refunded','review')),
+    payment text NOT NULL CHECK (payment IN ('unpaid','paid','requested','review')),
     version int NOT NULL CHECK (version > 0),
     PRIMARY KEY(tenant,venue,id),
     FOREIGN KEY(tenant,venue,customer) REFERENCES club.access(tenant,venue,actor),
@@ -116,3 +116,19 @@ CREATE POLICY personal ON club.receipt TO club_runtime
     USING (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin'))
     WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin'));
 GRANT SELECT, INSERT ON club.receipt TO club_runtime;
+
+-- A cancel receipt requests a refund. Only the independent local simulator can acknowledge it.
+CREATE TABLE club.refund_ack (
+    tenant int NOT NULL, venue int NOT NULL, entry_id uuid NOT NULL, version int NOT NULL,
+    customer text NOT NULL CHECK(customer IN ('player','guest')),
+    amount bigint NOT NULL CHECK(amount>0), currency text NOT NULL CHECK(currency='RUB'),
+    confirmed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant,venue,entry_id),
+    FOREIGN KEY (tenant,venue,entry_id,version) REFERENCES club.receipt(tenant,venue,entry_id,version)
+);
+ALTER TABLE club.refund_ack ENABLE ROW LEVEL SECURITY;
+ALTER TABLE club.refund_ack FORCE ROW LEVEL SECURITY;
+CREATE POLICY own_confirmation ON club.refund_ack FOR SELECT TO club_runtime
+    USING (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'));
+GRANT SELECT ON club.refund_ack TO club_runtime;
+CREATE INDEX pending_refunds ON club.entry(tenant,venue,id) WHERE payment='requested';

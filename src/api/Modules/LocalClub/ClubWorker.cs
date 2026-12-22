@@ -12,6 +12,8 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
         var tick = 0;
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
+            try { await queue.SettleTestRefunds(stoppingToken); }
+            catch (NpgsqlException) { log.LogWarning("Local test refund confirmation deferred."); }
             if (tick++ % 5 == 0)
             {
                 try { await ClubStore.ProcessDeadlines(games, stoppingToken); }

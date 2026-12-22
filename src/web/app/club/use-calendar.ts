@@ -162,6 +162,8 @@ export function useCalendar() {
         const row = updated?.bookings.find(b => b.id === result.id);
         const outcome = row?.version !== result.version ? "Запрос уже обработан. Статус записи изменился" :
           command.action === "cancel" && row.payment === "review" ? "Запись отменена. Возврат на проверке" :
+          command.action === "cancel" && row.payment === "requested" ?
+            "Запись отменена. Возврат запрошен. Обновите расписание через несколько секунд" :
           command.action === "cancel" && row.payment === "refunded" ? "Запись отменена. Тестовая сумма возвращена" :
           outcomes[command.action];
         setNotice({ text: outcome + " · № " + result.number, id: result.id });

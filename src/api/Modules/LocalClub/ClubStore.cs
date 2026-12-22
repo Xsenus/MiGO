@@ -42,9 +42,15 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         var first = ClubRules.Midnight(now);
         var last = first.AddDays(7);
         var entries = new List<object>();
-        await using (var bookings = new NpgsqlCommand($"""
-            SELECT {Fields} FROM club.entry WHERE tenant=1 AND venue=1 AND starts >= $1 AND starts < $2
-            ORDER BY starts,id
+        await using (var bookings = new NpgsqlCommand("""
+            SELECT e.id,e.number,e.customer,e.starts,e.court,e.coach,e.price,e.status,
+                CASE WHEN e.payment='requested' AND e.status='cancelled' AND a.version=e.version
+                    AND a.customer=e.customer AND a.amount=e.price AND a.currency='RUB'
+                    THEN 'refunded' ELSE e.payment END,e.version
+            FROM club.entry e LEFT JOIN club.refund_ack a
+              ON (a.tenant,a.venue,a.entry_id)=(e.tenant,e.venue,e.id)
+            WHERE e.tenant=1 AND e.venue=1 AND e.starts >= $1 AND e.starts < $2
+            ORDER BY e.starts,e.id
             """,c))
         {
             bookings.Parameters.AddWithValue(first.UtcDateTime);

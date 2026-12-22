@@ -168,7 +168,7 @@ async function capture(page, name) {
       assert.equal(report.total.requested,100000);
       assert.equal(report.total.net, report.total.collected - report.total.refunded);
       await expect(page.locator("tbody tr").filter({hasText:"Запрошен возврат"})).toHaveCount(2);
-      await expect(page.getByText(/За места в открытых играх/)).toContainText(/1\s?000/);
+      await expect(page.getByText(/Запрошен возврат на сумму/)).toContainText(/1\s?000/);
       assert.equal((report.csv.match(/Запрошен возврат/g)||[]).length,2);
       assert.doesNotMatch(report.csv,/Саша|Женя|player|guest/);
       await capture(page,"play-finance-" + page.viewportSize().width);

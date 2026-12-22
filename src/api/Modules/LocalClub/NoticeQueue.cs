@@ -55,6 +55,9 @@ internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue)
         return items;
     },ct);
 
+    internal Task<int> SettleTestRefunds(CancellationToken ct) =>
+        Run("SELECT club.simulate_refunds($1,$2)",null,q => q.ExecuteNonQueryAsync(ct),ct);
+
     internal Task<int> Deliver(NoticeLease item, CancellationToken ct) => Run("""
         INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
         SELECT tenant,venue,id,recipient,kind,starts,court,created,expires FROM club.outbox
