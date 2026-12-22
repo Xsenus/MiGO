@@ -195,6 +195,7 @@ internal sealed partial class ClubStore
         if (start >= ClubRules.Midnight(now).AddDays(7) || game.Cutoff <= now || game.Cutoff >= start)
             throw new ClubFailure("stale");
         var row = new GameRow(Guid.NewGuid(), 1, cmd.Court!.Value, cmd.Coach!.Value, game);
+        await ClaimOffer(c, start, row.Court, row.Coach, null, ct);
         await using var create = Query(c, """
             WITH reserved AS (
                 INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)

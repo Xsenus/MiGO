@@ -175,6 +175,7 @@ export default function Club() {
         </label>
         {calendar && <a className={s.jump} href="#records">{heading}</a>}
         <a className={s.jump} href="/club/play">Открытые игры</a>
+        <a className={s.jump} href="/club/wait">Очередь на корт</a>
         <a className={s.jump} href="/club/reports">Отчёты</a>
       </header>
 

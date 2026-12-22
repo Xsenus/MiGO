@@ -44,6 +44,7 @@ export type Command = {
   coach?: boolean;
   price?: number;
   customer?: "player" | "guest";
+  invitation?: string;
 };
 export type Pending = { run: string; command: Command };
 type Reply = {

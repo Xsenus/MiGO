@@ -303,3 +303,5 @@ def check(port: int, secret: str) -> None:
     check_reports(api, later, cancelled, replacement)
     from check_club_play import check_play
     check_play(api)
+    from check_club_wait import check_wait
+    check_wait(api)

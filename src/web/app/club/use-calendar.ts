@@ -60,6 +60,10 @@ function save(name: string, value: unknown) {
   } catch { return false; }
 }
 
+export function rememberCalendarRole(actor: Actor) {
+  return save("role", actor);
+}
+
 function restore(actor: Actor): Draft {
   const d = read(actor);
   if (!d || actor === "coach") return initial;
@@ -188,7 +192,7 @@ export function useCalendar() {
   function switchRole(role: Actor) {
     if (writing.current || !Object.hasOwn(roles, role)) return;
     setActor(role);
-    save("role", role);
+    rememberCalendarRole(role);
     setCalendar(undefined);
     session.current = undefined;
     const previous = read(role + ".pending");

@@ -124,11 +124,18 @@ await Probe(1,1,"coach",1,insert,"42501");
 await Probe(1,1,"player",1,insert,"23P01");
 await Probe(1,1,"admin",1,"SELECT * FROM club.game","42501");
 await Probe(1,1,"player",1,"SELECT * FROM club.game_refund","42501");
+await Probe(1,1,"admin",1,"SELECT * FROM club.court_line","42501");
+await Probe(1,1,"guest",0,"SELECT * FROM club.line_log","42501");
 await Run(init, """
     INSERT INTO club.game(tenant,venue,id,starts,court,coach,revision,roster)
     SELECT tenant,venue,id,starts,court,coach,1,'{}'::jsonb FROM club.entry;
     INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount)
     SELECT tenant,venue,id,gen_random_uuid(),'player',100 FROM club.game;
+    INSERT INTO club.court_line(tenant,venue,id,starts,court,coach,policy,waiting,revision,offer_id,offered_to,expires)
+    SELECT tenant,venue,id,'2099-01-01 09:00Z',court,coach,'{"Order":"manual"}','{}',1,
+        '00000000-0000-0000-0000-000000000001','guest','2099-01-01 08:00Z' FROM club.game;
+    INSERT INTO club.line_log(tenant,venue,actor,request_id,fingerprint,line_id)
+    SELECT tenant,venue,'guest',gen_random_uuid(),decode(repeat('00',32),'hex'),id FROM club.game;
     """);
 var games = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
     { Username="club_play", Password=Required("CLUB_PLAY_PASSWORD"), Pooling=false };
@@ -136,18 +143,38 @@ await using (var play = new NpgsqlConnection(games.ConnectionString))
 {
     await play.OpenAsync();
     await Check(play,"SELECT count(*)::int FROM club.game",0);
+    await Check(play,"SELECT count(*)::int FROM club.court_line",0);
     await Run(play,"SET club.tenant='1'; SET club.venue='1'; SET club.actor='player'");
     await Check(play,"SELECT count(*)::int FROM club.game",1);
     await Check(play,"SELECT count(*)::int FROM club.game WHERE tenant=2 OR venue=2",0);
     await Check(play,"SELECT sum(amount)::int FROM club.game_refund",100);
+    await Check(play,"SELECT count(*)::int FROM club.court_line",1);
+    await Check(play,"SELECT count(*)::int FROM club.line_log",0);
+    const string claim = "SELECT club.claim_offer('2099-01-01 09:00Z',1,true,'00000000-0000-0000-0000-000000000001')";
+    await Check(play,claim,false);
+    await Check(play,"WITH q AS (UPDATE club.court_line SET revision=2 WHERE tenant=2 OR venue=2 RETURNING 1) SELECT count(*)::int FROM q",0);
     await Check(play,"WITH q AS (UPDATE club.game SET revision=2 WHERE tenant=2 OR venue=2 RETURNING 1) SELECT count(*)::int FROM q",0);
     await Run(play,"SET club.actor='guest'");
+    await Check(play,"SELECT count(*)::int FROM club.line_log",1);
     await Check(play,"SELECT count(*)::int FROM club.game_refund",0);
     await Run(init,"UPDATE club.access SET enabled=false WHERE actor='guest' AND tenant=1 AND venue=1");
+    await Check(play,claim,false);
+    await Check(play,"SELECT count(*)::int FROM club.court_line",0);
     await Check(play,"SELECT count(*)::int FROM club.game",0);
     await Run(init,"UPDATE club.access SET enabled=true WHERE actor='guest' AND tenant=1 AND venue=1");
+    await using (var tx = await play.BeginTransactionAsync())
+    {
+        await Check(play,claim,true);
+        await Check(play,claim,false);
+        await tx.RollbackAsync();
+    }
+    await Check(play,claim,true);
+    await Check(init,"SELECT count(*)::int FROM club.court_line WHERE offer_id IS NOT NULL AND revision=1",2);
+    await Run(init,"UPDATE club.court_line SET expires='2001-01-01 09:00Z' WHERE tenant=2");
+    await Run(play,"SET club.tenant='2'");
+    await Check(play,claim,false);
 }
-await Run(init,"DELETE FROM club.game_refund; DELETE FROM club.game");
+await Run(init,"DELETE FROM club.line_log; DELETE FROM club.court_line; DELETE FROM club.game_refund; DELETE FROM club.game");
 await Probe(1,1,"admin",1);
 await Probe(1,1,"owner",0,insert,"42501",report:true);
 await Probe(1,1,"finance",0,insert,"42501",report:true);

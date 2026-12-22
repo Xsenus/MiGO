@@ -96,29 +96,41 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
 
     // LocalClub has exactly four resources per whole hour: the coach (0) and courts 1..3.
     // Include both ends of a move, even when only the court changes.
+    internal static int[] SlotKeys(DateTimeOffset starts, int court, bool coach)
+    {
+        int hour = checked((int)(starts.ToUnixTimeSeconds() / 3600 * 4));
+        return coach ? [hour, hour + court] : [hour + court];
+    }
+
     internal static int[] ResourceKeys(ClubEntry? old, ClubCommand cmd)
     {
         var keys = new SortedSet<int>();
-        void Add(DateTimeOffset starts, int court, bool coach)
-        {
-            int hour = checked((int)(starts.ToUnixTimeSeconds() / 3600 * 4));
-            keys.Add(hour + court);
-            if (coach) keys.Add(hour);
-        }
-        if (old is not null) Add(old.Starts, old.Court, old.Coach);
+        if (old is not null) keys.UnionWith(SlotKeys(old.Starts, old.Court, old.Coach));
         if (cmd.Action is "book" or "repair" or "move")
-            Add(ClubRules.SlotTime(cmd), cmd.Court!.Value, cmd.Coach == true);
+            keys.UnionWith(SlotKeys(ClubRules.SlotTime(cmd), cmd.Court!.Value, cmd.Coach == true));
         return keys.ToArray();
     }
 
     private static async Task LockResources(NpgsqlConnection c, ClubEntry? old, ClubCommand cmd, CancellationToken ct)
+        => await LockKeys(c, ResourceKeys(old, cmd), ct);
+
+    private static async Task LockKeys(NpgsqlConnection c, int[] keys, CancellationToken ct)
     {
         await using var resources = new NpgsqlCommand("""
             SELECT pg_advisory_xact_lock(hashtext('club:1:1'), resource)
             FROM unnest($1::integer[]) AS claims(resource) ORDER BY resource
             """, c);
-        resources.Parameters.AddWithValue(ResourceKeys(old, cmd));
+        resources.Parameters.AddWithValue(keys);
         await resources.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task ClaimOffer(NpgsqlConnection c, DateTimeOffset starts, int court, bool coach,
+        Guid? invitation, CancellationToken ct)
+    {
+        await using var q = Query(c, "SELECT club.claim_offer($1,$2,$3,$4)", starts.UtcDateTime, court, coach);
+        q.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)invitation ?? DBNull.Value);
+        if (await q.ExecuteScalarAsync(ct) is not true)
+            throw new ClubFailure(invitation is null ? "busy" : "stale");
     }
 
     internal async Task<ClubResult?> Execute(string actor, ClubCommand cmd, bool lookupOnly, CancellationToken ct)
@@ -167,6 +179,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         await LockResources(c, old, cmd, ct);
         // Re-evaluate the clock and all transition rules only after the locks have been acquired.
         var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct));
+        if (cmd.Action is "book" or "move" or "repair")
+            await ClaimOffer(c, next.Starts, next.Court, next.Coach, cmd.Invitation, ct);
         var sql = old is null ? """
             INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer)
             VALUES(1,1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING number

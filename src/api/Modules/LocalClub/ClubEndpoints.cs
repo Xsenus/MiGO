@@ -53,6 +53,9 @@ internal static class ClubEndpoints
             return await next(context);
         });
         routes.MapPost("/report", ClubReports.Read).ExcludeFromDescription();
+        routes.MapPost("/lines", (HttpContext http, CancellationToken ct) =>
+            ClubStore.Lines(http, http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("play"), run, ct))
+            .ExcludeFromDescription();
         routes.MapPost("/play", (HttpContext http, CancellationToken ct) =>
             ClubStore.Play(http, http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("play"), run, ct))
             .ExcludeFromDescription();
@@ -84,7 +87,7 @@ internal static class ClubEndpoints
                 {
                     error = "busy";
                 }
-                catch (ClubFailure ex) when (ex.Code == "stale") { error = "stale"; }
+                catch (ClubFailure ex) when (ex.Code is "stale" or "busy") { error = ex.Code; }
                 var calendar = await store.Calendar(input.Actor, ct);
                 return error is null
                     ? Results.Json(new { run, key = cmd?.Key, lookup, result, calendar })

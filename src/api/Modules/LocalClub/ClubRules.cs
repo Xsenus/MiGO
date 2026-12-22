@@ -10,11 +10,13 @@ internal sealed record ClubRequest(string Actor, ClubCommand? Command, ClubComma
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Version, string? Date, string? Start,
-    int? Court, bool? Coach, long? Price, string? Customer)
+    int? Court, bool? Coach, long? Price, string? Customer, Guid? Invitation = null)
 {
     internal bool ValidFor(string actor)
     {
         if (Key == Guid.Empty || actor == "coach") return false;
+        if (Invitation is { } token && (token == Guid.Empty || Action != "book" || actor is not ("player" or "guest")))
+            return false;
         bool existing = Id.HasValue && Id.Value != Guid.Empty && Version is > 0;
         bool fresh = Id is null && Version is null;
         bool slot = Court is >= 1 and <= 3 && Date is { Length: 10 } && Start is { Length: 5 };

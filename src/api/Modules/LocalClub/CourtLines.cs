@@ -1,0 +1,247 @@
+using Npgsql;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace MiGO.Api.Modules.LocalClub;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record LineRequest(string Actor, Guid? Run, LineCommand? Command);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record LineCommand(Guid Key, string Action, Guid? Id, int? Revision, string? Date, string? Start,
+    int? Court, bool? Coach, OfferPolicy? Policy, Guid? Offer, string? Nominee)
+{
+    internal void Validate(string actor)
+    {
+        if (Key == Guid.Empty || Action is not ("create" or "invite" or "wait" or "withdraw" or "decline"))
+            throw new ClubFailure("invalid");
+        if ((Action is "create" or "invite") != (actor == "admin")) throw new ClubFailure("denied");
+        if (Action == "create")
+        {
+            if (Id is not null || Revision is not null || Date is not { Length: 10 } || Start is not { Length: 5 } ||
+                Court is not (>= 1 and <= 3) || Coach is null || Policy is null || Offer is not null || Nominee is not null)
+                throw new ClubFailure("invalid");
+            Policy.Validate();
+        }
+        else if (Id is null || Id == Guid.Empty || Revision is not > 0 || Date is not null || Start is not null ||
+            Court is not null || Coach is not null || Policy is not null || (Action == "decline") != Offer.HasValue ||
+            (Action == "invite") != (Nominee is not null)) throw new ClubFailure("invalid");
+    }
+}
+
+internal sealed record CourtLine(Guid Id, int Revision, DateTimeOffset Starts, int Court, bool Coach,
+    OfferPolicy Policy, WaitingList Queue)
+{
+    internal int[] Keys() => ClubStore.SlotKeys(Starts, Court, Coach);
+
+    internal object Show(string actor, bool free, bool booked)
+    {
+        var local = ClubRules.Local(Starts);
+        var offer = Queue.Offer;
+        var admin = actor == "admin";
+        return new
+        {
+            Id, Revision, Court, Coach, date = ClubRules.Date(local), start = ClubRules.Time(local), Policy,
+            price = ClubRules.Price(local) + (Coach ? ClubRules.Coaching : 0),
+            waitingCount = Queue.Waiting.Count, waiting = Queue.Waiting.Contains(actor),
+            canRejoin = Policy.Rejoin == true || !Queue.Closed.Contains(actor), free, booked,
+            reserved = offer is not null, nominees = admin ? Queue.Waiting : null,
+            offer = offer?.Actor == actor ? new { offer.Id, until = ClubRules.Local(offer.Until) } : null
+        };
+    }
+}
+
+internal sealed partial class ClubStore
+{
+    internal static async Task<IResult> Lines(HttpContext http, NpgsqlDataSource service, Guid run, CancellationToken ct)
+    {
+        bool committed = false;
+        try
+        {
+            var input = await http.Request.ReadFromJsonAsync<LineRequest>(ct);
+            if (input?.Actor is not ("admin" or "player" or "guest")) throw new ClubFailure("denied");
+            var actor = input.Actor;
+            await using var c = await service.OpenConnectionAsync(ct);
+            Guid? changed = null;
+            if (input.Command is { } cmd)
+            {
+                if (input.Run != run) throw new ClubFailure("reset");
+                cmd.Validate(actor);
+                await using var tx = await c.BeginTransactionAsync(ct);
+                await Bind(c, actor, ct);
+                changed = await ChangeLine(c, actor, cmd, ct);
+                await tx.CommitAsync(ct);
+                committed = true;
+            }
+            await using var read = await c.BeginTransactionAsync(ct);
+            await Bind(c, actor, ct);
+            var board = await LineBoard(c, actor, ct);
+            await read.CommitAsync(ct);
+            return Results.Json(new { run, changed, key = input.Command?.Key, board });
+        }
+        catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
+        { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
+        catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
+        catch (ClubFailure error)
+        {
+            int code = error.Code switch { "denied" => 403, "invalid" => 400, _ => 409 };
+            return Results.Json(new { error = error.Code }, statusCode: code);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        { return Results.Json(new { error = "busy" }, statusCode: 409); }
+        catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
+    }
+
+    private static async Task<List<CourtLine>> LoadLines(NpgsqlConnection c, Guid[]? ids, CancellationToken ct,
+        bool forUpdate = true)
+    {
+        const string select = """
+            SELECT id,revision,starts,court,coach,policy,waiting FROM club.court_line
+            WHERE tenant=1 AND venue=1 AND starts > statement_timestamp()
+            """;
+        const string order = " ORDER BY starts,court,coach";
+        await using var q = ids is null ? Query(c, select + order) :
+            Query(c, select + " AND id=ANY($1)" + order + (forUpdate ? " FOR UPDATE" : ""), ids);
+        var rows = new List<CourtLine>();
+        await using var r = await q.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            rows.Add(new(r.GetGuid(0), r.GetInt32(1), new(r.GetDateTime(2)), r.GetInt32(3), r.GetBoolean(4),
+                JsonSerializer.Deserialize<OfferPolicy>(r.GetString(5)) ?? throw new ClubFailure("invalid"),
+                JsonSerializer.Deserialize<WaitingList>(r.GetString(6)) ?? throw new ClubFailure("invalid")));
+        return rows;
+    }
+
+    private static async Task<HashSet<int>> TakenKeys(NpgsqlConnection c, DateTimeOffset from,
+        DateTimeOffset until, CancellationToken ct, bool own = false)
+    {
+        var busy = new HashSet<int>();
+        await using var q = Query(c, own ? "SELECT * FROM club.mine($1,$2)" : "SELECT * FROM club.occupied(1,1,$1,$2)",
+            from.UtcDateTime, until.UtcDateTime);
+        await using var r = await q.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            busy.UnionWith(SlotKeys(new(r.GetDateTime(0)), r.GetInt32(1), r.GetBoolean(2)));
+        }
+        return busy;
+    }
+
+    private static async Task<object[]> LineBoard(NpgsqlConnection c, string actor, CancellationToken ct)
+    {
+        // At most 7 days x 12 hours x 3 courts x 2 bundles in the local fixture. Lock the same
+        // sorted resources as a booking, then reread these immutable targets and the latest offers.
+        var targets = await LoadLines(c, null, ct);
+        if (targets.Count == 0) return [];
+        await LockKeys(c, targets.SelectMany(t => t.Keys()).Distinct().ToArray(), ct);
+        var rows = await LoadLines(c, targets.Select(t => t.Id).ToArray(), ct);
+        var now = await Now(c, ct);
+        var busy = await TakenKeys(c, targets[0].Starts, targets[^1].Starts.AddHours(1), ct);
+        var own = await TakenKeys(c, targets[0].Starts, targets[^1].Starts.AddHours(1), ct, own: true);
+        var current = new List<CourtLine>();
+        foreach (var row in rows.Where(l => l.Starts > now))
+        {
+            var offer = row.Queue.Offer;
+            row.Queue.Expire(now);
+            if (row.Policy.Order == "fifo" && row.Queue.Waiting.Count > 0 &&
+                row.Queue.Offer is null && !busy.Overlaps(row.Keys()))
+            {
+                row.Queue.Issue(row.Policy, now, row.Starts);
+                busy.UnionWith(row.Keys());
+            }
+            current.Add(offer == row.Queue.Offer ? row : await SaveLine(c, row, ct));
+        }
+        return current.Select(l => l.Show(actor, !busy.Overlaps(l.Keys()), own.IsSupersetOf(l.Keys()))).ToArray();
+    }
+
+    private static async Task<CourtLine> SaveLine(NpgsqlConnection c, CourtLine row, CancellationToken ct)
+    {
+        await using var save = Query(c, """
+            UPDATE club.court_line SET waiting=$1::jsonb,revision=revision+1,
+                offer_id=($1::jsonb->'Offer'->>'Id')::uuid, offered_to=$1::jsonb->'Offer'->>'Actor',
+                expires=($1::jsonb->'Offer'->>'Until')::timestamptz
+            WHERE tenant=1 AND venue=1 AND id=$2 AND revision=$3
+            """, JsonSerializer.Serialize(row.Queue), row.Id, row.Revision);
+        if (await save.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("stale");
+        return row with { Revision = row.Revision + 1 };
+    }
+
+    private static async Task<Guid> ChangeLine(NpgsqlConnection c, string actor, LineCommand cmd, CancellationToken ct)
+    {
+        await using (var gate = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+            "line:" + actor + cmd.Key))
+            await gate.ExecuteNonQueryAsync(ct);
+        var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
+        await using (var replay = Query(c, """
+            SELECT fingerprint,line_id FROM club.line_log
+            WHERE tenant=1 AND venue=1 AND actor=club.actor() AND request_id=$1
+            """, cmd.Key))
+        await using (var r = await replay.ExecuteReaderAsync(ct))
+        {
+            if (await r.ReadAsync(ct))
+            {
+                if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
+                return r.GetGuid(1);
+            }
+        }
+
+        CourtLine target;
+        if (cmd.Action == "create")
+        {
+            var slot = new ClubCommand(cmd.Key, "book", null, null, cmd.Date, cmd.Start, cmd.Court, cmd.Coach, 0, null);
+            target = new(Guid.NewGuid(), 1, ClubRules.SlotTime(slot).ToUniversalTime(), cmd.Court!.Value,
+                cmd.Coach!.Value, cmd.Policy!, new());
+        }
+        else
+            target = (await LoadLines(c, [cmd.Id!.Value], ct, forUpdate: false)).SingleOrDefault()
+                ?? throw new ClubFailure("stale");
+
+        await LockKeys(c, target.Keys(), ct);
+        if (cmd.Id is not null)
+        {
+            target = (await LoadLines(c, [target.Id], ct)).SingleOrDefault() ?? throw new ClubFailure("stale");
+            if (target.Revision != cmd.Revision) throw new ClubFailure("stale");
+        }
+        var now = await Now(c, ct);
+        if (target.Starts <= now || target.Starts >= ClubRules.Midnight(now).AddDays(7)) throw new ClubFailure("stale");
+        var busy = (await TakenKeys(c, target.Starts, target.Starts.AddHours(1), ct)).Overlaps(target.Keys());
+        if (cmd.Action == "create")
+        {
+            if (!busy) throw new ClubFailure("stale");
+            await using var create = Query(c, """
+                INSERT INTO club.court_line(tenant,venue,id,starts,court,coach,policy,waiting,revision)
+                VALUES(1,1,$1,$2,$3,$4,$5::jsonb,$6::jsonb,1)
+                """, target.Id, target.Starts.UtcDateTime, target.Court, target.Coach,
+                JsonSerializer.Serialize(target.Policy), JsonSerializer.Serialize(target.Queue));
+            await create.ExecuteNonQueryAsync(ct);
+        }
+        else
+        {
+            var queue = target.Queue;
+            queue.Expire(now);
+            switch (cmd.Action)
+            {
+                case "wait":
+                    if (!busy && queue.Waiting.Count == 0) throw new ClubFailure("stale");
+                    var own = await TakenKeys(c, target.Starts, target.Starts.AddHours(1), ct, own: true);
+                    if (own.IsSupersetOf(target.Keys())) throw new ClubFailure("stale");
+                    queue.Enqueue(target.Policy, actor);
+                    break;
+                case "withdraw": queue.Withdraw(actor); break;
+                case "decline": queue.Answer(actor, cmd.Offer, now, false); break;
+                case "invite":
+                    if (busy) throw new ClubFailure("busy");
+                    await ClaimOffer(c, target.Starts, target.Court, target.Coach, null, ct);
+                    queue.Issue(target.Policy, now, target.Starts, cmd.Nominee);
+                    break;
+                default: throw new ClubFailure("invalid");
+            }
+            await SaveLine(c, target, ct);
+        }
+        await using var log = Query(c, """
+            INSERT INTO club.line_log(tenant,venue,actor,request_id,fingerprint,line_id)
+            VALUES(1,1,club.actor(),$1,$2,$3)
+            """, cmd.Key, fingerprint, target.Id);
+        await log.ExecuteNonQueryAsync(ct);
+        return target.Id;
+    }
+}
