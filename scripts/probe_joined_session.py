@@ -14,6 +14,7 @@ from persistent_move_proof import DDL as MOVE_DDL, SEED as MOVE_DATA, RECEIPT, E
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_resolver_acl import bootstrap, require
 from joined_access_contract import verify_joined_contract as check_joined
+from joined_restore import restore_joined
 from probe_session_store import apply_sessions, fixture_roles as create_session_prerequisites
 from run_stand import ROOT, Database, clean_env
 
@@ -108,8 +109,8 @@ def valid_d2(actual, contract):
     }
 
 
-def verify_joined_contract(db, contract, *, negative=False):
-    check_joined(db, contract, metadata(quoted_roles(ACTORS)), valid_d2, negative=negative)
+def verify_joined_contract(db, contract, *, negative=False, restored=False):
+    check_joined(db, contract, metadata(quoted_roles(ACTORS)), valid_d2, negative=negative, restored=restored)
 
 
 def setup(db):
@@ -142,8 +143,14 @@ D2_EVIDENCE = (
 )
 
 
-def verified_evidence(stdout):
-    by_line = {line: phase for phase, line in D2_EVIDENCE}
+RESTORED_EVIDENCE = (
+    ("restored", "Joined session D2: restored A rejects old and renewed sessions, B reconciles and replays its own receipt, no EF update, clean pooled readers and writers."),
+)
+
+
+def verified_evidence(stdout, *, restored=False):
+    required = RESTORED_EVIDENCE if restored else D2_EVIDENCE
+    by_line = {line: phase for phase, line in required}
     phases = []
     for line in stdout.splitlines():
         if "Joined session D2:" not in line:
@@ -153,31 +160,33 @@ def verified_evidence(stdout):
         require(phase not in phases, f"D2: duplicate evidence phase: {phase}.")
         phases.append(phase)
 
-    expected = [phase for phase, _ in D2_EVIDENCE]
+    expected = [phase for phase, _ in required]
     missing = [phase for phase in expected if phase not in phases]
     require(not missing, "D2: missing evidence phase: " + ", ".join(missing) + ".")
     require(phases == expected, "D2: evidence phases out of order.")
-    return [line for _, line in D2_EVIDENCE]
+    return [line for _, line in required]
 
 
-def run_proof(db, dotnet):
-    identities = quoted_roles(LOGIN)
-    passwords = [secrets.token_hex(24) for _ in LOGIN]
+def run_proof(db, dotnet, *, restored=False):
+    logins = ("migo_probe_resolver", "migo_d2_reader", "migo_d2_writer") if restored else LOGIN
+    mode = "--joined-restored-session" if restored else "--joined-durable-session"
+    identities = quoted_roles(logins)
+    passwords = [secrets.token_hex(24) for _ in logins]
     try:
         bootstrap(db, "одноразовые LOGIN только после сверки", "BEGIN;" + "".join(
             f"ALTER ROLE {role} LOGIN PASSWORD '{password}'; GRANT CONNECT ON DATABASE migo_stand TO {role};"
-            for role,password in zip(LOGIN,passwords,strict=True)) + "COMMIT;")
-        result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--joined-durable-session", db.socket], cwd=ROOT, env=db.env,
+            for role,password in zip(logins,passwords,strict=True)) + "COMMIT;")
+        result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, mode, db.socket], cwd=ROOT, env=db.env,
                                 input="\n".join([*passwords, db.owner_password])+"\n",
                                 text=True, capture_output=True, timeout=26)
         diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("Joined session: ")
                            and len(line)<=230), "без безопасного сообщения")
         require(result.returncode == 0, f"D2 не подтверждён (код {result.returncode}): {diagnostic}")
-        print("\n".join(verified_evidence(result.stdout)), flush=True)
+        print("\n".join(verified_evidence(result.stdout, restored=restored)), flush=True)
     finally:
         bootstrap(db, "закрытие временных D2 LOGIN", "BEGIN;" + "".join(
             f"ALTER ROLE {role} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {role};"
-            for role in LOGIN) + "COMMIT;")
+            for role in logins) + "COMMIT;")
         require(bootstrap(db, "роль, пароль, CONNECT и физические сессии закрыты", f"""
             SELECT NOT EXISTS (SELECT FROM pg_authid WHERE rolname IN ({identities})
                 AND (rolcanlogin OR rolpassword IS NOT NULL OR has_database_privilege(oid,'migo_stand','CONNECT')))
@@ -219,6 +228,7 @@ def main():
                 run_proof(db, args.dotnet)
                 verify_joined_contract(db, contract)
                 print("Joined session D2: same contract after revocation and connection shutdown.", flush=True)
+                restore_joined(db, contract, args.dotnet, verify_joined_contract, run_proof)
         require(not location.exists(), "Временный D2 кластер не удалён.")
         print("Joined session D2: temporary logins, backends and disposable cluster removed.", flush=True)
     except KeyboardInterrupt:

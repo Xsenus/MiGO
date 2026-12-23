@@ -94,14 +94,15 @@ CONTROLS = (
 )
 
 
-def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative):
+def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored=False):
     base = json.loads(c6.MANIFEST.read_text(encoding="utf-8"))
     require(base["version"] == 2 and base["database"] == "migo_stand"
             and base["postgresMajor"] == contract["postgresMajor"] == 18, "Unsupported joined stand manifest.")
     actors = {**base["standActors"], READER: SESSION_READ, REVOKER: {}}
     known = [*base["offlineRoles"], *actors, *contract["roles"]]
+    active = set() if restored else {"migo_api"}
     expected_roles = {
-        "roles": {name: [name == "migo_api", name in base["inheritingRoles"], name == "migo_api"] for name in known},
+        "roles": {name: [name in active, name in base["inheritingRoles"], name in active] for name in known},
         "privileged": False, "membership": base["membership"],
     }
     # C6 assumes temporary LOGIN for restored actors. D2 has only the catalog API connected at rest.

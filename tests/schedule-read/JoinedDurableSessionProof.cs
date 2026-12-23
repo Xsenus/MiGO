@@ -24,12 +24,12 @@ internal static class JoinedDurableSessionProof
     private static readonly Guid Item4 = Id("60000000", 4);
     private static readonly Guid Item5 = Id("60000000", 5);
 
-    internal static async Task<int> RunAsync(string path)
+    internal static async Task<int> RunAsync(string path, bool restored)
     {
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
             return 2;
-        var passwords = new string[5];
+        var passwords = new string[restored ? 4 : 5];
         for (var i = 0; i < passwords.Length; i++)
         {
             var password = await Console.In.ReadLineAsync();
@@ -46,24 +46,52 @@ internal static class JoinedDurableSessionProof
             await using var resolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", passwords[0]);
             await using var reader = PersistentBookingMoveProof.Source(socket, "migo_d2_reader", passwords[1], proveNoReset: true);
             await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d2_writer", passwords[2], proveNoReset: true);
-            await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_d2_revoker_a", passwords[3]);
-            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[4], maxPool: 2);
+            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[^1], maxPool: 2);
             await using var observe = await control.OpenConnectionAsync(ct);
-            await using var block = await control.OpenConnectionAsync(ct);
-            await using var revoke = await revoker.OpenConnectionAsync(ct);
             await PersistentBookingMoveProof.IdentityAsync(observe, socket.Run, "migo_bootstrap", ct);
-            await PersistentBookingMoveProof.IdentityAsync(block, socket.Run, "migo_bootstrap", ct);
-            await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_d2_revoker_a", ct);
             var readPid = await CleanAsync(reader, socket.Run, "migo_d2_reader", ct);
             var writePid = await CleanAsync(writer, socket.Run, "migo_d2_writer", ct);
-            Require(new[] { readPid, writePid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 5,
-                "Не наблюдаются раздельные backend reader, writer, revoker, lock holder и независимой сверки.");
             var ef = new StandEfBookingCas(collectEvidence: true);
             var read = new PostgresVenueBookingRead(resolver, reader, VenueSessionAuthority.Durable);
             var move = new PostgresVenueBookingMove(resolver, writer, ef, VenueSessionAuthority.Durable);
             var a = Scope(A, OldSession);
             var b = Scope(B, BSession);
 
+            if (restored)
+            {
+                stage = "восстановленная база D2, отзыв A и квитанция B";
+                Require(new[] { readPid, writePid, observe.ProcessID }.Distinct().Count() == 3 &&
+                        await SnapshotAsync(observe, A, A1, ct) == new Snapshot(Item1, 3, 2, 2, 2) &&
+                        await SnapshotAsync(observe, A, A2, ct) == new Snapshot(Item3, 1, 0, 0, 0) &&
+                        await SnapshotAsync(observe, B, A1, ct) == new Snapshot(Item5, 2, 1, 1, 1),
+                    "Неверные версии или эффекты в восстановленном кластере.");
+                await AssertAccessDeniedAsync(a, Command(Item2, 1, "d2-initial"));
+                await ReadAsync(b, A1, true);
+                var otherClub = Command(Item5, 1, "d2-other-club");
+                var matched = await move.ReconcileObservedAsync(b, otherClub, ct);
+                Require(matched is { Phase: VenueBookingMovePhase.Reconciled, Result.Status: VenueBookingMoveStatus.Committed } &&
+                        matched.Result.Receipt == new VenueBookingMoveReceipt(Booking, Item5, 2),
+                    "Квитанция B не совпала после восстановления.");
+                await MoveAsync(b, otherClub, VenueBookingMovePhase.Replayed);
+                await AssertAccessDeniedAsync(Scope(A, Renewed), Command(Item1, 2, "d2-write-first"));
+                await AssertAccessDeniedAsync(Scope(B, OldSession), otherClub);
+                await ReadAsync(b, A1, true);
+                Require(ef.Started == 0 &&
+                        await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
+                        await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
+                    "Повтор после восстановления начал UPDATE или сменил соединение.");
+                Console.WriteLine("Joined session D2: restored A rejects old and renewed sessions, B reconciles and replays its own receipt, no EF update, clean pooled readers and writers.");
+                return 0;
+            }
+
+            // The restored cluster never receives the revoker login.
+            await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_d2_revoker_a", passwords[3]);
+            await using var block = await control.OpenConnectionAsync(ct);
+            await using var revoke = await revoker.OpenConnectionAsync(ct);
+            await PersistentBookingMoveProof.IdentityAsync(block, socket.Run, "migo_bootstrap", ct);
+            await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_d2_revoker_a", ct);
+            Require(new[] { readPid, writePid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 5,
+                "Не наблюдаются раздельные backend reader, writer, revoker, lock holder и независимой сверки.");
             stage = "A1/A2/B, права и первая запись";
             var outsideA2 = await SnapshotAsync(observe, A, A2, ct);
             var outsideB = await SnapshotAsync(observe, B, A1, ct);
