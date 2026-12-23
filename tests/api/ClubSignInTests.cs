@@ -1,0 +1,54 @@
+using MiGO.Api.Modules.LocalClub;
+using Xunit;
+
+namespace MiGO.Api.Tests;
+
+public sealed class ClubSignInTests
+{
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public void ExpiryAndReissueInvalidateTheOldCode()
+    {
+        var clock = new Clock();
+        var auth = new ClubSignIn(clock);
+        var old = auth.Start("player", 1);
+        var next = auth.Start("player", 1);
+        Assert.Throws<ClubFailure>(() => auth.Verify("player", 1, old.Id, old.Inbox, ""));
+        Assert.Throws<ClubFailure>(() => auth.Verify("guest", 1, next.Id, next.Inbox, ""));
+        clock.Now = clock.Now.AddMinutes(2);
+        Assert.Throws<ClubFailure>(() => auth.Verify("player", 1, next.Id, next.Inbox, ""));
+    }
+
+    [Fact]
+    public void OneUseSessionChecksAccessAndTime()
+    {
+        var clock = new Clock();
+        var auth = new ClubSignIn(clock);
+        var attempt = auth.Start("player", 1);
+        var token = auth.Verify("player", 1, attempt.Id, attempt.Inbox, "");
+        Assert.Throws<ClubFailure>(() => auth.Verify("player", 1, attempt.Id, attempt.Inbox, ""));
+        Assert.Equal("player", auth.Current(token, 1));
+        Assert.Null(auth.Current(token, 2));
+        clock.Now = clock.Now.AddMinutes(30);
+        Assert.Null(auth.Current(token, 1));
+    }
+
+    [Fact]
+    public void FifthMissInvalidatesEvenACorrectSubsequentCode()
+    {
+        var auth = new ClubSignIn(new Clock());
+        var attempt = auth.Start("guest", 12);
+        var wrong = attempt.Inbox == "000000" ? "999999" : "000000";
+        for (int i = 1; i <= 5; i++)
+        {
+            var e = Assert.Throws<ClubFailure>(() => auth.Verify("guest", 12, attempt.Id, wrong, ""));
+            Assert.Equal(i == 5 ? "expired" : "wrong", e.Code);
+        }
+        Assert.Throws<ClubFailure>(() => auth.Verify("guest", 12, attempt.Id, attempt.Inbox, ""));
+    }
+}

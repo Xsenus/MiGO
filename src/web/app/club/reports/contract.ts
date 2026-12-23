@@ -39,6 +39,7 @@ export type ReportData = Period & (
         price: number;
         status: "confirmed" | "cancelled" | "attended";
         payment: "paid" | "unpaid" | "refunded" | "review" | "requested";
+        provider: import("../contract").Provider | null;
         seat: boolean;
         matched: boolean; // entry vs event journal, NOT provider
       }[];

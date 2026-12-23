@@ -33,11 +33,11 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         new DateTimeOffset(r.GetDateTime(3)), r.GetInt32(4), r.GetBoolean(5), r.GetInt64(6),
         r.GetString(7), r.GetString(8), r.GetInt32(9));
 
-    internal async Task<object> Calendar(string actor, CancellationToken ct)
+    internal async Task<object> Calendar(HttpContext http, string actor, CancellationToken ct)
     {
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        await Bind(c, actor, ct);
+        var options = await BindProfile(c, actor, http, ct);
         var now = await Now(c, ct);
         var first = ClubRules.Midnight(now);
         var last = first.AddDays(7);
@@ -45,8 +45,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         await using (var bookings = new NpgsqlCommand("""
             SELECT e.id,e.number,e.customer,e.starts,e.court,e.coach,e.price,e.status,
                 CASE WHEN e.payment='requested' AND e.status='cancelled' AND a.version=e.version
-                    AND a.customer=e.customer AND a.amount=e.price AND a.currency='RUB'
-                    THEN 'refunded' ELSE e.payment END,e.version
+                    AND a.customer=e.customer AND a.amount=e.price AND a.currency='RUB' AND a.provider=e.provider
+                    THEN 'refunded' ELSE e.payment END,e.version,e.provider
             FROM club.entry e LEFT JOIN club.refund_ack a
               ON (a.tenant,a.venue,a.entry_id)=(e.tenant,e.venue,e.id)
             WHERE e.tenant=1 AND e.venue=1 AND e.starts >= $1 AND e.starts < $2
@@ -56,7 +56,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             bookings.Parameters.AddWithValue(first.UtcDateTime);
             bookings.Parameters.AddWithValue(last.UtcDateTime);
             await using var reader = await bookings.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct)) entries.Add(Read(reader).Show(actor, now));
+            while (await reader.ReadAsync(ct)) entries.Add(Read(reader).Show(actor, now, reader.IsDBNull(10) ? null : reader.GetString(10)));
         }
         var taken = new HashSet<(DateTime, int)>();
         var lessons = new HashSet<DateTime>();
@@ -112,7 +112,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                 }
             }
         }
-        return new { days, slots, bookings = entries, notices, coachName = "Алексей", zone = ClubRules.Zone };
+        return new { providers = options.Providers, days, slots, bookings = entries, notices, coachName = "Алексей", zone = ClubRules.Zone };
     }
 
     // LocalClub has exactly four resources per whole hour: the coach (0) and courts 1..3.
@@ -154,14 +154,14 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             throw new ClubFailure(invitation is null ? "busy" : "stale");
     }
 
-    internal async Task<ClubResult?> Execute(string actor, ClubCommand cmd, bool lookupOnly, CancellationToken ct)
+    internal async Task<ClubResult?> Execute(HttpContext http, string actor, ClubCommand cmd, bool lookupOnly, CancellationToken ct)
     {
         if (actor == "coach" || actor != "admin" && (cmd.Action is "repair" or "attend" || cmd.Customer != null)
             || actor == "admin" && cmd.Action == "pay") throw new ClubFailure("denied");
         if (!cmd.ValidFor(actor)) throw new ClubFailure("invalid");
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
-        await Bind(c, actor, ct);
+        var options = await BindProfile(c, actor, http, ct);
         // Same intent cannot run concurrently. A lock hash collision only serializes unrelated requests.
         await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", c))
         {
@@ -185,6 +185,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         // A lookup takes the same authorization and request locks as a replay, but never starts a write.
         // A missing receipt is inconclusive: the original request may still be in transit.
         if (lookupOnly) return null;
+        var provider = cmd.Action == "pay" ? options.Payment(cmd.Provider) : null;
         ClubEntry? old = null;
         if (cmd.Id is Guid id)
         {
@@ -206,7 +207,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer)
             VALUES(1,1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING number
             """ : """
-            UPDATE club.entry SET court=$2,coach=$3,starts=$4,ends=$5,price=$6,status=$7,payment=$8,version=$9
+            UPDATE club.entry SET court=$2,coach=$3,starts=$4,ends=$5,price=$6,status=$7,payment=$8,version=$9,
+                provider=coalesce($11,provider)
             WHERE tenant=1 AND venue=1 AND id=$1 AND version=$10 RETURNING number
             """;
         await using var change = new NpgsqlCommand(sql,c);
@@ -220,6 +222,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         change.Parameters.AddWithValue(next.Payment);
         change.Parameters.AddWithValue(next.Version);
         change.Parameters.AddWithValue(old is null ? (object)next.Customer : old.Version);
+        if (old is not null)
+            change.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)provider ?? DBNull.Value);
         if (await change.ExecuteScalarAsync(ct) is not long number) throw new ClubFailure("stale");
 
         await using var audit = new NpgsqlCommand("""

@@ -19,6 +19,7 @@ on:
       - 'scripts/check_local_club.py'
       - 'scripts/check_club_reports.py'
       - 'scripts/check_club_play.py'
+      - 'scripts/check_club_options.py'
       - 'scripts/check_club_wait.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'

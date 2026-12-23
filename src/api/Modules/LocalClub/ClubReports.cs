@@ -107,12 +107,18 @@ internal sealed partial class ClubStore
         long collected = 0, refunded = 0, review = 0, requested = 0;
         int discrepancies = 0;
         var rows = new List<object>();
-        var output = new StringBuilder("Номер;Дата игры;Время;Стоимость (коп.);Бронь;Оплата;Сверка;Чек\r\n");
+        var output = new StringBuilder("Номер;Дата игры;Время;Стоимость (коп.);Бронь;Оплата;Сверка;Чек;Тестовый провайдер\r\n");
         while (await reader.ReadAsync(ct))
         {
             if (rows.Count == 500) throw new ClubFailure("limit");
-            bool seat = !reader.IsDBNull(6);
-            var number = seat ? FormattableString.Invariant($"OP-{reader.GetInt64(0):0000}-{reader.GetInt64(6)}")
+            bool seat = !reader.IsDBNull(7);
+            var provider = reader.IsDBNull(6) ? null : reader.GetString(6);
+            var route = provider switch
+            {
+                "local" => "Симулятор клуба", "yookassa" => "ЮKassa", "tbank" => "Т-Банк",
+                null => "", _ => throw new ClubFailure("invalid")
+            };
+            var number = seat ? FormattableString.Invariant($"OP-{reader.GetInt64(0):0000}-{reader.GetInt64(7)}")
                 : ClubEntry.Reference(reader.GetInt64(0));
             var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
             string date = ClubRules.Date(slot), start = ClubRules.Time(slot);
@@ -124,7 +130,7 @@ internal sealed partial class ClubStore
             if (payment == "review") review = checked(review + price);
             if (payment == "requested") requested = checked(requested + price);
             if (!matched) discrepancies++;
-            rows.Add(new { number, date, start, price, status, payment, matched, seat });
+            rows.Add(new { number, date, start, price, status, payment, matched, seat, provider });
             // Closed enum values and server-generated cells only. No submitted strings or customer data.
             var state = status switch { "attended" => "Посещение", "confirmed" => "Подтверждена", _ => "Отменена" };
             if (seat) state = status == "confirmed" ? "Место подтверждено" : "Место отменено";
@@ -136,7 +142,7 @@ internal sealed partial class ClubStore
             };
             var check = matched ? "Совпадает" : "Расхождение";
             output.Append(CultureInfo.InvariantCulture,
-                $"{number};{date};{start};{price};{state};{pay};{check};Не выпускался\r\n");
+                $"{number};{date};{start};{price};{state};{pay};{check};Не выпускался;{route}\r\n");
         }
         var total = new { collected, refunded, review, requested, net = collected - refunded, discrepancies };
         return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };

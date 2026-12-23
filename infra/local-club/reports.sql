@@ -3,7 +3,7 @@ CREATE ROLE club_reports NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA club TO club_reports;
 GRANT EXECUTE ON FUNCTION club.scoped(int,int), club.allowed(int,int), club.actor() TO club_reports;
 GRANT SELECT ON club.access TO club_reports;
-GRANT SELECT(tenant,venue,id,number,customer,starts,court,price,status,payment,version) ON club.entry TO club_reports;
+GRANT SELECT(tenant,venue,id,number,customer,starts,court,price,status,payment,version,provider) ON club.entry TO club_reports;
 GRANT SELECT(tenant,venue,entry_id,version,action,snapshot) ON club.receipt TO club_reports;
 GRANT SELECT ON club.refund_ack TO club_reports;
 CREATE POLICY report_ack ON club.refund_ack FOR SELECT TO club_reports
@@ -30,15 +30,15 @@ $$;
 -- Compare actual state against the receipt of the latest transition and the payment event.
 -- A receipt is internal command evidence. It is never a fiscal receipt.
 CREATE FUNCTION club.reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
-RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean)
+RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     SELECT e.number, e.starts, e.price, e.status,
         CASE WHEN e.payment='requested' AND e.status='cancelled' AND ack.version=e.version
-            AND ack.customer=e.customer AND ack.amount=e.price AND ack.currency='RUB'
+            AND ack.customer=e.customer AND ack.amount=e.price AND ack.currency='RUB' AND ack.provider=e.provider
             THEN 'refunded' ELSE e.payment END,
         coalesce(latest.snapshot @> jsonb_build_object(
                 'tenant',t,'venue',v,'id',e.id,'number',e.number,'price',e.price,'currency','RUB',
-                'version',e.version,'status',e.status,'payment',e.payment)
+                'version',e.version,'status',e.status,'payment',e.payment,'provider',e.provider)
             AND CASE e.status
                 WHEN 'cancelled' THEN latest.action='cancel' AND e.payment IN ('unpaid','review','requested')
                 WHEN 'attended' THEN latest.action='attend' AND e.payment IN ('unpaid','paid')
@@ -47,10 +47,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
                     OR (latest.action='pay' AND e.payment='paid')
                 ELSE false END
             AND (ack.entry_id IS NULL OR (e.payment='requested' AND e.status='cancelled'
-                AND ack.customer=e.customer AND ack.version=e.version AND ack.amount=e.price AND ack.currency='RUB'))
+                AND ack.customer=e.customer AND ack.version=e.version AND ack.amount=e.price AND ack.currency='RUB' AND ack.provider=e.provider))
             AND history.events=e.version AND history.first_version=1 AND history.last_version=e.version
             AND CASE WHEN e.payment='unpaid' THEN history.payments=0
-                ELSE history.payments=1 AND history.valid_payments=1 END, false)
+                ELSE history.payments=1 AND history.valid_payments=1 END, false), e.provider
     FROM club.entry e
     LEFT JOIN club.refund_ack ack ON (ack.tenant,ack.venue,ack.entry_id)=(e.tenant,e.venue,e.id)
     LEFT JOIN club.receipt latest ON (latest.tenant,latest.venue,latest.entry_id,latest.version)
@@ -60,7 +60,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
             count(*) FILTER (WHERE r.action='pay') AS payments,
             count(*) FILTER (WHERE r.action='pay' AND r.snapshot @> jsonb_build_object(
                 'id',e.id,'version',r.version,'currency','RUB','price',e.price,
-                'status','confirmed','payment','paid')) AS valid_payments
+                'status','confirmed','payment','paid','provider',e.provider)) AS valid_payments
         FROM club.receipt r
         WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id)
     ) history

@@ -10,11 +10,11 @@ internal sealed record ClubRequest(string Actor, ClubCommand? Command, ClubComma
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Version, string? Date, string? Start,
-    int? Court, bool? Coach, long? Price, string? Customer, Guid? Invitation = null)
+    int? Court, bool? Coach, long? Price, string? Customer, Guid? Invitation = null, string? Provider = null)
 {
     internal bool ValidFor(string actor)
     {
-        if (Key == Guid.Empty || actor == "coach") return false;
+        if (Key == Guid.Empty || actor == "coach" || Provider != null && Action != "pay") return false;
         if (Invitation is { } token && (token == Guid.Empty || Action != "book" || actor is not ("player" or "guest")))
             return false;
         bool existing = Id.HasValue && Id.Value != Guid.Empty && Version is > 0;
@@ -43,7 +43,7 @@ internal sealed record ClubEntry(Guid Id, long Number, string Customer, DateTime
     internal bool CanAttend(DateTimeOffset now) => Customer != "openplay" && Status == "confirmed" && now >= Starts && now < Starts.AddHours(1);
     internal bool FullRefund(DateTimeOffset now) => Starts - now >= TimeSpan.FromDays(1);
     internal static string Reference(long number) => FormattableString.Invariant($"MG-{number:0000}");
-    internal object Show(string actor, DateTimeOffset now)
+    internal object Show(string actor, DateTimeOffset now, string? provider = null)
     {
         var local = ClubRules.Local(Starts);
         return new
@@ -52,6 +52,7 @@ internal sealed record ClubEntry(Guid Id, long Number, string Customer, DateTime
             game = Customer == "openplay",
             player = Customer switch { "player" => "Саша", "guest" => "Женя", "openplay" => "Open Play", _ => "Ремонт" },
             price = actor == "coach" ? 0 : Price, Status, Version,
+            provider = actor == "coach" ? null : provider,
             payment = actor == "coach" ? "unpaid" : Payment,
             canChange = actor != "coach" && CanChange(now),
             canAttend = actor == "admin" && CanAttend(now), fullRefund = FullRefund(now)

@@ -69,13 +69,13 @@ internal sealed partial class ClubStore
                 if (input.Run != run) throw new ClubFailure("reset");
                 cmd.Validate(actor);
                 await using var tx = await c.BeginTransactionAsync(ct);
-                await Bind(c, actor, ct);
+                await BindProfile(c, actor, http, ct);
                 changed = await ChangeLine(c, actor, cmd, ct);
                 await tx.CommitAsync(ct);
                 committed = true;
             }
             await using var read = await c.BeginTransactionAsync(ct);
-            await Bind(c, actor, ct);
+            await BindProfile(c, actor, http, ct);
             var board = await LineBoard(c, actor, ct);
             await read.CommitAsync(ct);
             return Results.Json(new { run, changed, key = input.Command?.Key, board });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useAccessChange } from "./access-change";
 import { requestClub } from "./contract";
 import type { Actor, Booking, Calendar, Command, Pending, Slot } from "./contract";
 
@@ -17,7 +18,7 @@ const problems = {
   busy: "Это время уже заняли. Выберите другой корт или время.",
   stale: "Данные изменились. Проверьте расписание и сумму перед подтверждением.",
   invalid: "Не удалось выполнить действие. Проверьте время, стоимость и состояние записи.",
-  denied: "Нет доступа к этой записи. Обновите расписание или смените роль.",
+  denied: "Доступ ограничен. Откройте «Вход» и подтвердите профиль или смените роль.",
   reset: "Тестовый клуб перезапущен. Предыдущий запрос не перенесён. Выберите время заново.",
 };
 
@@ -211,6 +212,17 @@ export function useCalendar() {
       }
     }
   }
+
+  useAccessChange(() => {
+    if (actor !== "player" && actor !== "guest") return;
+    seq.current++;
+    writing.current = false;
+    session.current = undefined;
+    setBusy(false);
+    setMissing(false);
+    setCalendar(undefined);
+    setNotice({ error: true, text: "Условия входа изменились. Проверьте профиль и обновите расписание." });
+  });
 
   function switchRole(role: Actor) {
     if (writing.current || !Object.hasOwn(roles, role)) return;

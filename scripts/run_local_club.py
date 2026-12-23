@@ -96,6 +96,8 @@ def run(args, base, directory):
                 from check_local_club import check, check_race
                 check(api_port, key)
                 check_race(api_port, key)
+                from check_club_options import check_options
+                check_options(api_port, key)
                 return
             url = f"http://{HOST}:{args.port}/club"
             web_env = dict(base, CLUB_KEY=key, CLUB_API_PORT=str(api_port), CLUB_WEB_PORT=str(args.port),

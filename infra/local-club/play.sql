@@ -30,6 +30,9 @@ CREATE TABLE club.play_log (
     request_id uuid NOT NULL, fingerprint bytea NOT NULL CHECK (octet_length(fingerprint)=32),
     game_id uuid NOT NULL, revision int NOT NULL, action text NOT NULL,
     seat_id uuid, amount bigint,
+    provider text CHECK(provider IN ('local','yookassa','tbank')),
+    CHECK ((coalesce(amount,0)>0)=(provider IS NOT NULL)),
+    UNIQUE(tenant,venue,game_id,seat_id,provider),
     -- Immutable per-command evidence. A cancellation may release several distinct seats.
     released uuid[] NOT NULL DEFAULT '{}',
     CHECK (array_position(released,NULL) IS NULL AND CASE action
@@ -50,6 +53,30 @@ CREATE POLICY game_commands ON club.play_log TO club_play
     USING (club.allowed(tenant,venue) AND actor=club.actor())
     WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor());
 GRANT SELECT, INSERT ON club.play_log TO club_play;
+
+-- Disposable venue configuration. Every save appends an immutable, scoped revision.
+CREATE TABLE club.options (
+    tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL CHECK(actor='owner'),
+    revision int NOT NULL CHECK(revision>0), access_version int NOT NULL CHECK(access_version BETWEEN 1 AND revision),
+    request_id uuid NOT NULL, email boolean NOT NULL, sms boolean NOT NULL, require_code boolean NOT NULL,
+    local_pay boolean NOT NULL, yookassa boolean NOT NULL, tbank boolean NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(tenant,venue,revision), UNIQUE(tenant,venue,request_id),
+    FOREIGN KEY(tenant,venue,actor) REFERENCES club.access(tenant,venue,actor),
+    CHECK(email OR sms)
+);
+INSERT INTO club.options(tenant,venue,actor,revision,access_version,request_id,email,sms,require_code,local_pay,yookassa,tbank)
+SELECT tenant,venue,actor,1,1,gen_random_uuid(),true,venue=1,false,tenant=1,false,false
+FROM club.access WHERE actor='owner';
+ALTER TABLE club.options ENABLE ROW LEVEL SECURITY;
+ALTER TABLE club.options FORCE ROW LEVEL SECURITY;
+CREATE POLICY read_options ON club.options FOR SELECT TO club_play,club_runtime
+    USING (club.allowed(tenant,venue));
+CREATE POLICY save_options ON club.options FOR INSERT TO club_runtime
+    WITH CHECK (club.allowed(tenant,venue) AND club.actor()='owner');
+GRANT SELECT ON club.options TO club_runtime,club_play;
+GRANT INSERT ON club.options TO club_runtime;
+
 
 -- A request is not a successful refund. No external consumer or provider is connected.
 CREATE TABLE club.game_refund (
@@ -74,6 +101,8 @@ CREATE TABLE club.game_refund_ack (
     tenant int NOT NULL, venue int NOT NULL, game_id uuid NOT NULL, seat_id uuid NOT NULL,
     customer text NOT NULL, amount bigint NOT NULL, release_revision int NOT NULL,
     currency text NOT NULL CHECK(currency='RUB'),
+    provider text NOT NULL,
+    FOREIGN KEY(tenant,venue,game_id,seat_id,provider) REFERENCES club.play_log(tenant,venue,game_id,seat_id,provider),
     confirmed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant,venue,game_id,seat_id),
     FOREIGN KEY (tenant,venue,game_id,seat_id,customer,amount,release_revision)
@@ -96,12 +125,12 @@ CREATE POLICY report_log ON club.play_log FOR SELECT TO club_reports
 CREATE POLICY report_refund ON club.game_refund FOR SELECT TO club_reports
     USING (club.allowed(tenant,venue) AND club.actor()='finance');
 GRANT SELECT(tenant,venue,id,starts,roster) ON club.game TO club_reports;
-GRANT SELECT(tenant,venue,game_id,seat_id,actor,amount,action,revision,released) ON club.play_log TO club_reports;
+GRANT SELECT(tenant,venue,game_id,seat_id,actor,amount,action,revision,released,provider) ON club.play_log TO club_reports;
 GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON club.game_refund TO club_reports;
 
 CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
-              matched boolean, seat_no bigint)
+              matched boolean, provider text, seat_no bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     WITH games AS (
         SELECT e.number,g.id,g.starts,g.roster,e.status FROM club.game g JOIN club.entry e
@@ -109,7 +138,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         WHERE club.actor()='finance' AND g.tenant=t AND g.venue=v AND e.customer='openplay'
             AND g.starts>=first_slot AND g.starts<until_slot AND until_slot<=first_slot+interval '168 hours'
     ), charges AS (
-        SELECT l.game_id,l.seat_id,l.actor,l.amount FROM club.play_log l JOIN games g ON g.id=l.game_id
+        SELECT l.game_id,l.seat_id,l.actor,l.amount,l.provider FROM club.play_log l JOIN games g ON g.id=l.game_id
         WHERE l.tenant=t AND l.venue=v AND l.seat_id IS NOT NULL
     ), requests AS (
         SELECT f.game_id,f.seat_id,f.customer,f.amount,a.seat_id IS NOT NULL AS settled,
@@ -125,7 +154,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         SELECT g.id AS game_id,(s.item->>'Id')::uuid AS seat_id,s.item,s.idx
         FROM games g CROSS JOIN LATERAL jsonb_array_elements(g.roster->'Seats') WITH ORDINALITY AS s(item,idx)
     ), history AS (
-        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,f.customer,f.amount AS request_amount,f.settled,f.released
+        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,c.provider,f.customer,f.amount AS request_amount,f.settled,f.released
         FROM roster r FULL JOIN charges c USING(game_id,seat_id)
         FULL JOIN requests f USING(game_id,seat_id)
     )
@@ -145,7 +174,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
                 WHEN 'cancelled' THEN h.amount=0 AND h.request_amount IS NULL
                 WHEN 'refund_requested' THEN h.released AND h.amount>0 AND h.request_amount=h.amount AND h.customer=h.actor
                 ELSE false END, false),
-        row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id)
+        h.provider, row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id)
     FROM games g JOIN history h ON g.id=h.game_id
     ORDER BY g.starts,g.number,7 LIMIT 501
 $$;

@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { Actor, Booking, ClubNotice, Command } from "./contract";
+import type { Actor, Booking, ClubNotice, Command, Provider } from "./contract";
 import { actions, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
+import { useAccessChange } from "./access-change";
+import { Payment, providers } from "./payment";
 import { Poster, Wordmark } from "./club-art";
 import { amount, day, Dates, period, price, Schedule } from "./club-schedule";
 import s from "./club.module.css";
@@ -64,9 +66,11 @@ function RequestSummary({ command, booking }: { command: Command; booking?: Book
   </strong>;
 }
 
-function ReviewDialog({ review, coachName, close, submit }: {
-  review: Review; coachName: string; close: () => void; submit: (command: Command) => void;
+function ReviewDialog({ review, coachName, options, close, submit }: {
+  review: Review; coachName: string; options: Provider[]; close: () => void; submit: (command: Command) => void;
 }) {
+  const [method, select] = useState<Provider>();
+  const provider = method && options.includes(method) ? method : options[0];
   const ref = useRef<HTMLDialogElement>(null);
   function dismiss() {
     // Close while mounted so the browser can restore focus to the triggering control.
@@ -117,8 +121,9 @@ function ReviewDialog({ review, coachName, close, submit }: {
       {action === "repair" && <p>Это время станет недоступно для бронирования.</p>}
       {action === "attend" && <p>После отметки перенести или отменить запись не получится.</p>}
       <p className={s.note}>Тестовый клуб. Деньги не списываются.</p>
-      <button type="button" className={action === "cancel" ? s.danger : s.primary}
-        onClick={() => submit({ ...command, key: crypto.randomUUID() })}>{label}</button>
+      {action === "pay" && <Payment options={options} value={provider} choose={select}/>}
+      <button type="button" disabled={action === "pay" && !provider} className={action === "cancel" ? s.danger : s.primary}
+        onClick={() => submit({ ...command, ...(action === "pay" && { provider }), key: crypto.randomUUID() })}>{label}</button>
       <button type="button" onClick={dismiss}>Вернуться к выбору</button>
     </dialog>
   );
@@ -144,7 +149,7 @@ function Reservation({ booking, actor, blocked, move, review }: {
       </>}</p>
       {booking.game && admin && !blocked && <a href="/club/play">К открытым играм</a>}
       {!locked && !repair && !booking.game && <div className={s.line}>
-        <span>{payments[payment]}</span><strong>{price(booking.price)}</strong>
+        <span>{payments[payment]}{booking.provider && " · " + providers[booking.provider]}</span><strong>{price(booking.price)}</strong>
       </div>}
       {!locked && (booking.canChange || booking.canAttend) &&
         <div role="group" aria-label={"Действия с записью № " + booking.number} className={s.operations}>
@@ -170,6 +175,7 @@ export default function Club() {
   const admin = actor === "admin";
   const trainer = actor === "coach";
   const player = !admin && !trainer;
+  useAccessChange(() => { if (player) setReview(undefined); });
   const locked = busy || !!pending || offline;
   const keepPage = club.volatile && !!pending;
   usePendingNavigation(keepPage);
@@ -207,11 +213,15 @@ export default function Club() {
             {Object.entries(roles).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
+        {keepPage && player && !calendar &&
+          <a className={s.jump} href="/club/login" target="_blank" rel="noopener">Вход в новой вкладке</a>}
         {calendar && <a className={s.jump} href="#records">{heading}</a>}
         {!keepPage && <>
           <a className={s.jump} href="/club/play">Открытые игры</a>
           <a className={s.jump} href="/club/wait">Очередь на корт</a>
           <a className={s.jump} href="/club/reports">Отчёты</a>
+          <a className={s.jump} href="/club/login">Вход</a>
+          <a className={s.jump} href="/club/settings">Настройки</a>
         </>}
       </header>
 
@@ -293,7 +303,7 @@ export default function Club() {
         </div>
       </main>
       <footer className={s.footer}>Тестовые данные · Без реальных бронирований и списаний</footer>
-      {review && calendar && <ReviewDialog review={review} coachName={calendar.coachName}
+      {review && calendar && <ReviewDialog review={review} options={calendar.providers ?? []} coachName={calendar.coachName}
         close={() => setReview(undefined)} submit={command => {
           setReview(undefined);
           void club.submit(command);

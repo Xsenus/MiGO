@@ -34,6 +34,7 @@ internal static class ClubEndpoints
         };
         services.AddKeyedSingleton<NpgsqlDataSource>("dispatch", (_, _) => NpgsqlDataSource.Create(worker.ConnectionString));
         services.AddHostedService<ClubWorker>();
+        services.AddSingleton(new ClubSignIn(TimeProvider.System));
         services.AddSingleton<ClubStore>();
     }
 
@@ -58,6 +59,8 @@ internal static class ClubEndpoints
                 return Results.Json(new { error = "invalid" }, statusCode: 400);
             return await next(context);
         });
+        routes.MapPost("/options", (HttpContext http, ClubStore store, ClubSignIn auth, CancellationToken ct) =>
+            store.Options(http, auth, run, ct)).ExcludeFromDescription();
         routes.MapPost("/report", ClubReports.Read).ExcludeFromDescription();
         routes.MapPost("/lines", (HttpContext http, CancellationToken ct) =>
             ClubStore.Lines(http, http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("play"), run, ct))
@@ -86,7 +89,7 @@ internal static class ClubEndpoints
                     if (cmd is not null)
                     {
                         if (input.Run != run) error = "reset";
-                        else result = await store.Execute(input.Actor, cmd, lookup, ct);
+                        else result = await store.Execute(http, input.Actor, cmd, lookup, ct);
                     }
                 }
                 catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ExclusionViolation)
@@ -94,7 +97,7 @@ internal static class ClubEndpoints
                     error = "busy";
                 }
                 catch (ClubFailure ex) when (ex.Code is "stale" or "busy") { error = ex.Code; }
-                var calendar = await store.Calendar(input.Actor, ct);
+                var calendar = await store.Calendar(http, input.Actor, ct);
                 return error is null
                     ? Results.Json(new { run, key = cmd?.Key, lookup, result, calendar })
                     : Results.Json(new { run, key = cmd?.Key, lookup, error, calendar }, statusCode: 409);

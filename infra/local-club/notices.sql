@@ -110,7 +110,7 @@ CREATE POLICY simulate_booking ON club.entry FOR SELECT TO club_simulator USING(
 CREATE POLICY simulate_receipt ON club.receipt FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
 CREATE POLICY simulate_refunds ON club.refund_ack TO club_simulator
     USING(club.scoped(tenant,venue)) WITH CHECK(club.scoped(tenant,venue));
-GRANT SELECT(tenant,venue,id,version,customer,price,currency,payment,status) ON club.entry TO club_simulator;
+GRANT SELECT(tenant,venue,id,version,customer,price,currency,payment,status,provider) ON club.entry TO club_simulator;
 GRANT SELECT(tenant,venue,entry_id,version,action,snapshot,recorded_at) ON club.receipt TO club_simulator;
 GRANT SELECT,INSERT ON club.refund_ack TO club_simulator;
 CREATE POLICY simulate_game ON club.game FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
@@ -119,28 +119,28 @@ CREATE POLICY simulate_game_requests ON club.game_refund FOR SELECT TO club_simu
 CREATE POLICY simulate_game_ack ON club.game_refund_ack TO club_simulator
     USING(club.scoped(tenant,venue)) WITH CHECK(club.scoped(tenant,venue));
 GRANT SELECT(tenant,venue,id,revision,roster) ON club.game TO club_simulator;
-GRANT SELECT(tenant,venue,game_id,seat_id,action,actor,amount,revision,released) ON club.play_log TO club_simulator;
+GRANT SELECT(tenant,venue,game_id,seat_id,action,actor,amount,revision,released,provider) ON club.play_log TO club_simulator;
 GRANT SELECT ON club.game_refund TO club_simulator;
 GRANT SELECT,INSERT ON club.game_refund_ack TO club_simulator;
 CREATE FUNCTION club.simulate_refunds(t int, v int) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
-    INSERT INTO club.refund_ack(tenant,venue,entry_id,version,customer,amount,currency)
-    SELECT e.tenant,e.venue,e.id,e.version,e.customer,e.price,e.currency
+    INSERT INTO club.refund_ack(tenant,venue,entry_id,version,customer,amount,currency,provider)
+    SELECT e.tenant,e.venue,e.id,e.version,e.customer,e.price,e.currency,e.provider
     FROM club.entry e JOIN club.receipt r
       ON (r.tenant,r.venue,r.entry_id,r.version)=(e.tenant,e.venue,e.id,e.version)
     WHERE e.tenant=t AND e.venue=v AND e.status='cancelled' AND e.payment='requested'
       AND r.action='cancel' AND r.recorded_at<=statement_timestamp()-interval '4 seconds'
       AND r.snapshot @> jsonb_build_object('id',e.id,'customer',e.customer,'price',e.price,
-          'currency',e.currency,'version',e.version,'status','cancelled','payment','requested')
+          'provider',e.provider,'currency',e.currency,'version',e.version,'status','cancelled','payment','requested')
       AND EXISTS (SELECT FROM club.receipt p WHERE (p.tenant,p.venue,p.entry_id)=(t,v,e.id)
           AND p.action='pay' AND p.version<e.version AND p.snapshot @> jsonb_build_object(
             'id',e.id,'customer',e.customer,'price',e.price,'currency',e.currency,
-            'version',p.version,'status','confirmed','payment','paid'))
+            'provider',e.provider,'version',p.version,'status','confirmed','payment','paid'))
       AND NOT EXISTS (SELECT FROM club.refund_ack a WHERE (a.tenant,a.venue,a.entry_id)=(t,v,e.id))
     ORDER BY r.recorded_at,e.id LIMIT 8 ON CONFLICT DO NOTHING;
 
-    INSERT INTO club.game_refund_ack(tenant,venue,game_id,seat_id,customer,amount,release_revision,currency)
-    SELECT t,v,f.game_id,f.seat_id,f.customer,f.amount,f.release_revision,e.currency
+    INSERT INTO club.game_refund_ack(tenant,venue,game_id,seat_id,customer,amount,release_revision,currency,provider)
+    SELECT t,v,f.game_id,f.seat_id,f.customer,f.amount,f.release_revision,e.currency,purchase.provider
     FROM club.game_refund f
     JOIN club.game g ON (g.tenant,g.venue,g.id)=(t,v,f.game_id)
     JOIN club.entry e ON (e.tenant,e.venue,e.id)=(t,v,f.game_id)

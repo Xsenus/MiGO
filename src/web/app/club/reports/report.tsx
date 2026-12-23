@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
 import { downloadReport, loadReport, type ReportData, type Role } from "./contract";
@@ -105,6 +106,7 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
               <td><span className={s.label} aria-hidden="true">Платёж</span>
                 <span className={row.payment === "review" || row.payment === "requested" ? s.warn : undefined}>
                   {row.seat && !row.price && row.matched ? "Бесплатно" : payment[row.payment]}
+                  {row.provider && <small> · {providers[row.provider]}</small>}
                 </span>
               </td>
               <td className={s.num}><span className={s.label} aria-hidden="true">Стоимость</span>{price(row.price)}</td>

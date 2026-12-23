@@ -10,11 +10,11 @@ internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revision, string? Date, string? Start,
-    int? Court, bool? Coach, PlayTerms? Terms, Guid? Offer, string? Nominee, long? Fee, bool? ShortWindow)
+    int? Court, bool? Coach, PlayTerms? Terms, Guid? Offer, string? Nominee, long? Fee, bool? ShortWindow, string? Provider = null)
 {
     internal void Validate(string actor)
     {
-        if (Key == Guid.Empty) throw new ClubFailure("invalid");
+        if (Key == Guid.Empty || Provider != null && Fee is not > 0) throw new ClubFailure("invalid");
         if (Action == "create")
         {
             if (actor != "admin") throw new ClubFailure("denied");
@@ -82,16 +82,16 @@ internal sealed partial class ClubStore
                 if (input.Run != run) throw new ClubFailure("reset");
                 cmd.Validate(actor);
                 await using var tx = await c.BeginTransactionAsync(ct);
-                await Bind(c, actor, ct);
-                changed = await ChangeGame(c, actor, cmd, ct);
+                var options = await BindProfile(c, actor, http, ct);
+                changed = await ChangeGame(c, actor, cmd, options, ct);
                 await tx.CommitAsync(ct);
                 committed = true;
             }
             await using var read = await c.BeginTransactionAsync(ct);
-            await Bind(c, actor, ct);
+            var policy = await BindProfile(c, actor, http, ct);
             var board = await Board(c, actor, ct);
             await read.CommitAsync(ct);
-            return Results.Json(new { run, changed, key = input.Command?.Key, board });
+            return Results.Json(new { run, providers = policy.Providers, changed, key = input.Command?.Key, board });
         }
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
         { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
@@ -163,7 +163,8 @@ internal sealed partial class ClubStore
         return row with { Revision = row.Revision + 1 };
     }
 
-    private static async Task<Guid> ChangeGame(NpgsqlConnection c, string actor, PlayCommand cmd, CancellationToken ct)
+    private static async Task<Guid> ChangeGame(NpgsqlConnection c, string actor, PlayCommand cmd,
+        ClubChoices options, CancellationToken ct)
     {
         await using (var gate = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
             "play:" + actor + cmd.Key))
@@ -181,16 +182,18 @@ internal sealed partial class ClubStore
                 return r.GetGuid(1);
             }
         }
+        var provider = cmd.Fee is > 0 ? options.Payment(cmd.Provider) : null;
         var released = new List<Guid>();
         var result = cmd.Action == "create" ? await CreateGame(c, cmd, ct) : await UpdateGame(c, actor, cmd, released, ct);
         Seat? purchased = cmd.Action is "join" or "accept" ? result.Game.Seats[^1] : null;
         await using var log = Query(c, """
-            INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount,released)
-            VALUES(1,1,club.actor(),$1,$2,$3,$4,$5,$6,$7,$8)
+            INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount,released,provider)
+            VALUES(1,1,club.actor(),$1,$2,$3,$4,$5,$6,$7,$8,$9)
             """, cmd.Key, fingerprint, result.Id, result.Revision, cmd.Action);
         log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)purchased?.Id ?? DBNull.Value);
         log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bigint, (object?)purchased?.Amount ?? DBNull.Value);
         log.Parameters.AddWithValue(released.ToArray());
+        log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)provider ?? DBNull.Value);
         await log.ExecuteNonQueryAsync(ct);
         return result.Id;
     }

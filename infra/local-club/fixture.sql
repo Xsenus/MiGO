@@ -63,6 +63,9 @@ CREATE TABLE club.entry (
     price bigint NOT NULL CHECK (price >= 0),
     currency text NOT NULL DEFAULT 'RUB' CHECK (currency = 'RUB'),
     status text NOT NULL CHECK (status IN ('confirmed','cancelled','maintenance','attended')),
+    provider text CHECK(provider IN ('local','yookassa','tbank')),
+    CHECK ((payment='unpaid')=(provider IS NULL)),
+    UNIQUE (tenant,venue,id,provider),
     payment text NOT NULL CHECK (payment IN ('unpaid','paid','requested','review')),
     version int NOT NULL CHECK (version > 0),
     PRIMARY KEY(tenant,venue,id),
@@ -82,7 +85,7 @@ CREATE POLICY profiles ON club.entry TO club_runtime
     USING (club.allowed(tenant,venue) AND (club.actor() IN (customer,'admin') OR (club.actor()='coach' AND coach)))
     WITH CHECK (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin') AND customer<>'openplay');
 GRANT SELECT, INSERT ON club.entry TO club_runtime;
-GRANT UPDATE(court,coach,starts,ends,price,status,payment,version) ON club.entry TO club_runtime;
+GRANT UPDATE(court,coach,starts,ends,price,status,payment,version,provider) ON club.entry TO club_runtime;
 
 -- A non-owner can project only occupancy in the current venue, never names, prices or ids.
 CREATE POLICY slots ON club.entry FOR SELECT TO club_projection
@@ -123,6 +126,8 @@ CREATE TABLE club.refund_ack (
     customer text NOT NULL CHECK(customer IN ('player','guest')),
     amount bigint NOT NULL CHECK(amount>0), currency text NOT NULL CHECK(currency='RUB'),
     confirmed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    provider text NOT NULL,
+    FOREIGN KEY (tenant,venue,entry_id,provider) REFERENCES club.entry(tenant,venue,id,provider),
     PRIMARY KEY (tenant,venue,entry_id),
     FOREIGN KEY (tenant,venue,entry_id,version) REFERENCES club.receipt(tenant,venue,entry_id,version)
 );

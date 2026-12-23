@@ -9,7 +9,9 @@ export type Slot = {
   price: number; // kopecks
   coachedPrice: number;
 };
+export type Provider = "local" | "yookassa" | "tbank";
 export type Booking = {
+  provider?: Provider | null;
   game: boolean;
   id: string;
   number: string;
@@ -35,6 +37,7 @@ export type ClubNotice = {
   created: string;
 };
 export type Calendar = {
+  providers: Provider[];
   notices?: ClubNotice[];
   days: string[];
   slots: Slot[];
@@ -43,6 +46,7 @@ export type Calendar = {
   zone: string;
 };
 export type Command = {
+  provider?: Provider;
   key: string; // crypto.randomUUID(), keep across retries
   action: "book" | "move" | "cancel" | "repair" | "attend" | "pay";
   id?: string;

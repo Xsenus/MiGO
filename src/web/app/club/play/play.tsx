@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { day, period, price } from "../club-schedule";
-import { requestClub, type Calendar } from "../contract";
+import { requestClub, type Calendar, type Provider } from "../contract";
+import { useAccessChange } from "../access-change";
+import { Payment } from "../payment";
 import { roles, usePendingNavigation } from "../use-calendar";
 import { LineCard, NewLine, QueueFields, names, stamp, readPolicy,
   type Accept, type Actor, type Line, type Player, type Policy } from "./queue";
@@ -19,14 +21,14 @@ type Game = {
   refunded: number;
 };
 type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | "wait" | "hold" | "cancel" | "invite";
-type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number;
+type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number; provider?: Provider;
   terms?: Rules; policy?: Policy; date?: string; start?: string; court?: number; coach?: boolean; shortWindow?: boolean } | Accept;
 type Pending = { actor: Actor; run: string; command: Choice & { key: string } };
-type Board = { run: string; board: (Game | Line)[]; changed: string | null; key: string | null };
+type Board = { run: string; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null };
 const phases = { open: "Набор открыт", decision: "Ждём решения", running: "Игра состоится",
   cancelled: "Отменена", started: "Набор завершён" };
-const messages = { busy: "Время или место уже занято. Обновите список.", denied: "Роль не может выполнить это действие.",
-  stale: "Состав изменился или время истекло. Обновите список и проверьте условия.",
+const messages = { busy: "Время или место уже занято. Обновите список.", denied: "Доступ ограничен. Подтвердите профиль в разделе «Вход» или смените роль.",
+  stale: "Условия изменились или время истекло. Обновите список и проверьте условия.",
   invalid: "Проверьте время, минимум участников и параметры очереди.", reset: "Стенд перезапущен. Обновите список.",
   limit: "Слишком много игр для одной выборки." };
 
@@ -73,7 +75,12 @@ function NewGame({ calendar, apply }: { calendar: Calendar; apply: (choice: Choi
   </form>;
 }
 
-function Match({ game: g, actor, apply }: { game: Game; actor: Actor; apply: (choice: Choice) => void }) {
+function Match({ game: g, actor, apply, options }: {
+  game: Game; actor: Actor; apply: (choice: Choice) => void; options: Provider[];
+}) {
+  const [method, select] = useState<Provider>();
+  const provider = g.terms.fee ? (method && options.includes(method) ? method : options[0]) : undefined;
+  const disabled = !!g.terms.fee && !provider;
   const { terms, phase } = g;
   const active = phase === "open" || phase === "running";
   const available = g.count < terms.capacity && !g.reserved && !g.waitingCount;
@@ -109,12 +116,14 @@ function Match({ game: g, actor, apply }: { game: Game; actor: Actor; apply: (ch
         g.nominees?.map(id => <button key={id} onClick={() => act("invite", { nominee: id })}>Пригласить · {names[id]}</button>)}
       {active && g.reserved && <p>Место предложено одному из игроков. Ожидается ответ.</p>}
     </> : active && <div className={s.actions}>
+      {terms.fee > 0 && !g.registered && (g.offer || (!g.waiting && available)) &&
+        <Payment options={options} value={provider} choose={select}/>}
       {g.registered ? <><b>Вы в игре</b><button onClick={() => act("leave")}>Выйти из игры</button></> :
         g.offer ? <><b>Ваше место до {stamp(g.offer.until)}</b>
-          <button className={s.primary} onClick={() => act("accept", { offer: g.offer!.id, fee: terms.fee })}>Принять приглашение</button>
+          <button disabled={disabled} className={s.primary} onClick={() => act("accept", { offer: g.offer!.id, fee: terms.fee, provider })}>Принять приглашение</button>
           <button onClick={() => act("decline", { offer: g.offer!.id })}>Отказаться</button></> :
         g.waiting ? <><b>Вы в очереди</b><button onClick={() => act("withdraw")}>Выйти из очереди</button></> :
-        available ? <button className={s.primary} onClick={() => act("join", { fee: terms.fee })}>
+        available ? <button disabled={disabled} className={s.primary} onClick={() => act("join", { fee: terms.fee, provider })}>
           {terms.fee ? "Записаться за " + price(terms.fee) : "Записаться бесплатно"}</button> :
         g.canRejoin ? <button onClick={() => act("wait")}>Встать в очередь</button> : <span>Повторная заявка закрыта</span>}
     </div>}
@@ -138,6 +147,18 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const [missing, setMissing] = useState(false);
   const keepPage = volatile && !!pending;
   usePendingNavigation(keepPage);
+
+  useAccessChange(() => {
+    if (actor === "admin") return;
+    seq.current++;
+    writing.current = false;
+    setBusy(false);
+    setMissing(false);
+    setData(undefined);
+    setCalendar(undefined);
+    setNotice("");
+    setError("Условия входа изменились. Проверьте профиль и обновите список.");
+  });
 
   function clearPending() {
     setPending(undefined);
@@ -205,7 +226,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         setData(next);
         if (request) setNotice("Изменения сохранены. Список обновлён.");
       }
-      if (request) clearPending();
+      if (request && next.error !== "denied") clearPending();
       if (role === "admin" && response.ok) {
         try {
           const current = await requestClub("admin");
@@ -272,8 +293,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {(["player","guest","admin"] as const).map(r => <option value={r} key={r}>{roles[r]}</option>)}
         </select>
       </label>
+      {keepPage && actor !== "admin" &&
+        <a className={c.jump} href="/club/login" target="_blank" rel="noopener">Вход в новой вкладке</a>}
       {!keepPage && <nav className={s.links} aria-label="Разделы клуба">
         <a href="/club" className={c.jump}>Расписание</a>
+        <a href="/club/login" className={c.jump}>Вход</a>
         <a href={courts ? "/club/play" : "/club/wait"} className={c.jump}>
           {courts ? "Открытые игры" : "Очередь на корт"}
         </a>
@@ -309,7 +333,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
             {actor !== "admin" && <button onClick={() => void load("admin")}>Перейти к созданию игры</button>}
           </div>}
           {data.board.map(row => "policy" in row ? <LineCard key={row.id} line={row} actor={actor} apply={apply}/> :
-            <Match key={row.id} game={row} actor={actor} apply={apply}/>)}
+            <Match options={data.providers ?? []} key={row.id} game={row} actor={actor} apply={apply}/>)}
         </div>
         {actor === "admin" && calendar && (courts ?
           <NewLine calendar={calendar} lines={data.board.filter(l => "policy" in l)} apply={apply}/> :
