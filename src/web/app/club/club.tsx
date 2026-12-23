@@ -175,11 +175,12 @@ export default function Club() {
   const admin = actor === "admin";
   const trainer = actor === "coach";
   const player = !admin && !trainer;
-  useAccessChange(() => { if (player) setReview(undefined); });
+  useAccessChange(kind => { if (player || kind === "directory") setReview(undefined); });
   const locked = busy || !!pending || offline;
   const keepPage = club.volatile && !!pending;
   usePendingNavigation(keepPage);
-  const slot = calendar && selected(calendar, draft);
+  const missingPlayer = admin && !draft.repair && !draft.move && calendar?.players?.length === 0;
+  const slot = !missingPlayer && calendar ? selected(calendar, draft) : undefined;
   const moving = draft.move && calendar?.bookings.find(b => b.id === draft.move?.id);
   const total = slot && !draft.repair ? amount(slot, draft) : undefined;
   const wrongPrice = slot && moving?.payment === "paid" && total !== moving.price;
@@ -219,6 +220,7 @@ export default function Club() {
         {!keepPage && <>
           <a className={s.jump} href="/club/play">Открытые игры</a>
           <a className={s.jump} href="/club/wait">Очередь на корт</a>
+          {admin && calendar && <a className={s.jump} href="/club/people">Люди клуба</a>}
           <a className={s.jump} href="/club/reports">Отчёты</a>
           <a className={s.jump} href="/club/login">Вход</a>
           <a className={s.jump} href="/club/settings">Настройки</a>

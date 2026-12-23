@@ -113,10 +113,17 @@ async function scenario(engine, width, index) {
     await expect(player.getByText("· ЮKassa").first()).toBeVisible();
     await capture(player, "provider-report-" + width);
     await player.goto(base + "/login");
+    await expect(button(player, "Выйти")).toBeEnabled();
+    const outgoing = [];
+    player.on("request", r => {
+      if (r.url().endsWith("/club/settings/data") && r.method() === "POST") outgoing.push(r.postDataJSON().action);
+    });
     await button(player, "Выйти").click();
     await expect(player.getByRole("status")).toContainText("Сеанс завершён");
     await expect(second.getByText(/Условия входа изменились/)).toBeVisible();
     await expect(second.locator("[data-club-calendar]")).toHaveCount(0);
+    await expect(player.getByRole("status")).toContainText("Сеанс завершён");
+    expect(outgoing).toEqual(["logout"]);
     await player.goto(base);
     await expect(player.getByText(/Доступ ограничен/)).toBeVisible();
     await select(settings, "Электронная почта").check();

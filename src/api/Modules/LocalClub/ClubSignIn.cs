@@ -60,6 +60,15 @@ internal sealed class ClubSignIn(TimeProvider clock)
             if (pending.TryGetValue(actor, out var item) && item.Id == id) pending.Remove(actor);
     }
 
+    internal void Revoke(string actor)
+    {
+        lock (gate)
+        {
+            pending.Remove(actor);
+            foreach (var item in tickets.Where(t => t.Value.Actor == actor).ToList()) tickets.Remove(item.Key);
+        }
+    }
+
     internal void Logout(string token)
     {
         lock (gate) tickets.Remove(token);

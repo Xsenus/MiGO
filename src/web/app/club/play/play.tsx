@@ -35,7 +35,8 @@ const messages = { busy: "Время или место уже занято. Об
 function NewGame({ calendar, apply }: { calendar: Calendar; apply: (choice: Choice) => void }) {
   const [date, setDate] = useState(calendar.days[1]);
   const [court, setCourt] = useState(1);
-  const [coach, setCoach] = useState(false);
+  const [requestedCoach, setCoach] = useState(false);
+  const coach = requestedCoach && calendar.coachAvailable !== false;
   const slots = calendar.slots.filter(t => t.date === date && t.court === court && (coach ? t.withCoach : t.available));
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -54,7 +55,7 @@ function NewGame({ calendar, apply }: { calendar: Calendar; apply: (choice: Choi
       <label>Корт<select value={court} onChange={e => setCourt(Number(e.target.value))}>
         {[1,2,3].map(n => <option key={n} value={n}>Корт {n}</option>)}
       </select></label>
-      <label className={s.check}><input type="checkbox" checked={coach}
+      <label className={s.check}><input type="checkbox" disabled={calendar.coachAvailable === false} checked={coach}
         onChange={e => setCoach(e.target.checked)}/>С тренером · {calendar.coachName}</label>
       <label className={s.wide}>Время клуба<select required name="start">
         {slots.length ? slots.map(t => <option key={t.start} value={t.start}>{period(t.start)}</option>) :
@@ -148,8 +149,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const keepPage = volatile && !!pending;
   usePendingNavigation(keepPage);
 
-  useAccessChange(() => {
-    if (actor === "admin") return;
+  useAccessChange(kind => {
+    if (actor === "admin" && kind === "access") return;
     seq.current++;
     writing.current = false;
     setBusy(false);
@@ -157,7 +158,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
-    setError("Условия входа изменились. Проверьте профиль и обновите список.");
+    setError(kind === "directory" ? "Состав клуба изменился. Обновите список." : "Условия входа изменились. Проверьте профиль и обновите список.");
   });
 
   function clearPending() {

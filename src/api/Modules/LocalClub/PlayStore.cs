@@ -89,9 +89,10 @@ internal sealed partial class ClubStore
             }
             await using var read = await c.BeginTransactionAsync(ct);
             var policy = await BindProfile(c, actor, http, ct);
+            var coachAvailable = (await Profiles(c, ct)).Contains("coach");
             var board = await Board(c, actor, ct);
             await read.CommitAsync(ct);
-            return Results.Json(new { run, providers = policy.Providers, changed, key = input.Command?.Key, board });
+            return Results.Json(new { run, coachAvailable, providers = policy.Providers, changed, key = input.Command?.Key, board });
         }
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
         { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
@@ -200,6 +201,7 @@ internal sealed partial class ClubStore
 
     private static async Task<GameRow> CreateGame(NpgsqlConnection c, PlayCommand cmd, CancellationToken ct)
     {
+        if (cmd.Coach == true) await RequireActive(c, "coach", ct);
         var slot = new ClubCommand(cmd.Key, "book", null, null, cmd.Date, cmd.Start, cmd.Court, cmd.Coach, 0, null);
         await LockResources(c, null, slot, ct);
         var now = await Now(c, ct);

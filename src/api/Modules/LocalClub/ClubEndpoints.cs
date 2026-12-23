@@ -59,6 +59,8 @@ internal static class ClubEndpoints
                 return Results.Json(new { error = "invalid" }, statusCode: 400);
             return await next(context);
         });
+        routes.MapPost("/people", (HttpContext http, ClubStore store, ClubSignIn auth, CancellationToken ct) =>
+            store.People(http, auth, run, ct)).ExcludeFromDescription();
         routes.MapPost("/options", (HttpContext http, ClubStore store, ClubSignIn auth, CancellationToken ct) =>
             store.Options(http, auth, run, ct)).ExcludeFromDescription();
         routes.MapPost("/report", ClubReports.Read).ExcludeFromDescription();

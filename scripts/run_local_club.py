@@ -60,7 +60,7 @@ def process(args, cwd, env):
                     child.kill()
 
 
-def run(args, base, directory):
+def run(args, base, directory, *, directory_checks=False):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -92,6 +92,10 @@ def run(args, base, directory):
         with process(["dotnet", "bin/Release/net10.0/MiGO.Api.dll"], ROOT / "src/api", api_env) as api:
             wait_ready(api, urllib.request.Request(api_url + "/local/club", b'{"actor":"player"}',
                                                   {"Content-Type": "application/json", "X-Club-Key": key}))
+            if directory_checks:
+                from check_club_people import check_people
+                check_people(api_port, key)
+                return
             if args.check:
                 from check_local_club import check, check_race
                 check(api_port, key)
@@ -129,5 +133,9 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory(prefix="migo-club-") as temp:
             run(options, clean, temp)
+        # Both suites assert empty initial boards. Keep separate clusters, including their journals.
+        if options.check and not options.database_only:
+            with tempfile.TemporaryDirectory(prefix="migo-directory-") as temp:
+                run(options, clean, temp, directory_checks=True)
     except KeyboardInterrupt:
         pass

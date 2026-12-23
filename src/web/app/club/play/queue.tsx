@@ -41,7 +41,7 @@ export function NewLine({ calendar, lines, apply }: {
   for (const { date, start, court, elapsed, available, withCoach } of calendar.slots) {
     if (elapsed) continue;
     for (const coach of [false, true]) {
-      if (coach ? withCoach : available) continue;
+      if (coach ? calendar.coachAvailable === false || withCoach : available) continue;
       if (lines.some(l => l.date === date && l.start === start && l.court === court && l.coach === coach)) continue;
       options.set([date, start, court, coach].join("/"), { date, start, court, coach });
     }

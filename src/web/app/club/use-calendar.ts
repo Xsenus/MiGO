@@ -96,6 +96,14 @@ function restore(actor: Actor): Draft {
 function reconcile(calendar: Calendar, draft: Draft) {
   const date = draft.date && calendar.days.includes(draft.date) ? draft.date :
     calendar.slots.find(slot => available(slot, draft))?.date ?? calendar.days[0];
+  if (!draft.move && !draft.repair && calendar.players?.length && !calendar.players.includes(draft.customer)) {
+    return { draft: { ...draft, date, customer: calendar.players[0], start: undefined, coach: false },
+      warning: "Игрок больше недоступен. Проверьте профиль и выберите время заново." };
+  }
+  if (draft.coach && calendar.coachAvailable === false) {
+    return { draft: { ...draft, date, coach: false, start: undefined },
+      warning: "Тренер больше недоступен. Выберите время заново." };
+  }
   const move = draft.move;
   if (move && !calendar.bookings.some(b => b.id === move.id && b.version === move.version && b.canChange)) {
     return { draft: { ...initial, date }, warning: "Исходная запись изменилась. Выберите её заново для переноса." };
@@ -213,15 +221,16 @@ export function useCalendar() {
     }
   }
 
-  useAccessChange(() => {
-    if (actor !== "player" && actor !== "guest") return;
+  useAccessChange(kind => {
+    if (kind === "access" && actor !== "player" && actor !== "guest") return;
     seq.current++;
     writing.current = false;
     session.current = undefined;
     setBusy(false);
     setMissing(false);
     setCalendar(undefined);
-    setNotice({ error: true, text: "Условия входа изменились. Проверьте профиль и обновите расписание." });
+    setNotice({ error: true, text: kind === "directory" ?
+      "Состав клуба изменился. Обновите расписание." : "Условия входа изменились. Проверьте профиль и обновите расписание." });
   });
 
   function switchRole(role: Actor) {

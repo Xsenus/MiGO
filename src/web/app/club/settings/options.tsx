@@ -14,7 +14,7 @@ type Choices = {
   localPay: boolean; yooKassa: boolean; tBank: boolean;
 };
 type State = { run: string; revision: number; choices: Choices; signedIn: Player | null;
-  inbox?: string; challenge?: string };
+  players?: Player[] | null; inbox?: string; challenge?: string };
 type Action = "read" | "save" | "start" | "verify" | "cancel" | "logout";
 const names = { player: "Саша", guest: "Женя" };
 const errors = {
@@ -78,7 +78,8 @@ export default function Options({ login }: { login: boolean }) {
       if (action === "verify" || action === "logout" || (action === "save" && old &&
           (old.email !== result.choices.email || old.sms !== result.choices.sms || old.requireCode !== result.choices.requireCode)))
         accessChanged();
-      setData(result);
+      if (result.players?.length && !result.players.includes(actor)) setActor(result.players[0]);
+      setData({ ...result, players: result.players ?? data?.players });
       setDraft(result.choices);
       saveKey.current = null;
       setCode("");
@@ -126,6 +127,7 @@ export default function Options({ login }: { login: boolean }) {
     <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <a className={c.jump} href="/club">Расписание</a>
+      {!login && <a className={c.jump} href="/club/people?role=owner">Люди клуба</a>}
       <a className={c.jump} href={login ? "/club/settings" : "/club/login"}>{login ? "Настройки" : "Вход"}</a>
     </header>
     <main className={login ? s.login : s.settings} aria-busy={busy}>
@@ -190,11 +192,15 @@ export default function Options({ login }: { login: boolean }) {
               <button type="button" onClick={() => void send("cancel")}>Отмена</button>
             </div>
           </fieldset> :
-          <fieldset disabled={busy}>
+          data.players?.length === 0 ? <section className={s.panel}>
+            <h2>Нет активных игроков</h2>
+            <p>Администратор может восстановить профиль в разделе «Люди клуба».</p>
+            <button type="button" disabled={busy} onClick={() => void send("read")}>Обновить</button>
+          </section> : <fieldset disabled={busy}>
             <legend>Способ входа</legend>
             <label className={s.field}>Тестовый игрок
               <select value={actor} onChange={event => setActor(event.target.value as Player)}>
-                <option value="player">Саша</option><option value="guest">Женя</option>
+                {(data.players ?? (["player", "guest"] as const)).map(id => <option value={id} key={id}>{names[id]}</option>)}
               </select>
             </label>
             {(["email", "sms"] as const).map(method => draft[method] && <label key={method} className={s.item}>

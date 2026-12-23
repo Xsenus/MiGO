@@ -37,6 +37,8 @@ export type ClubNotice = {
   created: string;
 };
 export type Calendar = {
+  players?: ("player" | "guest")[] | null;
+  coachAvailable?: boolean;
   providers: Provider[];
   notices?: ClubNotice[];
   days: string[];

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useAccessChange } from "../access-change";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
@@ -126,6 +127,9 @@ export default function Report() {
   });
   const [exportError, setExportError] = useState(false);
   const loading = !report && !error;
+  useAccessChange(kind => {
+    if (kind !== "access" && query.actor === "finance") select({ ...query });
+  });
 
   function select(next: Query) {
     // Переносим только список дат. Итоги, строки и CSV меняются одним снимком.

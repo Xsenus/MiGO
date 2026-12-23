@@ -87,6 +87,9 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                     start = ClubRules.Time(local), court = reader.GetInt32(2),
                     created = ClubRules.Local(new(reader.GetDateTime(3))) });
             }
+        var profiles = await Profiles(c, ct);
+        var coachAvailable = profiles.Contains("coach");
+        var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
         await tx.CommitAsync(ct);
 
         var days = new List<string>(7);
@@ -106,13 +109,13 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                     slots.Add(new
                     {
                         date, start = ClubRules.Time(start), court, available, price, elapsed = start <= now,
-                        withCoach = available && !lessons.Contains(start.UtcDateTime),
+                        withCoach = coachAvailable && available && !lessons.Contains(start.UtcDateTime),
                         coachedPrice = price + ClubRules.Coaching
                     });
                 }
             }
         }
-        return new { providers = options.Providers, days, slots, bookings = entries, notices, coachName = "Алексей", zone = ClubRules.Zone };
+        return new { providers = options.Providers, players, coachAvailable, days, slots, bookings = entries, notices, coachName = "Алексей", zone = ClubRules.Zone };
     }
 
     // LocalClub has exactly four resources per whole hour: the coach (0) and courts 1..3.
@@ -201,6 +204,11 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         await LockResources(c, old, cmd, ct);
         // Re-evaluate the clock and all transition rules only after the locks have been acquired.
         var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct));
+        if (cmd.Action is "book" or "move")
+        {
+            if (actor == "admin") await RequireActive(c, next.Customer, ct);
+            if (next.Coach) await RequireActive(c, "coach", ct);
+        }
         if (cmd.Action is "book" or "move" or "repair")
             await ClaimOffer(c, next.Starts, next.Court, next.Coach, cmd.Invitation, ct);
         var sql = old is null ? """

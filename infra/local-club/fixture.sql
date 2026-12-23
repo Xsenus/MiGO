@@ -14,13 +14,15 @@ ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 CREATE TABLE club.access (
     tenant int NOT NULL,
     venue int NOT NULL,
-    actor text NOT NULL CHECK (actor IN ('player','guest','admin','coach','owner','finance','openplay')),
+    actor text NOT NULL CHECK (actor IN ('player','guest','admin','coach','owner','finance','visitor','openplay')),
     enabled boolean NOT NULL DEFAULT true,
+    archived boolean NOT NULL DEFAULT false,
+    card_version int NOT NULL DEFAULT 1 CHECK(card_version>0),
     PRIMARY KEY (tenant,venue,actor)
 );
 INSERT INTO club.access(tenant,venue,actor)
 SELECT t,v,a FROM (VALUES (1,1),(1,2),(2,1)) AS sites(t,v)
-CROSS JOIN unnest(ARRAY['player','guest','admin','coach','owner','finance']) AS a;
+CROSS JOIN unnest(ARRAY['player','guest','admin','coach','owner','finance','visitor']) AS a;
 -- Resource holder only. There is no corresponding login or selectable user.
 INSERT INTO club.access(tenant,venue,actor,enabled) VALUES (1,1,'openplay',false);
 
@@ -37,15 +39,15 @@ CREATE POLICY own_grant ON club.access FOR SELECT
     USING (club.scoped(tenant,venue) AND actor = club.actor());
 GRANT SELECT ON club.access TO club_runtime, club_projection;
 
--- Only the owner can mutate grants. The lock lasts through receipt lookup and commit.
+-- Archive and independent grant revocation both conflict with admission. The lock lasts through receipt lookup and commit.
 CREATE FUNCTION club.authorize() RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, club AS $$
     SELECT enabled FROM club.access
-    WHERE club.scoped(tenant,venue) AND actor = club.actor() AND enabled FOR SHARE
+    WHERE club.scoped(tenant,venue) AND actor = club.actor() AND enabled AND NOT archived FOR SHARE
 $$;
 CREATE FUNCTION club.allowed(t int, v int) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT club.scoped(t,v) AND EXISTS (
-        SELECT FROM club.access WHERE tenant=t AND venue=v AND actor=club.actor() AND enabled)
+        SELECT FROM club.access WHERE tenant=t AND venue=v AND actor=club.actor() AND enabled AND NOT archived)
 $$;
 
 -- Exactly one court and zero or one fixed coach. Both claims are inseparable.

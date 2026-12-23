@@ -10,6 +10,7 @@
     <EmbeddedResource Include="../../infra/local-club/fixture.sql" LogicalName="fixture.sql" />
     <EmbeddedResource Include="../../infra/local-club/reports.sql" LogicalName="reports.sql" />
     <EmbeddedResource Include="../../infra/local-club/play.sql" LogicalName="play.sql" />
+    <EmbeddedResource Include="../../infra/local-club/directory.sql" LogicalName="directory.sql" />
     <EmbeddedResource Include="../../infra/local-club/notices.sql" LogicalName="notices.sql" />
     <Compile Include="../../src/api/Modules/LocalClub/NoticeQueue.cs" Link="NoticeQueue.cs" />
     <PackageReference Include="Npgsql" Version="10.0.4" />

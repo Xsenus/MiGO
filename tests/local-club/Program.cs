@@ -36,6 +36,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await reportSql.ReadToEndAsync());
     using var playSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("play.sql")!);
     await Run(init, await playSql.ReadToEndAsync());
+    using var directorySql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("directory.sql")!);
+    await Run(init, await directorySql.ReadToEndAsync());
     await using var play = new NpgsqlCommand("SELECT set_config('club.play_pass',$1,true)", init);
     play.Parameters.AddWithValue(Required("CLUB_PLAY_PASSWORD"));
     await play.ExecuteNonQueryAsync();
@@ -127,6 +129,28 @@ await Probe(2,1,"player",0,insert.Replace("VALUES(1,1,", "VALUES(2,1,"),commit:t
 await Probe(1,2,"player",1);
 await Probe(2,1,"player",1);
 await Probe(1,1,"guest",0);
+await Probe(1,1,"admin",1,"SELECT * FROM club.profile_event","42501");
+await Probe(1,1,"admin",1,"UPDATE club.access SET archived=true","42501");
+await using (var c = await pool.OpenConnectionAsync())
+await using (var tx = await c.BeginTransactionAsync())
+{
+    await Run(c, "SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='player'");
+    await Check(c,"SELECT count(*)::int FROM club.directory_items(1,1)",0);
+    const string archive = "SELECT club.change_card(1,1,'player',1,true,'request',gen_random_uuid())";
+    await Check(c,archive,"denied");
+    await Run(c, "SET LOCAL club.actor='admin'");
+    await Check(c,"SELECT count(*)::int FROM club.directory_items(1,1)",4);
+    await Check(c,"SELECT count(*)::int FROM club.directory_items(1,2)",0);
+    await Check(c,"SELECT count(*)::int FROM club.directory_items(2,1)",0);
+    await Check(c,archive.Replace("1,1,","1,2,"),"denied");
+    await Check(c,archive.Replace("1,1,","2,1,"),"denied");
+    await Check(c,archive,"applied");
+    await Check(c,"SELECT NOT club.admit_profile(1,1,'player')",true);
+    await Check(c,"SELECT archived AND jsonb_array_length(events)=1 AND jsonb_array_length(visits)=1 FROM club.directory_items(1,1) WHERE subject='player'",true);
+    await Run(c,"SET LOCAL club.venue='2'");
+    await Check(c,"SELECT NOT archived AND revision=1 AND events='[]' FROM club.directory_items(1,2) WHERE subject='player'",true);
+    await tx.RollbackAsync();
+}
 await Probe(1,1,"coach",1,insert,"42501");
 await Probe(1,1,"player",1,insert,"23P01");
 const string saveOptions = """

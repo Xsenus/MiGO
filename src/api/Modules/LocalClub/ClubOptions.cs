@@ -88,7 +88,8 @@ internal sealed partial class ClubStore
             var token = http.Request.Headers[ClubSignIn.Header].ToString();
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
-            await Bind(c, cmd.Actor, ct);
+            var visitor = cmd.Actor != "owner" && cmd.Action is "read" or "logout";
+            await Bind(c, visitor ? "visitor" : cmd.Actor, ct);
             var p = await Policy(c, cmd.Action == "save", ct);
             string? session = null;
             Guid? challenge = null;
@@ -117,9 +118,10 @@ internal sealed partial class ClubStore
                     break;
                 default: throw new ClubFailure("invalid");
             }
+            var players = visitor ? (await Profiles(c, ct)).Where(p => p != "coach").ToArray() : null;
             await tx.CommitAsync(ct);
             if (session != null) http.Response.Headers[ClubSignIn.Header] = session;
-            return Results.Json(new { run, p.Revision, p.Choices, challenge, inbox,
+            return Results.Json(new { run, p.Revision, p.Choices, challenge, inbox, players,
                 signedIn = auth.Current(session ?? token, p.Access) });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }

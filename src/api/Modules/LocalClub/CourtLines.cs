@@ -76,9 +76,10 @@ internal sealed partial class ClubStore
             }
             await using var read = await c.BeginTransactionAsync(ct);
             await BindProfile(c, actor, http, ct);
-            var board = await LineBoard(c, actor, ct);
+            var coachAvailable = (await Profiles(c, ct)).Contains("coach");
+            var board = await LineBoard(c, actor, coachAvailable, ct);
             await read.CommitAsync(ct);
-            return Results.Json(new { run, changed, key = input.Command?.Key, board });
+            return Results.Json(new { run, coachAvailable, changed, key = input.Command?.Key, board });
         }
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
         { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
@@ -126,11 +127,12 @@ internal sealed partial class ClubStore
         return busy;
     }
 
-    private static async Task<object[]> LineBoard(NpgsqlConnection c, string actor, CancellationToken ct)
+    private static async Task<object[]> LineBoard(NpgsqlConnection c, string actor, bool coachAvailable, CancellationToken ct)
     {
         // At most 7 days x 12 hours x 3 courts x 2 bundles in the local fixture. Lock the same
         // sorted resources as a booking, then reread these immutable targets and the latest offers.
         var targets = await LoadLines(c, null, ct);
+        if (!coachAvailable) targets.RemoveAll(t => t.Coach);
         if (targets.Count == 0) return [];
         await LockKeys(c, targets.SelectMany(t => t.Keys()).Distinct().ToArray(), ct);
         var rows = await LoadLines(c, targets.Select(t => t.Id).ToArray(), ct);
@@ -195,6 +197,7 @@ internal sealed partial class ClubStore
             target = (await LoadLines(c, [cmd.Id!.Value], ct, forUpdate: false)).SingleOrDefault()
                 ?? throw new ClubFailure("stale");
 
+        if (target.Coach) await RequireActive(c, "coach", ct);
         await LockKeys(c, target.Keys(), ct);
         if (cmd.Id is not null)
         {

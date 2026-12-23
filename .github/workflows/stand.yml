@@ -17,6 +17,7 @@ on:
       - 'infra/local-club/**'
       - 'scripts/run_local_club.py'
       - 'scripts/check_local_club.py'
+      - 'scripts/check_club_people.py'
       - 'scripts/check_club_reports.py'
       - 'scripts/check_club_play.py'
       - 'scripts/check_club_options.py'

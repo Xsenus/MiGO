@@ -105,10 +105,11 @@ export function Schedule({ calendar, draft, change, admin, moving }: Props) {
       </div>}
       {!draft.repair && <div className={s.filters}>
         {admin && !moving && <label>Игрок
-          <select name="customer" value={draft.customer}
+          <select name="customer" disabled={calendar.players?.length === 0} value={draft.customer}
             onChange={event => change({ ...draft, customer: event.target.value as Draft["customer"] })}>
-            <option value="player">Саша</option>
-            <option value="guest">Женя</option>
+            {calendar.players?.length === 0 && <option value={draft.customer}>Нет активных игроков</option>}
+            {(!calendar.players || calendar.players.includes("player")) && <option value="player">Саша</option>}
+            {(!calendar.players || calendar.players.includes("guest")) && <option value="guest">Женя</option>}
           </select>
         </label>}
         <label>Тренер
@@ -119,7 +120,7 @@ export function Schedule({ calendar, draft, change, admin, moving }: Props) {
             change(slot && !available(slot, next, moving) ? { ...next, start: undefined } : next);
           }}>
             <option value="none">Без тренера</option>
-            <option value="coach">С тренером · {calendar.coachName}</option>
+            {calendar.coachAvailable !== false && <option value="coach">С тренером · {calendar.coachName}</option>}
           </select>
         </label>
       </div>}
