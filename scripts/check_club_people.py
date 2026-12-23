@@ -155,3 +155,61 @@ def check_people(port, secret):
                 require(result.get("error") == "booking" and booking.get("result"), "Race lost both operations")
                 api.write("admin", command("cancel", booking["result"]))
     print("Directory: role boundaries, replay, login revocation, games, lines, refunds and 8 archive races OK.")
+
+    # Equal prices must not mask a swap of providers between seats. Bind receipts as each
+    # participant joins, then exercise the reverse departure order with both routes disabled.
+    initial = send("/options", actor="owner", action="read")
+    enabled = dict(initial["choices"], localPay=False, yooKassa=True, tBank=True)
+
+    def save(state, choices):
+        return send("/options", actor="owner", action="save", key=str(uuid4()),
+                    revision=state["revision"], choices=choices)
+
+    state = save(initial, enabled)
+    fee = 86500
+    event = command("create", date=day, start="18:00", court=3, coach=False, terms=dict(terms, capacity=2, fee=fee))
+    game = send("/play", actor="admin", command=event)["changed"]
+    expected = {}
+
+    def finance():
+        return send("/report", actor="finance", date=day)
+
+    def verify(report, payment):
+        rows = [r for r in report["rows"] if r["seat"] and r["start"] == "18:00"]
+        require(len(expected) == len(rows) == 2, "Two distinct paid seats required")
+        for number, (provider, label) in expected.items():
+            hits = [r for r in rows if r["number"] == number]
+            require(len(hits) == 1 and hits[0]["provider"] == provider and hits[0]["price"] == fee
+                    and hits[0]["payment"] == payment and hits[0]["matched"], "Seat lost original route")
+            lines = [line for line in report["csv"].splitlines() if line.startswith(number + ";")]
+            require(len(lines) == 1 and lines[0].endswith(";" + label), "Wrong seat provider in CSV")
+
+    for actor, provider, label in (("guest", "yookassa", "ЮKassa"), ("player", "tbank", "Т-Банк")):
+        join = command("join", revision=len(expected) + 1, id=game, fee=fee, provider=provider)
+        send("/play", actor=actor, command=join)
+        added = [r for r in finance()["rows"] if r["seat"] and r["start"] == "18:00" and r["number"] not in expected]
+        require(len(added) == 1 and added[0]["provider"] == provider, "Seat registration mismatch")
+        expected[added[0]["number"]] = (provider, label)
+    verify(finance(), "paid")
+    state = save(state, dict(enabled, yooKassa=False, tBank=False))
+    archives = []
+    for revision, actor in enumerate(("player", "guest"), 3):
+        release = command("leave", id=game, revision=revision)
+        send("/play", actor=actor, command=release)
+        send("/play", actor=actor, command=release)
+        archives.append(change(actor))
+        send(**archives[-1])
+    deadline = time.monotonic() + 32
+    while True:
+        settled = finance()
+        if sum(r["seat"] and r["payment"] == "refunded" for r in settled["rows"]) == 2:
+            break
+        require(time.monotonic() < deadline, "Missing refund for an archived participant")
+        time.sleep(.6)
+    verify(settled, "refunded")
+    for archive in archives:
+        send(**change(archive["subject"], True))
+        require(send(**archive)["result"] == "duplicate", "Old archive command executed again")
+    require(finance() == settled, "Seat reconciliation changed after restore")
+    save(state, initial["choices"])
+    print("Archive history: both seat receipts and CSV routes stable through reverse refunds and replay OK.")

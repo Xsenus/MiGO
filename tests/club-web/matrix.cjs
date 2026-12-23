@@ -46,6 +46,8 @@ async function check() {
   let trials = 0, issued = 0, payments = 0, denials = 0, old = "";
   const save = choices => ({run, actor: "owner", action: "save", revision, choices, key: randomUUID()});
   const actor = "player";
+  const routesByBooking = new Map();
+  const labels = {local: "Симулятор клуба", yookassa: "ЮKassa", tbank: "Т-Банк"};
 
   for (const {choices, routes, accessChanged} of configurations()) {
     const change = save(choices);
@@ -83,6 +85,8 @@ async function check() {
     const {date, start, court, price} = slot;
     const book = {key: randomUUID(), action: "book", date, start, court, price, coach: false};
     const ticket = (await call("gateway", {actor, run, command: book}, old)).reply.result;
+    assert(!routesByBooking.has(ticket.number));
+    routesByBooking.set(ticket.number, null);
     const quoted = {action: "pay", id: ticket.id, version: ticket.version};
     for (const provider of ["local", "yookassa", "tbank"].filter(x => !routes.includes(x))) {
       const command = {...quoted, key: randomUUID(), provider};
@@ -96,6 +100,7 @@ async function check() {
       const twins = await Promise.all([0, 1].map(() => call("gateway", {actor, run, command}, old)));
       assert.deepEqual(twins[0].reply.result, twins[1].reply.result);
       assert.equal(twins[0].reply.calendar.bookings.find(b => b.id === ticket.id).provider, provider);
+      routesByBooking.set(ticket.number, provider);
       payments++;
     }
     trials++;
@@ -110,6 +115,17 @@ async function check() {
   assert.equal(finance.total.discrepancies, 0);
   assert.equal(finance.rows.filter(r => r.payment === "paid").length, payments);
   assert.equal(finance.rows.length, trials);
+  const csv = finance.csv.split(/\r?\n/).filter(line => line.startsWith("MG-"));
+  assert.equal(csv.length, trials);
+  for (const [number, provider] of routesByBooking) {
+    const rows = finance.rows.filter(row => row.number === number);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].provider, provider);
+    assert.equal(rows[0].payment, provider ? "paid" : "unpaid");
+    const lines = csv.filter(line => line.startsWith(number + ";"));
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].split(";").at(-1), provider ? labels[provider] : "");
+  }
   assert.deepEqual({trials, issued, payments, denials}, {trials: 48, issued: 64, payments: 42, denials: 154});
   console.log("48 configurations, 64 racing codes, 42 payment replays, 154 denials and owner collision OK");
 }
