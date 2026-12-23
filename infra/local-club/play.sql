@@ -110,6 +110,8 @@ CREATE TABLE club.game_refund_ack (
     FOREIGN KEY (tenant,venue,game_id,seat_id,customer,amount,release_revision)
         REFERENCES club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
 );
+CREATE TRIGGER capture_seat_refund AFTER INSERT ON club.game_refund_ack
+    FOR EACH ROW EXECUTE FUNCTION club.capture_refund();
 ALTER TABLE club.game_refund_ack ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.game_refund_ack FORCE ROW LEVEL SECURITY;
 CREATE POLICY own_seat_ack ON club.game_refund_ack FOR SELECT TO club_play
@@ -139,6 +141,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
           ON (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
         WHERE club.actor()='finance' AND g.tenant=t AND g.venue=v AND e.customer='openplay'
             AND g.starts>=first_slot AND g.starts<until_slot AND until_slot<=first_slot+interval '168 hours'
+    ), evidence AS MATERIALIZED (
+        SELECT p.* FROM club.payment_evidence p
+        WHERE p.tenant=t AND p.venue=v AND p.kind='seat'
+          AND p.entry_id=ANY(ARRAY(SELECT id FROM games))
     ), charges AS (
         SELECT l.game_id,l.seat_id,l.actor,l.amount,l.provider,l.request_id,l.revision FROM club.play_log l JOIN games g ON g.id=l.game_id
         WHERE l.tenant=t AND l.venue=v AND l.seat_id IS NOT NULL
@@ -168,7 +174,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
              WHEN h.request_amount IS NOT NULL THEN 'requested'
              WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
         coalesce(h.item IS NOT NULL AND h.amount IS NOT NULL
-            AND (h.amount=0 OR club.payment_verified(t,v,'seat',g.id,h.seat_id,h.actor,h.request_id,h.revision,h.provider,h.amount,false,h.settled IS TRUE))
+            AND (h.amount=0 OR (o.verified AND o.returned=CASE WHEN h.settled THEN h.amount ELSE 0 END
+                AND (o.customer,o.request_id,o.revision,o.provider,o.amount)=(h.actor,h.request_id,h.revision,h.provider,h.amount)))
             AND h.item @> jsonb_build_object('Amount',h.amount,'Actor',h.actor)
             AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount)
             AND (g.status='cancelled')=(g.roster->>'Phase'='cancelled')
@@ -179,6 +186,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
                 ELSE false END, false),
         h.provider, row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id)
     FROM games g JOIN history h ON g.id=h.game_id
+    LEFT JOIN evidence o ON o.entry_id=g.id AND o.item_id=h.seat_id
     ORDER BY g.starts,g.number,7 LIMIT 501
 $$;
 ALTER FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) OWNER TO club_reports;

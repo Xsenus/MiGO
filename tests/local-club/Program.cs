@@ -34,12 +34,12 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await fixture.ReadToEndAsync());
     using var paymentSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("payments.sql")!);
     await Run(init, await paymentSql.ReadToEndAsync());
+    using var refundSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("refunds.sql")!);
+    await Run(init, await refundSql.ReadToEndAsync());
     using var reportSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("reports.sql")!);
     await Run(init, await reportSql.ReadToEndAsync());
     using var playSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("play.sql")!);
     await Run(init, await playSql.ReadToEndAsync());
-    using var refundSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("refunds.sql")!);
-    await Run(init, await refundSql.ReadToEndAsync());
     using var directorySql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("directory.sql")!);
     await Run(init, await directorySql.ReadToEndAsync());
     await using var play = new NpgsqlCommand("SELECT set_config('club.play_pass',$1,true)", init);
@@ -170,6 +170,7 @@ await Probe(1,1,"admin",1,"SELECT * FROM club.game","42501");
 await Probe(1,1,"player",1,"SELECT * FROM club.game_refund","42501");
 await Probe(1,1,"admin",1,"SELECT * FROM club.court_line","42501");
 await Probe(1,1,"guest",0,"SELECT * FROM club.line_log","42501");
+await Probe(1,1,"finance",0,"SELECT * FROM club.payment_evidence","42501",report:true);
 await Probe(1,1,"finance",0,"SELECT * FROM club.play_log","42501",report:true);
 await Probe(1,1,"finance",0,"SELECT * FROM club.game_refund","42501",report:true);
 await Probe(1,1,"finance",0,"SELECT * FROM club.game_refund_ack","42501",report:true);
@@ -330,6 +331,12 @@ await Probe(2,1,"owner",0);
 await Probe(1,2,"owner",0);
 await Probe(2,1,"finance",0);
 await Probe(1,2,"finance",0);
+await Run(init,"UPDATE club.access SET archived=true WHERE actor IN ('finance','owner') AND tenant=1 AND venue=1");
+await Probe(1,1,"finance",0);
+await Probe(1,1,"owner",0);
+await Run(init,"UPDATE club.access SET archived=false WHERE actor IN ('finance','owner') AND tenant=1 AND venue=1");
+await Probe(1,1,"finance",0,report:true);
+await Probe(1,1,"owner",0,report:true);
 await Run(init,"UPDATE club.access SET enabled=false WHERE actor IN ('finance','owner') AND tenant=1 AND venue=1");
 await Probe(1,1,"finance",0);
 await Probe(1,1,"owner",0);
@@ -420,7 +427,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     // Three identical amounts in separate scopes. A mismatching cancellation must remain pending.
     await Run(init,"""
         INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version,provider)
-        SELECT tenant,venue,gen_random_uuid(),'player',1,false,'2001-01-01 09:00Z','2001-01-01 10:00Z',
+        SELECT tenant,venue,'402c1200-0000-4000-8000-000000000001'::uuid,'player',1,false,'2001-01-01 09:00Z','2001-01-01 10:00Z',
             120000,'cancelled','requested',3,'yookassa' FROM club.access WHERE actor='player';
         DO $$ DECLARE site record;
         BEGIN
@@ -443,12 +450,51 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await VerifyReconciliation(false);
     await Run(init,"UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','120000') WHERE action='pay'");
     await VerifyReconciliation(true);
-    // A plausible command receipt alone must not release money after the independent event was altered.
-    await Run(init,"UPDATE club.payment_event SET amount=119999 WHERE tenant=1 AND venue=1");
+    // Identical ids in three scopes must not let a neighboring command fill a gap in our evidence.
+    foreach (var action in new[] { "pay", "cancel" })
+    foreach (var patch in new[] { """{"customer":"guest"}""", """{"tenant":2}""", """{"venue":2}""", """{"number":-1}""" })
+    {
+        await using var mutate = new NpgsqlCommand("""
+            UPDATE club.receipt SET snapshot=snapshot || $1::jsonb
+            WHERE tenant=1 AND venue=1 AND action=$2 RETURNING entry_id
+            """,init);
+        mutate.Parameters.AddWithValue(patch);
+        mutate.Parameters.AddWithValue(action);
+        if (await mutate.ExecuteScalarAsync() is not Guid) throw new InvalidOperationException("Missing receipt");
+        await VerifyReconciliation(false);
+        await queue.SettleTestRefunds(ct);
+        await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
+        await Run(init,"""
+            UPDATE club.receipt r SET snapshot=r.snapshot || jsonb_build_object(
+                'customer',e.customer,'tenant',e.tenant,'venue',e.venue,'number',e.number)
+            FROM club.entry e WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id)
+              AND r.tenant=1 AND r.venue=1 AND r.action IN ('pay','cancel')
+            """);
+        await VerifyReconciliation(true);
+    }
+    // A chain with a gap must not settle, even if its payment and cancellation are intact.
+    await Run(init,"UPDATE club.receipt SET version=4 WHERE tenant=1 AND venue=1 AND action='book'");
     await VerifyReconciliation(false);
     await queue.SettleTestRefunds(ct);
     await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
-    await Run(init,"UPDATE club.payment_event SET amount=120000 WHERE tenant=1 AND venue=1");
+    await Run(init,"UPDATE club.receipt SET version=1 WHERE tenant=1 AND venue=1 AND action='book'");
+    await VerifyReconciliation(true);
+    // Each mutation is committed so the worker and reporting connection see exactly the same change.
+    foreach (var field in new[] { "currency='USD'", "provider='tbank'", "merchant='club-1-2'",
+                 "provider_payment=gen_random_uuid()", "amount=119999" })
+    {
+        await Run(init,$"UPDATE club.payment_event SET {field} WHERE tenant=1 AND venue=1");
+        await VerifyReconciliation(false);
+        await queue.SettleTestRefunds(ct);
+        await Check(init,"SELECT NOT EXISTS(SELECT FROM club.refund_ack) AND NOT EXISTS(SELECT FROM club.refund_part)",true);
+        await Run(init,"""
+            UPDATE club.payment_event ev SET (currency,provider,merchant,provider_payment,amount)=
+                (o.currency,o.provider,o.merchant,o.provider_payment,o.amount)
+            FROM club.payment_order o WHERE (ev.tenant,ev.venue,ev.order_id)=(o.tenant,o.venue,o.id)
+              AND ev.tenant=1 AND ev.venue=1
+            """);
+        await VerifyReconciliation(true);
+    }
     // A concurrent reservation may hold the order. The worker must leave this item for a later pass.
     await using (var locked = await init.BeginTransactionAsync())
     {

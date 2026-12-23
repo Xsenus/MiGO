@@ -110,8 +110,8 @@ CREATE POLICY simulate_booking ON club.entry FOR SELECT TO club_simulator USING(
 CREATE POLICY simulate_receipt ON club.receipt FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
 CREATE POLICY simulate_refunds ON club.refund_ack TO club_simulator
     USING(club.scoped(tenant,venue)) WITH CHECK(club.scoped(tenant,venue));
-GRANT SELECT(tenant,venue,id,version,customer,price,currency,payment,status,provider) ON club.entry TO club_simulator;
-GRANT EXECUTE ON FUNCTION club.payment_verified(int,int,text,uuid,uuid,text,uuid,int,text,bigint,boolean,boolean) TO club_simulator;
+GRANT SELECT(tenant,venue,id,number,version,customer,price,currency,payment,status,provider) ON club.entry TO club_simulator;
+GRANT EXECUTE ON FUNCTION club.lock_payment(int,int,text,uuid,uuid,text,uuid,int,text,bigint) TO club_simulator;
 GRANT SELECT(tenant,venue,entry_id,actor,request_id,version,action,snapshot,recorded_at) ON club.receipt TO club_simulator;
 GRANT SELECT,INSERT ON club.refund_ack TO club_simulator;
 CREATE POLICY simulate_game ON club.game FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
@@ -131,12 +131,17 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
       ON (r.tenant,r.venue,r.entry_id,r.version)=(e.tenant,e.venue,e.id,e.version)
     WHERE e.tenant=t AND e.venue=v AND e.status='cancelled' AND e.payment='requested'
       AND r.action='cancel' AND r.recorded_at<=statement_timestamp()-interval '4 seconds'
-      AND r.snapshot @> jsonb_build_object('id',e.id,'customer',e.customer,'price',e.price,
+      AND r.snapshot @> jsonb_build_object('tenant',t,'venue',v,'number',e.number,
+          'id',e.id,'customer',e.customer,'price',e.price,
           'provider',e.provider,'currency',e.currency,'version',e.version,'status','cancelled','payment','requested')
+      -- The same unique, contiguous command versions as in reconciliation are required for settlement.
+      AND (SELECT count(*)=e.version AND min(h.version)=1 AND max(h.version)=e.version
+                  AND count(*) FILTER (WHERE h.action='pay')=1
+           FROM club.receipt h WHERE (h.tenant,h.venue,h.entry_id)=(t,v,e.id))
       AND EXISTS (SELECT FROM club.receipt p WHERE (p.tenant,p.venue,p.entry_id)=(t,v,e.id)
           AND p.action='pay' AND p.version<e.version AND p.actor=e.customer
-          AND club.payment_verified(t,v,'booking',e.id,e.id,p.actor,p.request_id,p.version,e.provider,e.price,true,false)
-          AND p.snapshot @> jsonb_build_object(
+          AND club.lock_payment(t,v,'booking',e.id,e.id,p.actor,p.request_id,p.version,e.provider,e.price)
+          AND p.snapshot @> jsonb_build_object('tenant',t,'venue',v,'number',e.number,
             'id',e.id,'customer',e.customer,'price',e.price,'currency',e.currency,
             'provider',e.provider,'version',p.version,'status','confirmed','payment','paid'))
       AND NOT EXISTS (SELECT FROM club.refund_ack a WHERE (a.tenant,a.venue,a.entry_id)=(t,v,e.id))
@@ -155,7 +160,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
       AND e.customer='openplay' AND e.currency='RUB' AND e.status IN ('confirmed','cancelled')
       AND (e.status='cancelled')=(g.roster->>'Phase'='cancelled')
       AND purchase.action IN ('join','accept') AND purchase.actor=f.customer AND purchase.amount=f.amount
-      AND club.payment_verified(t,v,'seat',f.game_id,f.seat_id,purchase.actor,purchase.request_id,purchase.revision,purchase.provider,f.amount,true,false)
+      AND club.lock_payment(t,v,'seat',f.game_id,f.seat_id,purchase.actor,purchase.request_id,purchase.revision,purchase.provider,f.amount)
       AND purchase.revision<f.release_revision AND f.release_revision<=g.revision
       AND f.seat_id=ANY(removal.released)
       AND ((removal.action='cancel' AND removal.actor='admin' AND e.status='cancelled')

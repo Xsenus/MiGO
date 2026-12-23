@@ -145,5 +145,40 @@ END $$;
 ALTER FUNCTION club.capture_refund() OWNER TO club_payments;
 CREATE TRIGGER capture_booking_refund AFTER INSERT ON club.refund_ack
     FOR EACH ROW EXECUTE FUNCTION club.capture_refund();
-CREATE TRIGGER capture_seat_refund AFTER INSERT ON club.game_refund_ack
-    FOR EACH ROW EXECUTE FUNCTION club.capture_refund();
+
+-- Use the same evidence in both reports and the worker. One row per order even on repeated callbacks.
+-- The owner is subject to forced RLS. Only the internal report role may read these columns.
+CREATE VIEW club.payment_evidence WITH (security_barrier=true) AS
+    SELECT o.tenant,o.venue,o.kind,o.entry_id,o.item_id,o.customer,o.request_id,o.revision,
+        o.provider,o.amount,o.returned,
+        o.state='declined' AND NOT o.disputed AS no_charge,
+        o.state='confirmed' AND NOT o.disputed AND o.held=0 AND ev.order_id IS NOT NULL
+        AND NOT EXISTS (SELECT FROM club.payment_issue i
+            WHERE (i.tenant,i.venue,i.order_id)=(o.tenant,o.venue,o.id))
+        AND (o.returned=0 OR EXISTS (
+            SELECT FROM club.refund_part f JOIN club.refund_event r USING (tenant,venue,order_id,request_id)
+            WHERE (f.tenant,f.venue,f.order_id)=(o.tenant,o.venue,o.id)
+              AND f.state='confirmed' AND f.amount=o.amount
+              AND r.provider=o.provider AND r.amount=o.amount AND r.outcome='confirmed')) AS verified
+    FROM club.payment_order o
+    LEFT JOIN club.payment_event ev
+      ON (ev.tenant,ev.venue,ev.order_id)=(o.tenant,o.venue,o.id)
+      AND (ev.provider,ev.environment,ev.merchant,ev.provider_payment,ev.amount,ev.currency)=
+          (o.provider,o.environment,o.merchant,o.provider_payment,o.amount,o.currency)
+      AND ev.outcome='confirmed' AND ev.decision='applied';
+ALTER VIEW club.payment_evidence OWNER TO club_payments;
+
+-- Only the refund worker needs to pin the order. Recheck after the lock, in the same transaction.
+CREATE FUNCTION club.lock_payment(t int,v int,p_kind text,p_entry uuid,p_item uuid,
+    p_customer text,p_request uuid,p_revision int,p_provider text,p_amount bigint)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+BEGIN
+    PERFORM FROM club.payment_order
+      WHERE (tenant,venue,kind,entry_id,item_id)=(t,v,p_kind,p_entry,p_item) FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN RETURN false; END IF;
+    RETURN EXISTS (SELECT FROM club.payment_evidence
+      WHERE (tenant,venue,kind,entry_id,item_id)=(t,v,p_kind,p_entry,p_item)
+        AND (customer,request_id,revision,provider,amount)=(p_customer,p_request,p_revision,p_provider,p_amount)
+        AND verified AND returned=0);
+END $$;
+ALTER FUNCTION club.lock_payment(int,int,text,uuid,uuid,text,uuid,int,text,bigint) OWNER TO club_payments;

@@ -112,6 +112,32 @@ internal static class RefundProof
             UPDATE club.payment_order SET returned=0,disputed=false WHERE tenant=1 AND venue=1;
             """,init);
         await cleanup.ExecuteNonQueryAsync();
+        // A terminal refusal releases its reservation. A later contradictory success freezes new
+        // requests for this payment, without losing the outcome of an already accepted request.
+        var declined = Guid.NewGuid();
+        var inFlight = Guid.NewGuid();
+        Expect(await Call(declined,120000)=="pending","full before refusal");
+        Expect(await Call(declined,120000,"declined")=="declined","full refusal");
+        Expect(await Call(inFlight,96000)=="pending","reserve after refusal");
+        var late = Guid.NewGuid();
+        Expect(await Call(declined,120000,"confirmed",late)=="conflict","late success after refusal");
+        Expect(await Call(declined,120000,"confirmed",late)=="duplicate","repeat late success");
+        Expect(await Call(Guid.NewGuid(),1)=="denied","new part on disputed payment");
+        Expect(await Call(Guid.NewGuid(),120000)=="denied","full refund on disputed payment");
+        await Balance(96000,0,2);
+        Expect(await Call(inFlight,96000,"confirmed")=="confirmed","resolve outstanding reservation");
+        await Balance(0,96000,2);
+        Expect(await Call(Guid.NewGuid(),24000)=="denied","dispute must survive settlement");
+        await using var review = new NpgsqlCommand("""
+            SELECT bool_and(disputed=(tenant=1 AND venue=1))
+                AND (SELECT count(*)=1 FROM club.payment_issue WHERE reason='refund_conflict' AND amount=120000)
+                AND (SELECT count(*)=2 AND count(DISTINCT outcome)=2 FROM club.refund_event WHERE request_id=$1)
+                AND (SELECT state='declined' FROM club.refund_part WHERE request_id=$1)
+            FROM club.payment_order
+            """,init);
+        review.Parameters.AddWithValue(declined);
+        Expect(await review.ExecuteScalarAsync() is true,"lost disputed refund evidence");
+        await cleanup.ExecuteNonQueryAsync();
         Console.WriteLine("Refund parts: 35000 + 85000, competing 58000, held unknown, refusal, replay and scope OK.");
     }
 }

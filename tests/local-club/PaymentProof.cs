@@ -101,6 +101,8 @@ internal static class PaymentProof
         }
         Require(await Send(1,1,eventId,"confirmed",120001)=="reused","changed amount");
         Require(await Send(1,1,eventId,"confirmed",120001)=="reused","repeated collision");
+        Require(await Send(1,1,eventId,"confirmed",120002)=="reused","second changed amount");
+        await Expect("SELECT amount=120001 FROM club.payment_issue WHERE reason='reused'","first discrepancy overwritten");
         Require(await Send(1,1,eventId,"confirmed")=="duplicate","original receipt");
         Require(await Send(1,1,Guid.NewGuid(),"declined")=="conflict","conflicting terminal");
         Require(await Send(1,2,Guid.NewGuid(),"confirmed")=="conflict","positive after refusal");

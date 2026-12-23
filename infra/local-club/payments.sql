@@ -127,47 +127,6 @@ CREATE ROLE club_payment_input NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA club TO club_payment_input;
 GRANT EXECUTE ON FUNCTION club.record_payment(int,int,text,text,text,uuid,uuid,uuid,bigint,text,text) TO club_payment_input;
 
--- Check the exact command and its confirmation. The refund worker also pins the order until commit.
-CREATE FUNCTION club.payment_verified(t int,v int,p_kind text,p_entry uuid,p_item uuid,
-    p_customer text,p_request uuid,p_revision int,p_provider text,p_amount bigint,p_lock boolean,p_refunded boolean)
-RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
-DECLARE
-    ord club.payment_order%ROWTYPE;
-BEGIN
-    IF p_lock THEN
-        PERFORM FROM club.payment_order
-          WHERE (tenant,venue,kind,entry_id,item_id)=(t,v,p_kind,p_entry,p_item) FOR UPDATE SKIP LOCKED;
-        IF NOT FOUND THEN RETURN false; END IF;
-    END IF;
-    SELECT * INTO ord FROM club.payment_order
-      WHERE (tenant,venue,kind,entry_id,item_id)=(t,v,p_kind,p_entry,p_item)
-        AND (customer,request_id,revision,provider,amount)=(p_customer,p_request,p_revision,p_provider,p_amount)
-        AND state='confirmed' AND NOT disputed AND held=0
-        AND returned=CASE WHEN p_refunded THEN p_amount ELSE 0 END;
-    IF NOT FOUND THEN RETURN false; END IF;
-    IF p_refunded AND NOT EXISTS (
-        SELECT FROM club.refund_part f WHERE (f.tenant,f.venue,f.order_id)=(t,v,ord.id)
-          AND f.state='confirmed' AND f.amount=p_amount
-          AND EXISTS (SELECT FROM club.refund_event r WHERE
-            (r.tenant,r.venue,r.order_id,r.request_id,r.provider,r.amount)=(t,v,ord.id,f.request_id,p_provider,p_amount)
-            AND r.outcome='confirmed'))
-    THEN RETURN false; END IF;
-    RETURN EXISTS (SELECT FROM club.payment_event WHERE (tenant,venue,order_id)=(t,v,ord.id)
-      AND (provider,environment,merchant,provider_payment,amount,currency)=
-          (ord.provider,ord.environment,ord.merchant,ord.provider_payment,ord.amount,ord.currency)
-      AND outcome='confirmed' AND decision='applied')
-      AND NOT EXISTS (SELECT FROM club.payment_issue WHERE (tenant,venue,order_id)=(t,v,ord.id));
-END $$;
-ALTER FUNCTION club.payment_verified(int,int,text,uuid,uuid,text,uuid,int,text,bigint,boolean,boolean) OWNER TO club_payments;
-
-CREATE FUNCTION club.no_charge(t int,v int,p_entry uuid) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
-    SELECT club.scoped(t,v) IS TRUE AND NOT EXISTS (
-        SELECT FROM club.payment_order WHERE (tenant,venue,kind,entry_id,item_id)=(t,v,'booking',p_entry,p_entry)
-          AND (state<>'declined' OR disputed))
-$$;
-ALTER FUNCTION club.no_charge(int,int,uuid) OWNER TO club_payments;
-
 -- An ordinary pay or paid seat purchase and its synchronous training confirmation commit together.
 -- For an asynchronous provider the verified adapter, not this trigger, must supply the confirmation.
 CREATE FUNCTION club.capture_payment() RETURNS trigger
