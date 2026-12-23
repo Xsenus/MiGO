@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import run_local_club as runner
+from check_club_state import check_roster
 
 
 class StaffRosterTests(unittest.TestCase):
@@ -14,6 +15,28 @@ class StaffRosterTests(unittest.TestCase):
                        {"owner": "Б"}, {"owner": ["А"], "other": []}, {"owner": ["Кто\nКод"]}):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 runner.staff_roster(config)
+
+
+class SavedRosterTests(unittest.TestCase):
+    def test_only_order_and_exact_enrollment_may_change(self):
+        coach = dict(person=5, name="Coach", role="coach", enabled=True, revision=1,
+                     self=False, hours=[10, 14]*7, scheduleVersion=2)
+        peer = dict(coach, person=6, name="Peer", enabled=False, revision=2)
+        finance = dict(coach, person=7, role="finance", name="Finance", hours=None, scheduleVersion=None)
+        original = [coach, peer, finance]
+        added = dict(coach, person=9, name="Extra", hours=[9, 21]*7, scheduleVersion=1)
+        check_roster(original, original[::-1])
+        check_roster(original, [added, finance, peer, coach], extended=True)
+        for field in (dict(name="Changed"), dict(role="owner"), dict(person=8), dict(enabled=True),
+                      dict(revision=3), dict(hours=[11, 14]*7), dict(scheduleVersion=3), dict(self=True)):
+            with self.subTest(field=field), self.assertRaises(AssertionError):
+                check_roster(original, [coach, dict(peer, **field), finance])
+        for rows in (original[:-1], [*original, peer], [*original, added], [coach, peer, peer]):
+            with self.subTest(size=len(rows)), self.assertRaises(AssertionError):
+                check_roster(original, rows)
+        for rows in (original, [*original, dict(added, person=10)], [*original, added, added]):
+            with self.subTest(size=len(rows)), self.assertRaises(AssertionError):
+                check_roster(original, rows, extended=True)
 
 
 class LocalReadinessTests(unittest.TestCase):

@@ -212,8 +212,11 @@ GRANT SELECT,UPDATE(revoked_at) ON migo_session_store.verified_session,
 GRANT SELECT,UPDATE(revision) ON migo_c1_read.tenant_state,migo_c1_read.venue_grant TO club_tariff_guard;
 CREATE FUNCTION club.d2_binding()
 RETURNS TABLE(tenant_id uuid,account_id uuid,venue_id uuid,session_id uuid,admission_id uuid)
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
-    WITH binding AS (
+-- Start at the single bound device and follow its keys. Limit the
+-- planner's join enumeration only inside this function, on each call.
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog,pg_temp SET join_collapse_limit = 1 AS $$
+    WITH binding AS MATERIALIZED (
         SELECT h.tenant,h.venue,h.actor,h.staff_id,h.session_id AS device,true AS staff
         FROM club.tariff_session h
         WHERE h.session_id=nullif(current_setting('club.tariff_session',true),'')::uuid

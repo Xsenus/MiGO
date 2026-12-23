@@ -14,6 +14,19 @@ from check_local_club import Club, choice, command, find, require, slot, visible
 from club_state import installation
 
 
+def check_roster(original, actual, *, extended=False):
+    """Compare every field of the same Home owner's view. Keep duplicate rows visible."""
+    expected = list(original)
+    if extended:
+        expected.append(dict(person=9, name="Extra", role="coach", enabled=True, revision=1,
+                             self=False, hours=[9, 21]*7, scheduleVersion=1))
+
+    def canonical(rows):
+        return sorted(json.dumps(row, sort_keys=True, allow_nan=False) for row in rows)
+
+    require(canonical(actual) == canonical(expected), "Saved staff roster changed")
+
+
 def exercise(api, post, login):
     calendar = api.read("player")
     day, next_day = calendar["days"][1:3]
@@ -98,7 +111,10 @@ def exercise(api, post, login):
     require_codes(api, post, owner)
     customer_login(api, post, "player")
     api.read("player")
-    return admin, first, receipt, hours, api.headers["X-Club-Session"]
+    original = post("/staff", dict(action="team"), owner)["members"]
+    require(len(original) == 8 and next(m for m in original if m["person"] == 5)["hours"] == hours,
+            "Unexpected starting roster")
+    return admin, first, receipt, original, api.headers["X-Club-Session"]
 
 
 def check_state(run, options, clean, repo):
@@ -118,7 +134,7 @@ def check_state(run, options, clean, repo):
             if not saved:
                 saved.extend(exercise(api, post, login))
                 return
-            previous, first, receipt, hours, former = saved
+            previous, first, receipt, roster, former = saved
             api.headers["X-Club-Session"] = former
             api.post("player", statuses=(403,))
             require(post("/options", dict(actor="player", action="read"))["signedIn"] is None, "Restored player ticket")
@@ -126,7 +142,7 @@ def check_state(run, options, clean, repo):
             post("/staff", dict(action="current"), previous, 403)
             login(5, 403)
             owner, admin, peer = login(0), login(2), login(3)
-            require(post("/staff", dict(action="team"), owner)["members"][4]["hours"] == hours, "Lost hours")
+            check_roster(roster, post("/staff", dict(action="team"), owner)["members"], extended=extended)
             calendar = api.read("player")
             require(find(calendar, receipt)["coachId"] == 5, "Lost assignment")
             coach = login(4)
@@ -181,6 +197,12 @@ def check_state(run, options, clean, repo):
                 raise AssertionError("Duplicate account accepted")
             except CalledProcessError as e:
                 require(e.returncode == 2, "Unexpected enrollment failure")
+        # Reopen before retrying. A later successful enrollment must not mask
+        # any partial changes left behind by the rejected batch.
+        args.append_staff, args.staff_codes = None, None
+        with installation(root, None, repo) as config:
+            run(args, clean, root, state=config, verify=check)
+        args.append_staff = new_staff
         extra = root.parent / "new-codes.txt"
         args.staff_codes = extra
         extended = True
@@ -191,4 +213,4 @@ def check_state(run, options, clean, repo):
         with installation(root, None, repo) as config:
             run(args, clean, root, state=config, verify=check)
         require(marker.read_bytes() == original, "Restart rewrote settings")
-    print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, append, rollback and replay OK.")
+    print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, full roster, append, rollback and replay OK.")

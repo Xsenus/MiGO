@@ -674,7 +674,9 @@ internal static class TariffSiteProof
                 attach.Parameters.AddWithValue(owner.View);
                 Require(await attach.ExecuteScalarAsync(ct) is true,"confirmed assignment");
             }
+            await Value("SET LOCAL join_collapse_limit=6");
             await CheckVenueQuery(c,ct);
+            Require(await Value("SHOW join_collapse_limit") is "6","binding leaked planner settings");
             Require(await Value("SELECT count(*) FROM club.tariff_log") is 6L,"own rows");
             Require(await Value("SELECT count(*) FROM club.tariff_sheet(1,1)") is 0L,"other branch");
             Require(await Value("SELECT count(*) FROM club.tariff_sheet(2,1)") is 0L,"other tenant");
