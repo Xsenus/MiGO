@@ -39,6 +39,35 @@ public sealed class ClubSignInTests
     }
 
     [Fact]
+    public void CodeAndSessionRemainValidUntilTheExclusiveDeadline()
+    {
+        var clock = new Clock();
+        var auth = new ClubSignIn(clock);
+        var attempt = auth.Start("guest", 1);
+        clock.Now = clock.Now.AddMilliseconds(119999);
+        var token = auth.Verify("guest", 1, attempt.Id, attempt.Inbox, "");
+        clock.Now = clock.Now.AddMinutes(30).AddMilliseconds(-1);
+        Assert.Equal("guest", auth.Current(token, 1));
+        clock.Now = clock.Now.AddMilliseconds(1);
+        Assert.Null(auth.Current(token, 1));
+    }
+
+    [Fact]
+    public void CorrectFifthAttemptSucceedsOnce()
+    {
+        var auth = new ClubSignIn(new Clock());
+        var attempt = auth.Start("player", 2);
+        var wrong = attempt.Inbox == "000000" ? "999999" : "000000";
+        for (int i = 0; i < 4; i++)
+            Assert.Equal("wrong", Assert.Throws<ClubFailure>(
+                () => auth.Verify("player", 2, attempt.Id, wrong, "")).Code);
+        var token = auth.Verify("player", 2, attempt.Id, attempt.Inbox, "");
+        Assert.Equal("player", auth.Current(token, 2));
+        Assert.Equal("expired", Assert.Throws<ClubFailure>(
+            () => auth.Verify("player", 2, attempt.Id, attempt.Inbox, "")).Code);
+    }
+
+    [Fact]
     public void FifthMissInvalidatesEvenACorrectSubsequentCode()
     {
         var auth = new ClubSignIn(new Clock());
