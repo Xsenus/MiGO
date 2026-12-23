@@ -10,11 +10,12 @@ internal sealed record ClubRequest(string Actor, ClubCommand? Command, ClubComma
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Version, string? Date, string? Start,
-    int? Court, bool? Coach, long? Price, string? Customer, Guid? Invitation = null, string? Provider = null)
+    int? Court, bool? Coach, long? Price, string? Customer, Guid? Invitation = null, string? Provider = null, int? CoachId = null)
 {
     internal bool ValidFor(string actor)
     {
         if (Key == Guid.Empty || actor == "coach" || Provider != null && Action != "pay") return false;
+        if (CoachId is not null && (Coach != true || CoachId<=0 || Invitation is not null)) return false;
         if (Invitation is { } token && (token == Guid.Empty || Action != "book" || actor is not ("player" or "guest")))
             return false;
         bool existing = Id.HasValue && Id.Value != Guid.Empty && Version is > 0;
@@ -37,7 +38,7 @@ internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Versi
 }
 
 internal sealed record ClubEntry(Guid Id, long Number, string Customer, DateTimeOffset Starts, int Court,
-    bool Coach, long Price, string Status, string Payment, int Version)
+    bool Coach, long Price, string Status, string Payment, int Version, int? CoachId = null)
 {
     internal bool CanChange(DateTimeOffset now) => Customer != "openplay" && Starts > now && Status is "confirmed" or "maintenance";
     internal bool CanAttend(DateTimeOffset now) => Customer != "openplay" && Status == "confirmed" && now >= Starts && now < Starts.AddHours(1);
@@ -48,7 +49,7 @@ internal sealed record ClubEntry(Guid Id, long Number, string Customer, DateTime
         var local = ClubRules.Local(Starts);
         return new
         {
-            Id, number = Reference(Number), date = ClubRules.Date(local), start = ClubRules.Time(local), Court, Coach,
+            Id, number = Reference(Number), date = ClubRules.Date(local), start = ClubRules.Time(local), Court, Coach, CoachId,
             game = Customer == "openplay",
             player = Customer switch { "player" => "Саша", "guest" => "Женя", "openplay" => "Open Play", _ => "Ремонт" },
             price = actor == "coach" ? 0 : Price, Status, Version,
@@ -129,6 +130,6 @@ internal static class ClubRules
             throw new ClubFailure("stale");
         return new(old?.Id ?? Guid.NewGuid(), old?.Number ?? 0, old?.Customer ?? cmd.Customer ?? actor,
             starts.ToUniversalTime(), cmd.Court!.Value, cmd.Coach ?? false, price, repair ? "maintenance" : "confirmed",
-            old?.Payment ?? "unpaid", (old?.Version ?? 0) + 1);
+            old?.Payment ?? "unpaid", (old?.Version ?? 0) + 1, cmd.CoachId);
     }
 }

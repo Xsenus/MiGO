@@ -5,6 +5,42 @@ using Npgsql;
 static string Required(string name) =>
     Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException(name);
 
+if (args is ["--resume"])
+{
+    var limited = new NpgsqlConnectionStringBuilder
+    {
+        Host="127.0.0.1", Port=int.Parse(Required("CLUB_PORT")), Database="postgres",
+        Username="club_restart", Password=Required("CLUB_RESTART_PASSWORD"), SslMode=SslMode.Disable,
+        Pooling=false, Timeout=4, CommandTimeout=5
+    };
+    await using var saved = new NpgsqlConnection(limited.ConnectionString);
+    await saved.OpenAsync();
+    await using var transaction = await saved.BeginTransactionAsync();
+    await using var confirm = new NpgsqlCommand("SELECT id=$1 AND format=1 FROM club.installation",saved);
+    confirm.Parameters.AddWithValue(Guid.Parse(Required("CLUB_INSTALLATION")));
+    if (saved.PostgreSqlVersion.Major!=18 || await confirm.ExecuteScalarAsync() is not true)
+        throw new InvalidOperationException("Unknown LocalClub installation");
+    if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } additions)
+    {
+        await using var add = new NpgsqlCommand("SELECT club.enroll($1::jsonb)",saved);
+        add.Parameters.AddWithValue(additions);
+        try { await add.ExecuteNonQueryAsync(); }
+        catch (PostgresException e) when (e.SqlState == "P0001")
+        {
+            Console.Error.WriteLine("Roster rejected. Use unique names per role. No new code was activated.");
+            Environment.ExitCode = 2;
+            return;
+        }
+    }
+    await using var close = new NpgsqlCommand("""
+        UPDATE club.tariff_session SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL
+        """,saved);
+    await close.ExecuteNonQueryAsync();
+    await transaction.CommitAsync();
+    Console.WriteLine("LocalClub account store reopened. Prior sessions closed.");
+    return;
+}
+
 var bootstrap = Required("CLUB_INIT");
 var password = Required("CLUB_PASSWORD");
 if (bootstrap.Length != 64 || password.Length != 64 ||
@@ -70,6 +106,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
     await Run(init, await tariffs.ReadToEndAsync());
+    using var staffSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("staff.sql")!);
+    await Run(init, await staffSql.ReadToEndAsync());
     if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } roster)
     {
         await using var login = new NpgsqlCommand("SELECT set_config('club.login_pass',$1,true)",init);
@@ -81,6 +119,32 @@ await using (var setup = await init.BeginTransactionAsync())
             """,init);
         staff.Parameters.AddWithValue(roster);
         await staff.ExecuteNonQueryAsync();
+        await Run(init, """
+            INSERT INTO club.coach_calendar(tenant,venue,staff_id)
+            SELECT tenant,venue,staff_id FROM club.staff_assignment WHERE actor='coach' AND staff_id>0;
+            """);
+        await using var accounts = new NpgsqlCommand("""
+            INSERT INTO club.staff_account(tenant,venue,actor,staff_id,digest)
+            SELECT 1,1,actor,id,decode(digest,'hex')
+            FROM jsonb_to_recordset($1::jsonb) AS a(id int,actor text,digest text)
+            """,init);
+        accounts.Parameters.AddWithValue(roster);
+        await accounts.ExecuteNonQueryAsync();
+        if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is { } installation)
+        {
+            await using var mark = new NpgsqlCommand("""
+                INSERT INTO club.installation(id,format) VALUES($1,1)
+                RETURNING set_config('club.restart_pass',$2,true)
+                """,init);
+            mark.Parameters.AddWithValue(Guid.Parse(installation));
+            mark.Parameters.AddWithValue(Required("CLUB_RESTART_PASSWORD"));
+            await mark.ExecuteNonQueryAsync();
+            await Run(init, """
+                DO $$ BEGIN
+                  EXECUTE format('ALTER ROLE club_restart PASSWORD %L',current_setting('club.restart_pass'));
+                END $$;
+                """);
+        }
         await Run(init, """
             DO $$ BEGIN
               EXECUTE format('ALTER ROLE club_login PASSWORD %L',current_setting('club.login_pass'));
@@ -124,6 +188,35 @@ static async Task Check(NpgsqlConnection c, string sql, object expected)
     if (!Equals(expected, await new NpgsqlCommand(sql,c).ExecuteScalarAsync()))
         throw new InvalidOperationException("Fixture isolation assertion failed.");
 }
+
+// Matching IDs and different credentials in three scopes. All probes roll back together.
+await using (var probe = await init.BeginTransactionAsync())
+{
+    await Run(init, """
+        INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
+            SELECT tenant,venue,actor,2000000000,tenant::text||venue::text FROM club.access WHERE actor='coach';
+        INSERT INTO club.staff_account(tenant,venue,actor,staff_id,digest)
+            SELECT tenant,venue,actor,staff_id,decode(repeat(display_name,32),'hex')
+            FROM club.staff_assignment WHERE staff_id=2000000000;
+        INSERT INTO club.coach_calendar(tenant,venue,staff_id)
+            SELECT tenant,venue,staff_id FROM club.staff_assignment WHERE staff_id=2000000000;
+        SET LOCAL ROLE club_login;
+        SELECT set_config('club.login_digest',repeat('11',32),true);
+        """);
+    foreach (var (tenant,venue) in new[] { (1,1),(1,2),(2,1) })
+    {
+        await Run(init,$"SET LOCAL club.tenant='{tenant}';SET LOCAL club.venue='{venue}';SET LOCAL ROLE club_login");
+        await Check(init,"SELECT count(*)::int FROM club.staff_account",tenant==1 && venue==1 ? 1 : 0);
+        await Run(init,"RESET ROLE;SET LOCAL ROLE club_runtime;SET LOCAL club.actor='player'");
+        await Check(init,"SELECT label FROM club.coaches() WHERE person=2000000000",$"{tenant}{venue}");
+        await Check(init,"SELECT count(*)::int FROM club.coach_calendar",0);
+        await Run(init,"SET LOCAL club.actor='coach';SET LOCAL club.staff_id='2000000000'");
+        await Check(init,"SELECT count(*)::int FROM club.coaches()",1);
+        await Run(init,"RESET ROLE");
+    }
+    await probe.RollbackAsync();
+}
+Console.WriteLine("Personal schedules: login digest, projections and roster isolated across two clubs and a branch.");
 
 int? pid = null;
 async Task Probe(int tenant, int venue, string profile, int visible, string? sql = null,

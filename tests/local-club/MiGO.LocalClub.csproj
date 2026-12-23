@@ -7,6 +7,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../infra/local-club/staff.sql" LogicalName="staff.sql" />
     <EmbeddedResource Include="../../infra/local-club/tariffs.sql" LogicalName="tariffs.sql" />
     <EmbeddedResource Include="report-limit.sql" LogicalName="report-limit.sql" />
     <EmbeddedResource Include="../../infra/local-club/fixture.sql" LogicalName="fixture.sql" />

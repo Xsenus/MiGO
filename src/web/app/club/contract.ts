@@ -17,6 +17,7 @@ export type Slot = {
   court: number; // 1, 2, 3
   available: boolean;
   elapsed: boolean;
+  availableCoaches?: number[] | null;
   withCoach: boolean; // can book WITH the coach
   price: number; // kopecks
   coachedPrice: number;
@@ -31,6 +32,7 @@ export type Booking = {
   start: string;
   court: number;
   coach: boolean;
+  coachId?: number | null;
   player: string;
   price: number;
   version: number;
@@ -49,7 +51,9 @@ export type ClubNotice = {
   court: number;
   created: string;
 };
+export type Trainer = { id: number; name: string; enabled: boolean; hours: number[] };
 export type Calendar = {
+  coaches?: Trainer[] | null;
   players?: ("player" | "guest")[] | null;
   coachAvailable?: boolean;
   providers: Provider[];
@@ -70,6 +74,7 @@ export type Command = {
   start?: string;
   court?: number;
   coach?: boolean;
+  coachId?: number;
   price?: number;
   customer?: "player" | "guest";
   invitation?: string;
@@ -92,11 +97,16 @@ const flags = (...values: boolean[]) => values.every(value => typeof value === "
 function validCalendar(c: Calendar | undefined) {
   if (!c || !Array.isArray(c.days) || !c.days.length || !Array.isArray(c.slots) || !Array.isArray(c.bookings) ||
       typeof c.coachName !== "string" || typeof c.zone !== "string") return false;
+  if (c.coaches != null && (!Array.isArray(c.coaches) || !c.coaches.every(t =>
+    Number.isInteger(t.id) && t.id > 0 && typeof t.name === "string" && typeof t.enabled === "boolean" &&
+    Array.isArray(t.hours) && t.hours.length === 14 && t.hours.every(Number.isInteger)))) return false;
+  const coaches = new Set(c.coaches?.filter(t => t.enabled).map(t => t.id));
   const days = new Set(c.days);
   const slot = (s: Slot | Booking) => days.has(s.date) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s.start) &&
     Number.isInteger(s.court) && s.court > 0 && money(s.price);
   return c.days.every(d => typeof d === "string" && /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d))) &&
-    c.slots.every(s => slot(s) && money(s.coachedPrice) && flags(s.available, s.elapsed, s.withCoach)) &&
+    c.slots.every(s => slot(s) && money(s.coachedPrice) && flags(s.available, s.elapsed, s.withCoach) &&
+      (c.coaches == null || Array.isArray(s.availableCoaches) && s.availableCoaches.every((id: number) => coaches.has(id)))) &&
     c.bookings.every(b => slot(b) && uuid.test(b.id) && /^MG-\d+$/.test(b.number) &&
       Number.isSafeInteger(b.version) && b.version > 0 && typeof b.player === "string" &&
       flags(b.coach, b.canAttend, b.canChange, b.fullRefund) &&
@@ -123,7 +133,8 @@ export function checkedReply(status: number, reply: Reply, pending?: Pending, lo
   if (row && (row.number !== result.number || row.version < result.version)) throw new Error("stale calendar");
   if (row && row.version === result.version) {
     const differentSlot = cmd.date && (row.date !== cmd.date || row.start !== cmd.start || row.court !== cmd.court);
-    const differentQuote = cmd.price != null && (row.price !== cmd.price || row.coach !== cmd.coach);
+    const differentQuote = cmd.price != null && (row.price !== cmd.price || row.coach !== cmd.coach ||
+      cmd.coachId != null && row.coachId !== cmd.coachId);
     const expected = { book: "confirmed", move: "confirmed", repair: "maintenance", cancel: "cancelled",
       attend: "attended", pay: "confirmed" }[cmd.action];
     if (differentSlot || differentQuote || row.status !== expected || (cmd.action === "pay" && row.payment !== "paid"))

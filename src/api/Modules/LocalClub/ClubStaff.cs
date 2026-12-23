@@ -7,33 +7,23 @@ using Npgsql;
 namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record StaffRequest(string Action, string? Code, int? Person, string? Role, int? Revision, bool? Enabled);
+internal sealed record StaffRequest(string Action, string? Code, int? Person, string? Role, int? Revision, bool? Enabled, int[]? Hours);
 
 internal sealed class ClubStaff
 {
     internal const string Header = "X-Club-Staff";
     internal const string Page = "X-Club-View";
-    internal sealed record Credential(int Id, string Actor, string Digest);
-    private readonly Credential[] credentials;
     private readonly Queue<long> attempts = new();
-    internal bool Enabled => credentials.Length != 0;
-
-    internal ClubStaff()
+    internal bool Enabled { get; } = Environment.GetEnvironmentVariable("CLUB_MODE") switch
     {
-        if (Environment.GetEnvironmentVariable("CLUB_MODE") == "demo") { credentials = []; return; }
-        if (Environment.GetEnvironmentVariable("CLUB_MODE") != "staff" ||
-            JsonSerializer.Deserialize<Credential[]>(Environment.GetEnvironmentVariable("CLUB_LOGINS") ?? "[]")
-                is not { Length: > 0 } rows || rows.Any(x => x.Id <= 0 ||
-                    x.Actor is not ("owner" or "admin" or "coach" or "finance") || x.Digest.Length != 64) ||
-            rows.DistinctBy(x => x.Digest).Count() != rows.Length)
-            throw new InvalidOperationException("Run the private staff launcher.");
-        credentials = rows;
-    }
+        "demo" => false, "staff" => true,
+        _ => throw new InvalidOperationException("Run the private staff launcher.")
+    };
 
     internal static Guid Token(HttpContext http, string header) =>
         Guid.TryParseExact(http.Request.Headers[header].ToString(), "N", out var value) ? value : Guid.Empty;
 
-    internal Credential Verify(string? code)
+    internal string Verify(string? code)
     {
         // One private, loopback-only process. Bound work before examining any credential.
         lock (attempts)
@@ -45,8 +35,7 @@ internal sealed class ClubStaff
         }
         if (code is not { Length: 24 } || !code.All(char.IsAsciiHexDigit)) throw new ClubFailure("denied");
         var hash = SHA256.HashData(Encoding.ASCII.GetBytes(code.ToLowerInvariant()));
-        return credentials.SingleOrDefault(x => CryptographicOperations.FixedTimeEquals(
-            Convert.FromHexString(x.Digest),hash)) ?? throw new ClubFailure("denied");
+        return Convert.ToHexString(hash);
     }
 }
 
@@ -83,9 +72,11 @@ internal sealed partial class ClubStore
         {
             var cmd = await http.Request.ReadFromJsonAsync<StaffRequest>(ct);
             if (cmd is null) throw new ClubFailure("invalid");
-            if (cmd.Action is "team" or "access") return await Team(http,cmd,ct);
+            if (cmd.Code is not null && cmd.Action != "login" || cmd.Hours is not null && cmd.Action != "hours")
+                throw new ClubFailure("invalid");
+            if (cmd.Action is "team" or "access" or "hours") return await Team(http,cmd,ct);
             if (cmd is { Person:not null } or { Role:not null } or { Revision:not null } or { Enabled:not null } ||
-                cmd.Action is not ("login" or "current" or "logout") || cmd.Action != "login" && cmd.Code != null)
+                cmd.Action is not ("login" or "current" or "logout"))
                 throw new ClubFailure("invalid");
             Guid session = ClubStaff.Token(http,ClubStaff.Header);
             Guid view = ClubStaff.Token(http,ClubStaff.Page);
@@ -122,7 +113,19 @@ internal sealed partial class ClubStore
                         """,session);
                     await revoke.ExecuteNonQueryAsync(ct);
                 }
-                actor = identity.Actor;
+                int staffId;
+                await using (var digest = Query(c,"SELECT set_config('club.login_digest',$1,true)",identity))
+                    await digest.ExecuteNonQueryAsync(ct);
+                await using (var account = Query(c,"""
+                    SELECT staff_id,actor FROM club.staff_account
+                    WHERE tenant=1 AND venue=1 AND digest=decode($1,'hex')
+                    """,identity))
+                await using (var row = await account.ExecuteReaderAsync(ct))
+                {
+                    if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
+                    staffId = row.GetInt32(0);
+                    actor = row.GetString(1);
+                }
                 await Bind(c,actor,ct);
                 session = new Guid(RandomNumberGenerator.GetBytes(16));
                 view = Guid.NewGuid();
@@ -131,7 +134,7 @@ internal sealed partial class ClubStore
                     SELECT $1,tenant,venue,actor,staff_id,$2,clock_timestamp()+interval '30 minutes',actor IN ('owner','admin')
                     FROM club.staff_assignment WHERE tenant=1 AND venue=1 AND actor=$3 AND staff_id=$4 AND enabled
                     FOR SHARE
-                    """,session,view,actor,identity.Id);
+                    """,session,view,actor,staffId);
                 if (await issue.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("denied");
             }
             else
@@ -156,7 +159,7 @@ internal sealed partial class ClubStore
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
         catch (ClubFailure e)
         {
-            int status = e.Code switch { "limit"=>429, "denied"=>403, "stale"=>409, _=>400 };
+            int status = e.Code switch { "limit"=>429, "denied"=>403, "stale" or "scheduled"=>409, _=>400 };
             return Results.Json(new { error=e.Code },statusCode:status);
         }
         catch (NpgsqlException) { return Results.Json(new { error="unavailable" },statusCode:503); }
@@ -167,6 +170,26 @@ internal sealed partial class ClubStore
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
         await BindWeb(c,"owner",http,ct);
+        if (cmd.Action=="hours")
+        {
+            if (cmd.Person is not > 0 || cmd.Revision is not > 0 || cmd.Role!="coach" || cmd.Enabled is not null
+                || cmd.Hours is not { Length:14 }) throw new ClubFailure("invalid");
+            await using var shift = Query(c,"""
+                SELECT club.valid_hours($3) FROM club.coach_calendar c
+                JOIN club.staff_assignment a USING(tenant,venue,actor,staff_id)
+                WHERE c.tenant=1 AND c.venue=1 AND c.staff_id=$1 AND c.revision=$2 AND a.enabled
+                FOR UPDATE OF c FOR SHARE OF a
+                """,cmd.Person.Value,cmd.Revision.Value,cmd.Hours);
+            if (await shift.ExecuteScalarAsync(ct) is not bool valid) throw new ClubFailure("stale");
+            if (!valid) throw new ClubFailure("invalid");
+            await using var conflicts = Query(c,"SELECT club.shift_conflict($1,$2)",cmd.Person.Value,cmd.Hours);
+            if (await conflicts.ExecuteScalarAsync(ct) is true) throw new ClubFailure("scheduled");
+            await using var save = Query(c,"""
+                UPDATE club.coach_calendar SET hours=$2
+                WHERE tenant=1 AND venue=1 AND staff_id=$1 AND hours<>$2
+                """,cmd.Person.Value,cmd.Hours);
+            await save.ExecuteNonQueryAsync(ct);
+        }
         if (cmd.Action=="access")
         {
             if (cmd.Person is not > 0 || cmd.Revision is not > 0 || cmd.Enabled is null ||
@@ -180,13 +203,16 @@ internal sealed partial class ClubStore
         }
         var members = new List<object>();
         await using (var q = Query(c,"""
-            SELECT staff_id,display_name,actor,enabled,revision,staff_id=club.staff_id()
-            FROM club.staff_assignment WHERE tenant=1 AND venue=1 ORDER BY staff_id,actor
+            SELECT staff_id,display_name,actor,enabled,a.revision,staff_id=club.staff_id(),c.hours,c.revision
+            FROM club.staff_assignment a LEFT JOIN club.coach_calendar c USING(tenant,venue,actor,staff_id)
+            WHERE tenant=1 AND venue=1 ORDER BY staff_id,actor
             """))
         await using (var r = await q.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct))
                 members.Add(new { person=r.GetInt32(0), name=r.GetString(1), role=r.GetString(2),
-                    enabled=r.GetBoolean(3), revision=r.GetInt32(4), self=r.GetBoolean(5) });
+                    enabled=r.GetBoolean(3), revision=r.GetInt32(4), self=r.GetBoolean(5),
+                    hours=r.IsDBNull(6) ? null : r.GetFieldValue<int[]>(6),
+                    scheduleVersion=r.IsDBNull(7) ? (int?)null : r.GetInt32(7) });
         await CommitWeb(tx,http,"owner",ct);
         return Results.Json(new { members });
     }

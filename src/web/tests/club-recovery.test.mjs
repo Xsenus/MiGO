@@ -43,6 +43,15 @@ test("wrong key, mode, run, malformed calendar and contradictory outcomes remain
   }
 });
 
+test("a booking receipt must agree with the selected trainer even if the price is the same", () => {
+  const cmd = { ...pending.command, action: "move", coach: true, coachId: 5, price: booking.price };
+  const entry = { ...booking, coach: true, coachId: 5 };
+  const outcome = row => ({ ...reply, calendar: { ...calendar, bookings: [row] } });
+  assert.equal(checkedReply(200, outcome(entry), { run, command: cmd }, true).result, result);
+  assert.throws(() => checkedReply(200, outcome({ ...entry, coachId: 6 }), { run, command: cmd }, true));
+  assert.throws(() => checkedReply(200, outcome({ ...entry, coachId: null }), { run, command: cmd }, true));
+});
+
 test("a previous run can only return a reset with a fresh calendar", () => {
   const reset = { ...reply, result: undefined, error: "reset" };
   assert.throws(() => checkedReply(409, reset, pending, true));

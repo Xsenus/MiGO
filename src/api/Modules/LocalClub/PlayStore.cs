@@ -214,15 +214,22 @@ internal sealed partial class ClubStore
             throw new ClubFailure("stale");
         var row = new GameRow(Guid.NewGuid(), 1, cmd.Court!.Value, cmd.Coach!.Value, game);
         await ClaimOffer(c, start, row.Court, row.Coach, null, ct);
+        int? trainer = null;
+        if (row.Coach)
+        {
+            await using var profile = Query(c,"SELECT club.staff_id()>0");
+            if (await profile.ExecuteScalarAsync(ct) is true) trainer = await TakeCoach(c,0,start,null,ct);
+        }
         await using var create = Query(c, """
             WITH reserved AS (
-                INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)
-                VALUES(1,1,$1,'openplay',$2,$3,$4,$5,0,'confirmed','unpaid',1) RETURNING id
+                INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version,coach_id)
+                VALUES(1,1,$1,'openplay',$2,$3,$4,$5,0,'confirmed','unpaid',1,$7) RETURNING id
             )
             INSERT INTO club.game(tenant,venue,id,starts,court,coach,revision,roster)
             SELECT 1,1,id,$4,$2,$3,1,$6::jsonb FROM reserved
             """, row.Id, row.Court, row.Coach, start.UtcDateTime, start.AddHours(1).UtcDateTime,
             JsonSerializer.Serialize(game));
+        create.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer,(object?)trainer ?? DBNull.Value);
         await create.ExecuteNonQueryAsync(ct);
         return row;
     }

@@ -6,16 +6,12 @@ from uuid import uuid4
 from check_local_club import Club, choice, require
 
 
-def check_staff(port, key, codes, roster):
-    api = Club(port, key)
-    calendar = api.read("player")
-    days = calendar["days"]
-
+def staff_client(api, codes):
     def post(path, body, who=None, expected=200):
         headers = dict(api.headers)
         if who:
             headers.update({"X-Club-Staff": who[0], "X-Club-View": who[1]})
-        c = HTTPConnection("127.0.0.1", port, timeout=10)
+        c = HTTPConnection("127.0.0.1", api.port, timeout=10)
         try:
             c.request("POST", "/local/club"+path, json.dumps(body), headers)
             r = c.getresponse()
@@ -35,6 +31,14 @@ def check_staff(port, key, codes, roster):
     def login(index, expected=200, previous=None):
         return post("/staff", dict(action="login", code=codes[index]), previous, expected)
 
+    return post, login
+
+
+def check_staff(port, key, codes, roster):
+    api = Club(port, key)
+    calendar = api.read("player")
+    days = calendar["days"]
+    post, login = staff_client(api, codes)
     post("/staff", dict(action="login", code="0"*24), expected=403)
     post("/staff", dict(action="login", code=codes[2], actor="owner"), expected=400)
     post("/staff", dict(action="login", code=codes[2], role="owner"), expected=400)

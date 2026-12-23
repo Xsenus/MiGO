@@ -8,7 +8,7 @@ import { actions, initial, roles, selected, useCalendar, usePendingNavigation } 
 import { useAccessChange } from "./access-change";
 import { Payment, providers } from "./payment";
 import { Poster, Wordmark } from "./club-art";
-import { amount, day, Dates, period, price, Schedule } from "./club-schedule";
+import { amount, CoachWeek, day, Dates, period, price, Schedule } from "./club-schedule";
 import s from "./club.module.css";
 
 type Review = { command: Omit<Command, "key">; booking?: Booking };
@@ -136,7 +136,8 @@ function ReviewDialog({ review, coachName, options, close, submit }: {
   );
 }
 
-function Reservation({ booking, actor, blocked, move, review }: {
+function Reservation({ booking, actor, blocked, move, review, coachName }: {
+  coachName?: string;
   booking: Booking; actor: Actor; blocked: boolean; move: () => void; review: (item: Review) => void;
 }) {
   const { status, id, version, payment } = booking;
@@ -152,7 +153,7 @@ function Reservation({ booking, actor, blocked, move, review }: {
       </div>
       <h3>{day(booking.date)} · {period(booking.start)}</h3>
       <p>Корт {booking.court}{!repair && <>
-        {booking.player && " · " + booking.player}{booking.coach && " · С тренером"}
+        {booking.player && " · " + booking.player}{booking.coach && !locked && " · " + (coachName ?? "С тренером")}
       </>}</p>
       {booking.game && admin && !blocked && <a href="/club/play">К открытым играм</a>}
       {!locked && !repair && !booking.game && <div className={s.line}>
@@ -180,6 +181,9 @@ export default function Club() {
   const club = useCalendar();
   const { actor, calendar, draft, change, pending, busy, offline, notice } = club;
   const [review, setReview] = useState<Review>();
+  const [person, filterPerson] = useState("");
+  const [status, filterStatus] = useState("");
+  function resetFilters() { filterPerson(""); filterStatus(""); }
   const admin = actor === "admin";
   const trainer = actor === "coach";
   const player = !admin && !trainer;
@@ -192,14 +196,18 @@ export default function Club() {
   const moving = draft.move && calendar?.bookings.find(b => b.id === draft.move?.id);
   const total = slot && !draft.repair ? amount(slot, draft) : undefined;
   const wrongPrice = slot && moving?.payment === "paid" && total !== moving.price;
-  const records = calendar?.bookings.filter(b => player || b.date === draft.date) ?? [];
+  const coachName = (id?: number | null) => calendar?.coaches?.find(t => t.id === id)?.name;
+  const dayRecords = calendar?.bookings.filter(b => player || b.date === draft.date) ?? [];
+  const filtering = admin && calendar?.coaches && (person || status);
+  const records = filtering ? dayRecords.filter(b => (!person || b.coachId === Number(person)) &&
+    (!status || b.status === status)) : dayRecords;
   const heading = player ? "Мои брони" : trainer ? "Мои тренировки" : "Записи на день";
   const target = notice?.id && records.some(b => b.id === notice.id) ? "#booking-" + notice.id : "#records";
 
   function check() {
     if (!slot || locked || wrongPrice) return;
     const time = { date: slot.date, start: slot.start, court: slot.court };
-    const quote = { ...time, coach: draft.coach, price: total };
+    const quote = { ...time, coach: draft.coach, coachId: draft.coachId, price: total };
     if (draft.repair && admin) setReview({ command: { ...time, action: "repair" } });
     else if (draft.move && moving) {
       setReview({ booking: moving, command: { ...quote, action: "move", id: moving.id, version: moving.version } });
@@ -266,7 +274,10 @@ export default function Club() {
           {calendar && <>
             <fieldset className={s.schedule} disabled={busy || !!pending} data-club-calendar=""
               aria-label="Расписание" aria-busy={busy}>
-              <Dates calendar={calendar} draft={draft} change={change}/>
+              {trainer && calendar.coaches?.length ? <>
+                <h2 id="days" tabIndex={-1}>Мои смены</h2>
+                <CoachWeek calendar={calendar} draft={draft} change={change}/>
+              </> : <Dates calendar={calendar} draft={draft} change={change}/>}
               <div className={s.meta}>
                 <span>Время клуба · {calendar.zone === "Asia/Novosibirsk" ? "Новосибирск" : calendar.zone}</span>
                 <button type="button" disabled={offline} onClick={club.refresh}>
@@ -276,14 +287,14 @@ export default function Club() {
                   </svg>Обновить
                 </button>
               </div>
-              {!trainer && <Schedule calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
+              {!trainer && <Schedule reveal={resetFilters} calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
             </fieldset>
 
             {!trainer && <div className={s.summary} aria-label="Выбор" role="group">
               <div aria-live="polite">
                 <span>{draft.date && day(draft.date)}{slot && " · Корт " + slot.court}</span>
                 <strong>{slot ? period(slot.start) : moving ? "Выберите новое время" : "Выберите время"}</strong>
-                {slot && <span>{draft.repair ? "Ремонт" : draft.coach ? "С тренером" : "Без тренера"}</span>}
+                {slot && <span>{draft.repair ? "Ремонт" : draft.coach ? coachName(draft.coachId) ?? "С тренером" : "Без тренера"}</span>}
                 {total != null && <b>{price(total)}</b>}
                 {wrongPrice && <span>Выберите время за {price(moving.price)}</span>}
               </div>
@@ -293,16 +304,34 @@ export default function Club() {
 
             <div className={s.records} id="records" tabIndex={-1} role="region" aria-labelledby="record-heading">
               <div className={s.line}>
-                <h2 id="record-heading">{heading}</h2>
+                <h2 id="record-heading">{heading}{trainer && draft.date && calendar.coaches && " · " + day(draft.date)}</h2>
                 <a href="#days">К датам&nbsp;↑</a>
               </div>
+              {admin && calendar.coaches && <div className={s.filters} role="group" aria-label="Фильтры записей">
+                <label>Статус
+                  <select name="record-status" value={status} onChange={event => filterStatus(event.target.value)}>
+                    <option value="">Все статусы</option>
+                    {Object.entries(statuses).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+                  </select>
+                </label>
+                <label>Тренер
+                  <select name="record-coach" value={person} onChange={event => filterPerson(event.target.value)}>
+                    <option value="">Все записи</option>
+                    {calendar.coaches.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                </label>
+              </div>}
+              {filtering && <div className={s.line}>
+                <span role="status">Найдено {records.length} из {dayRecords.length}</span>
+                <button onClick={resetFilters}>Сбросить фильтры</button>
+              </div>}
               {records.length === 0 ?
-                <p className={s.empty}>{player ? "У вас пока нет броней. Выберите корт и время." : "На этот день записей нет."}</p> :
+                <p className={s.empty}>{player ? "У вас пока нет броней. Выберите корт и время." : filtering ? "Нет записей по выбранным условиям." : "На этот день записей нет."}</p> :
                 <div className={s.list}>
                   {records.map(booking => (
-                    <Reservation key={booking.id} booking={booking} actor={actor} blocked={locked} review={setReview}
+                    <Reservation key={booking.id} booking={booking} coachName={coachName(booking.coachId)} actor={actor} blocked={locked} review={setReview}
                       move={() => {
-                        change({ ...initial, date: booking.date, coach: booking.coach,
+                        change({ ...initial, date: booking.date, coach: booking.coach, coachId: booking.coachId ?? undefined,
                           move: { id: booking.id, version: booking.version } });
                         document.getElementById("days")?.focus();
                       }}/>
@@ -313,9 +342,11 @@ export default function Club() {
         </div>
       </main>
       <footer className={s.footer}>Тестовые данные · Без реальных бронирований и списаний</footer>
-      {review && calendar && <ReviewDialog review={review} options={calendar.providers ?? []} coachName={calendar.coachName}
+      {review && calendar && <ReviewDialog review={review} options={calendar.providers ?? []}
+        coachName={coachName(review.command.coachId ?? review.booking?.coachId) ?? calendar.coachName}
         close={() => setReview(undefined)} submit={command => {
           setReview(undefined);
+          resetFilters();
           void club.submit(command);
         }}/>}
     </div>

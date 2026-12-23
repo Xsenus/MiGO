@@ -28,6 +28,7 @@ export type Draft = {
   court?: number;
   start?: string;
   coach: boolean;
+  coachId?: number;
   repair: boolean;
   customer: "player" | "guest";
   move?: Pick<Command, "id" | "version">;
@@ -36,8 +37,11 @@ export const initial: Draft = { coach: false, repair: false, customer: "player" 
 type Notice = { text: string; error?: boolean; id?: string };
 
 export function available(slot: Slot, draft: Draft, moving?: Booking) {
-  const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start;
-  return slot.available && (!draft.coach || slot.withCoach || !!sameLesson);
+  const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start &&
+    (moving.coachId ?? undefined) === draft.coachId;
+  const free = slot.availableCoaches == null ? slot.withCoach :
+    draft.coachId != null && slot.availableCoaches.includes(draft.coachId);
+  return slot.available && (!draft.coach || free || !!sameLesson);
 }
 
 export function selected(calendar: Calendar, draft: Draft) {
@@ -91,6 +95,7 @@ function restore(actor: Actor): Draft {
     start: typeof d.start === "string" ? d.start : undefined,
     customer: actor === "admin" && d.customer === "guest" ? "guest" : "player",
     coach: !repair && d.coach === true, move, repair,
+    coachId: !repair && d.coach && Number.isInteger(d.coachId) ? d.coachId : undefined,
   };
 }
 
@@ -98,11 +103,12 @@ function reconcile(calendar: Calendar, draft: Draft) {
   const date = draft.date && calendar.days.includes(draft.date) ? draft.date :
     calendar.slots.find(slot => available(slot, draft))?.date ?? calendar.days[0];
   if (!draft.move && !draft.repair && calendar.players?.length && !calendar.players.includes(draft.customer)) {
-    return { draft: { ...draft, date, customer: calendar.players[0], start: undefined, coach: false },
+    return { draft: { ...draft, date, customer: calendar.players[0], start: undefined, coach: false, coachId: undefined },
       warning: "Игрок больше недоступен. Проверьте профиль и выберите время заново." };
   }
-  if (draft.coach && calendar.coachAvailable === false) {
-    return { draft: { ...draft, date, coach: false, start: undefined },
+  if (draft.coach && (calendar.coachAvailable === false || (calendar.coaches
+    ? !calendar.coaches.some(t => t.enabled && t.id === draft.coachId) : draft.coachId != null))) {
+    return { draft: { ...draft, date, coach: false, coachId: undefined, start: undefined },
       warning: "Тренер больше недоступен. Выберите время заново." };
   }
   const move = draft.move;

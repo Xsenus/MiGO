@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { Poster, Wordmark } from "../club-art";
+import { clock } from "../club-schedule";
 import { clubFetch } from "../contract";
 import { roles, StaffContext, type Staff } from "./access";
 import c from "../club.module.css";
 import s from "./staff.module.css";
 
-type Member = { person: number; role: Staff["actor"]; name: string; enabled: boolean; revision: number; self: boolean };
+type Member = { person: number; role: Staff["actor"]; name: string; enabled: boolean; revision: number; self: boolean;
+  hours?: number[]; scheduleVersion?: number };
 const home = "/club/staff";
 const publicPaths = ["/club", "/club/play", "/club/wait", "/club/login", "/club/channels"];
 const sections = {
@@ -25,6 +27,7 @@ async function send(body: object, signal?: AbortSignal) {
     method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
   });
+  if (response.status === 409 && (await response.json()).error === "scheduled") throw new Error("scheduled");
   if (!response.ok) throw new Error(String(response.status));
   return response.json();
 }
@@ -63,7 +66,7 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
       <Poster staff/>
       <form className={s.form} onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
         <h2>Вход для сотрудников</h2>
-        <p>Скопируйте свой код из файла доступа к этому запуску клуба.</p>
+        <p>Скопируйте свой код из файла доступа к тестовому клубу.</p>
         <label htmlFor="staff-code">Личный код</label>
         <input id="staff-code" name="code" ref={input} type="password" autoComplete="off" autoCapitalize="none"
           spellCheck={false} required readOnly={busy} maxLength={64} aria-describedby="login-note"/>
@@ -75,7 +78,87 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
   </div>;
 }
 
+const weekdays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+const fromHours = Array.from({ length: 12 }, (_, i) => i + 9);
+
+function EditWeek({ member, close }: { member: Member; close: (members?: Member[], refreshed?: boolean) => void }) {
+  const [hours, setHours] = useState(member.hours!);
+  const [notice, setNotice] = useState("");
+  const [reload, setReload] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLDialogElement>(null);
+  const message = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  useEffect(() => { if (notice) message.current?.focus(); }, [notice]);
+  function dismiss(rows?: Member[]) {
+    ref.current?.close();
+    close(rows, reload);
+  }
+  function change(index: number, from: number, until: number) {
+    const next = hours.slice();
+    next[index] = from;
+    next[index + 1] = from ? Math.max(from + 1, until || 21) : 0;
+    setHours(next);
+    setNotice("");
+  }
+  async function save() {
+    if (busy) return;
+    setNotice("");
+    setBusy(true);
+    try {
+      const data = await send(reload ? { action: "team" } : { action: "hours", role: member.role,
+        person: member.person, revision: member.scheduleVersion, hours });
+      dismiss(data.members);
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : "";
+      if (problem === "409") {
+        setReload(true);
+        setNotice("График изменился или сотрудник отключён. Обновите список и откройте график заново.");
+      } else if (problem === "scheduled") {
+        setNotice("На это время уже есть запись. Оставьте часы занятия в графике или сначала перенесите его.");
+      } else setNotice("Не удалось подтвердить график. Проверьте соединение и повторите попытку.");
+    } finally { setBusy(false); }
+  }
+  return <dialog ref={ref} className={c.review + " " + s.editor} aria-labelledby="week-title"
+    onCancel={event => { event.preventDefault(); if (!busy) dismiss(); }}>
+    <div className={c.line}>
+      <h2 id="week-title">Рабочая неделя</h2>
+      <button className={c.close} aria-label="Закрыть" disabled={busy} onClick={() => dismiss()}>×</button>
+    </div>
+    <p><b>{member.name}</b></p>
+    <p>Время Новосибирска. График повторяется каждую неделю.</p>
+    <div className={s.week}>
+      {weekdays.map((day, i) => {
+        const index = i * 2, from = hours[index], until = hours[index + 1];
+        return <div key={day}>
+          <b>{day}</b>
+          <select name={"from-" + i} aria-label={day + " · Начало"} disabled={busy || reload} value={from}
+            onChange={event => change(index, Number(event.target.value), until)}>
+            <option value={0}>Выходной</option>
+            {fromHours.map(h => <option key={h} value={h}>{clock(h)}</option>)}
+          </select>
+          {from > 0 && <select name={"until-" + i} aria-label={day + " · Конец"} disabled={busy || reload} value={until}
+            onChange={event => change(index, from, Number(event.target.value))}>
+            {fromHours.filter(h => h >= from).map(h => <option key={h} value={h+1}>{clock(h+1)}</option>)}
+          </select>}
+        </div>;
+      })}
+    </div>
+    <p role="alert" tabIndex={-1} ref={message} className={s.error}>{notice}</p>
+    <div className={c.operations}>
+      <button disabled={busy} onClick={() => dismiss()}>Отмена</button>
+      <button className={c.primary} disabled={busy || !reload && hours.every((h,i) => h === member.hours![i])}
+        onClick={() => void save()}>{busy ? "Проверяем…" : reload ? "Обновить список" : "Сохранить график"}</button>
+    </div>
+  </dialog>;
+}
+
 function Team() {
+  const [editing, setEditing] = useState<Member>();
   const [members, setMembers] = useState<Member[]>();
   const [confirm, setConfirm] = useState<Member>();
   const [notice, setNotice] = useState("");
@@ -120,7 +203,13 @@ function Team() {
     <p ref={result} tabIndex={-1} role="status">{busy ? "Проверяем доступ…" : notice}</p>
     {!members && !busy && <button onClick={() => void load()}>Обновить список</button>}
     {members && <ul>{members.map(member => <li key={member.person + member.role}>
-      <div><b>{member.name}{member.self ? " · Вы" : ""}</b><span>{roles[member.role]}</span></div>
+      <div><b>{member.name}{member.self ? " · Вы" : ""}</b><span>{roles[member.role]}</span>
+        {member.hours && member.enabled && <button className={s.edit} disabled={busy || !!confirm}
+          aria-label={"Рабочий график · " + member.name} aria-haspopup="dialog"
+          onClick={event => { action.current = event.currentTarget; setNotice(""); setEditing(member); }}>
+          Рабочий график
+        </button>}
+      </div>
       <strong className={member.enabled ? s.active : s.paused}>{member.enabled ? "Есть доступ" : "Приостановлен"}</strong>
       {confirm === member && <div className={s.confirm}>
         <p>{member.enabled ? "Завершить все сеансы сотрудника и приостановить доступ?"
@@ -136,6 +225,14 @@ function Team() {
         {member.enabled ? "Приостановить" : "Восстановить"}
       </button>}
     </li>)}</ul>}
+    {editing && <EditWeek member={editing} close={(rows, refreshed) => {
+      if (rows) {
+        setMembers(rows);
+        setNotice(refreshed ? "Список сотрудников обновлён." : editing.name + " · График сохранён.");
+      }
+      setEditing(undefined);
+      if (!rows) action.current?.focus();
+    }}/>}
   </section>;
 }
 

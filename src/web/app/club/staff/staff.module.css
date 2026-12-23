@@ -53,6 +53,23 @@
 .active { color: var(--ring); }
 .paused { color: var(--warn); }
 .confirm { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.team .edit { width: fit-content; margin-top: 6px; }
+.team .editor { width: min(34rem, calc(100% - 24px)); }
+.week { margin-block: 16px; }
+.week > div {
+  padding-block: 6px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+  align-items: center;
+  grid-template-columns: minmax(0,1fr) 8.5rem 6.5rem;
+}
+.week select { width: 100%; }
+@media (max-width: 31rem) {
+  .week > div { grid-template-columns: 1fr minmax(0,.8fr); gap: 4px 8px; }
+  .week b { grid-column: 1/-1; font-size: .875rem; }
+  .week select { padding-inline: 5px; }
+}
 .confirm p { flex: 1 1 18rem; }
 @media (max-width: 46rem) {
   .login { grid-template-columns: minmax(0, 1fr); }

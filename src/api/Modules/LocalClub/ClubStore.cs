@@ -38,10 +38,10 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         return new((DateTime)(await time.ExecuteScalarAsync(ct))!);
     }
 
-    private const string Fields = "id,number,customer,starts,court,coach,price,status,payment,version";
+    private const string Fields = "id,number,customer,starts,court,coach,price,status,payment,version,coach_id";
     private static ClubEntry Read(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetInt64(1), r.GetString(2),
         new DateTimeOffset(r.GetDateTime(3)), r.GetInt32(4), r.GetBoolean(5), r.GetInt64(6),
-        r.GetString(7), r.GetString(8), r.GetInt32(9));
+        r.GetString(7), r.GetString(8), r.GetInt32(9), r.IsDBNull(10) ? null : r.GetInt32(10));
 
     internal async Task<object> Calendar(HttpContext http, string actor, CancellationToken ct)
     {
@@ -56,7 +56,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             SELECT e.id,e.number,e.customer,e.starts,e.court,e.coach,e.price,e.status,
                 CASE WHEN e.payment='requested' AND e.status='cancelled' AND a.version=e.version
                     AND a.customer=e.customer AND a.amount=e.price AND a.currency='RUB' AND a.provider=e.provider
-                    THEN 'refunded' ELSE e.payment END,e.version,e.provider
+                    THEN 'refunded' ELSE e.payment END,e.version,e.coach_id,e.provider
             FROM club.entry e LEFT JOIN club.refund_ack a
               ON (a.tenant,a.venue,a.entry_id)=(e.tenant,e.venue,e.id)
             WHERE e.tenant=1 AND e.venue=1 AND e.starts >= $1 AND e.starts < $2
@@ -66,7 +66,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             bookings.Parameters.AddWithValue(first.UtcDateTime);
             bookings.Parameters.AddWithValue(last.UtcDateTime);
             await using var reader = await bookings.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct)) entries.Add(Read(reader).Show(actor, now, reader.IsDBNull(10) ? null : reader.GetString(10)));
+            while (await reader.ReadAsync(ct)) entries.Add(Read(reader).Show(actor, now, reader.IsDBNull(11) ? null : reader.GetString(11)));
         }
         var taken = new HashSet<(DateTime, int)>();
         var lessons = new HashSet<DateTime>();
@@ -103,7 +103,10 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                     deliveries = JsonSerializer.Deserialize<JsonElement>(reader.GetString(4)) });
             }
         var profiles = await Profiles(c, ct);
-        var coachAvailable = profiles.Contains("coach");
+        bool personal = http.RequestServices.GetRequiredService<ClubStaff>().Enabled;
+        var coaches = personal ? await Coaches(c,ct) : null;
+        var training = personal ? await Lessons(c,first,last,ct) : null;
+        var coachAvailable = profiles.Contains("coach") && (coaches is null || coaches.Any(x => x.Enabled));
         var sheet = await Prices(c,ClubSite.Home,ct);
         var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
         await CommitWeb(tx,http,actor,ct);
@@ -115,9 +118,14 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             var day = first.AddDays(d);
             var date = ClubRules.Date(day);
             days.Add(date);
+            if (personal && actor == "coach") continue;
             for (int h = 9; h < 21; h++)
             {
                 var start = day.AddHours(h);
+                int[]? availableCoaches = coaches is null ? null :
+                    !coachAvailable || start <= now || training!.Contains((start.UtcDateTime,0)) ? [] :
+                    coaches.Where(x => x.Works(start) && !training.Contains((start.UtcDateTime,x.Id)))
+                        .Select(x => x.Id).ToArray();
                 for (int court = 1; court <= 3; court++)
                 {
                     var (price,supplement) = sheet.Quote(start,court);
@@ -125,16 +133,18 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                     slots.Add(new
                     {
                         date, start = ClubRules.Time(start), court, available, price, elapsed = start <= now,
-                        withCoach = coachAvailable && available && !lessons.Contains(start.UtcDateTime),
+                        availableCoaches,
+                        withCoach = coachAvailable && available &&
+                            (availableCoaches?.Length > 0 || !personal && !lessons.Contains(start.UtcDateTime)),
                         coachedPrice = price + supplement
                     });
                 }
             }
         }
-        return new { providers = options.Providers, players, coachAvailable, days, slots, bookings = entries, notices, coachName = "Алексей", zone = ClubRules.Zone };
+        return new { providers = options.Providers, players, coachAvailable, coaches, days, slots, bookings = entries, notices, coachName = personal ? "Тренер клуба" : "Алексей", zone = ClubRules.Zone };
     }
 
-    // LocalClub has exactly four resources per whole hour: the coach (0) and courts 1..3.
+    // Queue and game locks share one hour gate for all trainers (0) and separate courts 1..3.
     // Include both ends of a move, even when only the court changes.
     internal static int[] SlotKeys(DateTimeOffset starts, int court, bool coach)
     {
@@ -234,16 +244,25 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         if (cmd.Action is "book" or "move")
         {
             if (actor == "admin") await RequireActive(c, next.Customer, ct);
-            if (next.Coach) await RequireActive(c, "coach", ct);
+            if (next.Coach)
+            {
+                await RequireActive(c, "coach", ct);
+                if (http.RequestServices.GetRequiredService<ClubStaff>().Enabled)
+                {
+                    if (cmd.CoachId is null && cmd.Invitation is null) throw new ClubFailure("invalid");
+                    next = next with { CoachId=await TakeCoach(c,cmd.CoachId ?? 0,next.Starts,old?.Id,ct) };
+                }
+                else if (cmd.CoachId is not null) throw new ClubFailure("invalid");
+            }
         }
         if (cmd.Action is "book" or "move" or "repair")
             await ClaimOffer(c, next.Starts, next.Court, next.Coach, cmd.Invitation, ct);
         var sql = old is null ? """
-            INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer)
-            VALUES(1,1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING number
+            INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer,coach_id)
+            VALUES(1,1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING number
             """ : """
             UPDATE club.entry SET court=$2,coach=$3,starts=$4,ends=$5,price=$6,status=$7,payment=$8,version=$9,
-                provider=coalesce($11,provider)
+                coach_id=$11,provider=coalesce($12,provider)
             WHERE tenant=1 AND venue=1 AND id=$1 AND version=$10 RETURNING number
             """;
         await using var change = new NpgsqlCommand(sql,c);
@@ -257,6 +276,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         change.Parameters.AddWithValue(next.Payment);
         change.Parameters.AddWithValue(next.Version);
         change.Parameters.AddWithValue(old is null ? (object)next.Customer : old.Version);
+        change.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer,(object?)next.CoachId ?? DBNull.Value);
         if (old is not null)
             change.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)provider ?? DBNull.Value);
         if (await change.ExecuteScalarAsync(ct) is not long number) throw new ClubFailure("stale");

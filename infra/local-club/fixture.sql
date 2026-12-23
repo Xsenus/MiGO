@@ -53,13 +53,14 @@ CREATE FUNCTION club.allowed(t int, v int) RETURNS boolean LANGUAGE sql STABLE A
         SELECT FROM club.access WHERE tenant=t AND venue=v AND actor=club.actor() AND enabled AND NOT archived)
 $$;
 
--- Exactly one court and zero or one fixed coach. Both claims are inseparable.
+-- Exactly one court and zero or one coach. Both claims are inseparable.
 CREATE TABLE club.entry (
     tenant int NOT NULL, venue int NOT NULL, id uuid NOT NULL,
     number bigint GENERATED ALWAYS AS IDENTITY,
     customer text NOT NULL,
     court int NOT NULL CHECK (court BETWEEN 1 AND 3),
     coach boolean NOT NULL,
+    coach_id int CHECK(coach_id IS NULL OR coach AND coach_id>0),
     starts timestamptz NOT NULL,
     ends timestamptz NOT NULL CHECK (ends = starts + interval '1 hour'),
     CHECK (isfinite(starts) AND
@@ -80,17 +81,17 @@ CREATE TABLE club.entry (
         customer = 'openplay' AND status IN ('confirmed','cancelled') AND price=0 AND payment='unpaid'),
     EXCLUDE USING gist (tenant WITH =,venue WITH =,court WITH =,tstzrange(starts,ends,'[)') WITH &&)
         WHERE (status <> 'cancelled'),
-    EXCLUDE USING gist (tenant WITH =,venue WITH =,tstzrange(starts,ends,'[)') WITH &&)
+    EXCLUDE USING gist (tenant WITH =,venue WITH =,(coalesce(coach_id,0)) WITH =,tstzrange(starts,ends,'[)') WITH &&)
         WHERE (coach AND status <> 'cancelled')
 );
 CREATE INDEX entry_calendar ON club.entry(tenant,venue,starts,id);
 ALTER TABLE club.entry ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.entry FORCE ROW LEVEL SECURITY;
 CREATE POLICY profiles ON club.entry TO club_runtime
-    USING (club.allowed(tenant,venue) AND (club.actor() IN (customer,'admin') OR (club.actor()='coach' AND coach)))
+    USING (club.allowed(tenant,venue) AND (club.actor() IN (customer,'admin') OR (club.actor()='coach' AND coach AND coalesce(coach_id,0)=club.staff_id())))
     WITH CHECK (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin') AND customer<>'openplay');
 GRANT SELECT, INSERT ON club.entry TO club_runtime;
-GRANT UPDATE(court,coach,starts,ends,price,status,payment,version,provider) ON club.entry TO club_runtime;
+GRANT UPDATE(court,coach,coach_id,starts,ends,price,status,payment,version,provider) ON club.entry TO club_runtime;
 
 -- A non-owner can project only occupancy in the current venue, never names, prices or ids.
 CREATE POLICY slots ON club.entry FOR SELECT TO club_projection
