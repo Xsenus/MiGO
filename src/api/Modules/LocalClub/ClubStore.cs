@@ -94,6 +94,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             }
         var profiles = await Profiles(c, ct);
         var coachAvailable = profiles.Contains("coach");
+        var sheet = await Prices(c,ct);
         var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
         await tx.CommitAsync(ct);
 
@@ -107,15 +108,15 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             for (int h = 9; h < 21; h++)
             {
                 var start = day.AddHours(h);
-                var price = ClubRules.Price(start);
                 for (int court = 1; court <= 3; court++)
                 {
+                    var (price,supplement) = sheet.Quote(start,court);
                     bool available = start > now && !taken.Contains((start.UtcDateTime, court));
                     slots.Add(new
                     {
                         date, start = ClubRules.Time(start), court, available, price, elapsed = start <= now,
                         withCoach = coachAvailable && available && !lessons.Contains(start.UtcDateTime),
-                        coachedPrice = price + ClubRules.Coaching
+                        coachedPrice = price + supplement
                     });
                 }
             }
@@ -208,7 +209,13 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         // Two-int advisory keys are disjoint from the bigint request key. Keep the constraints authoritative.
         await LockResources(c, old, cmd, ct);
         // Re-evaluate the clock and all transition rules only after the locks have been acquired.
-        var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct));
+        TariffSheet? sheet = null;
+        if (cmd.Action is "book" or "move")
+        {
+            await TariffGate(c,false,ct);
+            sheet = await Prices(c,ct);
+        }
+        var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct),sheet);
         if (cmd.Action is "book" or "move")
         {
             if (actor == "admin") await RequireActive(c, next.Customer, ct);
@@ -240,14 +247,15 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         if (await change.ExecuteScalarAsync(ct) is not long number) throw new ClubFailure("stale");
 
         await using var audit = new NpgsqlCommand("""
-            INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
-            SELECT 1,1,club.actor(),$1,$2,$3,id,version,to_jsonb(e) FROM club.entry e
+            INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot,tariff_revision)
+            SELECT 1,1,club.actor(),$1,$2,$3,id,version,to_jsonb(e),nullif($5,0) FROM club.entry e
             WHERE tenant=1 AND venue=1 AND id=$4
             """, c);
         audit.Parameters.AddWithValue(cmd.Key);
         audit.Parameters.AddWithValue(fingerprint);
         audit.Parameters.AddWithValue(cmd.Action);
         audit.Parameters.AddWithValue(next.Id);
+        audit.Parameters.AddWithValue(sheet?.Revision ?? 0);
         if (await audit.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("denied");
         await tx.CommitAsync(ct);
         return new(next.Id, ClubEntry.Reference(number), next.Version);

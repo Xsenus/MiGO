@@ -42,6 +42,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await playSql.ReadToEndAsync());
     using var directorySql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("directory.sql")!);
     await Run(init, await directorySql.ReadToEndAsync());
+    using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
+    await Run(init, await tariffs.ReadToEndAsync());
     await using var play = new NpgsqlCommand("SELECT set_config('club.play_pass',$1,true)", init);
     play.Parameters.AddWithValue(Required("CLUB_PLAY_PASSWORD"));
     await play.ExecuteNonQueryAsync();
@@ -739,6 +741,38 @@ await using (var callback = await dispatch.OpenConnectionAsync())
 }
 await Run(init,"DELETE FROM club.delivery; DELETE FROM club.inbox; DELETE FROM club.outbox; DELETE FROM club.channel_plan WHERE revision>1");
 Console.WriteLine("Channels: process restart, duplicate callbacks, revoked fallback, same-tick plan changes, eight workers, isolation OK.");
+
+// The same runtime connection must not leak a price sheet or its history across memberships.
+const string tariffInsert = """
+    INSERT INTO club.tariff_log(tenant,venue,revision,actor,request_id,fingerprint,action,admin_edit,same_day,rules)
+    VALUES(1,1,2,club.actor(),gen_random_uuid(),decode(repeat('00',32),'hex'),'policy',true,true,'[]')
+    """;
+await Probe(1,1,"owner",0,tariffInsert);
+await Probe(1,1,"admin",0,tariffInsert,"42501");
+await Probe(1,1,"player",0,tariffInsert,"42501");
+await Probe(1,2,"owner",0,tariffInsert,"42501");
+await Probe(2,1,"owner",0,tariffInsert,"42501");
+await Probe(1,1,"owner",0,"DELETE FROM club.tariff_log","42501");
+await Probe(1,1,"owner",0,"UPDATE club.tariff_log SET admin_edit=true","42501");
+await using (var rates = await pool.OpenConnectionAsync())
+{
+    await using var tx = await rates.BeginTransactionAsync();
+    await Check(rates,"SELECT count(*)::int FROM club.tariff_sheet(1,1)",0);
+    await Run(rates,"SET LOCAL club.tenant='1';SET LOCAL club.venue='1';SET LOCAL club.actor='owner'");
+    await Run(rates,tariffInsert);
+    await Check(rates,"SELECT rev FROM club.tariff_sheet(1,1)",2);
+    await Run(rates,"SET LOCAL club.actor='player'");
+    await Check(rates,"SELECT count(*)::int FROM club.tariff_log",0);
+    await Check(rates,"SELECT rev FROM club.tariff_sheet(1,1)",2);
+    foreach (var (tenant,venue) in new[] { (1,2),(2,1) })
+    {
+        await Run(rates,$"SET LOCAL club.tenant='{tenant}';SET LOCAL club.venue='{venue}'");
+        await Check(rates,"SELECT count(*)::int FROM club.tariff_sheet(1,1)",0);
+        await Check(rates,$"SELECT rev FROM club.tariff_sheet({tenant},{venue})",1);
+    }
+    await tx.RollbackAsync();
+}
+Console.WriteLine("Tariff isolation: scope, runtime role, immutable history, player projection, rollback OK.");
 
 await PaymentPairProof.Run(init);
 

@@ -35,7 +35,7 @@ internal sealed record CourtLine(Guid Id, int Revision, DateTimeOffset Starts, i
 {
     internal int[] Keys() => ClubStore.SlotKeys(Starts, Court, Coach);
 
-    internal object Show(string actor, bool free, bool booked)
+    internal object Show(string actor, bool free, bool booked, TariffSheet sheet)
     {
         var local = ClubRules.Local(Starts);
         var offer = Queue.Offer;
@@ -43,7 +43,7 @@ internal sealed record CourtLine(Guid Id, int Revision, DateTimeOffset Starts, i
         return new
         {
             Id, Revision, Court, Coach, date = ClubRules.Date(local), start = ClubRules.Time(local), Policy,
-            price = ClubRules.Price(local) + (Coach ? ClubRules.Coaching : 0),
+            price = sheet.Total(local,Court,Coach),
             waitingCount = Queue.Waiting.Count, waiting = Queue.Waiting.Contains(actor),
             canRejoin = Policy.Rejoin == true || !Queue.Closed.Contains(actor), free, booked,
             reserved = offer is not null, nominees = admin ? Queue.Waiting : null,
@@ -152,7 +152,8 @@ internal sealed partial class ClubStore
             }
             current.Add(offer == row.Queue.Offer ? row : await SaveLine(c, row, ct));
         }
-        return current.Select(l => l.Show(actor, !busy.Overlaps(l.Keys()), own.IsSupersetOf(l.Keys()))).ToArray();
+        var sheet = await Prices(c,ct);
+        return current.Select(l => l.Show(actor, !busy.Overlaps(l.Keys()), own.IsSupersetOf(l.Keys()), sheet)).ToArray();
     }
 
     private static async Task<CourtLine> SaveLine(NpgsqlConnection c, CourtLine row, CancellationToken ct)

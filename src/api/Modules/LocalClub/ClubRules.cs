@@ -78,7 +78,7 @@ internal static class ClubRules
         return new(date, Venue.GetUtcOffset(date));
     }
 
-    // One fixed synthetic tariff, money in kopecks. The API computes both quotes and writes.
+    // Fallback for slots without an override, money in kopecks. The API computes both quotes and writes.
     private static readonly TariffScope Scope = new(new Guid("00000000-0000-0000-0000-000000000001"),
         new Guid("00000000-0000-0000-0000-000000000002"), new Guid("00000000-0000-0000-0000-000000000003"));
     internal const long Coaching = 80000;
@@ -101,7 +101,7 @@ internal static class ClubRules
         return new DateTimeOffset(time, Venue.GetUtcOffset(time));
     }
 
-    internal static ClubEntry Apply(ClubCommand cmd, string actor, ClubEntry? old, DateTimeOffset now)
+    internal static ClubEntry Apply(ClubCommand cmd, string actor, ClubEntry? old, DateTimeOffset now, TariffSheet? sheet=null)
     {
         if (cmd.Id.HasValue)
         {
@@ -123,7 +123,8 @@ internal static class ClubRules
         if (starts <= now || starts >= Midnight(now).AddDays(7)) throw new ClubFailure("stale");
 
         bool repair = cmd.Action == "repair";
-        long price = repair ? 0 : Price(starts) + (cmd.Coach == true ? Coaching : 0);
+        long price = repair ? 0 : sheet?.Total(starts,cmd.Court!.Value,cmd.Coach==true)
+            ?? Price(starts) + (cmd.Coach == true ? Coaching : 0);
         if (!repair && (cmd.Price != price || old?.Payment == "paid" && price != old.Price))
             throw new ClubFailure("stale");
         return new(old?.Id ?? Guid.NewGuid(), old?.Number ?? 0, old?.Customer ?? cmd.Customer ?? actor,

@@ -60,7 +60,7 @@ def process(args, cwd, env):
                     child.kill()
 
 
-def run(args, base, directory, *, directory_checks=False, report_limit=False):
+def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -99,6 +99,10 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False):
                 from check_club_reports import check_report_limit
                 check_report_limit(api_port, key)
                 return
+            if tariffs:
+                from check_club_tariffs import check_tariffs
+                check_tariffs(api_port, key)
+                return
             if directory_checks:
                 from check_club_people import check_people
                 check_people(api_port, key)
@@ -130,10 +134,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--report-limit", action="store_true", help="Run the isolated mixed report limit test only")
+    parser.add_argument("--tariffs", action="store_true", help="Run the isolated tariff checks only")
     parser.add_argument("--database-only", action="store_true")
     parser.add_argument("--port", type=int, default=3137)
     parser.add_argument("--stop-file", type=Path)
     options = parser.parse_args()
+    if options.tariffs and (options.report_limit or options.check or options.database_only):
+        parser.error("--tariffs runs separately or as part of --check")
     if options.report_limit and (options.check or options.database_only):
         parser.error("--report-limit runs separately or as part of --check")
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(
@@ -142,12 +149,14 @@ if __name__ == "__main__":
         raise RuntimeError("PostgreSQL 18 required")
     try:
         with tempfile.TemporaryDirectory(prefix="migo-club-") as temp:
-            run(options, clean, temp, report_limit=options.report_limit)
+            run(options, clean, temp, report_limit=options.report_limit, tariffs=options.tariffs)
         # Keep each suite's starting state and journals in its own cluster.
         if options.check and not options.database_only:
             with tempfile.TemporaryDirectory(prefix="migo-directory-") as temp:
                 run(options, clean, temp, directory_checks=True)
             with tempfile.TemporaryDirectory(prefix="migo-reports-") as temp:
                 run(options, clean, temp, report_limit=True)
+            with tempfile.TemporaryDirectory(prefix="migo-tariffs-") as temp:
+                run(options, clean, temp, tariffs=True)
     except KeyboardInterrupt:
         pass

@@ -23,6 +23,7 @@ on:
       - 'scripts/check_club_play.py'
       - 'scripts/check_club_options.py'
       - 'scripts/check_club_wait.py'
+      - 'scripts/check_club_tariffs.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
