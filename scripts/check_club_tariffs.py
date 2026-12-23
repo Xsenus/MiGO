@@ -9,7 +9,7 @@ from uuid import uuid4
 from check_local_club import Club, choice, command, find, require, slot
 
 
-def check_tariffs(port, key):
+def check_tariffs(port, key, *, cutover=False):
     api = Club(port,key)
     old = api.read("player")
     today, day, other = old["days"][:3]
@@ -39,6 +39,53 @@ def check_tariffs(port, key):
         gate = Barrier(len(commands))
         with ThreadPoolExecutor(len(commands)) as pool:
             return list(pool.map(lambda cmd: send(cmd,(200,409),gate),commands))
+
+    if cutover:
+        start, switch, following, last = old["days"][1:5]
+        rule = {"from":start, "through":last, "days":list(range(1,8)), "court":2,
+                "start":14, "end":16, "price":128000, "coach":50000}
+        add = write(1,band=rule)
+        saved = send(add)
+        rule_id = saved["rules"][0]["id"]
+        before = api.read("player")
+        original = command("book",**choice(before,switch,"15:00",2,True))
+        stale = command("book",**choice(before,following,"15:00",2,True))
+        first = api.write("player",original)
+        require(first["price"]==178000 and saved["saved"]==2,"Initial quote")
+        revised = dict(rule,price=114444,**{"from":switch})
+        change = write(2,"reprice",id=rule_id,band=revised)
+        split = send(change)
+        require(split["saved"]==3 and len(split["rules"])==2 and split["history"][0]["previous"]==rule,
+                "Cutover must keep previous terms")
+        current = api.read("player")
+        for day_key,price in ((start,178000),(switch,164444),(following,164444),(last,164444)):
+            require(slot(current,day_key,"14:00",2)["coachedPrice"]==price and
+                    slot(current,day_key,"16:00",2)["coachedPrice"]==200000 and
+                    slot(current,day_key,"14:00",3)["coachedPrice"]==200000,
+                    "Cutover day, hour or adjacent court")
+        require(api.post("player",stale,statuses=(409,))["error"]=="stale","Accepted stale coached price")
+        second_cmd = command("book",**choice(current,following,"15:00",2,True))
+        second = api.write("player",second_cmd)
+        require(second["price"]==164444 and first["id"]!=second["id"],"New price not saved")
+        # Page out the original addition. The audit still needs its previous terms to render v3.
+        for revision in range(3,14):
+            page = send(write(revision,"policy",policy=dict(adminEdit=revision%2==1,sameDay=False)))
+        require([value["revision"] for value in page["history"]]==list(range(14,2,-1)) and
+                page["history"][-1]==split["history"][0],"Truncated history changed the first visible event")
+        stop = send(write(14,"stop",id=rule_id))
+        require(stop["history"][0]["band"]==revised and stop["history"][1:]==page["history"][:-1]
+                and len(stop["rules"])==1,"Stopping new period altered the audit or original period")
+        replay = send(change)
+        require(replay["saved"]==3 and replay["revision"]==15 and replay["history"]==stop["history"],
+                "Replay of a command outside the history window")
+        now = api.read("player")
+        require(slot(now,start,"14:00",2)["coachedPrice"]==178000 and
+                slot(now,switch,"14:00",2)["coachedPrice"]==200000 and
+                slot(now,last,"14:00",2)["coachedPrice"]==200000,"Stop must keep the original period")
+        for cmd, booked in ((original,first),(second_cmd,second)):
+            require(find(now,booked)["price"]==booked["price"] and api.write("player",cmd)["id"]==booked["id"],
+                    "Changed stored booking after stop or retry")
+        return first["id"],second["id"]
 
     read = dict(actor="owner",action="read")
     state = send(read)

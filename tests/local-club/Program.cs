@@ -24,6 +24,32 @@ if (init.PostgreSqlVersion.Major != 18 ||
         Required("CLUB_PRIVATE_PATH"), StringComparison.OrdinalIgnoreCase))
     throw new InvalidOperationException("Expected private PostgreSQL 18 instance.");
 
+if (args is ["--cutover-receipts",var firstId,var secondId])
+{
+    // Independent process and fresh connection, after both HTTP writes, retries and stop.
+    await using var q=new NpgsqlCommand("""
+        WITH saved AS (
+            SELECT e.id, e.starts, e.price, r.tariff_revision, r.snapshot=to_jsonb(e) AS exact
+            FROM club.receipt r JOIN club.entry e ON (e.tenant,e.venue,e.id)=(r.tenant,r.venue,r.entry_id)
+            WHERE r.tenant=1 AND r.venue=1 AND r.actor='player' AND r.action='book'
+              AND e.court=2 AND e.coach AND e.customer='player' AND e.status='confirmed'
+              AND (e.starts AT TIME ZONE 'Asia/Novosibirsk')::time='15:00'::time
+        )
+        SELECT (SELECT count(*) FROM club.receipt WHERE action='book')=2
+           AND (SELECT count(*) FROM saved)=2
+           AND EXISTS(SELECT FROM saved a CROSS JOIN saved b
+             WHERE a.id=$1 AND b.id=$2 AND a.exact AND b.exact
+               AND a.tariff_revision=2 AND a.price=178000 AND b.tariff_revision=3 AND b.price=164444
+               AND b.starts-a.starts=interval '24 hours')
+           AND (SELECT count(*) FROM club.tariff_log WHERE tenant=1 AND venue=1)=15
+        """,init);
+    q.Parameters.AddWithValue(Guid.Parse(firstId));
+    q.Parameters.AddWithValue(Guid.Parse(secondId));
+    if(await q.ExecuteScalarAsync() is not true) throw new InvalidOperationException("Stored cutover receipts changed.");
+    Console.WriteLine("Tariff cutover: fresh PG18 connection, two exact booking snapshots, 178000 v2 and 164444 v3, stop, audit and replay OK.");
+    return;
+}
+
 static async Task Run(NpgsqlConnection connection, string sql) =>
     await new NpgsqlCommand(sql, connection).ExecuteNonQueryAsync();
 
@@ -84,7 +110,7 @@ static async Task Check(NpgsqlConnection c, string sql, object expected)
 
 int? pid = null;
 async Task Probe(int tenant, int venue, string profile, int visible, string? sql = null,
-    string? failure = null, bool commit = false, bool report = false)
+    string? failure = null, bool commit = false, bool report = false, Guid? staff = null)
 {
     await using var c = await pool.OpenConnectionAsync();
     pid ??= c.ProcessID;
@@ -99,6 +125,7 @@ async Task Probe(int tenant, int venue, string profile, int visible, string? sql
     bind.Parameters.AddWithValue(venue.ToString());
     bind.Parameters.AddWithValue(profile);
     await bind.ExecuteNonQueryAsync();
+    if(staff is Guid handle) await BindStaff(c,handle);
     await Check(c, rows, visible);
     if (profile is "admin" or "player" or "guest" or "owner" && visible > 0)
     {
@@ -747,12 +774,38 @@ await using (var callback = await dispatch.OpenConnectionAsync())
 await Run(init,"DELETE FROM club.delivery; DELETE FROM club.inbox; DELETE FROM club.outbox; DELETE FROM club.channel_plan WHERE revision>1");
 Console.WriteLine("Channels: process restart, duplicate callbacks, revoked fallback, same-tick plan changes, eight workers, isolation OK.");
 
+static async Task BindStaff(NpgsqlConnection c, Guid session)
+{
+    await using var q=new NpgsqlCommand("SELECT set_config('club.tariff_session',$1,true)",c);
+    q.Parameters.AddWithValue(session.ToString("D"));
+    await q.ExecuteNonQueryAsync();
+}
+
+// Issue the two disposable staff assignments only after the earlier archive/disable tests.
+var ownerSession=Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_OWNER_SESSION")!,"N");
+var adminSession=Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_ADMIN_SESSION")!,"N");
+foreach(var (actor,session) in new[]{("owner",ownerSession),("admin",adminSession)})
+{
+    await using var q=new NpgsqlCommand("""
+        INSERT INTO club.tariff_session(session_id,tenant,venue,actor,expires_at,may_edit)
+        VALUES($1,1,1,$2,clock_timestamp()+interval '1 day',true)
+        """,init);
+    q.Parameters.AddWithValue(session);
+    q.Parameters.AddWithValue(actor);
+    if(await q.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Missing staff fixture.");
+}
+
 // The same runtime connection must not leak a price sheet or its history across memberships.
 const string tariffInsert = """
     INSERT INTO club.tariff_log(tenant,venue,revision,actor,request_id,fingerprint,action,admin_edit,same_day,rules)
     VALUES(1,1,2,club.actor(),gen_random_uuid(),decode(repeat('00',32),'hex'),'policy',true,true,'[]')
     """;
-await Probe(1,1,"owner",0,tariffInsert);
+await Probe(1,1,"owner",0,tariffInsert,"42501");
+await Probe(1,1,"owner",0,tariffInsert,"42501",staff:adminSession);
+await Probe(1,1,"owner",0,tariffInsert,staff:ownerSession);
+await Probe(1,1,"admin",0,tariffInsert,"42501",staff:adminSession);
+await Probe(1,1,"owner",0,"SELECT * FROM club.tariff_session","42501");
+await Probe(1,1,"owner",0,"UPDATE club.tariff_session SET may_edit=true","42501");
 await Probe(1,1,"admin",0,tariffInsert,"42501");
 await Probe(1,1,"player",0,tariffInsert,"42501");
 await Probe(1,2,"owner",0,tariffInsert,"42501");
@@ -764,6 +817,10 @@ await using (var rates = await pool.OpenConnectionAsync())
     await using var tx = await rates.BeginTransactionAsync();
     await Check(rates,"SELECT count(*)::int FROM club.tariff_sheet(1,1)",0);
     await Run(rates,"SET LOCAL club.tenant='1';SET LOCAL club.venue='1';SET LOCAL club.actor='owner'");
+    await Check(rates,"SELECT count(*)::int FROM club.tariff_log",0);
+    await Check(rates,"SELECT club.tariff_permitted(1,1,2,'policy',true,true) IS NULL",true);
+    await BindStaff(rates,ownerSession);
+    await Check(rates,"SELECT club.tariff_permitted(1,1,2,'policy',true,true)",true);
     await Run(rates,tariffInsert);
     await Check(rates,"SELECT rev FROM club.tariff_sheet(1,1)",2);
     await Run(rates,"SET LOCAL club.actor='player'");

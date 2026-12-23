@@ -59,9 +59,19 @@ internal static class ClubEndpoints
                 return Results.Json(new { error = "invalid" }, statusCode: 400);
             return await next(context);
         });
+        // Only the disposable launcher can assign these two test sessions.
+        var owner = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_OWNER_SESSION")!, "N");
+        var admin = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_ADMIN_SESSION")!, "N");
+        if (owner == Guid.Empty || admin == Guid.Empty || owner == admin)
+            throw new InvalidOperationException("Run the private club launcher.");
         routes.MapPost("/tariffs", (HttpContext http, ClubStore store, CancellationToken ct) =>
             // The synthetic role switcher grants no access to a second site.
-            store.Tariffs(http, actor => new TariffAccess(ClubSite.Home,actor,run), ct)).ExcludeFromDescription();
+            store.Tariffs(http, actor => actor switch
+            {
+                "owner" => new TariffAccess(ClubSite.Home,actor,run,owner),
+                "admin" => new TariffAccess(ClubSite.Home,actor,run,admin),
+                _ => null
+            }, ct)).ExcludeFromDescription();
         routes.MapPost("/channels", (HttpContext http, ClubStore store, CancellationToken ct) =>
             store.Channels(http, run, ct)).ExcludeFromDescription();
         routes.MapPost("/people", (HttpContext http, ClubStore store, ClubSignIn auth, CancellationToken ct) =>

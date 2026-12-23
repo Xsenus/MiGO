@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
 
-internal sealed record TariffAccess(ClubSite Site,string Actor,Guid Run);
+internal sealed record TariffAccess(ClubSite Site,string Actor,Guid Run,Guid Session);
 
 internal sealed partial class ClubStore
 {
@@ -66,6 +66,12 @@ internal sealed partial class ClubStore
         return next.Sheet.Revision;
     }
 
+    private static async Task RequireStaff(NpgsqlConnection c, bool write, CancellationToken ct)
+    {
+        await using var q = Query(c,"SELECT club.staff_session_ok($1)",write);
+        if (await q.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("denied");
+    }
+
     internal async Task<IResult> Tariffs(HttpContext http, Func<string,TariffAccess?> resolve, CancellationToken ct)
     {
         try
@@ -73,7 +79,7 @@ internal sealed partial class ClubStore
             var cmd = await http.Request.ReadFromJsonAsync<TariffRequest>(ct);
             if (cmd?.Actor is not ("owner" or "admin")) throw new ClubFailure("denied");
             var access = resolve(cmd.Actor);
-            if (access is null || access.Actor!=cmd.Actor || access.Run==Guid.Empty ||
+            if (access is null || access.Actor!=cmd.Actor || access.Run==Guid.Empty || access.Session==Guid.Empty ||
                 access.Site.Tenant<=0 || access.Site.Venue<=0) throw new ClubFailure("denied");
             var site = access.Site;
             var run = access.Run;
@@ -84,6 +90,10 @@ internal sealed partial class ClubStore
             await Bind(c,site,access.Actor,ct);
             await Policy(c,site,false,ct);
             await TariffGate(c,site,write,ct);
+            // A session can expire or be revoked while the request waits for the tariff gate.
+            await using (var bind = Query(c,"SELECT set_config('club.tariff_session',$1,true)",access.Session.ToString("D")))
+                await bind.ExecuteNonQueryAsync(ct);
+            await RequireStaff(c,write,ct);
             var plan = await PlanAtVenue(c,site,ct);
             var day = ClubRules.Midnight(await Now(c,ct));
             var today = DateOnly.FromDateTime(day.Date);
@@ -113,9 +123,17 @@ internal sealed partial class ClubStore
                         adminEdit=r.GetBoolean(5),sameDay=r.GetBoolean(6),
                         band=r.IsDBNull(7) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(7)),
                         previous=r.IsDBNull(8) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(8)) });
+            // Recheck the deadline after all reads and possible writes, including receipt replay.
+            bool mayEdit=plan.CanEdit(cmd.Actor);
+            if (!write && mayEdit)
+            {
+                await using var edit = Query(c,"SELECT club.staff_session_ok(true)");
+                mayEdit = await edit.ExecuteScalarAsync(ct) is true;
+            }
+            await RequireStaff(c,write,ct);
             await tx.CommitAsync(ct);
             return Results.Json(new { run, actor=cmd.Actor, saved, plan.Sheet.Revision, plan.Policy, today,
-                last=today.AddDays(365), canEdit=plan.CanEdit(cmd.Actor), history,
+                last=today.AddDays(365), canEdit=mayEdit, history,
                 defaults=new { day=ClubRules.Price(day.AddHours(9)),evening=ClubRules.Price(day.AddHours(17)),
                     coach=ClubRules.Coaching }, rules=plan.Sheet.Rules.Where(r=>r.Band.AppliesBetween(today,r.Band.Through)) });
         }

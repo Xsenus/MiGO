@@ -60,10 +60,12 @@ def process(args, cwd, env):
                     child.kill()
 
 
-def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False):
+def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
+        cutover=False):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
+                   CLUB_OWNER_SESSION=secrets.token_hex(16), CLUB_ADMIN_SESSION=secrets.token_hex(16),
                    CLUB_PLAY_PASSWORD=secrets.token_hex(32), CLUB_WORKER_PASSWORD=secrets.token_hex(32))
     password_file = db.parent / "initial"
     password_file.write_text(init + "\n", encoding="ascii")
@@ -100,6 +102,12 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
             if report_limit:
                 from check_club_reports import check_report_limit
                 check_report_limit(api_port, key)
+                return
+            if cutover:
+                from check_club_tariffs import check_tariffs
+                ids = check_tariffs(api_port, key, cutover=True)
+                subprocess.run([*setup,"--cutover-receipts",*ids],cwd=ROOT,
+                               env=dict(private,CLUB_INIT=init,CLUB_PRIVATE_PATH=db.as_posix()),check=True)
                 return
             if tariffs:
                 from check_club_tariffs import check_tariffs
@@ -157,6 +165,9 @@ if __name__ == "__main__":
             run(options, clean, temp, report_limit=options.report_limit, tariffs=options.tariffs,
                 tariff_sites=options.tariff_sites)
         # Keep each suite's starting state and journals in its own cluster.
+        if (options.tariffs or options.check) and not options.database_only:
+            with tempfile.TemporaryDirectory(prefix="migo-cutover-") as temp:
+                run(options, clean, temp, cutover=True)
         if options.check and not options.database_only:
             with tempfile.TemporaryDirectory(prefix="migo-directory-") as temp:
                 run(options, clean, temp, directory_checks=True)
