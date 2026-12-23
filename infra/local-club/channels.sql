@@ -6,13 +6,14 @@ GRANT SELECT ON club.inbox TO club_channels;
 CREATE POLICY channel_input ON club.inbox FOR SELECT TO club_channels USING (club.scoped(tenant,venue));
 
 CREATE TABLE club.channel_plan (
+    staff_id int NOT NULL DEFAULT club.staff_id(),
     tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL,
     revision int NOT NULL CHECK(revision>0), request_id uuid NOT NULL,
     card_version int NOT NULL CHECK(card_version>0),
     telegram text NOT NULL, max_mode text NOT NULL,
     preferred text NOT NULL CHECK(preferred IN ('telegram','max')),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (tenant,venue,actor,revision), UNIQUE (tenant,venue,actor,request_id),
+    PRIMARY KEY (tenant,venue,actor,revision), UNIQUE (tenant,venue,actor,staff_id,request_id),
     FOREIGN KEY(tenant,venue,actor) REFERENCES club.access(tenant,venue,actor),
     CHECK ((actor='owner' AND preferred='telegram' AND telegram IN ('off','delivered','failed','unknown')
             AND max_mode IN ('off','delivered','failed','unknown')) OR

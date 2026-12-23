@@ -1,0 +1,193 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Npgsql;
+
+namespace MiGO.Api.Modules.LocalClub;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record StaffRequest(string Action, string? Code, int? Person, string? Role, int? Revision, bool? Enabled);
+
+internal sealed class ClubStaff
+{
+    internal const string Header = "X-Club-Staff";
+    internal const string Page = "X-Club-View";
+    internal sealed record Credential(int Id, string Actor, string Digest);
+    private readonly Credential[] credentials;
+    private readonly Queue<long> attempts = new();
+    internal bool Enabled => credentials.Length != 0;
+
+    internal ClubStaff()
+    {
+        if (Environment.GetEnvironmentVariable("CLUB_MODE") == "demo") { credentials = []; return; }
+        if (Environment.GetEnvironmentVariable("CLUB_MODE") != "staff" ||
+            JsonSerializer.Deserialize<Credential[]>(Environment.GetEnvironmentVariable("CLUB_LOGINS") ?? "[]")
+                is not { Length: > 0 } rows || rows.Any(x => x.Id <= 0 ||
+                    x.Actor is not ("owner" or "admin" or "coach" or "finance") || x.Digest.Length != 64) ||
+            rows.DistinctBy(x => x.Digest).Count() != rows.Length)
+            throw new InvalidOperationException("Run the private staff launcher.");
+        credentials = rows;
+    }
+
+    internal static Guid Token(HttpContext http, string header) =>
+        Guid.TryParseExact(http.Request.Headers[header].ToString(), "N", out var value) ? value : Guid.Empty;
+
+    internal Credential Verify(string? code)
+    {
+        // One private, loopback-only process. Bound work before examining any credential.
+        lock (attempts)
+        {
+            long now = Environment.TickCount64;
+            while (attempts.TryPeek(out long at) && now-at >= 60000) attempts.Dequeue();
+            if (attempts.Count >= 30) throw new ClubFailure("limit");
+            attempts.Enqueue(now);
+        }
+        if (code is not { Length: 24 } || !code.All(char.IsAsciiHexDigit)) throw new ClubFailure("denied");
+        var hash = SHA256.HashData(Encoding.ASCII.GetBytes(code.ToLowerInvariant()));
+        return credentials.SingleOrDefault(x => CryptographicOperations.FixedTimeEquals(
+            Convert.FromHexString(x.Digest),hash)) ?? throw new ClubFailure("denied");
+    }
+}
+
+internal sealed partial class ClubStore
+{
+    private static async Task BindWeb(NpgsqlConnection c, string actor, HttpContext http, CancellationToken ct)
+    {
+        await Bind(c,actor,ct);
+        if (actor is "visitor" or "player" or "guest" || !http.RequestServices.GetRequiredService<ClubStaff>().Enabled)
+            return;
+        await Admit(c,ClubStaff.Token(http,ClubStaff.Header),ClubStaff.Token(http,ClubStaff.Page),ct);
+    }
+
+    private static async Task Admit(NpgsqlConnection c, Guid session, Guid view, CancellationToken ct)
+    {
+        if (session == Guid.Empty || view == Guid.Empty) throw new ClubFailure("denied");
+        await using (var bind = Query(c,"SELECT set_config('club.tariff_session',$1,true)",session.ToString("D")))
+            await bind.ExecuteNonQueryAsync(ct);
+        await using var q = Query(c,"SELECT club.admit_staff($1)",view);
+        if (await q.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("denied");
+    }
+
+    private static async Task CommitWeb(NpgsqlTransaction tx, HttpContext http, string actor, CancellationToken ct)
+    {
+        if (actor is "owner" or "admin" or "finance" or "coach" &&
+            http.RequestServices.GetRequiredService<ClubStaff>().Enabled)
+            await RequireStaff(tx.Connection!,false,ct);
+        await tx.CommitAsync(ct);
+    }
+
+    internal async Task<IResult> Staff(HttpContext http, ClubStaff staff, NpgsqlDataSource issuer, CancellationToken ct)
+    {
+        try
+        {
+            var cmd = await http.Request.ReadFromJsonAsync<StaffRequest>(ct);
+            if (cmd is null) throw new ClubFailure("invalid");
+            if (cmd.Action is "team" or "access") return await Team(http,cmd,ct);
+            if (cmd is { Person:not null } or { Role:not null } or { Revision:not null } or { Enabled:not null } ||
+                cmd.Action is not ("login" or "current" or "logout") || cmd.Action != "login" && cmd.Code != null)
+                throw new ClubFailure("invalid");
+            Guid session = ClubStaff.Token(http,ClubStaff.Header);
+            Guid view = ClubStaff.Token(http,ClubStaff.Page);
+            var identity = cmd.Action == "login" ? staff.Verify(cmd.Code) : null;
+            await using var c = await issuer.OpenConnectionAsync(ct);
+            await using var tx = await c.BeginTransactionAsync(ct);
+            await using (var scope = Query(c,"""
+                SELECT set_config('club.tenant','1',true),set_config('club.venue','1',true),
+                    set_config('club.tariff_session',$1,true),set_config('lock_timeout','2500ms',true)
+                """,session.ToString("D")))
+                await scope.ExecuteNonQueryAsync(ct);
+
+            if (cmd.Action == "logout")
+            {
+                await using var logout = Query(c,"""
+                    UPDATE club.tariff_session SET revoked_at=clock_timestamp()
+                    WHERE session_id=$1 AND view_id=$2 AND revoked_at IS NULL
+                    """,session,view);
+                if (await logout.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("denied");
+                await tx.CommitAsync(ct);
+                http.Response.Headers[ClubStaff.Header] = "clear";
+                return Results.Json(new { signedIn=false });
+            }
+
+            string actor;
+            if (identity is not null)
+            {
+                // Rotate only this browser's session. A second device is independent.
+                if (session != Guid.Empty)
+                {
+                    await using var revoke = Query(c,"""
+                        UPDATE club.tariff_session SET revoked_at=clock_timestamp()
+                        WHERE session_id=$1 AND revoked_at IS NULL
+                        """,session);
+                    await revoke.ExecuteNonQueryAsync(ct);
+                }
+                actor = identity.Actor;
+                await Bind(c,actor,ct);
+                session = new Guid(RandomNumberGenerator.GetBytes(16));
+                view = Guid.NewGuid();
+                await using var issue = Query(c,"""
+                    INSERT INTO club.tariff_session(session_id,tenant,venue,actor,staff_id,view_id,expires_at,may_edit)
+                    SELECT $1,tenant,venue,actor,staff_id,$2,clock_timestamp()+interval '30 minutes',actor IN ('owner','admin')
+                    FROM club.staff_assignment WHERE tenant=1 AND venue=1 AND actor=$3 AND staff_id=$4 AND enabled
+                    FOR SHARE
+                    """,session,view,actor,identity.Id);
+                if (await issue.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("denied");
+            }
+            else
+            {
+                if (session == Guid.Empty) throw new ClubFailure("denied");
+                await using (var q = Query(c,"SELECT actor,view_id FROM club.tariff_session WHERE session_id=$1",session))
+                await using (var r = await q.ExecuteReaderAsync(ct))
+                {
+                    if (!await r.ReadAsync(ct)) throw new ClubFailure("denied");
+                    actor = r.GetString(0);
+                    view = r.GetGuid(1);
+                }
+                await Bind(c,actor,ct);
+            }
+            await Admit(c,session,view,ct);
+            await using var person = Query(c,"SELECT current_setting('club.author')");
+            var name = (string)(await person.ExecuteScalarAsync(ct))!;
+            await tx.CommitAsync(ct);
+            if (identity is not null) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
+            return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N") });
+        }
+        catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
+        catch (ClubFailure e)
+        {
+            int status = e.Code switch { "limit"=>429, "denied"=>403, "stale"=>409, _=>400 };
+            return Results.Json(new { error=e.Code },statusCode:status);
+        }
+        catch (NpgsqlException) { return Results.Json(new { error="unavailable" },statusCode:503); }
+    }
+
+    private async Task<IResult> Team(HttpContext http, StaffRequest cmd, CancellationToken ct)
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await BindWeb(c,"owner",http,ct);
+        if (cmd.Action=="access")
+        {
+            if (cmd.Person is not > 0 || cmd.Revision is not > 0 || cmd.Enabled is null ||
+                cmd.Role is not ("owner" or "admin" or "finance" or "coach")) throw new ClubFailure("invalid");
+            await using var change = Query(c,"""
+                UPDATE club.staff_assignment SET enabled=$1
+                WHERE tenant=1 AND venue=1 AND actor=$2 AND staff_id=$3 AND revision=$4
+                    AND staff_id<>club.staff_id() AND enabled<>$1
+                """,cmd.Enabled.Value,cmd.Role,cmd.Person.Value,cmd.Revision.Value);
+            if (await change.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("stale");
+        }
+        var members = new List<object>();
+        await using (var q = Query(c,"""
+            SELECT staff_id,display_name,actor,enabled,revision,staff_id=club.staff_id()
+            FROM club.staff_assignment WHERE tenant=1 AND venue=1 ORDER BY staff_id,actor
+            """))
+        await using (var r = await q.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct))
+                members.Add(new { person=r.GetInt32(0), name=r.GetString(1), role=r.GetString(2),
+                    enabled=r.GetBoolean(3), revision=r.GetInt32(4), self=r.GetBoolean(5) });
+        await CommitWeb(tx,http,"owner",ct);
+        return Results.Json(new { members });
+    }
+}

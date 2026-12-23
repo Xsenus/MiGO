@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
 
-internal sealed record TariffAccess(ClubSite Site,string Actor,Guid Run,Guid Session);
+internal sealed record TariffAccess(ClubSite Site,string Actor,Guid Run,Guid Session,Guid? View=null);
 
 internal sealed partial class ClubStore
 {
@@ -45,7 +45,7 @@ internal sealed partial class ClubStore
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
         await using (var lookup = Query(c,"""
             SELECT revision,fingerprint FROM club.tariff_log
-            WHERE tenant=$1 AND venue=$2 AND actor=club.actor() AND request_id=$3
+            WHERE tenant=$1 AND venue=$2 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$3
             """,site.Tenant,site.Venue,key))
         await using (var r = await lookup.ExecuteReaderAsync(ct))
             if (await r.ReadAsync(ct))
@@ -91,8 +91,12 @@ internal sealed partial class ClubStore
             await Policy(c,site,false,ct);
             await TariffGate(c,site,write,ct);
             // A session can expire or be revoked while the request waits for the tariff gate.
-            await using (var bind = Query(c,"SELECT set_config('club.tariff_session',$1,true)",access.Session.ToString("D")))
+            if (access.View is Guid view) await Admit(c,access.Session,view,ct);
+            else
+            {
+                await using var bind = Query(c,"SELECT set_config('club.tariff_session',$1,true)",access.Session.ToString("D"));
                 await bind.ExecuteNonQueryAsync(ct);
+            }
             await RequireStaff(c,write,ct);
             var plan = await PlanAtVenue(c,site,ct);
             var day = ClubRules.Midnight(await Now(c,ct));
@@ -110,7 +114,7 @@ internal sealed partial class ClubStore
                         CASE WHEN h.action='stop' THEN prev.rules ELSE h.rules END) item
                      WHERE item->>'Id'=h.rule_id::text),
                     (SELECT item->'Band' FROM jsonb_array_elements(prev.rules) item
-                     WHERE h.action='reprice' AND item->>'Id'=h.rule_id::text)
+                     WHERE h.action='reprice' AND item->>'Id'=h.rule_id::text), h.author
                 FROM club.tariff_log h
                 LEFT JOIN club.tariff_log prev ON h.action IN ('stop','reprice') AND
                     (prev.tenant,prev.venue,prev.revision)=(h.tenant,h.venue,h.revision-1)
@@ -118,7 +122,7 @@ internal sealed partial class ClubStore
                 """,site.Tenant,site.Venue))
             await using (var r = await q.ExecuteReaderAsync(ct))
                 while (await r.ReadAsync(ct))
-                    history.Add(new { revision=r.GetInt32(0), actor=r.GetString(1), action=r.GetString(2),
+                    history.Add(new { author=r.GetString(9), revision=r.GetInt32(0), actor=r.GetString(1), action=r.GetString(2),
                         id=r.IsDBNull(3) ? (Guid?)null : r.GetGuid(3), at=ClubRules.Local(new(r.GetDateTime(4))),
                         adminEdit=r.GetBoolean(5),sameDay=r.GetBoolean(6),
                         band=r.IsDBNull(7) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(7)),

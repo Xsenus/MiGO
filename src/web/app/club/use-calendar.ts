@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
-import { requestClub } from "./contract";
+import { useStaff } from "./staff/access";
+import { staffView, requestClub } from "./contract";
 import type { Actor, Booking, Calendar, Command, Pending, Slot } from "./contract";
 
 export const roles = {
@@ -47,16 +48,16 @@ export function selected(calendar: Calendar, draft: Draft) {
 
 // Вкладки независимы. В хранилище только выбор и неподтверждённая команда
 // синтетического клуба. Результат и права каждый раз приходят с сервера.
-const prefix = "migo.local-club.v1.";
+const prefix = () => "migo.local-club.v1." + (staffView() ?? "");
 function read(name: string) {
-  try { return JSON.parse(sessionStorage.getItem(prefix + name) ?? "null"); }
+  try { return JSON.parse(sessionStorage.getItem(prefix() + name) ?? "null"); }
   catch { return null; }
 }
 
 function save(name: string, value: unknown) {
   try {
-    if (value) sessionStorage.setItem(prefix + name, JSON.stringify(value));
-    else sessionStorage.removeItem(prefix + name);
+    if (value) sessionStorage.setItem(prefix() + name, JSON.stringify(value));
+    else sessionStorage.removeItem(prefix() + name);
     return true;
   } catch { return false; }
 }
@@ -115,6 +116,7 @@ function reconcile(calendar: Calendar, draft: Draft) {
 }
 
 export function useCalendar() {
+  const staff = useStaff();
   const [actor, setActor] = useState<Actor>("player");
   const [calendar, setCalendar] = useState<Calendar>();
   const [draft, setDraft] = useState<Draft>(initial);
@@ -251,8 +253,9 @@ export function useCalendar() {
   }
 
   useEffect(() => {
-    const saved = read("role");
-    switchRole(typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
+    const saved = staff?.actor ?? read("role");
+    switchRole(staff === null ? (saved === "guest" ? "guest" : "player") :
+        typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
     const network = () => setOffline(!navigator.onLine);
     network();
     window.addEventListener("offline", network);

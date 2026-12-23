@@ -35,6 +35,16 @@ internal static class ClubEndpoints
         services.AddKeyedSingleton<NpgsqlDataSource>("dispatch", (_, _) => NpgsqlDataSource.Create(worker.ConnectionString));
         services.AddHostedService<ClubWorker>();
         services.AddSingleton(new ClubSignIn(TimeProvider.System));
+        var staff = new ClubStaff();
+        services.AddSingleton(staff);
+        if (staff.Enabled)
+        {
+            var login = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+            {
+                Username = "club_login", Password = Secret("CLUB_LOGIN_PASSWORD"), MaxPoolSize = 3
+            };
+            services.AddKeyedSingleton<NpgsqlDataSource>("login", (_, _) => NpgsqlDataSource.Create(login.ConnectionString));
+        }
         services.AddSingleton<ClubStore>();
     }
 
@@ -59,14 +69,21 @@ internal static class ClubEndpoints
                 return Results.Json(new { error = "invalid" }, statusCode: 400);
             return await next(context);
         });
-        // Only the disposable launcher can assign these two test sessions.
+        var staff = app.Services.GetRequiredService<ClubStaff>();
+        if (staff.Enabled)
+            routes.MapPost("/staff", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.Staff(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
+                .ExcludeFromDescription();
+        // Only the legacy disposable demo uses the following two fixture sessions.
         var owner = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_OWNER_SESSION")!, "N");
         var admin = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_ADMIN_SESSION")!, "N");
         if (owner == Guid.Empty || admin == Guid.Empty || owner == admin)
             throw new InvalidOperationException("Run the private club launcher.");
         routes.MapPost("/tariffs", (HttpContext http, ClubStore store, CancellationToken ct) =>
             // The synthetic role switcher grants no access to a second site.
-            store.Tariffs(http, actor => actor switch
+            store.Tariffs(http, actor => staff.Enabled
+                ? new TariffAccess(ClubSite.Home,actor,run,ClubStaff.Token(http,ClubStaff.Header),ClubStaff.Token(http,ClubStaff.Page))
+                : actor switch
             {
                 "owner" => new TariffAccess(ClubSite.Home,actor,run,owner),
                 "admin" => new TariffAccess(ClubSite.Home,actor,run,admin),

@@ -24,6 +24,7 @@ on:
       - 'scripts/check_club_options.py'
       - 'scripts/check_club_wait.py'
       - 'scripts/check_club_tariffs.py'
+      - 'scripts/check_club_staff.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'

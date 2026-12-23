@@ -1,5 +1,7 @@
 "use client";
 
+import { StaffHeader, useStaff } from "./staff/access";
+
 import { useEffect, useRef, useState } from "react";
 import type { Actor, Booking, ClubNotice, Command, Provider } from "./contract";
 import { actions, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
@@ -174,6 +176,7 @@ function Reservation({ booking, actor, blocked, move, review }: {
 }
 
 export default function Club() {
+  const staff = useStaff();
   const club = useCalendar();
   const { actor, calendar, draft, change, pending, busy, offline, notice } = club;
   const [review, setReview] = useState<Review>();
@@ -208,7 +211,7 @@ export default function Club() {
   return (
     <div className={s.club}>
       <a href="#club" className={s.skip}>К расписанию</a>
-      <header className={s.top}>
+      {staff ? <StaffHeader user={staff}/> : <header className={s.top}>
         <div className={s.brand}><Wordmark/><span>Тестовый клуб</span></div>
         <label className={s.role}><span>Сменить роль</span>
           <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || (club.volatile && !!pending)}
@@ -216,7 +219,7 @@ export default function Club() {
               setReview(undefined);
               club.switchRole(event.target.value as Actor);
             }}>
-            {Object.entries(roles).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            {Object.entries(roles).filter(([id]) => staff !== null || id === "player" || id === "guest").map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
         {keepPage && player && !calendar &&
@@ -226,11 +229,11 @@ export default function Club() {
           <a className={s.jump} href="/club/play">Открытые игры</a>
           <a className={s.jump} href="/club/wait">Очередь на корт</a>
           {admin && calendar && <a className={s.jump} href="/club/people">Люди клуба</a>}
-          <a className={s.jump} href="/club/reports">Отчёты</a>
+          {staff === null ? <a className={s.jump} href="/club/staff">Вход для сотрудников</a> : <a className={s.jump} href="/club/reports">Отчёты</a>}
           <a className={s.jump} href="/club/login">Вход</a>
-          <a className={s.jump} href="/club/settings">Настройки</a>
+          {staff !== null && <a className={s.jump} href="/club/settings">Настройки</a>}
         </>}
-      </header>
+      </header>}
 
       <main className={s.main} id="club" tabIndex={-1}>
         {club.volatile && <p className={s.warning} role="status">Браузер запретил сохранение. Не закрывайте вкладку до получения результата.</p>}

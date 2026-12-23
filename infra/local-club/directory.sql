@@ -1,7 +1,7 @@
 -- Synthetic memberships for this disposable fixture. No contacts or free-form notes.
 CREATE ROLE club_directory NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA club TO club_directory;
-GRANT EXECUTE ON FUNCTION club.actor(),club.scoped(int,int),club.allowed(int,int) TO club_directory;
+GRANT EXECUTE ON FUNCTION club.staff_id(),club.actor(),club.scoped(int,int),club.allowed(int,int) TO club_directory;
 GRANT SELECT,UPDATE(archived,card_version) ON club.access TO club_directory;
 CREATE POLICY directory_read ON club.access FOR SELECT TO club_directory USING (club.scoped(tenant,venue));
 CREATE POLICY directory_write ON club.access FOR UPDATE TO club_directory
@@ -10,10 +10,11 @@ CREATE POLICY directory_write ON club.access FOR UPDATE TO club_directory
        club.actor()='owner' AND actor IN ('player','guest','coach','finance')));
 
 CREATE TABLE club.profile_event (
+    staff_id int NOT NULL DEFAULT club.staff_id(),
     tenant int NOT NULL, venue int NOT NULL, subject text NOT NULL, revision int NOT NULL CHECK(revision>1),
     actor text NOT NULL, request_id uuid NOT NULL, archived boolean NOT NULL, reason text NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (tenant,venue,subject,revision), UNIQUE (tenant,venue,actor,request_id),
+    PRIMARY KEY (tenant,venue,subject,revision), UNIQUE (tenant,venue,actor,staff_id,request_id),
     CHECK (archived AND reason IN ('request','inactive','ended') OR NOT archived AND reason='restore'),
     FOREIGN KEY(tenant,venue,actor) REFERENCES club.access(tenant,venue,actor),
     FOREIGN KEY(tenant,venue,subject) REFERENCES club.access(tenant,venue,actor)
@@ -118,7 +119,7 @@ BEGIN
 
     PERFORM pg_advisory_xact_lock(hashtextextended('club:card:'||club.actor()||p_key::text,0));
     SELECT * INTO prior FROM club.profile_event h
-      WHERE h.tenant=t AND h.venue=v AND h.actor=club.actor() AND h.request_id=p_key;
+      WHERE h.tenant=t AND h.venue=v AND h.actor=club.actor() AND h.staff_id=club.staff_id() AND h.request_id=p_key;
     IF FOUND THEN
       IF (prior.subject,prior.revision-1,prior.archived,prior.reason)=(p_subject,p_revision,p_archive,p_reason)
       THEN RETURN 'duplicate'; END IF;

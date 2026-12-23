@@ -84,14 +84,14 @@ internal sealed partial class ClubStore
                 await using var tx = await c.BeginTransactionAsync(ct);
                 var options = await BindProfile(c, actor, http, ct);
                 changed = await ChangeGame(c, actor, cmd, options, ct);
-                await tx.CommitAsync(ct);
+                await CommitWeb(tx,http,actor,ct);
                 committed = true;
             }
             await using var read = await c.BeginTransactionAsync(ct);
             var policy = await BindProfile(c, actor, http, ct);
             var coachAvailable = (await Profiles(c, ct)).Contains("coach");
             var board = await Board(c, actor, ct);
-            await read.CommitAsync(ct);
+            await CommitWeb(read,http,actor,ct);
             return Results.Json(new { run, coachAvailable, providers = policy.Providers, changed, key = input.Command?.Key, board });
         }
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
@@ -173,7 +173,7 @@ internal sealed partial class ClubStore
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
         await using (var replay = Query(c, """
             SELECT fingerprint,game_id FROM club.play_log
-            WHERE tenant=1 AND venue=1 AND actor=club.actor() AND request_id=$1
+            WHERE tenant=1 AND venue=1 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$1
             """, cmd.Key))
         await using (var r = await replay.ExecuteReaderAsync(ct))
         {

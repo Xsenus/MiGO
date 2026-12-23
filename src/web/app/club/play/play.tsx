@@ -1,5 +1,8 @@
 "use client";
 
+import { StaffHeader, useStaff } from "../staff/access";
+import { clubFetch } from "../contract";
+
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { day, period, price } from "../club-schedule";
@@ -132,7 +135,8 @@ function Match({ game: g, actor, apply, options }: {
 }
 
 export default function Play({ courts = false }: { courts?: boolean }) {
-  const pendingName = courts ? "migo.wait.pending" : "migo.play.pending";
+  const staff = useStaff();
+  const pendingName = (courts ? "migo.wait.pending" : "migo.play.pending") + (staff?.view ?? "");
   const [actor, setActor] = useState<Actor>("player");
   const [data, setData] = useState<Board>();
   const [calendar, setCalendar] = useState<Calendar>();
@@ -210,7 +214,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         setNotice(booked);
       }
       const request = booked ? undefined : attempt;
-      const response = await fetch(courts ? "/club/wait/data" : "/club/play/data", {
+      const response = await clubFetch(courts ? "/club/wait/data" : "/club/play/data", {
         method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(request ?? { actor: role }), signal: AbortSignal.timeout(10000),
       });
@@ -256,12 +260,13 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     try {
       const link = (courts ? "migo.wait" : "migo.play") + ".recipient";
       const fromInbox = sessionStorage.getItem(link);
-      if (fromInbox === "guest" || fromInbox === "admin") recipient = fromInbox;
+      if (fromInbox === "guest" || staff === undefined && fromInbox === "admin") recipient = fromInbox;
       // Strict Mode can replay this effect. Keep the chosen test profile for this tab.
       const old = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
       if (old?.command?.key && old.run && ["admin", "player", "guest"].includes(old.actor)) saved = old;
     } catch { setVolatile(true); }
-    if (saved) {
+    if (staff?.actor === "admin") recipient = "admin";
+    if (saved && (staff === undefined || saved.actor === recipient)) {
       setActor(saved.actor);
       setPending(saved);
       if (courts && saved.command.action === "book") void load(saved.actor, saved, true);
@@ -286,12 +291,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const verify = pending?.command.action === "book" && !missing;
   const title = courts ? "Очередь на корт" : "Открытые игры";
   return <div className={c.club}>
-    <header className={c.top}>
+    {staff ? <StaffHeader user={staff}/> : <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <label className={c.role}><span>Сменить роль</span>
         <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || !!pending}
           onChange={e => void load(e.target.value as Actor)}>
-          {(["player","guest","admin"] as const).map(r => <option value={r} key={r}>{roles[r]}</option>)}
+          {(["player","guest","admin"] as const).filter(r => staff !== null || r !== "admin").map(r => <option value={r} key={r}>{roles[r]}</option>)}
         </select>
       </label>
       {keepPage && actor !== "admin" &&
@@ -303,7 +308,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {courts ? "Открытые игры" : "Очередь на корт"}
         </a>
       </nav>}
-    </header>
+    </header>}
     <main className={c.main} data-club-play={courts ? undefined : ""} data-club-wait={courts ? "" : undefined}>
       <div className={s.intro}>
         <div><h1>{title}</h1><p>Пиклбол · 60 минут · Время Новосибирска</p>

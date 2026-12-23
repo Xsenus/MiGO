@@ -1,3 +1,5 @@
+import { clubFetch } from "../contract";
+
 export type Role = "owner" | "finance";
 
 type Period = {
@@ -47,7 +49,7 @@ export type ReportData = Period & (
 );
 
 export async function loadReport(actor: Role, date: string | null, signal: AbortSignal): Promise<ReportData> {
-  const res = await fetch("/club/reports/data", {
+  const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ actor, date }),

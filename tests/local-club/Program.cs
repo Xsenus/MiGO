@@ -70,6 +70,23 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
     await Run(init, await tariffs.ReadToEndAsync());
+    if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } roster)
+    {
+        await using var login = new NpgsqlCommand("SELECT set_config('club.login_pass',$1,true)",init);
+        login.Parameters.AddWithValue(Required("CLUB_LOGIN_PASSWORD"));
+        await login.ExecuteNonQueryAsync();
+        await using var staff = new NpgsqlCommand("""
+            INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
+            SELECT 1,1,actor,id,label FROM jsonb_to_recordset($1::jsonb) AS a(id int,actor text,label text)
+            """,init);
+        staff.Parameters.AddWithValue(roster);
+        await staff.ExecuteNonQueryAsync();
+        await Run(init, """
+            DO $$ BEGIN
+              EXECUTE format('ALTER ROLE club_login PASSWORD %L',current_setting('club.login_pass'));
+            END $$;
+            """);
+    }
     await using var play = new NpgsqlCommand("SELECT set_config('club.play_pass',$1,true)", init);
     play.Parameters.AddWithValue(Required("CLUB_PLAY_PASSWORD"));
     await play.ExecuteNonQueryAsync();

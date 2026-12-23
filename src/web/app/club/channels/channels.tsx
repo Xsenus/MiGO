@@ -1,5 +1,8 @@
 "use client";
 
+import { StaffHeader, useStaff } from "../staff/access";
+import { clubFetch } from "../contract";
+
 import { useEffect, useRef, useState } from "react";
 import { useAccessChange } from "../access-change";
 import { Wordmark } from "../club-art";
@@ -16,7 +19,10 @@ type Plan = Record<Channel, Mode> & { preferred: Channel; revision: number; card
 type State = { run: string; plan: Plan; available: Record<Channel, boolean> };
 type Notice = { text: string; action?: "refresh" | "retry" | "login" };
 
-export default function Channels({ initial }: { initial: Role }) {
+export default function Channels({ initial: suggested }: { initial: Role }) {
+  const staff = useStaff();
+  const initial = staff?.actor === "admin" || staff?.actor === "owner" ? staff.actor
+    : staff === null && suggested !== "guest" ? "player" : suggested;
   const [actor, setActor] = useState(initial);
   const [data, setData] = useState<State>();
   const [draft, setDraft] = useState<Plan>();
@@ -35,7 +41,7 @@ export default function Channels({ initial }: { initial: Role }) {
     setBusy(true);
     setNotice(undefined);
     try {
-      const response = await fetch("/club/channels/data", {
+      const response = await clubFetch("/club/channels/data", {
         method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(save ?
@@ -88,7 +94,7 @@ export default function Channels({ initial }: { initial: Role }) {
 
   return <div className={c.club}>
     <a className={c.skip} href="#preferences">К настройкам</a>
-    <header className={c.top}>
+    {staff ? <StaffHeader user={staff}/> : <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <label className={c.role}><span>Сменить роль</span>
         <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || !!dirty}
@@ -96,12 +102,12 @@ export default function Channels({ initial }: { initial: Role }) {
             const next = event.target.value as Role;
             setActor(next); setData(undefined); setDraft(undefined); void send(next);
           }}>
-          {Object.entries(roles).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+          {Object.entries(roles).filter(([id]) => staff !== null || id === "player" || id === "guest").map(([id, name]) => <option value={id} key={id}>{name}</option>)}
         </select>
       </label>
       <a className={c.jump} href="/club">Расписание</a>
       <a className={c.jump} href={owner ? "/club/settings" : "/club/login"}>{owner ? "Настройки клуба" : "Вход"}</a>
-    </header>
+    </header>}
     <main className={s.channels} aria-busy={busy} id="preferences" tabIndex={-1}>
       <div className={s.heading}>
         <p>{owner ? "Параметры клуба" : roles[actor]}</p>
@@ -114,7 +120,8 @@ export default function Channels({ initial }: { initial: Role }) {
         if (dirty && !disabled) void send(actor, true);
       }}>
         <div className={s.grid}><fieldset disabled={disabled}>
-          <legend>{owner ? "Ответы каналов" : "Мои разрешения"}</legend>
+          <legend>{owner ? "Ответы каналов" : staff?.actor === "admin" ? "Разрешения для администраторов" : "Мои разрешения"}</legend>
+          {staff?.actor === "admin" && <p>Эта настройка общая для администраторов площадки.</p>}
           <p>{owner ? "Выберите тестовый ответ каждого канала для новых уведомлений." :
             "Включите каналы, в которые можно дублировать сообщения о записях, играх и возвратах."}</p>
           {(Object.keys(channels) as Channel[]).map(id => owner ?

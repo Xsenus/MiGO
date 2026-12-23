@@ -12,7 +12,7 @@ using Npgsql;
 // a verified assignment. Neither tenant nor venue is read from the submitted command.
 internal static class TariffSiteProof
 {
-    private sealed record Assignment(int Tenant, int Venue, string Actor, Guid Run, Guid Session);
+    private sealed record Assignment(int Tenant, int Venue, string Actor, Guid Run, Guid Session, Guid View);
 
     internal static async Task Run(NpgsqlDataSource pool, NpgsqlConnection observer)
     {
@@ -23,7 +23,7 @@ internal static class TariffSiteProof
         string Issue(int tenant, int venue, string actor, Guid run)
         {
             string handle = Guid.NewGuid().ToString("N");
-            assignments.Add(handle,new(tenant,venue,actor,run,Guid.NewGuid()));
+            assignments.Add(handle,new(tenant,venue,actor,run,Guid.NewGuid(),Guid.NewGuid()));
             return handle;
         }
         var a1 = Issue(1,1,"owner",Guid.NewGuid());
@@ -32,16 +32,23 @@ internal static class TariffSiteProof
         var clerk = Issue(1,2,"admin",assignments[a2].Run);
         var neighbor = Issue(1,1,"admin",assignments[a1].Run);
         var denied = Issue(2,1,"player",assignments[b].Run);
-        async Task Register(Assignment access)
+        async Task Register(Assignment access,int person=11)
         {
             await using var q=new NpgsqlCommand("""
-                INSERT INTO club.tariff_session(session_id,tenant,venue,actor,expires_at,may_edit)
-                VALUES($1,$2,$3,$4,clock_timestamp()+interval '1 hour',true)
+                WITH person AS (
+                    INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
+                    VALUES($2,$3,$4,$6,'Сотрудник '||$2::int::text||'/'||$3::int::text)
+                    ON CONFLICT DO NOTHING
+                )
+                INSERT INTO club.tariff_session(session_id,tenant,venue,actor,staff_id,view_id,expires_at,may_edit)
+                VALUES($1,$2,$3,$4,$6,$5,clock_timestamp()+interval '1 hour',true)
                 """,observer);
             q.Parameters.AddWithValue(access.Session);
             q.Parameters.AddWithValue(access.Tenant);
             q.Parameters.AddWithValue(access.Venue);
             q.Parameters.AddWithValue(access.Actor);
+            q.Parameters.AddWithValue(access.View);
+            q.Parameters.AddWithValue(person);
             Require(await q.ExecuteNonQueryAsync(ct)==1,"session fixture");
         }
         foreach(var access in assignments.Values.Where(x=>x.Actor is "owner" or "admin"))
@@ -54,7 +61,7 @@ internal static class TariffSiteProof
         {
             assignments.TryGetValue(http.Request.Headers["X-Fixture"].ToString(),out var access);
             return store.Tariffs(http,_ => access is null ? null :
-                new TariffAccess(new ClubSite(access.Tenant,access.Venue),access.Actor,access.Run,access.Session),stop);
+                new TariffAccess(new ClubSite(access.Tenant,access.Venue),access.Actor,access.Run,access.Session,access.View),stop);
         });
         await app.StartAsync(ct);
         var url = new Uri(app.Urls.Single());
@@ -73,6 +80,8 @@ internal static class TariffSiteProof
                     AND nullif(current_setting('club.tenant',true),'') IS NULL
                     AND nullif(current_setting('club.venue',true),'') IS NULL
                     AND nullif(current_setting('club.tariff_session',true),'') IS NULL
+                    AND club.staff_id()=0 AND nullif(current_setting('club.author',true),'') IS NULL
+                    AND NOT EXISTS (SELECT FROM club.staff_assignment)
                     AND NOT club.staff_session_ok(false)
                     AND NOT EXISTS (SELECT FROM club.tariff_log)
                     AND NOT EXISTS (SELECT FROM club.tariff_sheet(1,2))
@@ -123,6 +132,7 @@ internal static class TariffSiteProof
             var view=await Send(ticket,Add(ticket,1,price));
             var item=view.GetProperty("history").EnumerateArray().Single();
             Require(view.GetProperty("saved").GetInt32()==2 && view.GetProperty("revision").GetInt32()==2 &&
+                item.GetProperty("author").GetString()==$"Сотрудник {assignments[ticket].Tenant}/{assignments[ticket].Venue}" &&
                 item.GetProperty("id").GetGuid()==ids[ticket] &&
                 item.GetProperty("band").GetProperty("price").GetInt32()==price &&
                 view.GetProperty("rules")[0].GetProperty("band").GetProperty("price").GetInt32()==price,
@@ -159,7 +169,7 @@ internal static class TariffSiteProof
         var renewed=await Send(clerk,adminAdd);
         Require(renewed.GetProperty("saved").GetInt32()==4 && renewed.GetProperty("revision").GetInt32()==6,
             "original receipt vs current revision");
-        await CheckFailures(pool,observer,assignments[a2].Session,ct);
+        await CheckFailures(pool,observer,assignments[a2],ct);
         await Clean();
         await CheckReceipt(pool,ct);
         await Clean();
@@ -266,11 +276,11 @@ internal static class TariffSiteProof
         await Send(replacement,new { actor="admin",action="read" });
 
         // Observe the blocked backend, then commit a change before it can read the fresh session.
-        foreach(var fields in new[]{"revoked_at=clock_timestamp()","may_edit=false",
+        foreach(var fields in new[]{"suspend","revoked_at=clock_timestamp()","may_edit=false",
             "starts_at=clock_timestamp()-interval '1 hour',expires_at=clock_timestamp()"})
         {
             var waiting=Issue(1,2,"owner",assignments[a2].Run);
-            await Register(assignments[waiting]);
+            await Register(assignments[waiting],fields=="suspend" ? 12 : 11);
             await Send(waiting,read);
             await using var hold=await observer.BeginTransactionAsync(ct);
             await using(var gate=new NpgsqlCommand(
@@ -278,7 +288,15 @@ internal static class TariffSiteProof
                 await gate.ExecuteNonQueryAsync(ct);
             var pending=Send(waiting,Policy(7,false),403,"denied");
             await WaitForGate(observer,backend!.Value,pending,ct);
-            await UpdateSession(waiting,fields);
+            if (fields=="suspend")
+            {
+                await using var suspend=new NpgsqlCommand("""
+                    UPDATE club.staff_assignment SET enabled=false WHERE tenant=1 AND venue=2 AND actor='owner' AND staff_id=12;
+                    UPDATE club.staff_assignment SET enabled=true WHERE tenant=1 AND venue=2 AND actor='owner' AND staff_id=12
+                    """,observer);
+                Require(await suspend.ExecuteNonQueryAsync(ct)==2,"suspend and restore assignment");
+            }
+            else await UpdateSession(waiting,fields);
             await hold.CommitAsync(ct);
             await pending;
             await Send(waiting,change,403,"denied");
@@ -332,16 +350,21 @@ internal static class TariffSiteProof
             actor="owner",action="add",run=assignments[ticket].Run,revision=2,key=common,
             band=new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=16,end=18,court,price=147777,coach=0 }
         };
-        var accepted=new Dictionary<string,Guid>();
+        var accepted=new Dictionary<string,JsonElement>();
         foreach(var (site,court) in new[]{(a1,2),(b,3)})
         {
             var result=await Send(site,EqualPrice(site,court));
             var record=result.GetProperty("history")[0];
-            accepted.Add(site,record.GetProperty("id").GetGuid());
+            accepted.Add(site,result);
+            Require(record.GetProperty("author").GetString()==$"Сотрудник {assignments[site].Tenant}/{assignments[site].Venue}" &&
+                JsonElement.DeepEquals(record.GetProperty("band"),result.GetProperty("rules").EnumerateArray()
+                    .Single(r=>r.GetProperty("id").GetGuid()==record.GetProperty("id").GetGuid()).GetProperty("band")),
+                "equal price author or component mismatch");
             Require(result.GetProperty("saved").GetInt32()==3 &&
                 record.GetProperty("band").GetProperty("court").GetInt32()==court,"equal price wrong court");
         }
-        Require(accepted[a1]!=accepted[b],"equal price IDs crossed sites");
+        Require(accepted[a1].GetProperty("history")[0].GetProperty("id").GetGuid()!=
+            accepted[b].GetProperty("history")[0].GetProperty("id").GetGuid(),"equal price IDs crossed sites");
         foreach(var (site,court) in new[]{(b,3),(a1,2)})
         {
             await Send(site,EqualPrice(site,5-court),400,"invalid");
@@ -349,7 +372,8 @@ internal static class TariffSiteProof
             var history=result.GetProperty("history");
             Require(result.GetProperty("saved").GetInt32()==3 && result.GetProperty("revision").GetInt32()==3 &&
                 history.GetArrayLength()==2 &&
-                history[0].GetProperty("id").GetGuid()==accepted[site] &&
+                JsonElement.DeepEquals(history,accepted[site].GetProperty("history")) &&
+                JsonElement.DeepEquals(result.GetProperty("rules"),accepted[site].GetProperty("rules")) &&
                 history[0].GetProperty("band").GetProperty("price").GetInt32()==147777 &&
                 history[0].GetProperty("band").GetProperty("court").GetInt32()==court &&
                 JsonElement.DeepEquals(history[1],snapshots[site][0]),"equal price crossed histories");
@@ -415,7 +439,7 @@ internal static class TariffSiteProof
         await tx.RollbackAsync(ct);
     }
 
-    private static async Task CheckFailures(NpgsqlDataSource pool,NpgsqlConnection observer,Guid session,CancellationToken ct)
+    private static async Task CheckFailures(NpgsqlDataSource pool,NpgsqlConnection observer,Assignment owner,CancellationToken ct)
     {
         await using var c=await pool.OpenConnectionAsync(ct);
         async Task<object?> Value(string sql)
@@ -437,8 +461,14 @@ internal static class TariffSiteProof
             Require(await Value("SELECT count(*) FROM club.tariff_log") is 0L,"unconfirmed staff read");
             await using(var attach=new NpgsqlCommand("SELECT set_config('club.tariff_session',$1,true)",c))
             {
-                attach.Parameters.AddWithValue(session.ToString("D"));
+                attach.Parameters.AddWithValue(owner.Session.ToString("D"));
                 await attach.ExecuteNonQueryAsync(ct);
+            }
+            Require(await Value("SELECT club.admit_staff(gen_random_uuid())") is false,"wrong view");
+            await using(var attach=new NpgsqlCommand("SELECT club.admit_staff($1)",c))
+            {
+                attach.Parameters.AddWithValue(owner.View);
+                Require(await attach.ExecuteScalarAsync(ct) is true,"confirmed assignment");
             }
             Require(await Value("SELECT count(*) FROM club.tariff_log") is 6L,"own rows");
             Require(await Value("SELECT count(*) FROM club.tariff_sheet(1,1)") is 0L,"other branch");
@@ -455,7 +485,7 @@ internal static class TariffSiteProof
                 continue;
             }
             await tx.RollbackAsync("unbound",ct);
-            Require(await Value("SELECT club.actor() IS NULL AND NOT EXISTS (SELECT FROM club.tariff_log)") is true,
+            Require(await Value("SELECT club.staff_id()=0 AND club.actor() IS NULL AND NOT EXISTS (SELECT FROM club.tariff_log)") is true,
                 "after savepoint");
             await Value("SET LOCAL club.tenant='2';SET LOCAL club.venue='1';SET LOCAL club.actor='player'");
             Require(await Value("SELECT club.authorize()") is true,"rebound site");

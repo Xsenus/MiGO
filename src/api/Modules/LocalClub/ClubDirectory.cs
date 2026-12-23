@@ -30,7 +30,12 @@ internal sealed partial class ClubStore
             if (cmd?.Actor is not ("owner" or "admin")) throw new ClubFailure("denied");
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
-            await Bind(c, cmd.Actor, ct);
+            await BindWeb(c, cmd.Actor, http, ct);
+            // The old single-profile directory is only for players in personal sign-in mode.
+            // Employee access must be changed on the specific assignment, never on a role.
+            bool personal = http.RequestServices.GetRequiredService<ClubStaff>().Enabled;
+            if (personal && cmd.Action != "read" && cmd.Subject is not ("player" or "guest"))
+                throw new ClubFailure("denied");
             string result = "read";
             if (cmd.Action != "read")
             {
@@ -48,6 +53,8 @@ internal sealed partial class ClubStore
             await using (var r = await q.ExecuteReaderAsync(ct))
             {
                 while (await r.ReadAsync(ct))
+                {
+                    if (personal && r.GetString(0) is not ("player" or "guest")) continue;
                     cards.Add(new
                     {
                         subject = r.GetString(0), archived = r.GetBoolean(1), revision = r.GetInt32(2),
@@ -55,11 +62,12 @@ internal sealed partial class ClubStore
                         events = JsonSerializer.Deserialize<JsonElement>(r.GetString(5)),
                         visits = JsonSerializer.Deserialize<JsonElement>(r.GetString(6))
                     });
+                }
             }
             // The profile lock still excludes both new challenges and verification.
             // Replaying an old command must never invalidate a newer session.
             if (result == "applied") auth.Revoke(cmd.Subject!);
-            await tx.CommitAsync(ct);
+            await CommitWeb(tx,http,cmd.Actor,ct);
             return Results.Json(new { run, result, cards });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }

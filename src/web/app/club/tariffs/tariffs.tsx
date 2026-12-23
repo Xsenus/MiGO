@@ -1,5 +1,8 @@
 "use client";
 
+import { StaffHeader, useStaff } from "../staff/access";
+import { clubFetch } from "../contract";
+
 import { useEffect, useRef, useState } from "react";
 import { Wordmark } from "../club-art";
 import { price } from "../club-schedule";
@@ -18,7 +21,7 @@ type Plan = {
   run: string; actor: Actor; revision: number; canEdit: boolean; today: string; last: string;
   policy: Policy; defaults: { day: number; evening: number; coach: number };
   rules: { id: string; band: Band }[];
-  history: (Policy & { revision: number; actor: Actor; action: Write["action"]; at: string; band: Band | null; previous: Band | null; id: string | null })[];
+  history: (Policy & { author: string; revision: number; actor: Actor; action: Write["action"]; at: string; band: Band | null; previous: Band | null; id: string | null })[];
 };
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
 type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request };
@@ -169,7 +172,8 @@ function Rates({ plan, busy, save }: { plan: Plan; busy: boolean; save: (write: 
 }
 
 export default function Tariffs() {
-  const [actor,setActor] = useState<Actor>("owner");
+  const staff = useStaff();
+  const [actor,setActor] = useState<Actor>(staff?.actor === "admin" ? "admin" : "owner");
   const [plan,setPlan] = useState<Plan>();
   const [busy,setBusy] = useState(true);
   const [note,setNote] = useState<Note>();
@@ -187,7 +191,7 @@ export default function Tariffs() {
     setBusy(true);
     setNote(undefined);
     try {
-      const res = await fetch("/club/tariffs/data", {
+      const res = await clubFetch("/club/tariffs/data", {
         method:"POST", cache:"no-store", redirect:"error", headers:{ "Content-Type":"application/json" },
         signal:AbortSignal.any([AbortSignal.timeout(10000),...(signal ? [signal] : [])]),
         body:JSON.stringify(request),
@@ -232,7 +236,7 @@ export default function Tariffs() {
 
   return <div className={c.club}>
     <a className={c.skip} href="#rates">К тарифам</a>
-    <header className={c.top}>
+    {staff ? <StaffHeader user={staff}/> : <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <label className={c.role}><span>Сменить роль</span>
         <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || !!note?.retry}
@@ -245,7 +249,7 @@ export default function Tariffs() {
       </label>
       <a className={c.jump} href="/club/settings">Настройки</a>
       <a className={c.jump} href="/club">Расписание</a>
-    </header>
+    </header>}
     <main className={c.main} id="rates" tabIndex={-1}>
       <div className={s.title}>
         <div><h1>Тарифы кортов</h1><p>Новосибирск · Время клуба{plan && " · Версия "+plan.revision}</p></div>
@@ -292,7 +296,7 @@ export default function Tariffs() {
             <summary>История изменений</summary>
             {plan.revision>13 && <p>Показаны последние 12 изменений.</p>}
             {plan.history.length ? <ol>{plan.history.map(item=><li key={item.revision}>
-              <b>№ {item.revision} · {item.actor==="owner" ? "Владелец" : "Администратор"}</b>
+              <b>№ {item.revision} · {item.author && item.author+" · "}{item.actor==="owner" ? "Владелец" : "Администратор"}</b>
               <time dateTime={item.at}>{when(item.at.slice(0,10))} · {item.at.slice(11,16)}</time>
               <p>{item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
                 (item.adminEdit ? "Владелец и администратор" : "Только владелец") +

@@ -1,5 +1,7 @@
 "use client";
 
+import { StaffHeader, useStaff } from "../staff/access";
+
 import { useEffect, useState } from "react";
 import { useAccessChange } from "../access-change";
 import { providers } from "../payment";
@@ -122,8 +124,9 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
 }
 
 export default function Report() {
+  const staff = useStaff();
   const [{ query, days, report, error }, setView] = useState<View>({
-    query: { actor: "owner", date: null }, days: [],
+    query: { actor: staff?.actor === "finance" ? "finance" : "owner", date: null }, days: [],
   });
   const [exportError, setExportError] = useState(false);
   const loading = !report && !error;
@@ -164,7 +167,7 @@ export default function Report() {
   return (
     <div className={club.club}>
       <a href="#report" className={club.skip}>К отчёту</a>
-      <header className={club.top}>
+      {staff ? <StaffHeader user={staff}/> : <header className={club.top}>
         <div className={club.brand}><Wordmark/><span>Тестовый клуб</span></div>
         <label className={club.role}><span>Сменить роль</span>
           <select name="role" aria-label="Сменить роль" value={query.actor}
@@ -174,7 +177,7 @@ export default function Report() {
           </select>
         </label>
         <a href="/club" className={club.jump}>К расписанию</a>
-      </header>
+      </header>}
       <main className={club.main} id="report" tabIndex={-1}>
         <div className={s.heading}>
           <div>

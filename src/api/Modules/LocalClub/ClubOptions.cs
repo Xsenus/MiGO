@@ -46,7 +46,7 @@ internal sealed partial class ClubStore
 
     private static async Task<ClubChoices> BindProfile(NpgsqlConnection c, string actor, HttpContext http, CancellationToken ct)
     {
-        await Bind(c, actor, ct);
+        await BindWeb(c, actor, http, ct);
         var policy = await Policy(c, ClubSite.Home, false, ct);
         if (actor is "player" or "guest" && policy.Choices.RequireCode &&
             http.RequestServices.GetRequiredService<ClubSignIn>().Current(
@@ -62,7 +62,7 @@ internal sealed partial class ClubStore
             cmd.Choices is not { } x || !(x.Email || x.Sms)) throw new ClubFailure("invalid");
         await using var replay = Query(c, """
             SELECT revision-1=$2 AND email=$3 AND sms=$4 AND require_code=$5 AND local_pay=$6 AND yookassa=$7 AND tbank=$8
-            FROM club.options WHERE tenant=1 AND venue=1 AND request_id=$1
+            FROM club.options WHERE tenant=1 AND venue=1 AND staff_id=club.staff_id() AND request_id=$1
             """, key, cmd.Revision.Value, x.Email, x.Sms, x.RequireCode, x.LocalPay, x.YooKassa, x.TBank);
         if (await replay.ExecuteScalarAsync(ct) is bool same)
             return same ? current : throw new ClubFailure("invalid");
@@ -89,7 +89,7 @@ internal sealed partial class ClubStore
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             var visitor = cmd.Actor != "owner" && cmd.Action is "read" or "logout";
-            await Bind(c, visitor ? "visitor" : cmd.Actor, ct);
+            await BindWeb(c, visitor ? "visitor" : cmd.Actor, http, ct);
             var p = await Policy(c, ClubSite.Home, cmd.Action == "save", ct);
             string? session = null;
             Guid? challenge = null;
@@ -119,7 +119,7 @@ internal sealed partial class ClubStore
                 default: throw new ClubFailure("invalid");
             }
             var players = visitor ? (await Profiles(c, ct)).Where(p => p != "coach").ToArray() : null;
-            await tx.CommitAsync(ct);
+            await CommitWeb(tx,http,cmd.Actor,ct);
             if (session != null) http.Response.Headers[ClubSignIn.Header] = session;
             return Results.Json(new { run, p.Revision, p.Choices, challenge, inbox, players,
                 signedIn = auth.Current(session ?? token, p.Access) });

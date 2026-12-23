@@ -1,5 +1,8 @@
 "use client";
 
+import { StaffHeader, useStaff } from "../staff/access";
+import { clubFetch } from "../contract";
+
 import { useEffect, useRef, useState } from "react";
 import { accessChanged, useAccessChange } from "../access-change";
 import { Wordmark } from "../club-art";
@@ -35,6 +38,7 @@ function switchProfile(actor: Player) {
 }
 
 export default function Options({ login }: { login: boolean }) {
+  const staff = useStaff();
   const [data, setData] = useState<State>();
   const [draft, setDraft] = useState<Choices>();
   const [actor, setActor] = useState<Player>("player");
@@ -52,7 +56,7 @@ export default function Options({ login }: { login: boolean }) {
     setBusy(true);
     setFeedback(undefined);
     try {
-      const response = await fetch("/club/settings/data", {
+      const response = await clubFetch("/club/settings/data", {
         method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, actor: login ? actor : "owner", run: data?.run, revision: data?.revision,
@@ -124,14 +128,14 @@ export default function Options({ login }: { login: boolean }) {
   const dirty = draft && data && (Object.keys(draft) as (keyof Choices)[]).some(k => draft[k] !== data.choices[k]);
   const invalid = draft && !draft.email && !draft.sms;
   return <div className={c.club}>
-    <header className={c.top}>
+    {staff ? <StaffHeader user={staff}/> : <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <a className={c.jump} href="/club">Расписание</a>
       {!login && <a className={c.jump} href="/club/tariffs">Тарифы</a>}
       {!login && <a className={c.jump} href="/club/people?role=owner">Люди клуба</a>}
       <a className={c.jump} href={"/club/channels?role=" + (login ? data?.signedIn ?? actor : "owner")}>Уведомления</a>
-      <a className={c.jump} href={login ? "/club/settings" : "/club/login"}>{login ? "Настройки" : "Вход"}</a>
-    </header>
+      <a className={c.jump} href={login ? (staff === null ? "/club/staff" : "/club/settings") : "/club/login"}>{login ? (staff === null ? "Вход для сотрудников" : "Настройки") : "Вход"}</a>
+    </header>}
     <main className={login ? s.login : s.settings} aria-busy={busy}>
       <div className={s.heading}>
         <p>{login ? "Профиль игрока" : "Владелец · тестовая роль"}</p>

@@ -106,7 +106,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         var coachAvailable = profiles.Contains("coach");
         var sheet = await Prices(c,ClubSite.Home,ct);
         var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
-        await tx.CommitAsync(ct);
+        await CommitWeb(tx,http,actor,ct);
 
         var days = new List<string>(7);
         var slots = new List<object>(252);
@@ -188,9 +188,10 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             await gate.ExecuteNonQueryAsync(ct);
         }
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
+        ClubResult? prior = null;
         await using (var replay = new NpgsqlCommand("""
             SELECT fingerprint,entry_id,(snapshot->>'number')::bigint,version
-            FROM club.receipt WHERE tenant=1 AND venue=1 AND actor=club.actor() AND request_id=$1
+            FROM club.receipt WHERE tenant=1 AND venue=1 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$1
             """, c))
         {
             replay.Parameters.AddWithValue(cmd.Key);
@@ -198,12 +199,16 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             if (await r.ReadAsync(ct))
             {
                 if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
-                return new(r.GetGuid(1), ClubEntry.Reference(r.GetInt64(2)), r.GetInt32(3));
+                prior = new(r.GetGuid(1), ClubEntry.Reference(r.GetInt64(2)), r.GetInt32(3));
             }
         }
         // A lookup takes the same authorization and request locks as a replay, but never starts a write.
         // A missing receipt is inconclusive: the original request may still be in transit.
-        if (lookupOnly) return null;
+        if (prior is not null || lookupOnly)
+        {
+            await CommitWeb(tx,http,actor,ct);
+            return prior;
+        }
         var provider = cmd.Action == "pay" ? options.Payment(cmd.Provider) : null;
         ClubEntry? old = null;
         if (cmd.Id is Guid id)
@@ -267,7 +272,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         audit.Parameters.AddWithValue(next.Id);
         audit.Parameters.AddWithValue(sheet?.Revision ?? 0);
         if (await audit.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("denied");
-        await tx.CommitAsync(ct);
+        await CommitWeb(tx,http,actor,ct);
         return new(next.Id, ClubEntry.Reference(number), next.Version);
     }
 }

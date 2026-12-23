@@ -4,6 +4,18 @@ from unittest.mock import Mock, patch
 import run_local_club as runner
 
 
+class StaffRosterTests(unittest.TestCase):
+    def test_multiple_people_per_role(self):
+        team = runner.staff_roster({"admin": ["А", "Б", "В"], "owner": ["Д", "Е"], "coach": ["Т"]})
+        self.assertEqual([x[2] for x in team], ["Д", "Е", "А", "Б", "В", "Т"])
+
+    def test_ambiguous_or_missing_assignment(self):
+        for config in (None, {}, {"admin": ["А"]}, {"owner": [" "]}, {"owner": ["А", " а "]},
+                       {"owner": "Б"}, {"owner": ["А"], "other": []}, {"owner": ["Кто\nКод"]}):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                runner.staff_roster(config)
+
+
 class LocalReadinessTests(unittest.TestCase):
     def test_timeout_is_shared_by_all_attempts(self):
         elapsed = [0.0]

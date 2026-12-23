@@ -1,5 +1,8 @@
 "use client";
 
+import { StaffHeader, useStaff } from "../staff/access";
+import { clubFetch } from "../contract";
+
 import { useEffect, useRef, useState } from "react";
 import { Wordmark } from "../club-art";
 import { accessChanged } from "../access-change";
@@ -105,7 +108,9 @@ function Details({ card, locked, edit }: { card: Card; locked: boolean; edit: ()
   </>;
 }
 
-export default function People({ initialRole }: { initialRole: Role }) {
+export default function People({ initialRole: suggested }: { initialRole: Role }) {
+  const staff = useStaff();
+  const initialRole = staff?.actor === "owner" || staff?.actor === "admin" ? staff.actor : suggested;
   const [role, setRole] = useState(initialRole);
   const [data, setData] = useState<ResponseData>();
   const [busy, setBusy] = useState(true);
@@ -126,7 +131,7 @@ export default function People({ initialRole }: { initialRole: Role }) {
     setBusy(true);
     setFeedback(undefined);
     try {
-      const response = await fetch("/club/people/data", {
+      const response = await clubFetch("/club/people/data", {
         method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(command ?? { actor, action: "read" }),
@@ -177,7 +182,7 @@ export default function People({ initialRole }: { initialRole: Role }) {
 
   return <div className={c.club}>
     <a href="#directory" className={c.skip}>К списку</a>
-    <header className={c.top}>
+    {staff ? <StaffHeader user={staff}/> : <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <label className={c.role}><span>Сменить роль</span>
         <select name="role" aria-label="Сменить роль" value={role} disabled={busy || !!feedback?.retry}
@@ -191,7 +196,7 @@ export default function People({ initialRole }: { initialRole: Role }) {
       </label>
       <a className={c.jump} href="/club">Расписание</a>
       {role === "owner" && <a className={c.jump} href="/club/settings">Настройки</a>}
-    </header>
+    </header>}
     <main className={s.main} id="directory" tabIndex={-1} aria-busy={busy}>
       <div className={s.title}>
         <h1>Люди клуба</h1>

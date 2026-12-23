@@ -1,3 +1,15 @@
+// The per-page nonce is public. Only the server can pair it with the HttpOnly cookie.
+export function staffView() {
+  return document.querySelector<HTMLElement>("[data-staff-view]")?.dataset.staffView;
+}
+
+export function clubFetch(path: string, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  const view = staffView();
+  if (view) headers.set("X-Club-View", view);
+  return fetch(path, { ...init, headers });
+}
+
 export type Actor = "player" | "guest" | "admin" | "coach";
 export type Slot = {
   date: string; // YYYY-MM-DD
@@ -121,7 +133,7 @@ export function checkedReply(status: number, reply: Reply, pending?: Pending, lo
 }
 
 export async function requestClub(actor: Actor, pending?: Pending, lookup = false): Promise<Reply> {
-  const response = await fetch("/club/gateway", {
+  const response = await clubFetch("/club/gateway", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(pending

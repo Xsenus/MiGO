@@ -36,7 +36,7 @@ internal sealed partial class ClubStore
             cmd.Actor == "owner" && cmd.Preferred != "telegram") throw new ClubFailure("invalid");
         await using var replay = Query(c, """
             SELECT revision-1=$2 AND card_version=$3 AND telegram=$4 AND max_mode=$5 AND preferred=$6
-            FROM club.channel_plan WHERE tenant=1 AND venue=1 AND actor=club.actor() AND request_id=$1
+            FROM club.channel_plan WHERE tenant=1 AND venue=1 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$1
             """, key, cmd.Revision.Value, cmd.CardVersion.Value, cmd.Telegram!, cmd.Max!, cmd.Preferred);
         if (await replay.ExecuteScalarAsync(ct) is bool same)
         {
@@ -91,7 +91,7 @@ internal sealed partial class ClubStore
                 telegram = r.GetBoolean(0);
                 max = r.GetBoolean(1);
             }
-            await tx.CommitAsync(ct);
+            await CommitWeb(tx,http,cmd.Actor,ct);
             return Results.Json(new { run, plan, available = new { telegram, max } });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }

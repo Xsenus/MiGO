@@ -1,0 +1,121 @@
+"""Private LocalClub: separate staff identities, access, audit and session lifetime."""
+from http.client import HTTPConnection
+import json
+from uuid import uuid4
+
+from check_local_club import Club, choice, require
+
+
+def check_staff(port, key, codes, roster):
+    api = Club(port, key)
+    calendar = api.read("player")
+    days = calendar["days"]
+
+    def post(path, body, who=None, expected=200):
+        headers = dict(api.headers)
+        if who:
+            headers.update({"X-Club-Staff": who[0], "X-Club-View": who[1]})
+        c = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            c.request("POST", "/local/club"+path, json.dumps(body), headers)
+            r = c.getresponse()
+            result = json.loads(r.read())
+            require(r.status == expected, f"{path} {body.get('action')}: {r.status} expected {expected}")
+            if expected != 200:
+                require(set(result) == {"error"} and not r.getheader("X-Club-Staff"), "Refusal leaked data")
+            if body.get("action") == "login" and expected == 200:
+                handle = r.getheader("X-Club-Staff")
+                require(handle and handle not in json.dumps(result) and body["code"] not in json.dumps(result),
+                        "Private login material in payload")
+                return handle, result["view"]
+            return result
+        finally:
+            c.close()
+
+    def login(index, expected=200, previous=None):
+        return post("/staff", dict(action="login", code=codes[index]), previous, expected)
+
+    post("/staff", dict(action="login", code="0"*24), expected=403)
+    post("/staff", dict(action="login", code=codes[2], actor="owner"), expected=400)
+    post("/staff", dict(action="login", code=codes[2], role="owner"), expected=400)
+    post("/staff", dict(action="login", code=codes[2], venue=2), expected=400)
+    users = [login(n) for n in range(len(roster))]
+    for user, (actor, _, label) in zip(users, roster, strict=True):
+        require(post("/staff", dict(action="current"), user) ==
+                dict(signedIn=True, actor=actor, name=label, view=user[1]), "Wrong confirmed employee")
+
+    first, second, alice, bob, coach, _, finance, _ = users
+    read = dict(action="read")
+    for path, who, role, wrong in (
+            ("", alice, "admin", coach), ("", coach, "coach", alice),
+            ("/lines", alice, "admin", first), ("/play", bob, "admin", coach),
+            ("/options", first, "owner", alice), ("/people", second, "owner", alice),
+            ("/channels", bob, "admin", second), ("/tariffs", first, "owner", alice),
+            ("/report", finance, "finance", first), ("/report", first, "owner", finance)):
+        request = dict(actor=role, **(read if path in ("/people", "/options", "/channels", "/tariffs") else {}))
+        post(path, request, who)
+        post(path, request, None, 403)
+        post(path, request, wrong, 403)
+        post(path, request, (who[0], wrong[1]), 403)
+    post("/tariffs", dict(actor="owner", venue=2, **read), first, 400)
+    post("/tariffs", dict(actor="owner", staffId=2, **read), first, 400)
+    people = post("/people", dict(actor="owner", **read), first)
+    require({p["subject"] for p in people["cards"]} == {"player", "guest"}, "Legacy staff profiles visible")
+    post("/people", dict(actor="owner", action="archive", subject="coach", revision=1, reason="ended",
+                         key=str(uuid4()), run=api.run), first, 403)
+    post("/staff", dict(action="team"), bob, 403)
+    team = post("/staff", dict(action="team"), first)["members"]
+    require(len(team) == 8 and sum(m["self"] for m in team) == 1, "Wrong roster")
+    post("/staff", dict(action="access", person=1, role="owner", revision=1, enabled=False), first, 409)
+
+    # Same key and even the exact same body must not replay a different person's result.
+    shared = str(uuid4())
+    policy = dict(actor="owner", action="policy", run=api.run, key=shared, revision=1,
+                  policy=dict(adminEdit=True, sameDay=False))
+    post("/tariffs", policy, first)
+    post("/tariffs", policy, second, 409)
+    other = dict(policy, revision=2, policy=dict(adminEdit=True, sameDay=True))
+    post("/tariffs", other, second)
+    require(post("/tariffs", policy, first)["saved"] == 2, "Owner replay crossed users")
+    rule = {"from": days[1], "through": days[2], "days": list(range(1,8)), "court": 1,
+            "start": 14, "end": 16, "price": 128000, "coach": 50000}
+    add = dict(actor="admin", action="add", run=api.run, key=shared, revision=3, band=rule)
+    post("/tariffs", add, alice)
+    post("/tariffs", add, bob, 409)
+    other = dict(add, revision=4, band=dict(rule, court=2))
+    changes = post("/tariffs", other, bob)["history"]
+    require([(r["revision"], r["author"]) for r in changes] ==
+            [(n+2, roster[n][2]) for n in reversed(range(4))], "Lost authorship")
+    book = dict(action="book", key=shared, customer="player", **choice(calendar, days[1], "11:00", 1))
+    body = dict(actor="admin", run=api.run, command=book)
+    original = post("", body, alice)["result"]
+    lookup = dict(actor="admin", run=api.run, lookup=book)
+    require(post("", lookup, bob)["result"] is None, "Receipt crossed employees")
+    another = post("", dict(body, command=dict(book, court=2)), bob)["result"]
+    require(original != another and post("", lookup, alice)["result"] == original, "Conflicting receipts")
+
+    device = login(2)
+    require(device != alice, "Shared session")
+    post("/staff", dict(action="logout"), (device[0], alice[1]), 403)
+    post("/staff", dict(action="logout"), device)
+    post("/tariffs", add, device, 403)
+    require(post("/tariffs", add, alice)["saved"] == 4, "Logout invalidated another device")
+    extra = login(2)
+    change = dict(action="access", person=3, role="admin", revision=1, enabled=False)
+    post("/staff", change, bob, 403)
+    post("/staff", change, first)
+    post("/staff", change, second, 409)
+    login(2, 403)
+    for former in (alice, extra):
+        post("/staff", dict(action="current"), former, 403)
+        post("/tariffs", add, former, 403)
+    require(post("/tariffs", other, bob)["saved"] == 5, "Peer lost access")
+    post("/staff", dict(change, enabled=True, revision=2), second)
+    post("/tariffs", add, alice, 403)
+    fresh = login(2)
+    require(post("/tariffs", add, fresh)["history"] == changes, "Changed audit after restoration")
+    rotated = login(3, previous=fresh)
+    post("/tariffs", add, fresh, 403)
+    post("/tariffs", other, (rotated[0], fresh[1]), 403)
+    require(post("/tariffs", other, rotated)["saved"] == 5, "Rotated login failed")
+    print("Staff: eight identities, four roles, all routes, stale tabs, two devices, suspension, audit and replay OK.")

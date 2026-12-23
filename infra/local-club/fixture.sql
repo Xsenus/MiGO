@@ -26,6 +26,9 @@ CROSS JOIN unnest(ARRAY['player','guest','admin','coach','owner','finance','visi
 -- Resource holder only. There is no corresponding login or selectable user.
 INSERT INTO club.access(tenant,venue,actor,enabled) VALUES (1,1,'openplay',false);
 
+CREATE FUNCTION club.staff_id() RETURNS int LANGUAGE sql STABLE AS $$
+    SELECT coalesce(nullif(current_setting('club.staff_id',true),'')::int,0)
+$$;
 CREATE FUNCTION club.actor() RETURNS text LANGUAGE sql STABLE AS $$
     SELECT nullif(current_setting('club.actor', true), '')
 $$;
@@ -105,12 +108,13 @@ GRANT EXECUTE ON FUNCTION club.scoped(int,int), club.allowed(int,int), club.acto
 
 -- Append-only snapshots serve as the command receipt and transition journal in this fixture.
 CREATE TABLE club.receipt (
+    staff_id int NOT NULL DEFAULT club.staff_id(),
     tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL, request_id uuid NOT NULL,
     fingerprint bytea NOT NULL CHECK (octet_length(fingerprint)=32),
     action text NOT NULL, entry_id uuid NOT NULL, version int NOT NULL,
     snapshot jsonb NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY(tenant,venue,actor,request_id),
+    PRIMARY KEY(tenant,venue,actor,staff_id,request_id),
     UNIQUE(tenant,venue,entry_id,version),
     FOREIGN KEY(tenant,venue,actor) REFERENCES club.access(tenant,venue,actor),
     FOREIGN KEY(tenant,venue,entry_id) REFERENCES club.entry(tenant,venue,id)
@@ -118,8 +122,10 @@ CREATE TABLE club.receipt (
 ALTER TABLE club.receipt ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.receipt FORCE ROW LEVEL SECURITY;
 CREATE POLICY personal ON club.receipt TO club_runtime
-    USING (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin'))
-    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin'));
+    USING (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin')
+        AND staff_id=club.staff_id())
+    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor() AND actor IN ('player','guest','admin')
+        AND staff_id=club.staff_id());
 GRANT SELECT, INSERT ON club.receipt TO club_runtime;
 
 -- A cancel receipt requests a refund. Only the independent local simulator can acknowledge it.

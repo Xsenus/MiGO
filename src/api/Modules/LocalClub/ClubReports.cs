@@ -18,7 +18,7 @@ internal static class ClubReports
         {
             var filter = await http.Request.ReadFromJsonAsync<ReportFilter>(ct);
             if (filter?.Actor is not ("owner" or "finance")) throw new ClubFailure("denied");
-            return Results.Json(await store.Report(filter, ct));
+            return Results.Json(await store.Report(http, filter, ct));
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
         catch (ClubFailure error)
@@ -37,11 +37,11 @@ internal sealed record CourtUsage(int Booked = 0, int Attended = 0, int Maintena
 
 internal sealed partial class ClubStore
 {
-    internal async Task<object> Report(ReportFilter filter, CancellationToken ct)
+    internal async Task<object> Report(HttpContext http, ReportFilter filter, CancellationToken ct)
     {
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        await Bind(c, filter.Actor, ct);
+        await BindWeb(c, filter.Actor, http, ct);
         var today = ClubRules.Midnight(await Now(c,ct));
         var days = Enumerable.Range(0,7).Select(i => ClubRules.Date(today.AddDays(i))).ToArray();
         int offset = filter.Date is null ? 0 : Array.IndexOf(days,filter.Date);
@@ -63,7 +63,7 @@ internal sealed partial class ClubStore
             report = owner
                 ? await Usage(reader, filter, days, offset, length, ct)
                 : await Finance(reader, filter, days, ct);
-        await tx.CommitAsync(ct);
+        await CommitWeb(tx,http,filter.Actor,ct);
         return report;
     }
 

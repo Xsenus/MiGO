@@ -3,7 +3,7 @@ CREATE ROLE club_play LOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT CONNECT ON DATABASE postgres TO club_play;
 GRANT USAGE ON SCHEMA club TO club_play;
 GRANT SELECT ON club.access TO club_play;
-GRANT EXECUTE ON FUNCTION club.actor(),club.scoped(int,int),club.allowed(int,int),club.authorize() TO club_play;
+GRANT EXECUTE ON FUNCTION club.staff_id(),club.actor(),club.scoped(int,int),club.allowed(int,int),club.authorize() TO club_play;
 
 CREATE POLICY manage_games ON club.entry TO club_play
     USING (club.allowed(tenant,venue) AND club.actor()='admin' AND customer='openplay')
@@ -26,6 +26,7 @@ CREATE POLICY games ON club.game TO club_play
 GRANT SELECT, INSERT, UPDATE(revision,roster) ON club.game TO club_play;
 
 CREATE TABLE club.play_log (
+    staff_id int NOT NULL DEFAULT club.staff_id(),
     tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL,
     request_id uuid NOT NULL, fingerprint bytea NOT NULL CHECK (octet_length(fingerprint)=32),
     game_id uuid NOT NULL, revision int NOT NULL, action text NOT NULL,
@@ -42,7 +43,7 @@ CREATE TABLE club.play_log (
     CHECK (CASE WHEN action IN ('join','accept') THEN seat_id IS NOT NULL AND amount IS NOT NULL
         AND amount BETWEEN 0 AND 100000000 ELSE seat_id IS NULL AND amount IS NULL END),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY(tenant,venue,actor,request_id),
+    PRIMARY KEY(tenant,venue,actor,staff_id,request_id),
     UNIQUE(tenant,venue,game_id,revision),
     UNIQUE(tenant,venue,game_id,seat_id),
     FOREIGN KEY (tenant,venue,game_id) REFERENCES club.game(tenant,venue,id)
@@ -52,18 +53,19 @@ CREATE TRIGGER capture_seat_payment AFTER INSERT ON club.play_log
 ALTER TABLE club.play_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.play_log FORCE ROW LEVEL SECURITY;
 CREATE POLICY game_commands ON club.play_log TO club_play
-    USING (club.allowed(tenant,venue) AND actor=club.actor())
-    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor());
+    USING (club.allowed(tenant,venue) AND actor=club.actor() AND staff_id=club.staff_id())
+    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor() AND staff_id=club.staff_id());
 GRANT SELECT, INSERT ON club.play_log TO club_play;
 
 -- Disposable venue configuration. Every save appends an immutable, scoped revision.
 CREATE TABLE club.options (
+    staff_id int NOT NULL DEFAULT club.staff_id(),
     tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL CHECK(actor='owner'),
     revision int NOT NULL CHECK(revision>0), access_version int NOT NULL CHECK(access_version BETWEEN 1 AND revision),
     request_id uuid NOT NULL, email boolean NOT NULL, sms boolean NOT NULL, require_code boolean NOT NULL,
     local_pay boolean NOT NULL, yookassa boolean NOT NULL, tbank boolean NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY(tenant,venue,revision), UNIQUE(tenant,venue,request_id),
+    PRIMARY KEY(tenant,venue,revision), UNIQUE(tenant,venue,staff_id,request_id),
     FOREIGN KEY(tenant,venue,actor) REFERENCES club.access(tenant,venue,actor),
     CHECK(email OR sms)
 );
@@ -215,16 +217,17 @@ CREATE POLICY line_schedule ON club.court_line FOR SELECT TO club_projection
     USING (club.allowed(tenant,venue) AND club.actor()='coach');
 
 CREATE TABLE club.line_log (
+    staff_id int NOT NULL DEFAULT club.staff_id(),
     tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL, request_id uuid NOT NULL,
     fingerprint bytea NOT NULL CHECK(octet_length(fingerprint)=32), line_id uuid NOT NULL,
-    PRIMARY KEY(tenant,venue,actor,request_id),
+    PRIMARY KEY(tenant,venue,actor,staff_id,request_id),
     FOREIGN KEY(tenant,venue,line_id) REFERENCES club.court_line(tenant,venue,id)
 );
 ALTER TABLE club.line_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.line_log FORCE ROW LEVEL SECURITY;
 CREATE POLICY line_commands ON club.line_log TO club_play
-    USING (club.allowed(tenant,venue) AND actor=club.actor())
-    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor());
+    USING (club.allowed(tenant,venue) AND actor=club.actor() AND staff_id=club.staff_id())
+    WITH CHECK (club.allowed(tenant,venue) AND actor=club.actor() AND staff_id=club.staff_id());
 GRANT SELECT,INSERT ON club.line_log TO club_play;
 
 -- Active reservations, including invitations. Only the issuer needs the unqueued schedule.
