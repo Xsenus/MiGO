@@ -739,3 +739,9 @@ await using (var callback = await dispatch.OpenConnectionAsync())
 }
 await Run(init,"DELETE FROM club.delivery; DELETE FROM club.inbox; DELETE FROM club.outbox; DELETE FROM club.channel_plan WHERE revision>1");
 Console.WriteLine("Channels: process restart, duplicate callbacks, revoked fallback, same-tick plan changes, eight workers, isolation OK.");
+
+if (args is ["--report-limit"])
+{
+    using var seed = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("report-limit.sql")!);
+    await Run(init,await seed.ReadToEndAsync());
+}
