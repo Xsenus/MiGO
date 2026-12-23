@@ -288,8 +288,10 @@ internal static class JoinedDurableSessionProof
             async Task ReadAsync(VerifiedVenueCalendarContext context, Guid venue, bool allowed)
             {
                 var got = await read.ReadObservedAsync(context, venue, Booking, ct);
-                Require(allowed ? got is { Response.Status: ScopedReadStatus.Found, Response.Row: not null,
-                                           Phase: PostgresReadPhase.FinalMatched }
+                // The booking ID repeats across A1, A2 and B. The windows are deliberately distinct.
+                var expected = ExpectedRow(context.Session.Scope.TenantId, venue);
+                Require(allowed ? got is { Response.Status: ScopedReadStatus.Found, Phase: PostgresReadPhase.FinalMatched }
+                                    && got.Response.Row == expected
                                 : got is { Response.Status: ScopedReadStatus.Unavailable, Response.Row: null,
                                            Phase: PostgresReadPhase.NoFinalCheck },
                     "Непредвиденный результат/этап joined чтения D2.");
@@ -300,7 +302,9 @@ internal static class JoinedDurableSessionProof
             {
                 var got = await move.MoveObservedAsync(context, command, ct);
                 var allowed = phase is VenueBookingMovePhase.Committed or VenueBookingMovePhase.Replayed;
-                Require(got.Phase == phase && (allowed ? got.Result is { Receipt: not null, Status: VenueBookingMoveStatus.Committed }
+                var expected = new VenueBookingMoveReceipt(command.Booking, command.Item, command.ExpectedRevision + 1);
+                Require(got.Phase == phase && (allowed ? got.Result.Status == VenueBookingMoveStatus.Committed
+                        && got.Result.Receipt == expected
                     : got.Result is { Receipt: null, Status: VenueBookingMoveStatus.Unavailable }),
                     $"Непредвиденный безопасный этап joined команды: {got.Phase} вместо {phase}.");
             }
@@ -330,6 +334,14 @@ internal static class JoinedDurableSessionProof
             Console.Error.WriteLine($"Joined session: {stage}: {reason}");
             return 1;
         }
+    }
+
+    private static BookingReadRow ExpectedRow(Guid tenant, Guid venue)
+    {
+        int hour = tenant == A && venue == A1 ? 10 : tenant == A && venue == A2 ? 12
+            : tenant == B && venue == A1 ? 14 : throw new ProofFailure("Неизвестная площадка.");
+        var start = new DateTimeOffset(2030, 1, 2, hour, 0, 0, TimeSpan.Zero);
+        return new(Booking, new(start, start.AddHours(1)), ReadBookingState.Confirmed);
     }
 
     private static async Task<int> CleanAsync(NpgsqlDataSource source, string run, string role, CancellationToken ct)
