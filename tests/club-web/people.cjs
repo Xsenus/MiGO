@@ -59,6 +59,14 @@ async function scenario(engine, width) {
     await page.getByRole("button", {name:/Саша/}).press("Space");
     await button(page, "В архив").press("Enter");
     await expect(page.getByRole("dialog")).toBeVisible();
+    // The confirmation text and button must be legible even during the first frame.
+    const motion = await page.getByRole("dialog").evaluate(node => ({
+      opacity: getComputedStyle(node).opacity,
+      animations: node.getAnimations().map(a => a.effect.getKeyframes().map(f => f.opacity ?? "1")),
+    }));
+    assert.equal(motion.opacity, "1");
+    assert(motion.animations.flat().every(alpha => Number(alpha) === 1));
+    if (width === 320) assert.equal(motion.animations.length, 0);
     await capture(page, "people-confirm-" + width);
     await page.keyboard.press("Escape");
     await expect(button(page, "В архив")).toBeFocused();
