@@ -29,6 +29,7 @@ export type Booking = {
   fullRefund: boolean;
 };
 export type ClubNotice = {
+  deliveries?: { channel: "telegram" | "max"; outcome: "delivered" | "failed" | "unknown" }[];
   kind: "book" | "move" | "cancel" | "pay" | "seat_offer" | "court_offer" | "decision" |
     "hold" | "game_cancelled" | "refund_requested";
   date: string;

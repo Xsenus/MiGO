@@ -74,7 +74,11 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         }
         var notices = new List<object>();
         await using (var inbox = Query(c, """
-            SELECT kind,starts,court,created FROM club.inbox
+            SELECT i.kind,i.starts,i.court,i.created,coalesce((
+              SELECT jsonb_agg(jsonb_build_object('channel',d.channel,'outcome',coalesce(d.resolution,d.outcome))
+                               ORDER BY d.attempt)
+              FROM club.delivery d WHERE (d.tenant,d.venue,d.event_id)=(i.tenant,i.venue,i.id) AND d.channel<>'none'
+            ),'[]'::jsonb) FROM club.inbox i
             WHERE tenant=1 AND venue=1 AND recipient=club.actor()
               AND (expires IS NULL OR expires>statement_timestamp())
             ORDER BY created DESC,id LIMIT 12
@@ -85,7 +89,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                 var local = ClubRules.Local(new(reader.GetDateTime(1)));
                 notices.Add(new { kind = reader.GetString(0), date = ClubRules.Date(local),
                     start = ClubRules.Time(local), court = reader.GetInt32(2),
-                    created = ClubRules.Local(new(reader.GetDateTime(3))) });
+                    created = ClubRules.Local(new(reader.GetDateTime(3))),
+                    deliveries = JsonSerializer.Deserialize<JsonElement>(reader.GetString(4)) });
             }
         var profiles = await Profiles(c, ct);
         var coachAvailable = profiles.Contains("coach");

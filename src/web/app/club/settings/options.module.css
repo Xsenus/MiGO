@@ -1,3 +1,7 @@
+.channels { max-width: 39rem; margin: clamp(24px, 4vw, 48px) auto; padding: 0 0 16px; }
+.channels .disclaimer { margin: 0 0 20px; color: var(--muted); }
+.channels .actions { margin-bottom: 20px; }
+.channels .field select { width: 100%; }
 .settings, .login { max-width: 62rem; margin: clamp(24px, 5vw, 72px) auto; }
 .login { max-width: 32rem; }
 .heading { margin-bottom: 32px; }

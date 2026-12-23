@@ -93,7 +93,9 @@ def check_people(port, secret):
     send("/options", expected=(409,), **pending)
     send("/options", **start())
     restored = read()["player"]
-    require(send(**cmd)["result"] == "duplicate" and not restored["archived"], "Replay changed state")
+    replay = send(**cmd)
+    require(replay["result"] == "duplicate" and not restored["archived"] and
+            [x for x in replay["cards"] if x["subject"] == cmd["subject"]] == [restored], "Wrong replay snapshot")
     require(send(**dict(cmd, key=str(uuid4())), expected=(409,))["error"] == "stale"
             and restored == read()["player"], "A stale update changed the restored profile")
     require(send("/options", actor="player", action="read")["signedIn"] == "player", "Old replay revoked new session")
@@ -213,3 +215,6 @@ def check_people(port, secret):
     require(finance() == settled, "Seat reconciliation changed after restore")
     save(state, initial["choices"])
     print("Archive history: both seat receipts and CSV routes stable through reverse refunds and replay OK.")
+
+    from check_club_channels import check_channels
+    check_channels(api, send, change)

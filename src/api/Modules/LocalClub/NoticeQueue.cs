@@ -55,6 +55,9 @@ internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue)
         return items;
     },ct);
 
+    internal Task<int> RouteMessages(CancellationToken ct) =>
+        Run("SELECT club.simulate_channels($1,$2)",null,async q => (int)(await q.ExecuteScalarAsync(ct))!,ct);
+
     internal Task<int> SettleTestRefunds(CancellationToken ct) =>
         Run("SELECT club.simulate_refunds($1,$2)",null,q => q.ExecuteNonQueryAsync(ct),ct);
 

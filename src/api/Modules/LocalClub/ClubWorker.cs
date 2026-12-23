@@ -42,6 +42,8 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
             {
                 log.LogWarning("Local inbox temporarily unavailable. Unacknowledged leases will expire.");
             }
+            try { await queue.RouteMessages(stoppingToken); }
+            catch (NpgsqlException) { log.LogWarning("Test channel simulation deferred. Inbox remains independent."); }
         }
     }
 }

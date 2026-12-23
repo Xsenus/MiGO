@@ -54,6 +54,7 @@ def check_options(port, secret):
     save(routes)
     for path in ("", "/lines", "/play"):
         send(path, actor="player", expected=403)
+    send("/channels", actor="player", action="read", expected=403)
     start = dict(actor="player", action="start", revision=state["revision"], method="sms")
     send(**dict(start, method="email"), expected=403)
     old = send(**start)
@@ -63,6 +64,8 @@ def check_options(port, secret):
     confirm = dict(actor="player", action="verify", code=code["inbox"], challenge=code["challenge"])
     send(**dict(confirm, actor="guest"), expected=409)
     require(send(**confirm)["signedIn"] == "player", "Wrong player")
+    send("/channels", actor="player", action="read")
+    send("/channels", actor="guest", action="read", expected=403)
     send(**confirm, expected=409)
     for path in ("", "/lines", "/play"):
         send(path, actor="guest", expected=403)

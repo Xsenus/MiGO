@@ -128,6 +128,7 @@ export default function Options({ login }: { login: boolean }) {
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <a className={c.jump} href="/club">Расписание</a>
       {!login && <a className={c.jump} href="/club/people?role=owner">Люди клуба</a>}
+      <a className={c.jump} href={"/club/channels?role=" + (login ? data?.signedIn ?? actor : "owner")}>Уведомления</a>
       <a className={c.jump} href={login ? "/club/settings" : "/club/login"}>{login ? "Настройки" : "Вход"}</a>
     </header>
     <main className={login ? s.login : s.settings} aria-busy={busy}>

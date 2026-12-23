@@ -313,6 +313,8 @@ Console.WriteLine("Private PG18: roles, two clubs, branch, revoke and pooled con
 // No background process runs during bootstrap. Simulate crashes on both sides of the inbox commit.
 using (var notices = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("notices.sql")!))
     await Run(init,await notices.ReadToEndAsync());
+using (var channels = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("channels.sql")!))
+    await Run(init,await channels.ReadToEndAsync());
 await using (var setDispatch = new NpgsqlCommand("SELECT set_config('club.worker_pass',$1,false)",init))
 {
     setDispatch.Parameters.AddWithValue(Required("CLUB_WORKER_PASSWORD"));
@@ -524,3 +526,73 @@ await Probe(1,1,"player",0,insert + """
     """);
 await Check(init,"SELECT count(*)::int FROM club.outbox",0);
 Console.WriteLine("Local outbox: isolation, rollback, competing claims, lease loss, deduplication and dead letters OK.");
+
+// Same event IDs in three scopes. Lose the simulator process between send and confirmation.
+await Probe(1,1,"owner",0,"SELECT club.simulate_channels(1,1)","42501");
+await Probe(1,1,"player",0,"SELECT club.resolve_channel(1,1,gen_random_uuid(),'telegram','failed')","42501");
+await Probe(1,1,"admin",0,"UPDATE club.delivery SET resolution='failed'","42501");
+await Run(init,"""
+    INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred)
+    SELECT tenant,venue,actor,2,gen_random_uuid(),1,
+      CASE actor WHEN 'owner' THEN 'unknown' ELSE 'allow' END,
+      CASE actor WHEN 'owner' THEN 'delivered' ELSE 'allow' END,'telegram'
+    FROM club.access WHERE actor IN ('player','owner','guest');
+    INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court)
+    SELECT tenant,venue,CASE WHEN actor='player' THEN '10000000-0000-0000-0000-000000000001'::uuid
+             ELSE '10000000-0000-0000-0000-000000000002'::uuid END, actor,'book',clock_timestamp(),1
+    FROM club.access WHERE actor IN ('player','guest');
+    INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created)
+    SELECT tenant,venue,id,recipient,kind,starts,court,created FROM club.outbox;
+    """);
+const string deliveryCount = "SELECT count(*)::int FROM club.delivery";
+await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
+{
+    var routed = await Task.WhenAll(Enumerable.Range(0,8).Select(_ =>
+        new NoticeQueue(dispatch,1,1).RouteMessages(CancellationToken.None)));
+    if (routed.Sum() != 2) throw new InvalidOperationException("Duplicate message");
+}
+await Check(init,deliveryCount,2);
+await Check(init,deliveryCount+" WHERE tenant=1 AND venue=1 AND outcome='unknown' AND channel='telegram'",2);
+await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
+{
+    var queue = new NoticeQueue(dispatch,1,1);
+    var ct = CancellationToken.None;
+    if (await queue.RouteMessages(ct)!=0) throw new InvalidOperationException("Retry after ambiguous delivery");
+    await Run(init,"""
+        INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred)
+        VALUES(1,1,'guest',3,gen_random_uuid(),1,'allow','off','telegram');
+        """);
+    await using var callback = await dispatch.OpenConnectionAsync(ct);
+    await Run(callback,"SET club.tenant='1';SET club.venue='1'");
+    const string decline = "SELECT club.resolve_channel(1,1,'10000000-0000-0000-0000-000000000001','telegram','failed')";
+    await Check(callback,"SELECT club.simulate_channels(2,1)",0);
+    await Check(callback,decline.Replace("1,1,","1,2,"),false);
+    await Check(callback,decline.Replace("telegram","max"),false);
+    await Check(callback,decline,true);
+    await Check(callback,decline,false);
+    await Check(callback,decline.Replace("failed","delivered"),false);
+    await Check(callback,decline.Replace("00001'","00002'"),true);
+    await Task.WhenAll(queue.RouteMessages(ct),queue.RouteMessages(ct));
+    await Check(init,deliveryCount+" WHERE attempt=2 AND channel='max' AND outcome='delivered' AND event_id::text LIKE '%1'",1);
+    await Check(init,deliveryCount+" WHERE attempt=2 AND channel='none' AND outcome='skipped' AND event_id::text LIKE '%2'",1);
+    await Check(init,deliveryCount,4);
+    await Task.WhenAll(new NoticeQueue(dispatch,1,2).RouteMessages(ct),new NoticeQueue(dispatch,2,1).RouteMessages(ct));
+    await Check(init,deliveryCount,8);
+    await Check(init,deliveryCount+" WHERE outcome='unknown' AND resolution IS NULL",4);
+}
+await using (var reader = await pool.OpenConnectionAsync())
+await using (var tx = await reader.BeginTransactionAsync())
+{
+    await Run(reader,"SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='player'");
+    await Check(reader,deliveryCount,2);
+    await Check(reader,deliveryCount+" WHERE channel='max'",1);
+    await Run(reader,"SET LOCAL club.actor='guest'");
+    await Check(reader,deliveryCount+" WHERE channel='max'",0);
+    await Run(reader,"SET LOCAL club.venue='2'");
+    await Check(reader,deliveryCount,1);
+    await Run(reader,"SET LOCAL club.actor='owner'");
+    await Check(reader,deliveryCount,0);
+    await tx.RollbackAsync();
+}
+await Run(init,"DELETE FROM club.delivery; DELETE FROM club.inbox; DELETE FROM club.outbox; DELETE FROM club.channel_plan WHERE revision>1");
+Console.WriteLine("Channels: process restart, duplicate callbacks, revoked fallback, eight workers, isolation OK.");

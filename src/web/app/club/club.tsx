@@ -17,9 +17,12 @@ const messages: Record<ClubNotice["kind"], string> = {
   game_cancelled: "Игра отменена", refund_requested: "Запрошен полный возврат за место",
 };
 
+const delivery = { delivered: "доставлено", failed: "отказ", unknown: "результат неизвестен" };
+
 function Inbox({ notices, actor }: { notices: ClubNotice[]; actor: Actor }) {
   return <details className={s.inbox}>
     <summary>Уведомления клуба · {notices.length}</summary>
+    <a href={"/club/channels?role=" + actor}>Настроить каналы уведомлений</a>
     <p>Последние события по времени Новосибирска. Актуальный статус доступен в карточке записи или игры.</p>
     <ol>
       {notices.map((n, i) => {
@@ -29,6 +32,8 @@ function Inbox({ notices, actor }: { notices: ClubNotice[]; actor: Actor }) {
           <div>
             <time dateTime={n.created}>{day(n.created.slice(0,10))} · {n.created.slice(11,16)}</time>
             <strong>{messages[n.kind]}</strong>
+            {!!n.deliveries?.length && <span>Имитация · {n.deliveries.map(d =>
+              (d.channel === "telegram" ? "Telegram" : "MAX") + " · " + delivery[d.outcome]).join(" → ")}</span>}
             <span>Корт {n.court} · {day(n.date)} · {period(n.start)}</span>
           </div>
           {path ? <a href={"/club/" + path} onClick={() => {
