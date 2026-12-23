@@ -57,6 +57,11 @@ def check_tariffs(port, key, *, cutover=False):
         split = send(change)
         require(split["saved"]==3 and len(split["rules"])==2 and split["history"][0]["previous"]==rule,
                 "Cutover must keep previous terms")
+        # Splitting creates a new ID for the prefix. Capture the full original fragment
+        # by identity, not order or amount. A different price/coach pair may total the same.
+        prefix = [r for r in split["rules"] if r["id"] != rule_id]
+        require(len(prefix)==1 and prefix[0]["band"]==dict(rule,through=start) and
+                {"id":rule_id,"band":revised} in split["rules"],"Wrong split identity or terms")
         current = api.read("player")
         for day_key,price in ((start,178000),(switch,164444),(following,164444),(last,164444)):
             require(slot(current,day_key,"14:00",2)["coachedPrice"]==price and
@@ -74,9 +79,10 @@ def check_tariffs(port, key, *, cutover=False):
                 page["history"][-1]==split["history"][0],"Truncated history changed the first visible event")
         stop = send(write(14,"stop",id=rule_id))
         require(stop["history"][0]["band"]==revised and stop["history"][1:]==page["history"][:-1]
-                and len(stop["rules"])==1,"Stopping new period altered the audit or original period")
+                and stop["rules"]==prefix,"Stopping new period altered the audit or original period")
         replay = send(change)
-        require(replay["saved"]==3 and replay["revision"]==15 and replay["history"]==stop["history"],
+        require(replay["saved"]==3 and replay["revision"]==15 and replay["history"]==stop["history"]
+                and replay["rules"]==prefix,
                 "Replay of a command outside the history window")
         now = api.read("player")
         require(slot(now,start,"14:00",2)["coachedPrice"]==178000 and
