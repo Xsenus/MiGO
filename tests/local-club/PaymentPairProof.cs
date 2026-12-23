@@ -60,9 +60,10 @@ internal static class PaymentPairProof
         {
             await Execute("SET LOCAL ROLE club_runtime");
             await Require("wrong rows marked for review","""
-                SELECT count(*)=2 AND count(DISTINCT ref)=2 AND bool_and(matched IS NOT DISTINCT FROM (ref<>ALL($1)))
+                SELECT count(*)=2 AND count(DISTINCT ref)=2 AND bool_and(ref IN ($2,$3))
+                    AND bool_and(matched IS NOT DISTINCT FROM (ref<>ALL($1)))
                     AND count(*) FILTER(WHERE NOT matched)=cardinality($1) FROM club.reconciliation(1,1
-                """ + period,failures);
+                """ + period,failures,a.Reference,b.Reference);
             foreach (var (tenant,venue) in new[] { (1,2),(2,1) })
             {
                 await Execute("SELECT set_config('club.tenant',$1,true),set_config('club.venue',$2,true)",
@@ -87,16 +88,26 @@ internal static class PaymentPairProof
         await CheckRows(b.Reference);
         await tx.RollbackAsync("original");
 
-        await Execute("SET LOCAL ROLE club_payment_input");
-        await Require("reuse of payment event","""
-            SELECT club.record_payment(1,1,'local','training','club-1-1',$1,$2,$3,120000,'RUB','confirmed')='reused'
-            """,b.Order,b.Payment,a.Event);
-        await Execute("RESET ROLE");
-        await CheckRows(b.Reference);
-        await Require("original evidence changed","""
-            SELECT count(*)=1 FROM club.payment_event WHERE event_id=$1 AND order_id=$2 AND provider_payment=$3
-            """,a.Event,a.Order,a.Payment);
-        await tx.RollbackAsync("original");
+        // First change both the order and transaction. Then change only the order.
+        foreach (var payment in new[] { b.Payment,a.Payment })
+        {
+            await Execute("SET LOCAL ROLE club_payment_input");
+            await Require("reuse of payment event","""
+                SELECT club.record_payment(1,1,'local','training','club-1-1',$1,$2,$3,120000,'RUB','confirmed')='reused'
+                """,b.Order,payment,a.Event);
+            await Execute("RESET ROLE");
+            await CheckRows(b.Reference);
+            await Require("original evidence changed","""
+                SELECT count(*)=1 FROM club.payment_event WHERE event_id=$1 AND order_id=$2 AND provider_payment=$3
+                """,a.Event,a.Order,a.Payment);
+            await Require("changed payment or wrong dispute","""
+                SELECT count(*)=6 AND bool_and(state='confirmed' AND disputed=(id=$1) AND held=0 AND returned=0)
+                  AND (SELECT count(*)=1 AND bool_and(order_id=$1 AND event_id=$2 AND reason='reused'
+                       AND provider_payment=$3) FROM club.payment_issue)
+                FROM club.payment_order
+                """,b.Order,a.Event,payment);
+            await tx.RollbackAsync("original");
+        }
 
         foreach (var other in new[] { b,a })
         {
