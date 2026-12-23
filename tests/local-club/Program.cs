@@ -537,10 +537,16 @@ await Run(init,"""
       CASE actor WHEN 'owner' THEN 'unknown' ELSE 'allow' END,
       CASE actor WHEN 'owner' THEN 'delivered' ELSE 'allow' END,'telegram'
     FROM club.access WHERE actor IN ('player','owner','guest');
-    INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court)
-    SELECT tenant,venue,CASE WHEN actor='player' THEN '10000000-0000-0000-0000-000000000001'::uuid
-             ELSE '10000000-0000-0000-0000-000000000002'::uuid END, actor,'book',clock_timestamp(),1
-    FROM club.access WHERE actor IN ('player','guest');
+    DO $$ DECLARE site record;
+    BEGIN
+        FOR site IN SELECT DISTINCT tenant,venue FROM club.access LOOP
+            PERFORM set_config('club.tenant',site.tenant::text,true),set_config('club.venue',site.venue::text,true);
+            INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court)
+            SELECT tenant,venue,CASE WHEN actor='player' THEN '10000000-0000-0000-0000-000000000001'::uuid
+                     ELSE '10000000-0000-0000-0000-000000000002'::uuid END, actor,'book',clock_timestamp(),1
+            FROM club.access WHERE tenant=site.tenant AND venue=site.venue AND actor IN ('player','guest');
+        END LOOP;
+    END $$;
     INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created)
     SELECT tenant,venue,id,recipient,kind,starts,court,created FROM club.outbox;
     """);
@@ -559,8 +565,11 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     var ct = CancellationToken.None;
     if (await queue.RouteMessages(ct)!=0) throw new InvalidOperationException("Retry after ambiguous delivery");
     await Run(init,"""
-        INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred)
-        VALUES(1,1,'guest',3,gen_random_uuid(),1,'allow','off','telegram');
+        -- Revoke and re-grant before the late refusal. Both writes share the original event's clock tick.
+        INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred,recorded_at)
+        SELECT tenant,venue,recipient,v,gen_random_uuid(),1,'allow',mode,'telegram',created
+        FROM club.outbox CROSS JOIN (VALUES (3,'off'),(4,'allow')) AS p(v,mode)
+        WHERE tenant=1 AND venue=1 AND recipient='guest';
         """);
     await using var callback = await dispatch.OpenConnectionAsync(ct);
     await Run(callback,"SET club.tenant='1';SET club.venue='1'");
@@ -594,5 +603,35 @@ await using (var tx = await reader.BeginTransactionAsync())
     await Check(reader,deliveryCount,0);
     await tx.RollbackAsync();
 }
+// In the other branch keep the original revocation test. In the other club, change the
+// owner policy before a delayed inbox copy and compare with a fresh event in the same tick.
+await Run(init,"""
+    INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred)
+    VALUES(1,2,'player',3,gen_random_uuid(),1,'allow','off','telegram');
+    SET LOCAL club.tenant='2'; SET LOCAL club.venue='1';
+    INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created)
+    VALUES(2,1,'20000000-0000-0000-0000-000000000003','guest','book',now(),1,now());
+    INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred,recorded_at)
+    VALUES(2,1,'owner',3,gen_random_uuid(),1,'off','off','telegram',now()),
+          (2,1,'owner',4,gen_random_uuid(),1,'delivered','delivered','telegram',now());
+    INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created)
+    VALUES(2,1,'20000000-0000-0000-0000-000000000004','guest','book',now(),1,now());
+    INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created)
+    SELECT tenant,venue,id,recipient,kind,starts,court,created FROM club.outbox
+    WHERE tenant=2 AND venue=1 AND id::text LIKE '20000000-%';
+    """);
+await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
+await using (var callback = await dispatch.OpenConnectionAsync())
+{
+    await Run(callback,"SET club.tenant='1';SET club.venue='2'");
+    await Check(callback,"SELECT club.resolve_channel(1,2,'10000000-0000-0000-0000-000000000001','telegram','failed')",true);
+    await Check(callback,"SELECT club.simulate_channels(1,2)",1);
+    await Check(init,deliveryCount+" WHERE tenant=1 AND venue=2 AND attempt=2 AND outcome='skipped'",1);
+    await Run(callback,"SET club.tenant='2';SET club.venue='1'");
+    await Check(callback,"SELECT club.simulate_channels(2,1)",2);
+    await Check(init,deliveryCount+" WHERE tenant=2 AND venue=1 AND event_id::text LIKE '%3' AND outcome='skipped'",1);
+    await Check(init,deliveryCount+" WHERE tenant=2 AND venue=1 AND event_id::text LIKE '%4' AND channel='telegram' AND outcome='delivered'",1);
+    await Check(callback,"SELECT club.simulate_channels(2,1)",0);
+}
 await Run(init,"DELETE FROM club.delivery; DELETE FROM club.inbox; DELETE FROM club.outbox; DELETE FROM club.channel_plan WHERE revision>1");
-Console.WriteLine("Channels: process restart, duplicate callbacks, revoked fallback, eight workers, isolation OK.");
+Console.WriteLine("Channels: process restart, duplicate callbacks, revoked fallback, same-tick plan changes, eight workers, isolation OK.");

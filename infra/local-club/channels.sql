@@ -33,6 +33,26 @@ CREATE POLICY route_plan ON club.channel_plan FOR SELECT TO club_channels USING 
 GRANT SELECT,INSERT ON club.channel_plan TO club_runtime;
 GRANT SELECT ON club.channel_plan TO club_channels;
 
+-- A clock tick can cover revocation and re-grant. Bind both versions at publication,
+-- before the inbox worker can be delayed. No matching scope means inbox only.
+ALTER TABLE club.outbox ADD COLUMN owner_revision int, ADD COLUMN recipient_revision int;
+CREATE FUNCTION club.capture_channel_revisions() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+BEGIN
+    SELECT
+        (SELECT revision FROM club.channel_plan
+         WHERE tenant=NEW.tenant AND venue=NEW.venue AND actor='owner' ORDER BY revision DESC LIMIT 1),
+        (SELECT revision FROM club.channel_plan
+         WHERE tenant=NEW.tenant AND venue=NEW.venue AND actor=NEW.recipient ORDER BY revision DESC LIMIT 1)
+    INTO NEW.owner_revision,NEW.recipient_revision;
+    RETURN NEW;
+END $$;
+ALTER FUNCTION club.capture_channel_revisions() OWNER TO club_channels;
+CREATE TRIGGER capture_channel_revisions BEFORE INSERT ON club.outbox
+    FOR EACH ROW EXECUTE FUNCTION club.capture_channel_revisions();
+CREATE POLICY channel_versions ON club.outbox FOR SELECT TO club_channels USING (club.scoped(tenant,venue));
+GRANT SELECT(tenant,venue,id,recipient,owner_revision,recipient_revision) ON club.outbox TO club_channels;
+
 -- Skip is also a terminal decision. An old event cannot be sent after a later opt-in.
 CREATE TABLE club.delivery (
     tenant int NOT NULL, venue int NOT NULL, event_id uuid NOT NULL,
@@ -80,8 +100,11 @@ BEGIN
     SELECT * INTO STRICT cfg FROM club.channel_plan WHERE tenant=t AND venue=v AND actor='owner'
       ORDER BY revision DESC LIMIT 1;
     FOR item IN
-        SELECT i.id,i.recipient,i.created,i.expires,d.channel AS first_channel
-        FROM club.inbox i LEFT JOIN club.delivery d
+        SELECT i.id,i.recipient,i.created,i.expires,d.channel AS first_channel,
+               o.owner_revision,o.recipient_revision
+        FROM club.inbox i LEFT JOIN club.outbox o
+          ON (o.tenant,o.venue,o.id,o.recipient)=(i.tenant,i.venue,i.id,i.recipient)
+        LEFT JOIN club.delivery d
           ON (d.tenant,d.venue,d.event_id,d.attempt)=(i.tenant,i.venue,i.id,1)
         WHERE i.tenant=t AND i.venue=v AND (d.event_id IS NULL OR
           (coalesce(d.resolution,d.outcome)='failed' AND NOT EXISTS
@@ -92,7 +115,8 @@ BEGIN
           ORDER BY revision DESC LIMIT 1;
         route := 'none';
         response := 'skipped';
-        IF pref.recorded_at<=item.created AND cfg.recorded_at<=item.created
+        IF pref.revision=item.recipient_revision AND cfg.revision=item.owner_revision
+          AND pref.recorded_at<=item.created AND cfg.recorded_at<=item.created
           AND pref.card_version=club.delivery_version(t,v,item.recipient)
           AND (item.expires IS NULL OR item.expires>clock_timestamp()) THEN
             can_tg := cfg.telegram<>'off' AND pref.telegram='allow' AND item.first_channel IS DISTINCT FROM 'telegram';
