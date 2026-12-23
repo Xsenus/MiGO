@@ -218,8 +218,11 @@ internal static class JoinedDurableSessionProof
                 await ObserveWaitAsync(observe, revoke.ProcessID, writePid, advisory: true, removing, ct);
                 Require(await SnapshotAsync(observe, A, A1, ct) == baseline, "Ожидающий отзыв увидел незакоммиченные эффекты.");
                 finish.SetResult();
-                Require(await committing is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed } &&
-                        await removing, "Запись под lock должна завершиться перед ждующим отдельным отзывом.");
+                var committed = await committing;
+                Require(committed is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed } &&
+                        committed.Result.Receipt == new VenueBookingMoveReceipt(Booking, Item1, 3),
+                    "Первый ответ A1 до отзыва должен содержать квитанцию именно этой брони, позиции и версии.");
+                Require(await removing, "После записи должен завершиться ожидающий отзыв сессии.");
                 await late.CommitAsync(ct);
             }
             finally
