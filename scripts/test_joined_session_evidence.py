@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 import probe_joined_session as joined
 
-# Child stdout as observed on successful PostgreSQL Stand 50105855185, job 154489462452.
+# First three lines of child stdout as observed on successful PostgreSQL Stand 50105855185, job 154489462452.
 # Not the surrounding wrapper's own manifest/cleanup lines.
 GOLDEN = """Joined session D2: A1/A2/B and no legacy fallback, latest PostgreSQL snapshot denies read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering.
 Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.
-Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.""".splitlines()
+Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.
+Joined session D2: live A reads A1 only, lost Move denies receipt and new commands, wrong subject and venue denied, B still authorized.""".splitlines()
 
 
 class JoinedSessionEvidenceTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class JoinedSessionEvidenceTests(unittest.TestCase):
                 self.assertIn("NOLOGIN", sql.call_args_list[1].args[2])
             return output.getvalue().splitlines()
 
-    def test_real_green_receipt_with_unrelated_stdout(self):
+    def test_complete_receipt_with_unrelated_stdout(self):
         self.assertEqual(GOLDEN, self.run_child(["unrelated output", *GOLDEN]))
 
     def test_three_copies_do_not_substitute_for_missing_phases(self):
@@ -42,7 +43,7 @@ class JoinedSessionEvidenceTests(unittest.TestCase):
                 self.run_child(GOLDEN[:i] + GOLDEN[i + 1:])
 
     def test_out_of_order_or_extra_duplicate(self):
-        for rows in ([GOLDEN[1], GOLDEN[0], GOLDEN[2]], [*GOLDEN, GOLDEN[1]]):
+        for rows in ([GOLDEN[1], GOLDEN[0], *GOLDEN[2:]], [*GOLDEN, GOLDEN[1]]):
             with self.subTest(count=len(rows)), self.assertRaises(RuntimeError):
                 self.run_child(rows)
 
