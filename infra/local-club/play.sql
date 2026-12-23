@@ -30,6 +30,12 @@ CREATE TABLE club.play_log (
     request_id uuid NOT NULL, fingerprint bytea NOT NULL CHECK (octet_length(fingerprint)=32),
     game_id uuid NOT NULL, revision int NOT NULL, action text NOT NULL,
     seat_id uuid, amount bigint,
+    -- Immutable per-command evidence. A cancellation may release several distinct seats.
+    released uuid[] NOT NULL DEFAULT '{}',
+    CHECK (array_position(released,NULL) IS NULL AND CASE action
+        WHEN 'leave' THEN cardinality(released)=1
+        WHEN 'cancel' THEN cardinality(released)<=100
+        ELSE cardinality(released)=0 END),
     CHECK (CASE WHEN action IN ('join','accept') THEN seat_id IS NOT NULL AND amount IS NOT NULL
         AND amount BETWEEN 0 AND 100000000 ELSE seat_id IS NULL AND amount IS NULL END),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -90,8 +96,8 @@ CREATE POLICY report_log ON club.play_log FOR SELECT TO club_reports
 CREATE POLICY report_refund ON club.game_refund FOR SELECT TO club_reports
     USING (club.allowed(tenant,venue) AND club.actor()='finance');
 GRANT SELECT(tenant,venue,id,starts,roster) ON club.game TO club_reports;
-GRANT SELECT(tenant,venue,game_id,seat_id,actor,amount) ON club.play_log TO club_reports;
-GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount) ON club.game_refund TO club_reports;
+GRANT SELECT(tenant,venue,game_id,seat_id,actor,amount,action,revision,released) ON club.play_log TO club_reports;
+GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON club.game_refund TO club_reports;
 
 CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
@@ -106,21 +112,26 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         SELECT l.game_id,l.seat_id,l.actor,l.amount FROM club.play_log l JOIN games g ON g.id=l.game_id
         WHERE l.tenant=t AND l.venue=v AND l.seat_id IS NOT NULL
     ), requests AS (
-        SELECT f.game_id,f.seat_id,f.customer,f.amount,a.seat_id IS NOT NULL AS settled
+        SELECT f.game_id,f.seat_id,f.customer,f.amount,a.seat_id IS NOT NULL AS settled,
+               f.seat_id=ANY(removal.released) AND
+                 ((removal.action='leave' AND removal.actor=f.customer)
+                  OR (removal.action='cancel' AND removal.actor='admin' AND g.status='cancelled')) AS released
         FROM club.game_refund f JOIN games g ON g.id=f.game_id
         LEFT JOIN club.game_refund_ack a USING(tenant,venue,game_id,seat_id,customer,amount)
+        LEFT JOIN club.play_log removal ON (removal.tenant,removal.venue,removal.game_id,removal.revision)
+            =(f.tenant,f.venue,f.game_id,f.release_revision)
         WHERE f.tenant=t AND f.venue=v
     ), roster AS (
         SELECT g.id AS game_id,(s.item->>'Id')::uuid AS seat_id,s.item,s.idx
         FROM games g CROSS JOIN LATERAL jsonb_array_elements(g.roster->'Seats') WITH ORDINALITY AS s(item,idx)
     ), history AS (
-        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,f.customer,f.amount AS request_amount,f.settled
+        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,f.customer,f.amount AS request_amount,f.settled,f.released
         FROM roster r FULL JOIN charges c USING(game_id,seat_id)
         FULL JOIN requests f USING(game_id,seat_id)
     )
     SELECT g.number,g.starts,coalesce(h.amount,0),
         CASE WHEN h.item->>'State'='confirmed' THEN 'confirmed' ELSE 'cancelled' END,
-        CASE WHEN h.settled AND h.customer=h.actor AND h.request_amount=h.amount
+        CASE WHEN h.settled AND h.released AND h.customer=h.actor AND h.request_amount=h.amount
                AND h.item @> jsonb_build_object('State','refund_requested','Actor',h.actor,'Amount',h.amount)
                AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount) THEN 'refunded'
              WHEN h.request_amount IS NOT NULL THEN 'requested'
@@ -132,7 +143,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
             AND CASE h.item->>'State'
                 WHEN 'confirmed' THEN g.status='confirmed' AND h.request_amount IS NULL
                 WHEN 'cancelled' THEN h.amount=0 AND h.request_amount IS NULL
-                WHEN 'refund_requested' THEN h.amount>0 AND h.request_amount=h.amount AND h.customer=h.actor
+                WHEN 'refund_requested' THEN h.released AND h.amount>0 AND h.request_amount=h.amount AND h.customer=h.actor
                 ELSE false END, false),
         row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id)
     FROM games g JOIN history h ON g.id=h.game_id

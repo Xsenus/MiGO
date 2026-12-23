@@ -181,14 +181,16 @@ internal sealed partial class ClubStore
                 return r.GetGuid(1);
             }
         }
-        var result = cmd.Action == "create" ? await CreateGame(c, cmd, ct) : await UpdateGame(c, actor, cmd, ct);
+        var released = new List<Guid>();
+        var result = cmd.Action == "create" ? await CreateGame(c, cmd, ct) : await UpdateGame(c, actor, cmd, released, ct);
         Seat? purchased = cmd.Action is "join" or "accept" ? result.Game.Seats[^1] : null;
         await using var log = Query(c, """
-            INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount)
-            VALUES(1,1,club.actor(),$1,$2,$3,$4,$5,$6,$7)
+            INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount,released)
+            VALUES(1,1,club.actor(),$1,$2,$3,$4,$5,$6,$7,$8)
             """, cmd.Key, fingerprint, result.Id, result.Revision, cmd.Action);
         log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)purchased?.Id ?? DBNull.Value);
         log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bigint, (object?)purchased?.Amount ?? DBNull.Value);
+        log.Parameters.AddWithValue(released.ToArray());
         await log.ExecuteNonQueryAsync(ct);
         return result.Id;
     }
@@ -220,7 +222,8 @@ internal sealed partial class ClubStore
         return row;
     }
 
-    private static async Task<GameRow> UpdateGame(NpgsqlConnection c, string actor, PlayCommand cmd, CancellationToken ct)
+    private static async Task<GameRow> UpdateGame(NpgsqlConnection c, string actor, PlayCommand cmd,
+        List<Guid> released, CancellationToken ct)
     {
         GameRow row;
         await using (var select = Query(c, """
@@ -234,7 +237,7 @@ internal sealed partial class ClubStore
         }
         if (row.Revision != cmd.Revision) throw new ClubFailure("stale");
         var g = row.Game;
-        var refunds = g.Seats.Where(s => s.State == "refund_requested").Select(s => s.Id).ToHashSet();
+        var active = g.Seats.Where(s => s.State == "confirmed").Select(s => s.Id).ToHashSet();
         var now = await Now(c, ct);
         if (cmd.Action is "hold" or "cancel")
         {
@@ -257,8 +260,10 @@ internal sealed partial class ClubStore
             g.Queue.Issue(g.Terms.Seats, now, g.Phase == "open" ? g.Cutoff : g.Starts, cmd.Nominee);
         }
         else g.Participate(actor, cmd.Action, cmd.Offer, cmd.Fee, now);
-        foreach (var seat in g.Seats.Where(s => s.State == "refund_requested" && !refunds.Contains(s.Id)))
+        foreach (var seat in g.Seats.Where(s => active.Contains(s.Id) && s.State != "confirmed"))
         {
+            released.Add(seat.Id);
+            if (seat.State != "refund_requested") continue;
             await using var request = Query(c, """
                 INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
                 VALUES(1,1,$1,$2,$3,$4,$5)

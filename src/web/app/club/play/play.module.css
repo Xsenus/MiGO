@@ -56,6 +56,7 @@
 .fields .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .check input { width: 22px; height: 22px; accent-color: var(--strong); flex-shrink: 0; }
 .wide, .check { grid-column: 1/-1; }
+.layout[hidden] { display: none; }
 .layout .primary, .layout .empty button {
   background: var(--accent);
   border-color: var(--accent);

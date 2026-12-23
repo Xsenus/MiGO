@@ -119,7 +119,7 @@ CREATE POLICY simulate_game_requests ON club.game_refund FOR SELECT TO club_simu
 CREATE POLICY simulate_game_ack ON club.game_refund_ack TO club_simulator
     USING(club.scoped(tenant,venue)) WITH CHECK(club.scoped(tenant,venue));
 GRANT SELECT(tenant,venue,id,revision,roster) ON club.game TO club_simulator;
-GRANT SELECT(tenant,venue,game_id,seat_id,action,actor,amount,revision) ON club.play_log TO club_simulator;
+GRANT SELECT(tenant,venue,game_id,seat_id,action,actor,amount,revision,released) ON club.play_log TO club_simulator;
 GRANT SELECT ON club.game_refund TO club_simulator;
 GRANT SELECT,INSERT ON club.game_refund_ack TO club_simulator;
 CREATE FUNCTION club.simulate_refunds(t int, v int) RETURNS void
@@ -153,6 +153,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
       AND (e.status='cancelled')=(g.roster->>'Phase'='cancelled')
       AND purchase.action IN ('join','accept') AND purchase.actor=f.customer AND purchase.amount=f.amount
       AND purchase.revision<f.release_revision AND f.release_revision<=g.revision
+      AND f.seat_id=ANY(removal.released)
       AND ((removal.action='cancel' AND removal.actor='admin' AND e.status='cancelled')
            OR (removal.action='leave' AND removal.actor=f.customer))
       AND g.roster->'Terms' @> jsonb_build_object('Fee',f.amount)

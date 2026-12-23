@@ -294,7 +294,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
             {verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
           </button>}
         </div>}
-      {data && !keepPage && <fieldset className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending}
+      {data && <fieldset hidden={keepPage} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>
         <div className={s.list}>
           {!data.board.length && courts && <div className={s.empty}>

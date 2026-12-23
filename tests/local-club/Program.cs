@@ -194,6 +194,9 @@ const string paidSeatFixture = """
         '00000000-0000-0000-0000-000000000005',500 FROM club.game;
     INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
     SELECT tenant,venue,game_id,seat_id,actor,amount,3 FROM club.play_log;
+    INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,released)
+    SELECT tenant,venue,'admin',gen_random_uuid(),decode(repeat('00',32),'hex'),id,3,'cancel',
+        ARRAY['00000000-0000-0000-0000-000000000005'::uuid] FROM club.game;
     """;
 await Run(init,paidSeatFixture);
 await using (var c = await pool.OpenConnectionAsync())
@@ -394,13 +397,14 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await Run(init,"DELETE FROM club.refund_ack; DELETE FROM club.receipt; DELETE FROM club.entry; DELETE FROM club.outbox");
     Console.WriteLine("Local refund: payment amount, two clubs, branch isolation, concurrent ACK and discrepancy OK.");
     await Run(init,paidSeatFixture);
-    await Run(init,"UPDATE club.game_refund SET requested_at=now()-interval '30 seconds'");
+    await Run(init,"DELETE FROM club.play_log WHERE action='cancel'; UPDATE club.game_refund SET requested_at=now()-interval '30 seconds'");
     const string countSeatAck = "SELECT count(*)::int FROM club.game_refund_ack";
     await queue.SettleTestRefunds(ct);
     await Check(init,countSeatAck,0); // No decision in the log yet.
     await Run(init,"""
-        INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action)
-        SELECT tenant,venue,'admin',gen_random_uuid(),decode(repeat('00',32),'hex'),id,3,'cancel' FROM club.game;
+        INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,released)
+        SELECT tenant,venue,'admin',gen_random_uuid(),decode(repeat('00',32),'hex'),id,3,'cancel',
+            ARRAY['00000000-0000-0000-0000-000000000005'::uuid] FROM club.game;
         UPDATE club.game_refund SET customer='guest' WHERE tenant=1 AND venue=1;
         """);
     await queue.SettleTestRefunds(ct);
@@ -411,6 +415,30 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await Run(init,"UPDATE club.game_refund SET amount=500,release_revision=2 WHERE tenant=1 AND venue=1");
     await queue.SettleTestRefunds(ct);
     await Check(init,countSeatAck,0);
+    // Two legitimate departures by the same participant. A later exit must not settle the earlier seat.
+    await Run(init,"""
+        SET LOCAL club.actor='admin'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+        UPDATE club.game SET revision=6 WHERE tenant=1 AND venue=1;
+        INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount)
+        SELECT tenant,venue,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),id,4,'join',
+            '00000000-0000-0000-0000-000000000006',500 FROM club.game WHERE tenant=1 AND venue=1;
+        UPDATE club.game SET roster=jsonb_insert(roster,'{Seats,1}',
+          '{"Id":"00000000-0000-0000-0000-000000000006","Amount":500,"Actor":"player","State":"refund_requested"}')
+          WHERE tenant=1 AND venue=1;
+        UPDATE club.play_log SET actor='player',action='leave' WHERE tenant=1 AND venue=1 AND revision=3;
+        INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,released)
+        SELECT tenant,venue,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),id,5,'leave',
+            ARRAY['00000000-0000-0000-0000-000000000006'::uuid]
+          FROM club.game WHERE tenant=1 AND venue=1;
+        UPDATE club.game_refund SET release_revision=5 WHERE tenant=1 AND venue=1;
+        """);
+    await queue.SettleTestRefunds(ct);
+    await Check(init,countSeatAck,0);
+    await Run(init,"""
+        DELETE FROM club.play_log WHERE revision IN (4,5);
+        UPDATE club.play_log SET actor='admin',action='cancel' WHERE tenant=1 AND venue=1 AND revision=3;
+        UPDATE club.game SET revision=3,roster=roster #- '{Seats,1}' WHERE tenant=1 AND venue=1;
+        """);
     await Run(init,"UPDATE club.game_refund SET release_revision=3 WHERE tenant=1 AND venue=1");
     await Task.WhenAll(queue.SettleTestRefunds(ct),queue.SettleTestRefunds(ct));
     await queue.SettleTestRefunds(ct);
@@ -442,7 +470,8 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
         await Check(read,"SELECT NOT matched AND payment_state<>'refunded'" + paid,true);
         await tx.RollbackAsync();
     }
-    await Run(init,"DELETE FROM club.game_refund_ack;" + clearSeats);
+    await Check(init,"SELECT count(*)::int FROM club.outbox WHERE kind='refund_requested' AND tenant=1 AND venue=1",1);
+    await Run(init,"DELETE FROM club.outbox WHERE kind='refund_requested' AND tenant=1 AND venue=1; DELETE FROM club.game_refund_ack;" + clearSeats);
     Console.WriteLine("Seat refunds: cancellation log, actor, amount, version, competing workers, finance and scope OK.");
 }
 await Probe(1,1,"admin",0,"INSERT INTO club.game_refund_ack DEFAULT VALUES","42501");
