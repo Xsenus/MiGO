@@ -36,32 +36,47 @@ GRANT SELECT, INSERT, UPDATE(state) ON club.refund_part TO club_payments;
 GRANT SELECT, INSERT ON club.refund_event TO club_payments;
 
 -- Only a private probe can issue partial commands. Customers and staff cannot submit a refund amount.
-CREATE FUNCTION club.reserve_refund(t int,v int,p_order uuid,p_request uuid,p_amount bigint)
-RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+-- A historical decision is not authorization to send another refund. Report the order's
+-- current dispute flag under the same lock, only for a matching request.
+CREATE FUNCTION club.reserve_refund(t int,v int,p_order uuid,p_request uuid,p_amount bigint,
+    OUT decision text, OUT created_now boolean, OUT disputed_now boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
 DECLARE
     ord club.payment_order%ROWTYPE;
     part club.refund_part%ROWTYPE;
 BEGIN
+    decision := 'denied';
+    created_now := false;
     IF club.scoped(t,v) IS NOT TRUE OR p_request IS NULL OR p_request='00000000-0000-0000-0000-000000000000'
-       OR p_amount IS NULL OR p_amount<=0 THEN RETURN 'denied'; END IF;
+       OR p_amount IS NULL OR p_amount<=0 THEN RETURN; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('club:refund:'||t||':'||v||':'||p_request::text,0));
+    -- Resolve locks this row before it changes a part. Read the part after the lock
+    -- so a retry sees the settlement even if it had to wait for that transaction.
+    SELECT * INTO ord FROM club.payment_order WHERE (tenant,venue,id)=(t,v,p_order) FOR UPDATE;
+    IF NOT FOUND THEN RETURN; END IF;
     SELECT * INTO part FROM club.refund_part WHERE (tenant,venue,request_id)=(t,v,p_request);
     IF FOUND THEN
-        IF (part.order_id,part.amount)=(p_order,p_amount) THEN RETURN part.state; END IF;
-        RETURN 'reused';
+        IF (part.order_id,part.amount)=(p_order,p_amount) THEN
+            decision := part.state;
+            disputed_now := ord.disputed;
+        ELSE
+            decision := 'reused';
+        END IF;
+        RETURN;
     END IF;
-    SELECT * INTO ord FROM club.payment_order WHERE (tenant,venue,id)=(t,v,p_order) FOR UPDATE;
-    IF NOT FOUND OR ord.state<>'confirmed' OR ord.disputed THEN RETURN 'denied'; END IF;
+    IF ord.state<>'confirmed' OR ord.disputed THEN RETURN; END IF;
     IF NOT EXISTS (SELECT FROM club.payment_event WHERE (tenant,venue,order_id)=(t,v,p_order)
             AND (provider,environment,merchant,provider_payment,amount,currency)=
                 (ord.provider,ord.environment,ord.merchant,ord.provider_payment,ord.amount,ord.currency)
-            AND outcome='confirmed' AND decision='applied')
+            AND outcome='confirmed' AND payment_event.decision='applied')
        OR EXISTS (SELECT FROM club.payment_issue WHERE (tenant,venue,order_id)=(t,v,p_order))
-    THEN RETURN 'denied'; END IF;
-    IF p_amount>ord.amount-ord.held-ord.returned THEN RETURN 'exceeds'; END IF;
+    THEN RETURN; END IF;
+    IF p_amount>ord.amount-ord.held-ord.returned THEN decision := 'exceeds'; RETURN; END IF;
     INSERT INTO club.refund_part(tenant,venue,order_id,request_id,amount) VALUES(t,v,p_order,p_request,p_amount);
     UPDATE club.payment_order SET held=held+p_amount WHERE (tenant,venue,id)=(t,v,p_order);
-    RETURN 'pending';
+    decision := 'pending';
+    created_now := true;
+    disputed_now := false;
 END $$;
 ALTER FUNCTION club.reserve_refund(int,int,uuid,uuid,bigint) OWNER TO club_payments;
 
@@ -135,7 +150,8 @@ BEGIN
     IF (ord.customer,ord.amount,ord.currency,ord.provider) IS DISTINCT FROM
        (NEW.customer,NEW.amount,NEW.currency,NEW.provider)
     THEN RAISE EXCEPTION 'Training refund does not match the purchase'; END IF;
-    IF club.reserve_refund(ord.tenant,ord.venue,ord.id,request_key,NEW.amount) IS DISTINCT FROM 'pending'
+    IF NOT EXISTS (SELECT FROM club.reserve_refund(ord.tenant,ord.venue,ord.id,request_key,NEW.amount)
+                   WHERE decision='pending' AND created_now AND NOT disputed_now)
     THEN RAISE EXCEPTION 'Training refund reservation failed'; END IF;
     IF club.resolve_refund(ord.tenant,ord.venue,ord.id,request_key,NEW.amount,NEW.provider,ord.environment,
        ord.merchant,ord.provider_payment,NEW.currency,gen_random_uuid(),'confirmed') IS DISTINCT FROM 'confirmed'

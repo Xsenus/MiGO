@@ -10,9 +10,11 @@ internal static class RefundProof
             if (!ok) throw new InvalidOperationException($"Refund probe: {step}");
         }
 
+        int createdCount = 0;
         async Task<string> Call(Guid request, long amount, string? outcome=null, Guid? eventId=null,
             int t=1, int v=1, string? merchant=null, Guid? transaction=null, string currency="RUB",
-            string provider="tbank", bool rollback=false)
+            string provider="tbank", bool rollback=false, bool expectDispute=false,
+            Func<int,Task>? beforeCommit=null)
         {
             await using var c = await source.OpenConnectionAsync();
             await using var tx = await c.BeginTransactionAsync();
@@ -25,16 +27,58 @@ internal static class RefundProof
             bind.Parameters.AddWithValue(v.ToString());
             await bind.ExecuteNonQueryAsync();
             await using var cmd = new NpgsqlCommand(outcome is null
-                ? "SELECT club.reserve_refund($1,$2,$3,$4,$5)"
+                ? "SELECT * FROM club.reserve_refund($1,$2,$3,$4,$5)"
                 : "SELECT club.resolve_refund($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",c);
             foreach (var value in new object[] { t,v,order,request,amount }) cmd.Parameters.AddWithValue(value);
             if (outcome is not null)
                 foreach (var value in new object[] { provider,"training",merchant ?? $"club-{t}-{v}",
                              transaction ?? payment,currency,eventId ?? Guid.NewGuid(),outcome })
                     cmd.Parameters.AddWithValue(value);
-            string result = (string)(await cmd.ExecuteScalarAsync())!;
+            string result;
+            await using (var row = await cmd.ExecuteReaderAsync())
+            {
+                Expect(await row.ReadAsync(),"expected a result");
+                result = row.GetString(0);
+                if (outcome is null)
+                {
+                    bool created = row.GetBoolean(1);
+                    bool matched = result is "confirmed" or "pending" or "declined" or "unknown";
+                    Expect(matched ? row.GetBoolean(2)==expectDispute : row.IsDBNull(2),"dispute visibility");
+                    Expect(!created || (result=="pending" && !expectDispute),"unexpected reservation");
+                    if (created && !rollback) Interlocked.Increment(ref createdCount);
+                }
+                Expect(!await row.ReadAsync(),"multiple results");
+            }
+            if (beforeCommit is not null) await beforeCommit(c.ProcessID);
             if (rollback) await tx.RollbackAsync(); else await tx.CommitAsync();
             return result;
+        }
+
+        // Start a real retry during settlement. Observe its lock wait on this private
+        // cluster before releasing the resolver, without relying on process timing.
+        async Task DuringResolution(Guid request, long amount, string outcome, string resolution,
+            string expected, bool dispute, bool rollback=false)
+        {
+            Task<string>? pending = null;
+            async Task WaitForRetry(int blocker)
+            {
+                pending = Call(request,amount,expectDispute:dispute);
+                await using var q = new NpgsqlCommand("""
+                    SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                                  AND $1=ANY(pg_blocking_pids(pid)))
+                    """,init);
+                q.Parameters.AddWithValue(blocker);
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                while (await q.ExecuteScalarAsync() is not true)
+                {
+                    if (pending.IsCompleted)
+                        throw new InvalidOperationException($"Refund replay escaped settlement lock: {await pending}");
+                    Expect(timer.Elapsed < TimeSpan.FromSeconds(5),"retry did not wait for settlement");
+                    await Task.Delay(10);
+                }
+            }
+            string result = await Call(request,amount,outcome,rollback:rollback,beforeCommit:WaitForRetry);
+            Expect(await pending! == expected && result==resolution,"replay observed incorrect settlement");
         }
 
         async Task Balance(long held, long returned, int parts)
@@ -61,7 +105,7 @@ internal static class RefundProof
         Expect(await Call(first,35000,rollback:true)=="pending","abort");
         await Balance(0,0,0);
         var retries = await Task.WhenAll(Enumerable.Range(0,8).Select(_ => Call(first,35000)));
-        Expect(retries.All(x=>x=="pending"),"concurrent retries");
+        Expect(retries.All(x=>x=="pending") && createdCount==1,"one creation across concurrent retries");
         await Balance(35000,0,1);
         Expect(await Call(first,35001)=="reused","changed payload");
         var unknown = Guid.NewGuid();
@@ -112,6 +156,29 @@ internal static class RefundProof
             UPDATE club.payment_order SET returned=0,disputed=false WHERE tenant=1 AND venue=1;
             """,init);
         await cleanup.ExecuteNonQueryAsync();
+        var replay = Guid.NewGuid();
+        var attempt = Guid.NewGuid();
+        Expect(await Call(replay,35000)=="pending","initial request");
+        await DuringResolution(replay,35000,"declined","declined","pending",false,rollback:true);
+        await Balance(35000,0,1);
+        await DuringResolution(replay,35000,"declined","declined","declined",false);
+        Expect(await Call(replay,35000)=="declined","historical refusal before conflict");
+        Expect(await Call(attempt,85000)=="pending","reserved remainder");
+        await DuringResolution(replay,35000,"confirmed","conflict","declined",true);
+        var beforeRetries = createdCount;
+        var replays = await Task.WhenAll(Enumerable.Range(0,8).Select(_=>Call(replay,35000,expectDispute:true)));
+        Expect(replays.All(x=>x=="declined"),"historical refusal alongside current dispute");
+        Expect(await Call(replay,35001)=="reused","changed payload during dispute");
+        Expect(await Call(replay,35000,t:2)=="denied","other club cannot read disputed payment");
+        Expect(await Call(replay,35000,v:2)=="denied","other venue cannot read disputed payment");
+        Expect(await Call(attempt,85000,expectDispute:true)=="pending","in-flight replay during dispute");
+        Expect(await Call(Guid.NewGuid(),1)=="denied","no new reservation even with a balance");
+        await Balance(85000,0,2);
+        Expect(await Call(attempt,85000,"confirmed")=="confirmed","honor outstanding reservation");
+        Expect(await Call(attempt,85000,expectDispute:true)=="confirmed","paid part remains disputed");
+        Expect(createdCount==beforeRetries,"replay must not mark a new reservation");
+        await Balance(0,85000,2);
+        await cleanup.ExecuteNonQueryAsync();
         // A terminal refusal releases its reservation. A later contradictory success freezes new
         // requests for this payment, without losing the outcome of an already accepted request.
         var declined = Guid.NewGuid();
@@ -138,6 +205,7 @@ internal static class RefundProof
         review.Parameters.AddWithValue(declined);
         Expect(await review.ExecuteScalarAsync() is true,"lost disputed refund evidence");
         await cleanup.ExecuteNonQueryAsync();
+        Console.WriteLine("Refund replay: one creation, commit/rollback lock waits, consistent history and dispute, no sibling disclosure OK.");
         Console.WriteLine("Refund parts: 35000 + 85000, competing 58000, held unknown, refusal, replay and scope OK.");
     }
 }
