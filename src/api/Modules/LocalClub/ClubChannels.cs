@@ -71,7 +71,7 @@ internal sealed partial class ClubStore
             if (cmd.Action == "save" && cmd.Run != run) throw new ClubFailure("reset");
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
-            await BindProfile(c, cmd.Actor, http, ct);
+            var (_,admission) = await BindProfile(tx, cmd.Actor, http, ct);
             await using (var gate = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended('club:channels:1:1',0))"))
                 await gate.ExecuteNonQueryAsync(ct);
             var plan = await ReadPlan(c, cmd.Actor, ct);
@@ -91,7 +91,7 @@ internal sealed partial class ClubStore
                 telegram = r.GetBoolean(0);
                 max = r.GetBoolean(1);
             }
-            await CommitWeb(tx,http,cmd.Actor,ct);
+            await CommitWeb(tx,admission,ct);
             return Results.Json(new { run, plan, available = new { telegram, max } });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }

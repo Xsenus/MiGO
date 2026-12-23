@@ -19,6 +19,14 @@ def staff_client(api, codes):
             require(r.status == expected, f"{path} {body.get('action')}: {r.status} expected {expected}")
             if expected != 200:
                 require(set(result) == {"error"} and not r.getheader("X-Club-Staff"), "Refusal leaked data")
+            customer = r.getheader("X-Club-Session")
+            if customer:
+                require(expected == 200 and path == "/options" and body["action"] in ("verify", "logout")
+                        and customer not in json.dumps(result), "Invalid customer ticket")
+                if customer == "clear":
+                    api.headers.pop("X-Club-Session", None)
+                else:
+                    api.headers["X-Club-Session"] = customer
             if body.get("action") == "login" and expected == 200:
                 handle = r.getheader("X-Club-Staff")
                 require(handle and handle not in json.dumps(result) and body["code"] not in json.dumps(result),
@@ -34,7 +42,24 @@ def staff_client(api, codes):
     return post, login
 
 
-def check_staff(port, key, codes, roster):
+def customer_login(api, post, actor, expected=200):
+    state = post("/options", dict(actor=actor, action="read"))
+    api.run = state["run"]
+    code = post("/options", dict(actor=actor, action="start", run=api.run, revision=state["revision"], method="email"))
+    verified = post("/options", dict(actor=actor, action="verify", code=code["inbox"], challenge=code["challenge"],
+                                     run=api.run), expected=expected)
+    if expected == 200:
+        require(verified["signedIn"] == actor and "X-Club-Session" in api.headers, "Missing customer session")
+
+
+def require_codes(api, post, owner):
+    state = post("/options", dict(actor="owner", action="read"), owner)
+    choices = dict(state["choices"], requireCode=True)
+    post("/options", dict(actor="owner", action="save", key=str(uuid4()), revision=state["revision"],
+                          choices=choices, run=api.run), owner)
+
+
+def check_staff(port, key, codes, roster, change_access):
     api = Club(port, key)
     calendar = api.read("player")
     days = calendar["days"]
@@ -50,13 +75,16 @@ def check_staff(port, key, codes, roster):
 
     first, second, alice, bob, coach, _, finance, _ = users
     read = dict(action="read")
-    for path, who, role, wrong in (
+    routes = (
             ("", alice, "admin", coach), ("", coach, "coach", alice),
             ("/lines", alice, "admin", first), ("/play", bob, "admin", coach),
             ("/options", first, "owner", alice), ("/people", second, "owner", alice),
             ("/channels", bob, "admin", second), ("/tariffs", first, "owner", alice),
-            ("/report", finance, "finance", first), ("/report", first, "owner", finance)):
+            ("/report", finance, "finance", first), ("/report", first, "owner", finance))
+    probes = []
+    for path, who, role, wrong in routes:
         request = dict(actor=role, **(read if path in ("/people", "/options", "/channels", "/tariffs") else {}))
+        probes.append((path, request, who))
         post(path, request, who)
         post(path, request, None, 403)
         post(path, request, wrong, 403)
@@ -71,6 +99,42 @@ def check_staff(port, key, codes, roster):
     team = post("/staff", dict(action="team"), first)["members"]
     require(len(team) == 8 and sum(m["self"] for m in team) == 1, "Wrong roster")
     post("/staff", dict(action="access", person=1, role="owner", revision=1, enabled=False), first, 409)
+
+    require_codes(api, post, first)
+    clients = []
+    for role in ("player", "guest"):
+        client = Club(port, key)
+        visit, _ = staff_client(client, [])
+        customer_login(client, visit, role)
+        visit("", dict(actor=role))
+        visit("", dict(actor="guest" if role == "player" else "player"), expected=403)
+        clients.append((role, client, visit))
+
+    # Change only D2 from a separate process. Check every staff surface,
+    # including the attempted rotation of a still-valid local session.
+    change_access("pause")
+    for role, client, visit in clients:
+        require(visit("/options", dict(actor=role, action="read"))["signedIn"] is None, "Inactive club showed identity")
+        for path in ("", "/lines", "/play", "/channels"):
+            visit(path, dict(actor=role, **(read if path == "/channels" else {})), expected=403)
+        customer_login(client, visit, role, 403)
+    for path, request, who in probes:
+        post(path, request, who, 403)
+    post("/staff", dict(action="current"), coach, 403)
+    post("/staff", dict(action="team"), first, 403)
+    post("/staff", dict(action="access", person=3, role="admin", revision=1, enabled=False), first, 403)
+    login(1, 403, previous=first)
+    change_access("resume")
+    for role, client, visit in clients:
+        require(visit("/options", dict(actor=role, action="read"))["signedIn"] == role, "Customer rotation leaked")
+        for path in ("", "/lines", "/play", "/channels"):
+            visit(path, dict(actor=role, **(read if path == "/channels" else {})))
+        visit("/options", dict(actor=role, action="logout", run=api.run))
+        visit("", dict(actor=role), expected=403)
+    require(post("/staff", dict(action="team"), first)["members"] == team, "Denied write or rotation committed")
+    for path, request, who in probes:
+        post(path, request, who)
+    print("D2 tenant pause: player, guest and all staff routes denied, failed rotation rolled back, original sessions intact.")
 
     # Same key and even the exact same body must not replay a different person's result.
     shared = str(uuid4())

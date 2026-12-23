@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MiGO.Api.Modules.Access;
 using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
@@ -41,28 +42,67 @@ internal sealed class ClubStaff
 
 internal sealed partial class ClubStore
 {
-    private static async Task BindWeb(NpgsqlConnection c, string actor, HttpContext http, CancellationToken ct)
+    private sealed record VenueAccess(BookingSelection Scope, Guid Session, PostgresVenueAuthority.VenueStamp Stamp, bool Staff);
+
+    private static async Task<VenueAccess?> BindWeb(NpgsqlTransaction tx, string actor, HttpContext http, CancellationToken ct)
     {
-        await Bind(c,actor,ct);
+        await Bind(tx.Connection!,actor,ct);
         if (actor is "visitor" or "player" or "guest" || !http.RequestServices.GetRequiredService<ClubStaff>().Enabled)
-            return;
-        await Admit(c,ClubStaff.Token(http,ClubStaff.Header),ClubStaff.Token(http,ClubStaff.Page),ct);
+            return null;
+        return await Admit(tx,ClubStaff.Token(http,ClubStaff.Header),ClubStaff.Token(http,ClubStaff.Page),ct);
     }
 
-    private static async Task Admit(NpgsqlConnection c, Guid session, Guid view, CancellationToken ct)
+    private static async Task<VenueAccess> Admit(NpgsqlTransaction tx, Guid session, Guid view, CancellationToken ct)
     {
         if (session == Guid.Empty || view == Guid.Empty) throw new ClubFailure("denied");
+        var c = tx.Connection!;
         await using (var bind = Query(c,"SELECT set_config('club.tariff_session',$1,true)",session.ToString("D")))
             await bind.ExecuteNonQueryAsync(ct);
-        await using var q = Query(c,"SELECT club.admit_staff($1)",view);
-        if (await q.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("denied");
+        await using (var q = Query(c,"SELECT club.admit_staff($1)",view))
+            if (await q.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("denied");
+
+        return await ObserveBinding(tx,true,ct);
     }
 
-    private static async Task CommitWeb(NpgsqlTransaction tx, HttpContext http, string actor, CancellationToken ct)
+    private static async Task<VenueAccess> AdmitClient(NpgsqlTransaction tx, Guid device, CancellationToken ct)
     {
-        if (actor is "owner" or "admin" or "finance" or "coach" &&
-            http.RequestServices.GetRequiredService<ClubStaff>().Enabled)
-            await RequireStaff(tx.Connection!,false,ct);
+        await using var q = Query(tx.Connection!,"SELECT set_config('club.client_device',$1,true)",device.ToString("D"));
+        await q.ExecuteNonQueryAsync(ct);
+        return await ObserveBinding(tx,false,ct);
+    }
+
+    private static async Task<VenueAccess> ObserveBinding(NpgsqlTransaction tx, bool staff, CancellationToken ct)
+    {
+        var c = tx.Connection!;
+        // No tenant, subject, durable session or permission ID comes from the browser.
+        StandAccountScope account;
+        Guid venue, device, admission;
+        await using (var q = Query(c,"SELECT tenant_id,account_id,venue_id,session_id,admission_id FROM club.d2_binding()"))
+        await using (var row = await q.ExecuteReaderAsync(ct))
+        {
+            if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
+            account = new(row.GetGuid(0),row.GetGuid(1));
+            venue = row.GetGuid(2);
+            device = row.GetGuid(3);
+            admission = row.GetGuid(4);
+            if (await row.ReadAsync(ct)) throw new ClubFailure("denied");
+        }
+        if (!account.Valid || !await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,account,VenueSessionAuthority.Durable,ct))
+            throw new ClubFailure("denied");
+        var scope = new BookingSelection(new(account.TenantId,RoleScopeKind.Venue,venue),account.AccountId);
+        var stamp = await PostgresVenueAuthority.ObserveVenueAsync(tx,scope,device,ct);
+        if (stamp is null || stamp.Admission != admission) throw new ClubFailure("denied");
+        return new(scope,device,stamp,staff);
+    }
+
+    private static async Task CommitWeb(NpgsqlTransaction tx, VenueAccess? access, CancellationToken ct, bool edit=false)
+    {
+        if (access is not null)
+        {
+            if (access.Staff) await RequireStaff(tx.Connection!,edit,ct);
+            if (await PostgresVenueAuthority.ObserveVenueAsync(tx,access.Scope,access.Session,ct) != access.Stamp)
+                throw new ClubFailure("denied");
+        }
         await tx.CommitAsync(ct);
     }
 
@@ -149,10 +189,10 @@ internal sealed partial class ClubStore
                 }
                 await Bind(c,actor,ct);
             }
-            await Admit(c,session,view,ct);
+            var admission = await Admit(tx,session,view,ct);
             await using var person = Query(c,"SELECT current_setting('club.author')");
             var name = (string)(await person.ExecuteScalarAsync(ct))!;
-            await tx.CommitAsync(ct);
+            await CommitWeb(tx,admission,ct);
             if (identity is not null) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
             return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N") });
         }
@@ -169,7 +209,7 @@ internal sealed partial class ClubStore
     {
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
-        await BindWeb(c,"owner",http,ct);
+        var admission = await BindWeb(tx,"owner",http,ct);
         if (cmd.Action=="hours")
         {
             if (cmd.Person is not > 0 || cmd.Revision is not > 0 || cmd.Role!="coach" || cmd.Enabled is not null
@@ -213,7 +253,7 @@ internal sealed partial class ClubStore
                     enabled=r.GetBoolean(3), revision=r.GetInt32(4), self=r.GetBoolean(5),
                     hours=r.IsDBNull(6) ? null : r.GetFieldValue<int[]>(6),
                     scheduleVersion=r.IsDBNull(7) ? (int?)null : r.GetInt32(7) });
-        await CommitWeb(tx,http,"owner",ct);
+        await CommitWeb(tx,admission,ct);
         return Results.Json(new { members });
     }
 }

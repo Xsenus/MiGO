@@ -91,7 +91,8 @@ internal sealed partial class ClubStore
             await Policy(c,site,false,ct);
             await TariffGate(c,site,write,ct);
             // A session can expire or be revoked while the request waits for the tariff gate.
-            if (access.View is Guid view) await Admit(c,access.Session,view,ct);
+            VenueAccess? admission = null;
+            if (access.View is Guid view) admission = await Admit(tx,access.Session,view,ct);
             else
             {
                 await using var bind = Query(c,"SELECT set_config('club.tariff_session',$1,true)",access.Session.ToString("D"));
@@ -134,8 +135,8 @@ internal sealed partial class ClubStore
                 await using var edit = Query(c,"SELECT club.staff_session_ok(true)");
                 mayEdit = await edit.ExecuteScalarAsync(ct) is true;
             }
-            await RequireStaff(c,write,ct);
-            await tx.CommitAsync(ct);
+            if (admission is null) await RequireStaff(c,write,ct);
+            await CommitWeb(tx,admission,ct,write);
             return Results.Json(new { run, actor=cmd.Actor, saved, plan.Sheet.Revision, plan.Policy, today,
                 last=today.AddDays(365), canEdit=mayEdit, history,
                 defaults=new { day=ClubRules.Price(day.AddHours(9)),evening=ClubRules.Price(day.AddHours(17)),

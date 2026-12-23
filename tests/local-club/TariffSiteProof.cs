@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.LocalClub;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -14,7 +15,7 @@ internal static class TariffSiteProof
 {
     private sealed record Assignment(int Tenant, int Venue, string Actor, Guid Run, Guid Session, Guid View);
 
-    internal static async Task Run(NpgsqlDataSource pool, NpgsqlConnection observer)
+    internal static async Task Run(NpgsqlDataSource pool, NpgsqlConnection observer, NpgsqlConnection revoker)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = limit.Token;
@@ -34,12 +35,26 @@ internal static class TariffSiteProof
         var denied = Issue(2,1,"player",assignments[b].Run);
         async Task Register(Assignment access,int person=11)
         {
+            foreach (var sql in new[]{
+                """
+                INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
+                VALUES($1,$2,$3,$4,'Сотрудник '||$1::int::text||'/'||$2::int::text)
+                ON CONFLICT DO NOTHING
+                """,
+                """
+                INSERT INTO club.staff_account(tenant,venue,actor,staff_id,digest)
+                VALUES($1,$2,$3,$4,decode(replace(gen_random_uuid()::text||gen_random_uuid()::text,'-',''),'hex'))
+                ON CONFLICT DO NOTHING
+                """ })
+            {
+                await using var setup=new NpgsqlCommand(sql,observer);
+                setup.Parameters.AddWithValue(access.Tenant);
+                setup.Parameters.AddWithValue(access.Venue);
+                setup.Parameters.AddWithValue(access.Actor);
+                setup.Parameters.AddWithValue(person);
+                await setup.ExecuteNonQueryAsync(ct);
+            }
             await using var q=new NpgsqlCommand("""
-                WITH person AS (
-                    INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
-                    VALUES($2,$3,$4,$6,'Сотрудник '||$2::int::text||'/'||$3::int::text)
-                    ON CONFLICT DO NOTHING
-                )
                 INSERT INTO club.tariff_session(session_id,tenant,venue,actor,staff_id,view_id,expires_at,may_edit)
                 VALUES($1,$2,$3,$4,$6,$5,clock_timestamp()+interval '1 hour',true)
                 """,observer);
@@ -80,6 +95,12 @@ internal static class TariffSiteProof
                     AND nullif(current_setting('club.tenant',true),'') IS NULL
                     AND nullif(current_setting('club.venue',true),'') IS NULL
                     AND nullif(current_setting('club.tariff_session',true),'') IS NULL
+                    AND nullif(current_setting('migo.tenant_id',true),'') IS NULL
+                    AND nullif(current_setting('migo.session_subject_id',true),'') IS NULL
+                    AND NOT EXISTS (SELECT session_id FROM migo_session_store.verified_session)
+                    AND NOT EXISTS (SELECT FROM migo_session_store.membership_admission)
+                    AND NOT EXISTS (SELECT FROM migo_d2_scope.venue_admission)
+                    AND NOT EXISTS (SELECT FROM migo_c1_read.venue_grant)
                     AND club.staff_id()=0 AND nullif(current_setting('club.author',true),'') IS NULL
                     AND NOT EXISTS (SELECT FROM club.staff_assignment)
                     AND NOT club.staff_session_ok(false)
@@ -256,7 +277,113 @@ internal static class TariffSiteProof
         }
         var limited=Issue(1,2,"owner",assignments[a2].Run);
         await Register(assignments[limited]);
-        await Send(limited,change); // The same profile can recover a saved result in a new authorized session.
+        var original=await Send(limited,change);
+        async Task DeviceFact(string ticket,string sql)
+        {
+            await using var q=new NpgsqlCommand(sql,observer);
+            q.Parameters.AddWithValue(assignments[ticket].Session);
+            Require(await q.ExecuteNonQueryAsync(ct)==1,"one D2 fact");
+        }
+
+        // Inspect the exact lock wait, then sign out the other device before releasing the retry.
+        var secondDevice=Issue(1,2,"owner",assignments[a2].Run);
+        await Register(assignments[secondDevice]);
+        await Send(secondDevice,read);
+        await using(var hold=await observer.BeginTransactionAsync(ct))
+        {
+            await using(var gate=new NpgsqlCommand(
+                "SELECT pg_advisory_xact_lock(hashtextextended('club:tariffs:1:2',0))",observer))
+                await gate.ExecuteNonQueryAsync(ct);
+            var pending=Send(limited,change);
+            await WaitForGate(observer,backend!.Value,pending,ct);
+            await UpdateSession(secondDevice,"revoked_at=clock_timestamp()");
+            await hold.CommitAsync(ct);
+            Require(JsonElement.DeepEquals(await pending,original),"other device changed replay");
+        }
+        await Send(secondDevice,change,403,"denied");
+        await using(var check=new NpgsqlCommand("""
+            SELECT a.account_id=b.account_id AND a.admission_id=b.admission_id AND a.session_id<>b.session_id
+              AND a.revoked_at IS NULL AND b.revoked_at IS NOT NULL
+              AND (SELECT count(*)=7 FROM club.tariff_log WHERE tenant=1 AND venue=2)
+            FROM migo_session_store.verified_session a,migo_session_store.verified_session b
+            WHERE a.handle=$1 AND b.handle=$2
+            """,observer))
+        {
+            check.Parameters.AddWithValue(assignments[limited].Session);
+            check.Parameters.AddWithValue(assignments[secondDevice].Session);
+            Require(await check.ExecuteScalarAsync(ct) is true,"device link or duplicate revision");
+        }
+        Console.WriteLine("D2: observed device 1 waiting, signed out device 2, exact reply with no new row, device 2 denied.");
+
+        // The local session, assignment and club.access stay valid in every case below.
+        // None of them can replace a missing joined D2 fact, even for an old receipt.
+        var isolated=Issue(1,2,"owner",assignments[a2].Run);
+        await Register(assignments[isolated],13);
+        await Send(isolated,read);
+        await DeviceFact(isolated,"""
+            UPDATE migo_c1_read.tenant_state SET enabled=false,revision=revision+1
+            WHERE tenant_id=(SELECT tenant_id FROM migo_session_store.verified_session WHERE handle=$1)
+            """);
+        await Send(isolated,read,403,"denied");
+        await Send(a1,read,403,"denied");
+        await Send(b,read);
+        await DeviceFact(isolated,"""
+            UPDATE migo_c1_read.tenant_state SET enabled=true,revision=revision+1
+            WHERE tenant_id=(SELECT tenant_id FROM migo_session_store.verified_session WHERE handle=$1)
+            """);
+        await DeviceFact(isolated,"""
+            UPDATE migo_c1_read.venue_grant SET active=false,revision=revision+1
+            WHERE account_id=(SELECT account_id FROM migo_session_store.verified_session WHERE handle=$1)
+            """);
+        await Send(isolated,read,403,"denied");
+        await Send(a2,read);
+        await DeviceFact(isolated,"""
+            UPDATE migo_c1_read.venue_grant SET active=true,revision=revision+1
+            WHERE account_id=(SELECT account_id FROM migo_session_store.verified_session WHERE handle=$1)
+            """);
+        await Send(isolated,read);
+        await DeviceFact(isolated,"""
+            UPDATE migo_session_store.membership_admission SET revoked_at=clock_timestamp()
+            WHERE account_id=(SELECT account_id FROM migo_session_store.verified_session WHERE handle=$1)
+            """);
+        await Send(isolated,read,403,"denied");
+        var noMembership=Issue(1,2,"owner",assignments[a2].Run);
+        await Register(assignments[noMembership],13);
+        await Send(noMembership,read,403,"denied");
+        await DeviceFact(isolated,"""
+            INSERT INTO migo_session_store.membership_admission(tenant_id,account_id)
+            SELECT tenant_id,account_id FROM migo_session_store.verified_session WHERE handle=$1
+            """);
+        var renewedDevice=Issue(1,2,"owner",assignments[a2].Run);
+        await Register(assignments[renewedDevice],13);
+        await Send(renewedDevice,read,403,"denied"); // new membership without a venue
+        await DeviceFact(renewedDevice,"""
+            INSERT INTO migo_d2_scope.venue_admission
+            SELECT s.tenant_id,s.account_id,s.admission_id,g.venue_id FROM migo_session_store.verified_session s
+            JOIN migo_c1_read.venue_grant g USING(tenant_id,account_id) WHERE s.handle=$1
+            """);
+        await Send(renewedDevice,read);
+        await Send(isolated,read,403,"denied");
+        await Send(noMembership,read,403,"denied");
+        Console.WriteLine("D2: disabled tenant, inactive grant, absent and renewed admission with independent venue grant OK.");
+
+        var revoked=Issue(1,2,"owner",assignments[a2].Run);
+        await Register(assignments[revoked]);
+        Require(JsonElement.DeepEquals(await Send(revoked,change),original),"re-login changed receipt");
+        await using(var hold=await observer.BeginTransactionAsync(ct))
+        {
+            await using(var gate=new NpgsqlCommand(
+                "SELECT pg_advisory_xact_lock(hashtextextended('club:tariffs:1:2',0))",observer))
+                await gate.ExecuteNonQueryAsync(ct);
+            var pending=Send(revoked,change,403,"denied");
+            await WaitForGate(observer,backend!.Value,pending,ct);
+            await DeviceFact(revoked,"UPDATE migo_session_store.verified_session SET revoked_at=clock_timestamp() WHERE handle=$1");
+            await hold.CommitAsync(ct);
+            await pending;
+        }
+        await Send(revoked,read,403,"denied");
+        await Send(revoked,Policy(7,false),403,"denied");
+        Require(JsonElement.DeepEquals(await Send(limited,change),original),"revocation crossed devices");
         await UpdateSession(limited,"may_edit=false");
         var viewOnly=await Send(limited,read);
         Require(!viewOnly.GetProperty("canEdit").GetBoolean() &&
@@ -307,8 +434,6 @@ internal static class TariffSiteProof
         Console.WriteLine("Staff sessions: wrong role, site, club, read-only, re-admission, queued expiry and revoke OK.");
         // Test-only AFTER INSERT barrier. The price is already staged, not committed.
         // Confirm that PostgreSQL sees the session as current while blocked, then let its clock expire.
-        var brief=Issue(1,2,"owner",assignments[a2].Run);
-        await Register(assignments[brief]);
         await using(var setup=new NpgsqlCommand("""
             CREATE FUNCTION club.after_tariff_fixture() RETURNS trigger LANGUAGE plpgsql
             SET search_path = pg_catalog AS $$
@@ -321,28 +446,40 @@ internal static class TariffSiteProof
                 EXECUTE FUNCTION club.after_tariff_fixture()
             """,observer))
             await setup.ExecuteNonQueryAsync(ct);
-        await UpdateSession(brief,"expires_at=clock_timestamp()+interval '1 second'");
-        await using(var hold=await observer.BeginTransactionAsync(ct))
+        foreach (bool durable in new[]{false,true})
         {
-            await using(var gate=new NpgsqlCommand("SELECT pg_advisory_xact_lock(78185493)",observer))
-                await gate.ExecuteNonQueryAsync(ct);
-            var pending=Send(brief,Policy(7,false),403,"denied");
-            await WaitForGate(observer,backend!.Value,pending,ct);
-            await using var passed=new NpgsqlCommand(
-                "SELECT clock_timestamp()>=expires_at FROM club.tariff_session WHERE session_id=$1",observer);
-            passed.Parameters.AddWithValue(assignments[brief].Session);
-            Require(await passed.ExecuteScalarAsync(ct) is false,"must still be current at AFTER INSERT");
-            while(await passed.ExecuteScalarAsync(ct) is false) await Task.Delay(10,ct);
-            await hold.RollbackAsync(ct);
-            await pending;
+            var brief=Issue(1,2,"owner",assignments[a2].Run);
+            await Register(assignments[brief]);
+            if (durable)
+                await DeviceFact(brief,"""
+                    UPDATE migo_session_store.verified_session SET expires_at=clock_timestamp()+interval '1 second'
+                    WHERE handle=$1
+                    """);
+            else await UpdateSession(brief,"expires_at=clock_timestamp()+interval '1 second'");
+            await using(var hold=await observer.BeginTransactionAsync(ct))
+            {
+                await using(var gate=new NpgsqlCommand("SELECT pg_advisory_xact_lock(78185493)",observer))
+                    await gate.ExecuteNonQueryAsync(ct);
+                var pending=Send(brief,Policy(7,false),403,"denied");
+                await WaitForGate(observer,backend!.Value,pending,ct);
+                await using var passed=new NpgsqlCommand(
+                    durable
+                        ? "SELECT clock_timestamp()>=expires_at FROM migo_session_store.verified_session WHERE handle=$1"
+                        : "SELECT clock_timestamp()>=expires_at FROM club.tariff_session WHERE session_id=$1",observer);
+                passed.Parameters.AddWithValue(assignments[brief].Session);
+                Require(await passed.ExecuteScalarAsync(ct) is false,"must still be current at AFTER INSERT");
+                while(await passed.ExecuteScalarAsync(ct) is false) await Task.Delay(10,ct);
+                await hold.RollbackAsync(ct);
+                await pending;
+            }
+            await using(var verify=new NpgsqlCommand("""
+                SELECT count(*)=7 AND max(revision)=7 FROM club.tariff_log WHERE tenant=1 AND venue=2
+                """,observer))
+                Require(await verify.ExecuteScalarAsync(ct) is true,"expired tariff escaped rollback");
+            Require(JsonElement.DeepEquals((await Send(a2,read)).GetProperty("history"),changedHistory),
+                "expiry changed A2 history");
+            Console.WriteLine((durable ? "D2" : "Staff")+" session expired after observed INSERT, no revision or receipt committed.");
         }
-        await using(var verify=new NpgsqlCommand("""
-            SELECT count(*)=7 AND max(revision)=7 FROM club.tariff_log WHERE tenant=1 AND venue=2
-            """,observer))
-            Require(await verify.ExecuteScalarAsync(ct) is true,"expired tariff escaped rollback");
-        Require(JsonElement.DeepEquals((await Send(a2,read)).GetProperty("history"),changedHistory),
-            "expiry changed A2 history");
-        Console.WriteLine("Staff session expired after observed INSERT, no revision or receipt committed.");
 
         // Shared price and request key, same revision, different courts in A1 and B.
         var common=Guid.NewGuid();
@@ -380,6 +517,40 @@ internal static class TariffSiteProof
         }
         Require(JsonElement.DeepEquals((await Send(a2,read)).GetProperty("history"),changedHistory),"A2 journal changed");
         Console.WriteLine("Equal amounts: A1/B v3, same key, 147777 on courts 2 and 3. Swapped courts rejected, exact replay and A2 history verified.");
+        // After the HTTP writer has staged a new revision, a D2-only revoke
+        // must wait for that exact transaction even though it ignores the local gate.
+        var last=Policy(7,false);
+        await using(var hold=await observer.BeginTransactionAsync(ct))
+        {
+            await revoker.OpenAsync(ct);
+            await using(var gate=new NpgsqlCommand("SELECT pg_advisory_xact_lock(78185493)",observer))
+                await gate.ExecuteNonQueryAsync(ct);
+            var pending=Send(a2,last);
+            await WaitForGate(observer,backend!.Value,pending,ct);
+            await using var revoke=new NpgsqlCommand("""
+                UPDATE migo_session_store.verified_session SET revoked_at=clock_timestamp()
+                WHERE handle=$1 AND revoked_at IS NULL
+                """,revoker);
+            revoke.Parameters.AddWithValue(assignments[a2].Session);
+            var closing=revoke.ExecuteNonQueryAsync(ct);
+            await using var blocked=new NpgsqlCommand("SELECT $1=ANY(pg_blocking_pids($2))",observer);
+            blocked.Parameters.AddWithValue(backend.Value);
+            blocked.Parameters.AddWithValue(revoker.ProcessID);
+            while(await blocked.ExecuteScalarAsync(ct) is not true)
+            {
+                Require(!pending.IsCompleted && !closing.IsCompleted,"D2 revoke did not wait for writer");
+                await Task.Delay(5,ct);
+            }
+            await hold.CommitAsync(ct);
+            Require((await pending).GetProperty("saved").GetInt32()==8 && await closing==1,"D2 write before revoke");
+        }
+        await Send(a2,last,403,"denied");
+        var fresh=Issue(1,2,"owner",assignments[a2].Run);
+        await Register(assignments[fresh]);
+        var receipt=await Send(fresh,last);
+        Require(receipt.GetProperty("saved").GetInt32()==8 && receipt.GetProperty("revision").GetInt32()==8
+            && receipt.GetProperty("history").GetArrayLength()==7,"D2 write lost or repeated");
+        Console.WriteLine("D2: observed revoker blocked by HTTP writer, one commit, old device denied, new session replayed.");
         await app.StopAsync(ct);
         Console.WriteLine("Tariff sites: A1/A2/B, one runtime PID, revocation, per-site locks, same key, history, FK and savepoint OK.");
     }
@@ -439,6 +610,39 @@ internal static class TariffSiteProof
         await tx.RollbackAsync(ct);
     }
 
+    private static async Task CheckVenueQuery(NpgsqlConnection c,CancellationToken ct)
+    {
+        await using var txScope=new NpgsqlCommand("""
+            SELECT set_config('migo.tenant_id',tenant_id::text,true),set_config('migo.session_subject_id',account_id::text,true),
+                venue_id,session_id
+            FROM club.d2_binding()
+            """,c);
+        await using var plan=new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) "+
+            PostgresVenueAuthority.VenueSql,c);
+        await using(var r=await txScope.ExecuteReaderAsync(ct))
+        {
+            Require(await r.ReadAsync(ct),"missing D2 binding");
+            plan.Parameters.AddWithValue("tenant",Guid.Parse(r.GetString(0)));
+            plan.Parameters.AddWithValue("subject",Guid.Parse(r.GetString(1)));
+            plan.Parameters.AddWithValue("venue",r.GetGuid(2));
+            plan.Parameters.AddWithValue("session",r.GetGuid(3));
+            Require(!await r.ReadAsync(ct),"ambiguous D2 binding");
+        }
+        using var doc=JsonDocument.Parse((string)(await plan.ExecuteScalarAsync(ct))!);
+        var root=doc.RootElement[0].GetProperty("Plan");
+        Require(root.GetProperty("Actual Rows").GetDecimal()==1,"joined query scope");
+        Console.WriteLine($"D2 runtime plan: 1 row, {root.GetProperty("Shared Hit Blocks")} buffer hits, "+
+            $"{root.GetProperty("Shared Read Blocks")} reads.");
+        await using var check=new NpgsqlCommand("""
+            SELECT (SELECT count(*)=1 FROM migo_session_store.verified_session)
+              AND (SELECT count(*)=1 FROM migo_session_store.membership_admission)
+              AND (SELECT count(*)=1 FROM migo_d2_scope.venue_admission)
+              AND (SELECT count(*)=1 FROM migo_c1_read.venue_grant)
+              AND (SELECT count(*)=1 FROM migo_c1_read.tenant_state)
+            """,c);
+        Require(await check.ExecuteScalarAsync(ct) is true,"foreign D2 fact");
+    }
+
     private static async Task CheckFailures(NpgsqlDataSource pool,NpgsqlConnection observer,Assignment owner,CancellationToken ct)
     {
         await using var c=await pool.OpenConnectionAsync(ct);
@@ -470,6 +674,7 @@ internal static class TariffSiteProof
                 attach.Parameters.AddWithValue(owner.View);
                 Require(await attach.ExecuteScalarAsync(ct) is true,"confirmed assignment");
             }
+            await CheckVenueQuery(c,ct);
             Require(await Value("SELECT count(*) FROM club.tariff_log") is 6L,"own rows");
             Require(await Value("SELECT count(*) FROM club.tariff_sheet(1,1)") is 0L,"other branch");
             Require(await Value("SELECT count(*) FROM club.tariff_sheet(2,1)") is 0L,"other tenant");

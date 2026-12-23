@@ -44,15 +44,20 @@ internal sealed partial class ClubStore
             r.GetBoolean(5), r.GetBoolean(6), r.GetBoolean(7)));
     }
 
-    private static async Task<ClubChoices> BindProfile(NpgsqlConnection c, string actor, HttpContext http, CancellationToken ct)
+    private static async Task<(ClubChoices,VenueAccess?)> BindProfile(NpgsqlTransaction tx, string actor, HttpContext http, CancellationToken ct)
     {
-        await BindWeb(c, actor, http, ct);
-        var policy = await Policy(c, ClubSite.Home, false, ct);
-        if (actor is "player" or "guest" && policy.Choices.RequireCode &&
-            http.RequestServices.GetRequiredService<ClubSignIn>().Current(
-                http.Request.Headers[ClubSignIn.Header].ToString(), policy.Access) != actor)
-            throw new ClubFailure("denied");
-        return policy.Choices;
+        var admission = await BindWeb(tx, actor, http, ct);
+        var policy = await Policy(tx.Connection!, ClubSite.Home, false, ct);
+        if (actor is "player" or "guest")
+        {
+            var ticket = http.RequestServices.GetRequiredService<ClubSignIn>().Find(
+                http.Request.Headers[ClubSignIn.Header].ToString(), policy.Access);
+            if (ticket?.Actor == actor)
+                admission = await AdmitClient(tx,ticket.Device,ct);
+            else if (policy.Choices.RequireCode)
+                throw new ClubFailure("denied");
+        }
+        return (policy.Choices,admission);
     }
 
     private static async Task<ClubPolicy> Save(NpgsqlConnection c, ClubPolicy current, OptionsRequest cmd, CancellationToken ct)
@@ -89,14 +94,36 @@ internal sealed partial class ClubStore
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             var visitor = cmd.Actor != "owner" && cmd.Action is "read" or "logout";
-            await BindWeb(c, visitor ? "visitor" : cmd.Actor, http, ct);
+            var admission = await BindWeb(tx, visitor ? "visitor" : cmd.Actor, http, ct);
             var p = await Policy(c, ClubSite.Home, cmd.Action == "save", ct);
-            string? session = null;
+            var previous = auth.Find(token,p.Access);
+            string? signedIn = null;
+            ClubSignIn.Ticket? ticket = null;
+            async Task ClosePrevious()
+            {
+                if (previous is null) return;
+                await using var close = Query(c,"SELECT club.d2_client_close($1)",previous.Device);
+                await close.ExecuteNonQueryAsync(ct);
+            }
             Guid? challenge = null;
             string? inbox = null;
             switch (cmd.Action)
             {
-                case "read": break;
+                case "read":
+                    if (visitor && previous is not null)
+                    {
+                        try
+                        {
+                            admission = await AdmitClient(tx,previous.Device,ct);
+                            signedIn = previous.Actor;
+                        }
+                        catch (ClubFailure e) when (e.Code=="denied")
+                        {
+                            // This public page also serves signed-out clients.
+                            // No user data may be returned on an expired ticket.
+                        }
+                    }
+                    break;
                 case "save":
                     p = await Save(c, p, cmd, ct);
                     break;
@@ -107,22 +134,34 @@ internal sealed partial class ClubStore
                     (challenge, inbox) = auth.Start(cmd.Actor, p.Access);
                     break;
                 case "verify" when cmd.Actor != "owner" && cmd.Challenge is Guid id && cmd.Code is { Length: 6 }:
-                    session = auth.Verify(cmd.Actor, p.Access, id, cmd.Code, token);
+                    // Consume the challenge once. Rotate the previous ticket only
+                    // after D2 accepts the new one on this same connection.
+                    ticket = auth.Verify(cmd.Actor,p.Access,id,cmd.Code);
+                    await ClosePrevious();
+                    await using (var issue = Query(c,"SELECT club.d2_client_open($1,$2)",ticket.Device,p.Access))
+                        if (await issue.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("denied");
+                    admission = await AdmitClient(tx,ticket.Device,ct);
+                    signedIn = ticket.Actor;
                     break;
                 case "cancel" when cmd.Actor != "owner" && cmd.Challenge is Guid pending:
                     auth.Cancel(cmd.Actor, pending);
                     break;
-                case "logout":
-                    auth.Logout(token);
-                    session = "clear";
+                case "logout" when visitor:
+                    await ClosePrevious();
                     break;
                 default: throw new ClubFailure("invalid");
             }
             var players = visitor ? (await Profiles(c, ct)).Where(p => p != "coach").ToArray() : null;
-            await CommitWeb(tx,http,cmd.Actor,ct);
-            if (session != null) http.Response.Headers[ClubSignIn.Header] = session;
+            await CommitWeb(tx,admission,ct);
+            if (ticket is not null)
+                http.Response.Headers[ClubSignIn.Header] = auth.Publish(ticket,token);
+            else if (cmd.Action=="logout")
+            {
+                auth.Logout(token);
+                http.Response.Headers[ClubSignIn.Header] = "clear";
+            }
             return Results.Json(new { run, p.Revision, p.Choices, challenge, inbox, players,
-                signedIn = auth.Current(session ?? token, p.Access) });
+                signedIn });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
         catch (ClubFailure e)

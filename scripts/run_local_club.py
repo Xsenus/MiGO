@@ -154,7 +154,9 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         for name in ("CLUB_ROSTER", "CLUB_RESTART_PASSWORD", "CLUB_INSTALLATION"):
             api_env.pop(name, None)
         with process(["dotnet", "bin/Release/net10.0/MiGO.Api.dll"], ROOT / "src/api", api_env) as api:
-            wait_ready(api, urllib.request.Request(api_url + "/local/club", b'{"actor":"player"}',
+            # A saved club can require a code before any calendar read.
+            wait_ready(api, urllib.request.Request(api_url + "/local/club/options",
+                                                  b'{"actor":"player","action":"read"}',
                                                   {"Content-Type": "application/json", "X-Club-Key": key}))
             url = f"http://{HOST}:{args.port}/club" + ("/staff" if staff else "")
 
@@ -170,7 +172,11 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
                 return
             if staff_check:
                 from check_club_staff import check_staff
-                check_staff(api_port, key, codes, roster)
+                def change_access(action):
+                    subprocess.run([*setup, "--staff-fixture", action], cwd=ROOT, check=True,
+                                   env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()))
+
+                check_staff(api_port, key, codes, roster, change_access)
                 return
             if report_limit:
                 from check_club_reports import check_report_limit

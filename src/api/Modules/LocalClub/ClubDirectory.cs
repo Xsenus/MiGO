@@ -30,7 +30,7 @@ internal sealed partial class ClubStore
             if (cmd?.Actor is not ("owner" or "admin")) throw new ClubFailure("denied");
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
-            await BindWeb(c, cmd.Actor, http, ct);
+            var admission = await BindWeb(tx, cmd.Actor, http, ct);
             // The old single-profile directory is only for players in personal sign-in mode.
             // Employee access must be changed on the specific assignment, never on a role.
             bool personal = http.RequestServices.GetRequiredService<ClubStaff>().Enabled;
@@ -67,7 +67,7 @@ internal sealed partial class ClubStore
             // The profile lock still excludes both new challenges and verification.
             // Replaying an old command must never invalidate a newer session.
             if (result == "applied") auth.Revoke(cmd.Subject!);
-            await CommitWeb(tx,http,cmd.Actor,ct);
+            await CommitWeb(tx,admission,ct);
             return Results.Json(new { run, result, cards });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }

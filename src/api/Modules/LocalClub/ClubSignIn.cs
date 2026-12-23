@@ -7,7 +7,7 @@ internal sealed class ClubSignIn(TimeProvider clock)
 {
     internal const string Header = "X-Club-Session";
     private sealed record Attempt(Guid Id, int Access, string Code, DateTimeOffset Until, int Remaining);
-    private sealed record Ticket(string Actor, int Access, DateTimeOffset Until);
+    internal sealed record Ticket(string Actor, int Access, DateTimeOffset Until, Guid Device);
     private readonly Dictionary<string, Attempt> pending = [];
     private readonly Dictionary<string, Ticket> tickets = [];
     private readonly Lock gate = new();
@@ -23,7 +23,7 @@ internal sealed class ClubSignIn(TimeProvider clock)
         }
     }
 
-    internal string Verify(string actor, int access, Guid id, string code, string previous)
+    internal Ticket Verify(string actor, int access, Guid id, string code)
     {
         lock (gate)
         {
@@ -37,21 +37,34 @@ internal sealed class ClubSignIn(TimeProvider clock)
                 pending[actor] = item with { Remaining = item.Remaining - 1 };
                 throw new ClubFailure("wrong");
             }
+            return new(actor,access,now.AddMinutes(30),Guid.NewGuid());
+        }
+    }
+
+    // Only successful D2 commits may replace or evict an active local ticket.
+    internal string Publish(Ticket ticket, string previous)
+    {
+        lock (gate)
+        {
+            var now = clock.GetUtcNow();
+            if (ticket.Until <= now) throw new ClubFailure("expired");
             tickets.Remove(previous);
-            foreach (var old in tickets.Where(t => t.Value.Until <= now || t.Value.Access != access).ToList())
+            foreach (var old in tickets.Where(t => t.Value.Until <= now || t.Value.Access != ticket.Access).ToList())
                 tickets.Remove(old.Key);
             if (tickets.Count >= 16) tickets.Remove(tickets.MinBy(t => t.Value.Until).Key);
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            tickets[token] = new(actor, access, now.AddMinutes(30));
+            tickets[token] = ticket;
             return token;
         }
     }
 
-    internal string? Current(string token, int access)
+    internal string? Current(string token, int access) => Find(token, access)?.Actor;
+
+    internal Ticket? Find(string token, int access)
     {
         lock (gate)
             return tickets.TryGetValue(token, out var ticket) && ticket.Access == access &&
-                ticket.Until > clock.GetUtcNow() ? ticket.Actor : null;
+                ticket.Until > clock.GetUtcNow() ? ticket : null;
     }
 
     internal void Cancel(string actor, Guid id)

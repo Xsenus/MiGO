@@ -41,7 +41,7 @@ internal sealed partial class ClubStore
     {
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        await BindWeb(c, filter.Actor, http, ct);
+        var admission = await BindWeb(tx, filter.Actor, http, ct);
         var today = ClubRules.Midnight(await Now(c,ct));
         var days = Enumerable.Range(0,7).Select(i => ClubRules.Date(today.AddDays(i))).ToArray();
         int offset = filter.Date is null ? 0 : Array.IndexOf(days,filter.Date);
@@ -63,7 +63,7 @@ internal sealed partial class ClubStore
             report = owner
                 ? await Usage(reader, filter, days, offset, length, ct)
                 : await Finance(reader, filter, days, ct);
-        await CommitWeb(tx,http,filter.Actor,ct);
+        await CommitWeb(tx,admission,ct);
         return report;
     }
 

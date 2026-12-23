@@ -9,7 +9,7 @@ from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 from threading import Barrier
 
-from check_club_staff import staff_client
+from check_club_staff import customer_login, require_codes, staff_client
 from check_local_club import Club, choice, command, find, require, slot, visible
 from club_state import installation
 
@@ -68,10 +68,18 @@ def exercise(api, post, login):
 
     paid = api.write("guest", command("book", coachId=6, **choice(calendar, day, "12:00", 1, True)))
     paid = api.write("guest", command("pay", paid))
+    require(slot(api.read("player"), day, "12:00", 3)["availableCoaches"] == [5], "Wrong initial coach availability")
     api.post("guest", command("move", paid, coachId=6, **choice(calendar, day, "19:00", 2, True)), statuses=(409,))
     same_price = api.write("guest", command("move", paid, coachId=5, **choice(calendar, day, "12:00", 2, True)))
     require(same_price["price"] == paid["price"] and same_price["payment"] == "paid"
             and same_price["coachId"] == 5, "Paid transfer changed charge or missed coach")
+
+    after_move = api.read("player")
+    require(slot(after_move, day, "12:00", 3)["availableCoaches"] == [6]
+            and slot(after_move, day, "12:00", 1)["available"]
+            and not slot(after_move, day, "12:00", 2)["available"], "Wrong court or coach after paid transfer")
+    require(find(post("", dict(actor="coach"), one)["calendar"], same_price)["coachId"] == 5
+            and not visible(post("", dict(actor="coach"), two)["calendar"], same_price), "Wrong personal calendar after move")
 
     gate = Barrier(2)
     with ThreadPoolExecutor(2) as pool:
@@ -87,7 +95,10 @@ def exercise(api, post, login):
             "Open Play ignored shift")
     post("/staff", dict(action="access", person=6, role="coach", revision=1, enabled=False), owner)
     require(not slot(api.read("player"), next_day, "11:00", 3)["withCoach"], "Suspended trainer available")
-    return admin, first, receipt, hours
+    require_codes(api, post, owner)
+    customer_login(api, post, "player")
+    api.read("player")
+    return admin, first, receipt, hours, api.headers["X-Club-Session"]
 
 
 def check_state(run, options, clean, repo):
@@ -107,13 +118,25 @@ def check_state(run, options, clean, repo):
             if not saved:
                 saved.extend(exercise(api, post, login))
                 return
-            previous, first, receipt, hours = saved
+            previous, first, receipt, hours, former = saved
+            api.headers["X-Club-Session"] = former
+            api.post("player", statuses=(403,))
+            require(post("/options", dict(actor="player", action="read"))["signedIn"] is None, "Restored player ticket")
+            customer_login(api, post, "player")
             post("/staff", dict(action="current"), previous, 403)
             login(5, 403)
             owner, admin, peer = login(0), login(2), login(3)
             require(post("/staff", dict(action="team"), owner)["members"][4]["hours"] == hours, "Lost hours")
             calendar = api.read("player")
             require(find(calendar, receipt)["coachId"] == 5, "Lost assignment")
+            coach = login(4)
+            personal = post("", dict(actor="coach"), coach)["calendar"]
+            post("/staff", dict(action="logout"), coach)
+            post("", dict(actor="coach"), coach, 403)
+            fresh = login(4)
+            current = post("", dict(actor="coach"), fresh)["calendar"]
+            require(coach != fresh and current["bookings"] == personal["bookings"]
+                    and find(current, receipt)["coachId"] == 5, "Re-login changed personal schedule")
             expected = [5, 9] if extended else [5]
             require([t["id"] for t in calendar["coaches"]] == expected, "Wrong restored staff")
             if len(expected) == 2:
@@ -136,7 +159,7 @@ def check_state(run, options, clean, repo):
         args.staff_codes = None
         marker = root / "state.json"
         original = marker.read_bytes()
-        for version in ("future", None):
+        for version in ("local-club/1", "future", None):
             if version:
                 marker.write_text(json.dumps(dict(config, format=version)), encoding="utf-8")
             try:

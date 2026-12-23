@@ -82,16 +82,16 @@ internal sealed partial class ClubStore
                 if (input.Run != run) throw new ClubFailure("reset");
                 cmd.Validate(actor);
                 await using var tx = await c.BeginTransactionAsync(ct);
-                var options = await BindProfile(c, actor, http, ct);
+                var (options,admission) = await BindProfile(tx, actor, http, ct);
                 changed = await ChangeGame(c, actor, cmd, options, ct);
-                await CommitWeb(tx,http,actor,ct);
+                await CommitWeb(tx,admission,ct);
                 committed = true;
             }
             await using var read = await c.BeginTransactionAsync(ct);
-            var policy = await BindProfile(c, actor, http, ct);
+            var (policy,readAccess) = await BindProfile(read, actor, http, ct);
             var coachAvailable = (await Profiles(c, ct)).Contains("coach");
             var board = await Board(c, actor, ct);
-            await CommitWeb(read,http,actor,ct);
+            await CommitWeb(read,readAccess,ct);
             return Results.Json(new { run, coachAvailable, providers = policy.Providers, changed, key = input.Command?.Key, board });
         }
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))

@@ -7,6 +7,7 @@ import re
 import secrets
 from uuid import uuid4
 
+FORMAT = "local-club/2"
 PASSWORDS = ("CLUB_PASSWORD", "CLUB_PLAY_PASSWORD", "CLUB_WORKER_PASSWORD",
              "CLUB_LOGIN_PASSWORD", "CLUB_RESTART_PASSWORD")
 
@@ -40,7 +41,7 @@ def reopen(root):
         raise ValueError("Incomplete or unknown LocalClub installation")
     config = json.loads(marker.read_text(encoding="utf-8"))
     if not isinstance(config, dict) or set(config) != {*PASSWORDS, "CLUB_INSTALLATION", "format"} or (
-            config["format"] != "local-club/1" or not re.fullmatch("[0-9a-f]{32}", str(config["CLUB_INSTALLATION"]))
+            config["format"] != FORMAT or not re.fullmatch("[0-9a-f]{32}", str(config["CLUB_INSTALLATION"]))
             or any(not re.fullmatch("[0-9a-f]{64}", str(config[name])) for name in PASSWORDS)):
         raise ValueError("Unsupported LocalClub format")
     return config
@@ -56,7 +57,7 @@ def installation(root, codes, repo):
     if codes:
         root.mkdir(mode=0o700)
         config = {name: secrets.token_hex(32) for name in PASSWORDS}
-        config.update(CLUB_INSTALLATION=uuid4().hex, format="local-club/1")
+        config.update(CLUB_INSTALLATION=uuid4().hex, format=FORMAT)
         private_file(root / "launcher.lock", "1")
     else:
         config = reopen(root)

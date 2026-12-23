@@ -16,7 +16,7 @@ if (args is ["--resume"])
     await using var saved = new NpgsqlConnection(limited.ConnectionString);
     await saved.OpenAsync();
     await using var transaction = await saved.BeginTransactionAsync();
-    await using var confirm = new NpgsqlCommand("SELECT id=$1 AND format=1 FROM club.installation",saved);
+    await using var confirm = new NpgsqlCommand("SELECT id=$1 AND format=2 FROM club.installation",saved);
     confirm.Parameters.AddWithValue(Guid.Parse(Required("CLUB_INSTALLATION")));
     if (saved.PostgreSqlVersion.Major!=18 || await confirm.ExecuteScalarAsync() is not true)
         throw new InvalidOperationException("Unknown LocalClub installation");
@@ -36,6 +36,7 @@ if (args is ["--resume"])
         UPDATE club.tariff_session SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL
         """,saved);
     await close.ExecuteNonQueryAsync();
+    await Run(saved,"SELECT club.d2_client_restart()");
     await transaction.CommitAsync();
     Console.WriteLine("LocalClub account store reopened. Prior sessions closed.");
     return;
@@ -59,6 +60,24 @@ if (init.PostgreSqlVersion.Major != 18 ||
     !string.Equals((string?)await new NpgsqlCommand("SHOW data_directory",init).ExecuteScalarAsync(),
         Required("CLUB_PRIVATE_PATH"), StringComparison.OrdinalIgnoreCase))
     throw new InvalidOperationException("Expected private PostgreSQL 18 instance.");
+
+// Test controller only. A second process can block D2 while the HTTP
+// handlers still see a valid local assignment, device and page nonce.
+if (args is ["--staff-fixture", "pause" or "resume"] && Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
+{
+    await using var q=new NpgsqlCommand("""
+        UPDATE migo_c1_read.tenant_state SET enabled=$1,revision=revision+1
+        WHERE tenant=1 AND enabled<>$1 AND NOT EXISTS(SELECT FROM club.installation)
+            AND (SELECT count(*)=8 AND count(DISTINCT account_id)=8 AND count(DISTINCT admission_id)=8
+                FROM migo_session_store.verified_session WHERE handle IS NOT NULL AND revoked_at IS NULL)
+            AND (SELECT count(*)=8 FROM club.tariff_session WHERE staff_id>0 AND revoked_at IS NULL)
+            AND (SELECT count(*)=2 AND count(DISTINCT account_id)=2 FROM migo_session_store.verified_session
+                WHERE client_device IS NOT NULL AND revoked_at IS NULL)
+        """,init);
+    q.Parameters.AddWithValue(args[1]=="resume");
+    if (await q.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Unexpected staff fixture or leaked device.");
+    return;
+}
 
 if (args is ["--cutover-receipts",var firstId,var secondId])
 {
@@ -108,6 +127,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await tariffs.ReadToEndAsync());
     using var staffSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("staff.sql")!);
     await Run(init, await staffSql.ReadToEndAsync());
+    using var d2Sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("d2.sql")!);
+    await Run(init, await d2Sql.ReadToEndAsync());
     if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } roster)
     {
         await using var login = new NpgsqlCommand("SELECT set_config('club.login_pass',$1,true)",init);
@@ -133,7 +154,7 @@ await using (var setup = await init.BeginTransactionAsync())
         if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is { } installation)
         {
             await using var mark = new NpgsqlCommand("""
-                INSERT INTO club.installation(id,format) VALUES($1,1)
+                INSERT INTO club.installation(id,format) VALUES($1,2)
                 RETURNING set_config('club.restart_pass',$2,true)
                 """,init);
             mark.Parameters.AddWithValue(Guid.Parse(installation));
@@ -174,7 +195,8 @@ settings.MaxPoolSize = 1;
 await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
 if (args is ["--tariff-sites"])
 {
-    await TariffSiteProof.Run(pool,init);
+    await using var revoker = new NpgsqlConnection(bootstrapSettings.ConnectionString);
+    await TariffSiteProof.Run(pool,init,revoker);
     return;
 }
 
@@ -188,6 +210,29 @@ static async Task Check(NpgsqlConnection c, string sql, object expected)
     if (!Equals(expected, await new NpgsqlCommand(sql,c).ExecuteScalarAsync()))
         throw new InvalidOperationException("Fixture isolation assertion failed.");
 }
+
+// Detect a broader grant before any staff login is used. D2 has no HTTP
+// writer, and only the trigger owner can issue facts or close an admission.
+await Check(init,"""
+    WITH logins AS (
+        SELECT oid,rolsuper,rolbypassrls FROM pg_roles WHERE rolname IN ('club_login','club_runtime','club_play')
+    ), facts AS (
+        SELECT oid,relrowsecurity,relforcerowsecurity FROM pg_class WHERE relnamespace IN (
+            'migo_session_store'::regnamespace,'migo_c1_read'::regnamespace,'migo_d2_scope'::regnamespace)
+            AND relkind='r'
+    )
+    SELECT count(*)=15 AND bool_and(f.relrowsecurity AND f.relforcerowsecurity AND NOT r.rolsuper AND NOT r.rolbypassrls
+        AND NOT has_any_column_privilege(r.oid,f.oid,'INSERT,UPDATE,REFERENCES')
+        AND NOT has_table_privilege(r.oid,f.oid,'DELETE,TRUNCATE,TRIGGER')
+        AND NOT has_column_privilege(r.oid,'migo_session_store.verified_session','handle','SELECT')
+        AND NOT has_column_privilege(r.oid,'migo_session_store.verified_session','client_device','SELECT')
+        AND NOT has_function_privilege(r.oid,'club.d2_client_restart()','EXECUTE')
+        AND has_function_privilege(r.oid,'club.d2_client_open(uuid,integer)','EXECUTE')=(r.oid='club_runtime'::regrole)
+        AND NOT has_function_privilege(r.oid,'club.d2_assign()','EXECUTE')
+        AND NOT has_function_privilege(r.oid,'club.d2_device()','EXECUTE')
+        AND NOT pg_has_role(r.oid,'club_d2_issuer','MEMBER'))
+    FROM logins r CROSS JOIN facts f
+    """,true);
 
 // Matching IDs and different credentials in three scopes. All probes roll back together.
 await using (var probe = await init.BeginTransactionAsync())

@@ -47,7 +47,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
     {
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var options = await BindProfile(c, actor, http, ct);
+        var (options,admission) = await BindProfile(tx, actor, http, ct);
         var now = await Now(c, ct);
         var first = ClubRules.Midnight(now);
         var last = first.AddDays(7);
@@ -109,7 +109,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         var coachAvailable = profiles.Contains("coach") && (coaches is null || coaches.Any(x => x.Enabled));
         var sheet = await Prices(c,ClubSite.Home,ct);
         var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
-        await CommitWeb(tx,http,actor,ct);
+        await CommitWeb(tx,admission,ct);
 
         var days = new List<string>(7);
         var slots = new List<object>(252);
@@ -190,7 +190,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         if (!cmd.ValidFor(actor)) throw new ClubFailure("invalid");
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
-        var options = await BindProfile(c, actor, http, ct);
+        var (options,admission) = await BindProfile(tx, actor, http, ct);
         // Same intent cannot run concurrently. A lock hash collision only serializes unrelated requests.
         await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", c))
         {
@@ -216,7 +216,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         // A missing receipt is inconclusive: the original request may still be in transit.
         if (prior is not null || lookupOnly)
         {
-            await CommitWeb(tx,http,actor,ct);
+            await CommitWeb(tx,admission,ct);
             return prior;
         }
         var provider = cmd.Action == "pay" ? options.Payment(cmd.Provider) : null;
@@ -292,7 +292,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         audit.Parameters.AddWithValue(next.Id);
         audit.Parameters.AddWithValue(sheet?.Revision ?? 0);
         if (await audit.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("denied");
-        await CommitWeb(tx,http,actor,ct);
+        await CommitWeb(tx,admission,ct);
         return new(next.Id, ClubEntry.Reference(number), next.Version);
     }
 }
