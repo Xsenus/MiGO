@@ -80,6 +80,7 @@ internal static class PaymentProof
                 WHEN tenant=2 THEN 'unknown' WHEN venue=2 THEN 'declined' ELSE 'confirmed' END)
             FROM club.payment_order
             ""","cross-merchant contamination");
+        await RefundProof.Run(init,source,order,payment);
         // Same facts in reverse order. Roll back so later vectors start from the undisputed payment.
         await using (var tx = await init.BeginTransactionAsync())
         {
@@ -153,6 +154,7 @@ internal static class PaymentProof
             FROM club.payment_order WHERE tenant=2
             ""","terminal status changed after conflicting callback");
         await Sql(init,"""
+            DELETE FROM club.refund_event; DELETE FROM club.refund_part;
             DELETE FROM club.payment_issue; DELETE FROM club.payment_event; DELETE FROM club.payment_order;
             DELETE FROM club.outbox; DELETE FROM club.receipt; DELETE FROM club.entry;
             """);

@@ -168,7 +168,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
              WHEN h.request_amount IS NOT NULL THEN 'requested'
              WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
         coalesce(h.item IS NOT NULL AND h.amount IS NOT NULL
-            AND (h.amount=0 OR club.payment_verified(t,v,'seat',g.id,h.seat_id,h.actor,h.request_id,h.revision,h.provider,h.amount,false))
+            AND (h.amount=0 OR club.payment_verified(t,v,'seat',g.id,h.seat_id,h.actor,h.request_id,h.revision,h.provider,h.amount,false,h.settled IS TRUE))
             AND h.item @> jsonb_build_object('Amount',h.amount,'Actor',h.actor)
             AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount)
             AND (g.status='cancelled')=(g.roster->>'Phase'='cancelled')

@@ -5,7 +5,7 @@ GRANT EXECUTE ON FUNCTION club.scoped(int,int), club.allowed(int,int), club.acto
 GRANT SELECT ON club.access TO club_reports;
 GRANT SELECT(tenant,venue,id,number,customer,starts,court,price,status,payment,version,provider) ON club.entry TO club_reports;
 GRANT EXECUTE ON FUNCTION club.no_charge(int,int,uuid) TO club_reports;
-GRANT EXECUTE ON FUNCTION club.payment_verified(int,int,text,uuid,uuid,text,uuid,int,text,bigint,boolean) TO club_reports;
+GRANT EXECUTE ON FUNCTION club.payment_verified(int,int,text,uuid,uuid,text,uuid,int,text,bigint,boolean,boolean) TO club_reports;
 GRANT SELECT(tenant,venue,entry_id,actor,request_id,version,action,snapshot) ON club.receipt TO club_reports;
 GRANT SELECT ON club.refund_ack TO club_reports;
 CREATE POLICY report_ack ON club.refund_ack FOR SELECT TO club_reports
@@ -61,7 +61,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         SELECT count(*) AS events, min(r.version) AS first_version, max(r.version) AS last_version,
             count(*) FILTER (WHERE r.action='pay') AS payments,
             count(*) FILTER (WHERE r.action='pay' AND r.actor=e.customer
-                AND club.payment_verified(t,v,'booking',e.id,e.id,r.actor,r.request_id,r.version,e.provider,e.price,false)
+                AND club.payment_verified(t,v,'booking',e.id,e.id,r.actor,r.request_id,r.version,e.provider,e.price,false,ack.entry_id IS NOT NULL)
                 AND r.snapshot @> jsonb_build_object(
                 'id',e.id,'version',r.version,'currency','RUB','price',e.price,
                 'status','confirmed','payment','paid','provider',e.provider)) AS valid_payments

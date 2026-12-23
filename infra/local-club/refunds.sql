@@ -1,0 +1,149 @@
+-- Internal, synthetic refunds. The public LocalClub workflow still requests full refunds only.
+-- Reserve against the original order; changing an enabled sales route cannot redirect a refund.
+ALTER TABLE club.payment_order
+    ADD COLUMN held bigint NOT NULL DEFAULT 0 CHECK(held>=0),
+    ADD COLUMN returned bigint NOT NULL DEFAULT 0 CHECK(returned>=0),
+    ADD CONSTRAINT refund_ceiling CHECK(returned<=amount-held);
+GRANT UPDATE(held,returned) ON club.payment_order TO club_payments;
+
+CREATE TABLE club.refund_part (
+    tenant int NOT NULL, venue int NOT NULL, order_id uuid NOT NULL, request_id uuid NOT NULL,
+    amount bigint NOT NULL CHECK(amount>0), state text NOT NULL DEFAULT 'pending'
+      CHECK(state IN ('pending','unknown','confirmed','declined')),
+    created timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant,venue,request_id),
+    UNIQUE (tenant,venue,order_id,request_id),
+    FOREIGN KEY(tenant,venue,order_id) REFERENCES club.payment_order(tenant,venue,id)
+);
+CREATE TABLE club.refund_event (
+    tenant int NOT NULL, venue int NOT NULL, order_id uuid NOT NULL, request_id uuid NOT NULL,
+    provider text NOT NULL, event_id uuid NOT NULL, amount bigint NOT NULL CHECK(amount>0),
+    outcome text NOT NULL CHECK(outcome IN ('unknown','confirmed','declined')),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(tenant,venue,provider,event_id),
+    FOREIGN KEY(tenant,venue,order_id,request_id) REFERENCES club.refund_part(tenant,venue,order_id,request_id)
+);
+CREATE INDEX refund_event_order ON club.refund_event(tenant,venue,order_id,request_id);
+ALTER TABLE club.refund_part ENABLE ROW LEVEL SECURITY;
+ALTER TABLE club.refund_part FORCE ROW LEVEL SECURITY;
+ALTER TABLE club.refund_event ENABLE ROW LEVEL SECURITY;
+ALTER TABLE club.refund_event FORCE ROW LEVEL SECURITY;
+CREATE POLICY scoped_parts ON club.refund_part TO club_payments
+    USING (club.scoped(tenant,venue)) WITH CHECK (club.scoped(tenant,venue));
+CREATE POLICY scoped_refund_events ON club.refund_event TO club_payments
+    USING (club.scoped(tenant,venue)) WITH CHECK (club.scoped(tenant,venue));
+GRANT SELECT, INSERT, UPDATE(state) ON club.refund_part TO club_payments;
+GRANT SELECT, INSERT ON club.refund_event TO club_payments;
+
+-- Only a private probe can issue partial commands. Customers and staff cannot submit a refund amount.
+CREATE FUNCTION club.reserve_refund(t int,v int,p_order uuid,p_request uuid,p_amount bigint)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+DECLARE
+    ord club.payment_order%ROWTYPE;
+    part club.refund_part%ROWTYPE;
+BEGIN
+    IF club.scoped(t,v) IS NOT TRUE OR p_request IS NULL OR p_request='00000000-0000-0000-0000-000000000000'
+       OR p_amount IS NULL OR p_amount<=0 THEN RETURN 'denied'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('club:refund:'||t||':'||v||':'||p_request::text,0));
+    SELECT * INTO part FROM club.refund_part WHERE (tenant,venue,request_id)=(t,v,p_request);
+    IF FOUND THEN
+        IF (part.order_id,part.amount)=(p_order,p_amount) THEN RETURN part.state; END IF;
+        RETURN 'reused';
+    END IF;
+    SELECT * INTO ord FROM club.payment_order WHERE (tenant,venue,id)=(t,v,p_order) FOR UPDATE;
+    IF NOT FOUND OR ord.state<>'confirmed' OR ord.disputed THEN RETURN 'denied'; END IF;
+    IF NOT EXISTS (SELECT FROM club.payment_event WHERE (tenant,venue,order_id)=(t,v,p_order)
+            AND (provider,environment,merchant,provider_payment,amount,currency)=
+                (ord.provider,ord.environment,ord.merchant,ord.provider_payment,ord.amount,ord.currency)
+            AND outcome='confirmed' AND decision='applied')
+       OR EXISTS (SELECT FROM club.payment_issue WHERE (tenant,venue,order_id)=(t,v,p_order))
+    THEN RETURN 'denied'; END IF;
+    IF p_amount>ord.amount-ord.held-ord.returned THEN RETURN 'exceeds'; END IF;
+    INSERT INTO club.refund_part(tenant,venue,order_id,request_id,amount) VALUES(t,v,p_order,p_request,p_amount);
+    UPDATE club.payment_order SET held=held+p_amount WHERE (tenant,venue,id)=(t,v,p_order);
+    RETURN 'pending';
+END $$;
+ALTER FUNCTION club.reserve_refund(int,int,uuid,uuid,bigint) OWNER TO club_payments;
+
+CREATE FUNCTION club.resolve_refund(t int,v int,p_order uuid,p_request uuid,p_amount bigint,
+    p_provider text,p_env text,p_merchant text,p_payment uuid,p_currency text,p_event uuid,p_outcome text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+DECLARE
+    part club.refund_part%ROWTYPE;
+    prior club.refund_event%ROWTYPE;
+    terminal boolean;
+BEGIN
+    IF club.scoped(t,v) IS NOT TRUE OR p_event IS NULL OR p_event='00000000-0000-0000-0000-000000000000'
+       OR p_outcome IS NULL OR p_outcome NOT IN ('confirmed','unknown','declined')
+       OR p_provider IS NULL OR p_provider NOT IN ('local','yookassa','tbank')
+    THEN RETURN 'denied'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('club:refund-event:'||t||':'||v||':'||p_provider||':'||p_event::text,0));
+    PERFORM FROM club.payment_order WHERE (tenant,venue,id)=(t,v,p_order)
+        AND (provider,environment,merchant,provider_payment,currency)=(p_provider,p_env,p_merchant,p_payment,p_currency)
+        FOR UPDATE;
+    IF NOT FOUND THEN RETURN 'denied'; END IF;
+    SELECT * INTO part FROM club.refund_part
+        WHERE (tenant,venue,order_id,request_id,amount)=(t,v,p_order,p_request,p_amount);
+    IF NOT FOUND THEN RETURN 'denied'; END IF;
+    SELECT * INTO prior FROM club.refund_event
+        WHERE (tenant,venue,provider,event_id)=(t,v,p_provider,p_event);
+    IF FOUND THEN
+        IF (prior.order_id,prior.request_id,prior.amount,prior.outcome)=(p_order,p_request,p_amount,p_outcome)
+        THEN RETURN 'duplicate'; END IF;
+    ELSE
+        INSERT INTO club.refund_event(tenant,venue,order_id,request_id,provider,event_id,amount,outcome)
+        VALUES(t,v,p_order,p_request,p_provider,p_event,p_amount,p_outcome);
+        terminal := part.state IN ('confirmed','declined');
+        IF part.state=p_outcome OR (terminal AND p_outcome='unknown') THEN RETURN 'ignored'; END IF;
+        IF NOT terminal THEN
+            UPDATE club.refund_part SET state=p_outcome WHERE (tenant,venue,request_id)=(t,v,p_request);
+            IF p_outcome<>'unknown' THEN
+                UPDATE club.payment_order SET held=held-p_amount,
+                    returned=returned+CASE WHEN p_outcome='confirmed' THEN p_amount ELSE 0 END
+                WHERE (tenant,venue,id)=(t,v,p_order);
+            END IF;
+            RETURN p_outcome;
+        END IF;
+    END IF;
+    -- Neither a contradictory final answer nor reuse of an event may consume/release the amount again.
+    UPDATE club.payment_order SET disputed=true WHERE (tenant,venue,id)=(t,v,p_order);
+    INSERT INTO club.payment_issue(tenant,venue,order_id,event_id,reason,provider_payment,amount,currency,outcome)
+    VALUES(t,v,p_order,p_event,'refund_conflict',p_payment,p_amount,p_currency,p_outcome)
+    ON CONFLICT DO NOTHING;
+    RETURN 'conflict';
+END $$;
+ALTER FUNCTION club.resolve_refund(int,int,uuid,uuid,bigint,text,text,text,uuid,text,uuid,text) OWNER TO club_payments;
+CREATE ROLE club_refund_probe NOLOGIN NOSUPERUSER NOBYPASSRLS;
+GRANT USAGE ON SCHEMA club TO club_refund_probe;
+GRANT EXECUTE ON FUNCTION club.reserve_refund(int,int,uuid,uuid,bigint),
+    club.resolve_refund(int,int,uuid,uuid,bigint,text,text,text,uuid,text,uuid,text) TO club_refund_probe;
+
+-- An acknowledgement row is immutable and unique per booking/seat. AFTER INSERT also covers ON CONFLICT.
+CREATE FUNCTION club.capture_refund() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+DECLARE
+    ord club.payment_order%ROWTYPE;
+    request_key uuid := gen_random_uuid();
+BEGIN
+    IF TG_TABLE_NAME='refund_ack' THEN
+        SELECT * INTO STRICT ord FROM club.payment_order
+        WHERE (tenant,venue,kind,entry_id,item_id)=(NEW.tenant,NEW.venue,'booking',NEW.entry_id,NEW.entry_id);
+    ELSE
+        SELECT * INTO STRICT ord FROM club.payment_order
+        WHERE (tenant,venue,kind,entry_id,item_id)=(NEW.tenant,NEW.venue,'seat',NEW.game_id,NEW.seat_id);
+    END IF;
+    IF (ord.customer,ord.amount,ord.currency,ord.provider) IS DISTINCT FROM
+       (NEW.customer,NEW.amount,NEW.currency,NEW.provider)
+    THEN RAISE EXCEPTION 'Training refund does not match the purchase'; END IF;
+    IF club.reserve_refund(ord.tenant,ord.venue,ord.id,request_key,NEW.amount) IS DISTINCT FROM 'pending'
+    THEN RAISE EXCEPTION 'Training refund reservation failed'; END IF;
+    IF club.resolve_refund(ord.tenant,ord.venue,ord.id,request_key,NEW.amount,NEW.provider,ord.environment,
+       ord.merchant,ord.provider_payment,NEW.currency,gen_random_uuid(),'confirmed') IS DISTINCT FROM 'confirmed'
+    THEN RAISE EXCEPTION 'Training refund confirmation failed'; END IF;
+    RETURN NEW;
+END $$;
+ALTER FUNCTION club.capture_refund() OWNER TO club_payments;
+CREATE TRIGGER capture_booking_refund AFTER INSERT ON club.refund_ack
+    FOR EACH ROW EXECUTE FUNCTION club.capture_refund();
+CREATE TRIGGER capture_seat_refund AFTER INSERT ON club.game_refund_ack
+    FOR EACH ROW EXECUTE FUNCTION club.capture_refund();

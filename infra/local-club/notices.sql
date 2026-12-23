@@ -111,7 +111,7 @@ CREATE POLICY simulate_receipt ON club.receipt FOR SELECT TO club_simulator USIN
 CREATE POLICY simulate_refunds ON club.refund_ack TO club_simulator
     USING(club.scoped(tenant,venue)) WITH CHECK(club.scoped(tenant,venue));
 GRANT SELECT(tenant,venue,id,version,customer,price,currency,payment,status,provider) ON club.entry TO club_simulator;
-GRANT EXECUTE ON FUNCTION club.payment_verified(int,int,text,uuid,uuid,text,uuid,int,text,bigint,boolean) TO club_simulator;
+GRANT EXECUTE ON FUNCTION club.payment_verified(int,int,text,uuid,uuid,text,uuid,int,text,bigint,boolean,boolean) TO club_simulator;
 GRANT SELECT(tenant,venue,entry_id,actor,request_id,version,action,snapshot,recorded_at) ON club.receipt TO club_simulator;
 GRANT SELECT,INSERT ON club.refund_ack TO club_simulator;
 CREATE POLICY simulate_game ON club.game FOR SELECT TO club_simulator USING(club.scoped(tenant,venue));
@@ -135,7 +135,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
           'provider',e.provider,'currency',e.currency,'version',e.version,'status','cancelled','payment','requested')
       AND EXISTS (SELECT FROM club.receipt p WHERE (p.tenant,p.venue,p.entry_id)=(t,v,e.id)
           AND p.action='pay' AND p.version<e.version AND p.actor=e.customer
-          AND club.payment_verified(t,v,'booking',e.id,e.id,p.actor,p.request_id,p.version,e.provider,e.price,true)
+          AND club.payment_verified(t,v,'booking',e.id,e.id,p.actor,p.request_id,p.version,e.provider,e.price,true,false)
           AND p.snapshot @> jsonb_build_object(
             'id',e.id,'customer',e.customer,'price',e.price,'currency',e.currency,
             'provider',e.provider,'version',p.version,'status','confirmed','payment','paid'))
@@ -155,7 +155,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
       AND e.customer='openplay' AND e.currency='RUB' AND e.status IN ('confirmed','cancelled')
       AND (e.status='cancelled')=(g.roster->>'Phase'='cancelled')
       AND purchase.action IN ('join','accept') AND purchase.actor=f.customer AND purchase.amount=f.amount
-      AND club.payment_verified(t,v,'seat',f.game_id,f.seat_id,purchase.actor,purchase.request_id,purchase.revision,purchase.provider,f.amount,true)
+      AND club.payment_verified(t,v,'seat',f.game_id,f.seat_id,purchase.actor,purchase.request_id,purchase.revision,purchase.provider,f.amount,true,false)
       AND purchase.revision<f.release_revision AND f.release_revision<=g.revision
       AND f.seat_id=ANY(removal.released)
       AND ((removal.action='cancel' AND removal.actor='admin' AND e.status='cancelled')

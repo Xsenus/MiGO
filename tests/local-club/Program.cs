@@ -38,6 +38,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await reportSql.ReadToEndAsync());
     using var playSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("play.sql")!);
     await Run(init, await playSql.ReadToEndAsync());
+    using var refundSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("refunds.sql")!);
+    await Run(init, await refundSql.ReadToEndAsync());
     using var directorySql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("directory.sql")!);
     await Run(init, await directorySql.ReadToEndAsync());
     await using var play = new NpgsqlCommand("SELECT set_config('club.play_pass',$1,true)", init);
@@ -276,7 +278,7 @@ await using (var c = await pool.OpenConnectionAsync())
     await Check(c,"SELECT count(*)::int" + statements,0);
     await tx.RollbackAsync();
 }
-const string resetPayments = "DELETE FROM club.payment_issue; DELETE FROM club.payment_event; DELETE FROM club.payment_order; ";
+const string resetPayments = "DELETE FROM club.refund_event; DELETE FROM club.refund_part; DELETE FROM club.payment_issue; DELETE FROM club.payment_event; DELETE FROM club.payment_order; ";
 const string clearSeats = resetPayments + """
     DELETE FROM club.game_refund; DELETE FROM club.play_log; DELETE FROM club.game;
     DELETE FROM club.entry WHERE customer='openplay';
@@ -441,6 +443,20 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await VerifyReconciliation(false);
     await Run(init,"UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','120000') WHERE action='pay'");
     await VerifyReconciliation(true);
+    // A plausible command receipt alone must not release money after the independent event was altered.
+    await Run(init,"UPDATE club.payment_event SET amount=119999 WHERE tenant=1 AND venue=1");
+    await VerifyReconciliation(false);
+    await queue.SettleTestRefunds(ct);
+    await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
+    await Run(init,"UPDATE club.payment_event SET amount=120000 WHERE tenant=1 AND venue=1");
+    // A concurrent reservation may hold the order. The worker must leave this item for a later pass.
+    await using (var locked = await init.BeginTransactionAsync())
+    {
+        await Run(init,"SELECT FROM club.payment_order WHERE tenant=1 AND venue=1 FOR UPDATE");
+        await queue.SettleTestRefunds(ct);
+        await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
+        await locked.RollbackAsync();
+    }
     await Task.WhenAll(queue.SettleTestRefunds(ct),queue.SettleTestRefunds(ct));
     await Check(init,"SELECT count(*)::int FROM club.refund_ack",1);
     await Check(init,"SELECT tenant=1 AND venue=1 AND amount=120000 AND provider='yookassa' FROM club.refund_ack",true);
@@ -459,6 +475,11 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
         await Check(read,visible,0);
         await tx.RollbackAsync();
     }
+    await Check(init,"SELECT count(*)=1 AND bool_and(amount=120000 AND state='confirmed') FROM club.refund_part",true);
+    await Run(init,"UPDATE club.refund_event SET amount=119999");
+    await VerifyReconciliation(false);
+    await Run(init,"UPDATE club.refund_event SET amount=120000");
+    await VerifyReconciliation(true);
     await Run(init,"UPDATE club.refund_ack SET amount=119999");
     await VerifyReconciliation(false);
     await Run(init,resetPayments+"DELETE FROM club.refund_ack; DELETE FROM club.receipt; DELETE FROM club.entry; DELETE FROM club.outbox");
@@ -511,6 +532,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await queue.SettleTestRefunds(ct);
     await Check(init,countSeatAck,1);
     await Check(init,"SELECT tenant=1 AND venue=1 AND amount=500 AND customer='player' AND currency='RUB' AND provider='tbank' FROM club.game_refund_ack",true);
+    await Check(init,"SELECT count(*)=1 AND bool_and(provider='tbank' AND amount=500 AND outcome='confirmed') FROM club.refund_event",true);
     await using (var read = new NpgsqlConnection(games.ConnectionString))
     {
         await read.OpenAsync();
@@ -558,6 +580,9 @@ await Probe(1,1,"owner",0,"SELECT * FROM club.payment_order","42501");
 await Probe(1,1,"player",0,"INSERT INTO club.payment_event DEFAULT VALUES","42501");
 await Probe(1,1,"finance",0,"SELECT * FROM club.payment_issue","42501");
 await Probe(1,1,"admin",0,"SELECT club.record_payment(1,1,'local','training','club-1-1',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),100,'RUB','confirmed')","42501");
+await Probe(1,1,"owner",0,"SELECT * FROM club.refund_part","42501");
+await Probe(1,1,"finance",0,"SELECT club.reserve_refund(1,1,gen_random_uuid(),gen_random_uuid(),1)","42501");
+await Probe(1,1,"admin",0,"INSERT INTO club.refund_event DEFAULT VALUES","42501");
 await PaymentProof.Run(init,bootstrapSettings);
 
 // Same event IDs in three scopes. Lose the simulator process between send and confirmation.
