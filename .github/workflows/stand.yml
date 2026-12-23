@@ -24,6 +24,8 @@ on:
       - 'scripts/probe_resolver_acl.py'
       - 'scripts/probe_session_store.py'
       - 'scripts/probe_joined_session.py'
+      - 'scripts/joined_access_contract.py'
+      - 'scripts/test_joined_access_contract.py'
       - 'scripts/probe_booking_ledger.py'
       - 'scripts/probe_booking_confirm.py'
       - 'scripts/probe_effective_availability.py'

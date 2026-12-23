@@ -13,6 +13,7 @@ from persistent_authority_proof import RESOLVER, DDL as READ_DDL, DATA as READ_D
 from persistent_move_proof import DDL as MOVE_DDL, SEED as MOVE_DATA, RECEIPT, EFFECTS
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_resolver_acl import bootstrap, require
+from joined_access_contract import verify_joined_contract as check_joined
 from probe_session_store import apply_sessions, fixture_roles as create_session_prerequisites
 from run_stand import ROOT, Database, clean_env
 
@@ -85,6 +86,11 @@ def metadata(roles):
 
 
 def manifest_matches(db, contract, *, drift=""):
+    actual = json.loads(bootstrap(db, "effective D2 manifest", f"BEGIN; {drift} {metadata(quoted_roles(ACTORS))} ROLLBACK;"))
+    return valid_d2(actual, contract)
+
+
+def valid_d2(actual, contract):
     expected = set()
     for role, boundaries in contract["roles"].items():
         for permission in ("usage", "execute"):
@@ -92,14 +98,18 @@ def manifest_matches(db, contract, *, drift=""):
         for permission in ("select", "insert", "update"):
             for name, columns in boundaries.get(permission, {}).items():
                 expected.update((role, permission.upper(), name, column) for column in columns.split())
-    actual = json.loads(bootstrap(db, "effective D2 manifest", f"BEGIN; {drift} {metadata(quoted_roles(ACTORS))} ROLLBACK;"))
     definition = contract["definer"]
+    actual = dict(actual)
     rights = {tuple(row) for row in actual.pop("rights")}
     return rights == expected and actual == {
         "actors": {role: True for role in ACTORS}, "databaseOwner": contract["databaseOwner"], "owners": True,
         "memberships": False, "rls": True, "migoApiClosed": True,
         "definer": [[definition["name"],definition["owner"],["search_path="+definition["search_path"]],True,False]],
     }
+
+
+def verify_joined_contract(db, contract, *, negative=False):
+    check_joined(db, contract, metadata(quoted_roles(ACTORS)), valid_d2, negative=negative)
 
 
 def setup(db):
@@ -204,15 +214,11 @@ def main():
                 create_session_prerequisites(db)
                 apply_sessions(db, args.dotnet)
                 setup(db)
-                require(manifest_matches(db, contract), "Effective grants/owner/RLS D2 не совпали с manifest v1.")
-                require(not manifest_matches(db, contract, drift="""
-                    GRANT SELECT (account_id) ON migo_c1_read.session TO migo_d2_writer;
-                """), "Manifest D2 не выявил избыточный legacy grant.")
-                require(manifest_matches(db, contract), "Лишний legacy grant остался после rollback.")
-                print("Joined session D2: exact D2 actor/definer manifest v1 only; legacy grant drift rejected before LOGIN.",
-                      flush=True)
+                verify_joined_contract(db, contract, negative=True)
+                print("Joined session D2: roles, grants, policies and migrations verified before LOGIN.", flush=True)
                 run_proof(db, args.dotnet)
-                require(manifest_matches(db, contract), "D2 fixture ACL изменились после сценария.")
+                verify_joined_contract(db, contract)
+                print("Joined session D2: same contract after revocation and connection shutdown.", flush=True)
         require(not location.exists(), "Временный D2 кластер не удалён.")
         print("Joined session D2: temporary logins, backends and disposable cluster removed.", flush=True)
     except KeyboardInterrupt:
