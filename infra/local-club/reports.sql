@@ -4,7 +4,9 @@ GRANT USAGE ON SCHEMA club TO club_reports;
 GRANT EXECUTE ON FUNCTION club.scoped(int,int), club.allowed(int,int), club.actor() TO club_reports;
 GRANT SELECT ON club.access TO club_reports;
 GRANT SELECT(tenant,venue,id,number,customer,starts,court,price,status,payment,version,provider) ON club.entry TO club_reports;
-GRANT SELECT(tenant,venue,entry_id,version,action,snapshot) ON club.receipt TO club_reports;
+GRANT EXECUTE ON FUNCTION club.no_charge(int,int,uuid) TO club_reports;
+GRANT EXECUTE ON FUNCTION club.payment_verified(int,int,text,uuid,uuid,text,uuid,int,text,bigint,boolean) TO club_reports;
+GRANT SELECT(tenant,venue,entry_id,actor,request_id,version,action,snapshot) ON club.receipt TO club_reports;
 GRANT SELECT ON club.refund_ack TO club_reports;
 CREATE POLICY report_ack ON club.refund_ack FOR SELECT TO club_reports
     USING (club.allowed(tenant,venue) AND club.actor()='finance');
@@ -49,7 +51,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
             AND (ack.entry_id IS NULL OR (e.payment='requested' AND e.status='cancelled'
                 AND ack.customer=e.customer AND ack.version=e.version AND ack.amount=e.price AND ack.currency='RUB' AND ack.provider=e.provider))
             AND history.events=e.version AND history.first_version=1 AND history.last_version=e.version
-            AND CASE WHEN e.payment='unpaid' THEN history.payments=0
+            AND CASE WHEN e.payment='unpaid' THEN history.payments=0 AND club.no_charge(t,v,e.id)
                 ELSE history.payments=1 AND history.valid_payments=1 END, false), e.provider
     FROM club.entry e
     LEFT JOIN club.refund_ack ack ON (ack.tenant,ack.venue,ack.entry_id)=(e.tenant,e.venue,e.id)
@@ -58,7 +60,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     CROSS JOIN LATERAL (
         SELECT count(*) AS events, min(r.version) AS first_version, max(r.version) AS last_version,
             count(*) FILTER (WHERE r.action='pay') AS payments,
-            count(*) FILTER (WHERE r.action='pay' AND r.snapshot @> jsonb_build_object(
+            count(*) FILTER (WHERE r.action='pay' AND r.actor=e.customer
+                AND club.payment_verified(t,v,'booking',e.id,e.id,r.actor,r.request_id,r.version,e.provider,e.price,false)
+                AND r.snapshot @> jsonb_build_object(
                 'id',e.id,'version',r.version,'currency','RUB','price',e.price,
                 'status','confirmed','payment','paid','provider',e.provider)) AS valid_payments
         FROM club.receipt r

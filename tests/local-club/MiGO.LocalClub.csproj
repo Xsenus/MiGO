@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../infra/local-club/fixture.sql" LogicalName="fixture.sql" />
+    <EmbeddedResource Include="../../infra/local-club/payments.sql" LogicalName="payments.sql" />
     <EmbeddedResource Include="../../infra/local-club/reports.sql" LogicalName="reports.sql" />
     <EmbeddedResource Include="../../infra/local-club/play.sql" LogicalName="play.sql" />
     <EmbeddedResource Include="../../infra/local-club/directory.sql" LogicalName="directory.sql" />
