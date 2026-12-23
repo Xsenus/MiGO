@@ -140,11 +140,13 @@ D2_EVIDENCE = (
                     "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend."),
     ("post-write-expiry", "Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; "
                           "PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set."),
+    ("live-read", "Joined session D2: live A reads A1 only, lost Move denies receipt and new commands, wrong subject and venue denied, B still authorized."),
 )
 
 
 RESTORED_EVIDENCE = (
     ("restored", "Joined session D2: restored A rejects old and renewed sessions, B reconciles and replays its own receipt, no EF update, clean pooled readers and writers."),
+    ("restored-read", "Joined session D2: restored live A reads A1 only, cannot move or reconcile, unchanged A2 and independent B."),
 )
 
 

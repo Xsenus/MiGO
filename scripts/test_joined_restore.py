@@ -24,18 +24,20 @@ class JoinedRestoreTests(unittest.TestCase):
         self.assertIn("migo_probe_resolver", base["standActors"])
 
     def test_source_and_restore_evidence_are_not_interchangeable(self):
-        restored = joined.RESTORED_EVIDENCE[0][1]
+        rows = [line for _, line in joined.RESTORED_EVIDENCE]
+        self.assertEqual(len(rows), 2)
+        restored = "\n".join(rows)
         source = "\n".join(line for _, line in joined.D2_EVIDENCE)
-        self.assertEqual(joined.verified_evidence(restored, restored=True), [restored])
+        self.assertEqual(joined.verified_evidence(restored, restored=True), rows)
         with self.assertRaises(RuntimeError):
             joined.verified_evidence(restored)
-        for text in ("", source, restored + "\n" + restored, restored + "\n" + source):
+        for text in ("", source, *rows, "\n".join(reversed(rows)), restored + "\n" + restored, restored + "\n" + source):
             with self.subTest(length=len(text)), self.assertRaises(RuntimeError):
                 joined.verified_evidence(text, restored=True)
 
     def test_restore_failure_still_closes_three_logins_without_revoker(self):
         db = SimpleNamespace(env={}, socket="not-opened", owner_password="")
-        result = SimpleNamespace(stdout=joined.RESTORED_EVIDENCE[0][1], stderr="", returncode=1)
+        result = SimpleNamespace(stdout="\n".join(line for _, line in joined.RESTORED_EVIDENCE), stderr="", returncode=1)
         with patch.object(joined, "bootstrap", return_value="t") as sql, \
                 patch.object(joined.subprocess, "run", return_value=result) as process:
             with self.assertRaises(RuntimeError):
