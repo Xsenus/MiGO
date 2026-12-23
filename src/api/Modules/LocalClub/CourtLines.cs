@@ -152,7 +152,7 @@ internal sealed partial class ClubStore
             }
             current.Add(offer == row.Queue.Offer ? row : await SaveLine(c, row, ct));
         }
-        var sheet = await Prices(c,ct);
+        var sheet = await Prices(c,ClubSite.Home,ct);
         return current.Select(l => l.Show(actor, !busy.Overlaps(l.Keys()), own.IsSupersetOf(l.Keys()), sheet)).ToArray();
     }
 

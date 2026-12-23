@@ -60,7 +60,7 @@ def process(args, cwd, env):
                     child.kill()
 
 
-def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False):
+def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -81,11 +81,13 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
                    env=base, check=True)
     try:
         setup = ["dotnet", "tests/local-club/bin/Release/net10.0/MiGO.LocalClub.dll"]
+        if tariff_sites:
+            setup.append("--tariff-sites")
         if report_limit:
             setup.append("--report-limit")
         subprocess.run(setup,
                        cwd=ROOT, env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()), check=True)
-        if args.database_only:
+        if args.database_only or tariff_sites:
             return
         key = secrets.token_hex(32)
         api_port = port()
@@ -134,11 +136,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--report-limit", action="store_true", help="Run the isolated mixed report limit test only")
+    parser.add_argument("--tariff-sites", action="store_true", help="Run the isolated three-site tariff test only")
     parser.add_argument("--tariffs", action="store_true", help="Run the isolated tariff checks only")
     parser.add_argument("--database-only", action="store_true")
     parser.add_argument("--port", type=int, default=3137)
     parser.add_argument("--stop-file", type=Path)
     options = parser.parse_args()
+    if options.tariff_sites and (options.tariffs or options.report_limit or options.check or options.database_only):
+        parser.error("--tariff-sites runs separately or as part of --check")
     if options.tariffs and (options.report_limit or options.check or options.database_only):
         parser.error("--tariffs runs separately or as part of --check")
     if options.report_limit and (options.check or options.database_only):
@@ -149,7 +154,8 @@ if __name__ == "__main__":
         raise RuntimeError("PostgreSQL 18 required")
     try:
         with tempfile.TemporaryDirectory(prefix="migo-club-") as temp:
-            run(options, clean, temp, report_limit=options.report_limit, tariffs=options.tariffs)
+            run(options, clean, temp, report_limit=options.report_limit, tariffs=options.tariffs,
+                tariff_sites=options.tariff_sites)
         # Keep each suite's starting state and journals in its own cluster.
         if options.check and not options.database_only:
             with tempfile.TemporaryDirectory(prefix="migo-directory-") as temp:
@@ -158,5 +164,7 @@ if __name__ == "__main__":
                 run(options, clean, temp, report_limit=True)
             with tempfile.TemporaryDirectory(prefix="migo-tariffs-") as temp:
                 run(options, clean, temp, tariffs=True)
+            with tempfile.TemporaryDirectory(prefix="migo-tariff-sites-") as temp:
+                run(options, clean, temp, tariff_sites=True)
     except KeyboardInterrupt:
         pass

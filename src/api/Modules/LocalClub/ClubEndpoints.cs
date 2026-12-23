@@ -60,7 +60,8 @@ internal static class ClubEndpoints
             return await next(context);
         });
         routes.MapPost("/tariffs", (HttpContext http, ClubStore store, CancellationToken ct) =>
-            store.Tariffs(http, run, ct)).ExcludeFromDescription();
+            // The synthetic role switcher grants no access to a second site.
+            store.Tariffs(http, actor => new TariffAccess(ClubSite.Home,actor,run), ct)).ExcludeFromDescription();
         routes.MapPost("/channels", (HttpContext http, ClubStore store, CancellationToken ct) =>
             store.Channels(http, run, ct)).ExcludeFromDescription();
         routes.MapPost("/people", (HttpContext http, ClubStore store, ClubSignIn auth, CancellationToken ct) =>

@@ -4,38 +4,40 @@ using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
 
+internal sealed record TariffAccess(ClubSite Site,string Actor,Guid Run);
+
 internal sealed partial class ClubStore
 {
     // One lock per venue. A write waits for already accepted quotes to commit. New bookings
     // use a fresh READ COMMITTED statement after the lock, not the snapshot before the wait.
-    private static async Task TariffGate(NpgsqlConnection c, bool exclusive, CancellationToken ct)
+    private static async Task TariffGate(NpgsqlConnection c, ClubSite site, bool exclusive, CancellationToken ct)
     {
         string guard = exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
-        await using var q = Query(c,$"SELECT {guard}(hashtextextended('club:tariffs:1:1',0))");
+        await using var q = Query(c,$"SELECT {guard}(hashtextextended($1,0))",site.Lock("tariffs"));
         await q.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<TariffSheet> Prices(NpgsqlConnection c, CancellationToken ct)
+    private static async Task<TariffSheet> Prices(NpgsqlConnection c, ClubSite site, CancellationToken ct)
     {
-        await using var q = Query(c,"SELECT rev,items FROM club.tariff_sheet(1,1)");
+        await using var q = Query(c,"SELECT rev,items FROM club.tariff_sheet($1,$2)",site.Tenant,site.Venue);
         await using var r = await q.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw new ClubFailure("denied");
         return new(r.GetInt32(0),JsonSerializer.Deserialize<ClubRate[]>(r.GetString(1))!);
     }
 
-    private static async Task<TariffPlan> PlanAtVenue(NpgsqlConnection c, CancellationToken ct)
+    private static async Task<TariffPlan> PlanAtVenue(NpgsqlConnection c, ClubSite site, CancellationToken ct)
     {
         await using var q = Query(c,"""
             SELECT revision,rules,admin_edit,same_day FROM club.tariff_log
-            WHERE tenant=1 AND venue=1 ORDER BY revision DESC LIMIT 1
-            """);
+            WHERE tenant=$1 AND venue=$2 ORDER BY revision DESC LIMIT 1
+            """,site.Tenant,site.Venue);
         await using var r = await q.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw new ClubFailure("denied");
         return new(new(r.GetInt32(0),JsonSerializer.Deserialize<ClubRate[]>(r.GetString(1))!),
             new(r.GetBoolean(2),r.GetBoolean(3)));
     }
 
-    private static async Task<int> WriteRate(NpgsqlConnection c, TariffRequest cmd, TariffPlan current,
+    private static async Task<int> WriteRate(NpgsqlConnection c, ClubSite site, TariffRequest cmd, TariffPlan current,
         DateOnly today, CancellationToken ct)
     {
         if (!current.CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
@@ -43,8 +45,8 @@ internal sealed partial class ClubStore
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
         await using (var lookup = Query(c,"""
             SELECT revision,fingerprint FROM club.tariff_log
-            WHERE tenant=1 AND venue=1 AND actor=club.actor() AND request_id=$1
-            """,key))
+            WHERE tenant=$1 AND venue=$2 AND actor=club.actor() AND request_id=$3
+            """,site.Tenant,site.Venue,key))
         await using (var r = await lookup.ExecuteReaderAsync(ct))
             if (await r.ReadAsync(ct))
             {
@@ -57,33 +59,39 @@ internal sealed partial class ClubStore
         await using var insert = Query(c,"""
             INSERT INTO club.tariff_log(tenant,venue,revision,actor,request_id,fingerprint,action,rule_id,
                 admin_edit,same_day,rules)
-            VALUES(1,1,$1,club.actor(),$2,$3,$4,nullif($5,'00000000-0000-0000-0000-000000000000'::uuid),$6,$7,$8::jsonb)
-            """,next.Sheet.Revision,key,fingerprint,cmd.Action,target ?? Guid.Empty,
+            VALUES($1,$2,$3,club.actor(),$4,$5,$6,nullif($7,'00000000-0000-0000-0000-000000000000'::uuid),$8,$9,$10::jsonb)
+            """,site.Tenant,site.Venue,next.Sheet.Revision,key,fingerprint,cmd.Action,target ?? Guid.Empty,
             next.Policy.AdminEdit,next.Policy.SameDay,JsonSerializer.Serialize(next.Sheet.Rules));
         if (await insert.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("denied");
         return next.Sheet.Revision;
     }
 
-    internal async Task<IResult> Tariffs(HttpContext http, Guid run, CancellationToken ct)
+    internal async Task<IResult> Tariffs(HttpContext http, Func<string,TariffAccess?> resolve, CancellationToken ct)
     {
         try
         {
             var cmd = await http.Request.ReadFromJsonAsync<TariffRequest>(ct);
             if (cmd?.Actor is not ("owner" or "admin")) throw new ClubFailure("denied");
+            var access = resolve(cmd.Actor);
+            if (access is null || access.Actor!=cmd.Actor || access.Run==Guid.Empty ||
+                access.Site.Tenant<=0 || access.Site.Venue<=0) throw new ClubFailure("denied");
+            var site = access.Site;
+            var run = access.Run;
             bool write = cmd.Action!="read";
-            if (write && cmd.Run!=run) throw new ClubFailure("reset");
+            if ((write || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
-            await BindProfile(c,cmd.Actor,http,ct);
-            await TariffGate(c,write,ct);
-            var plan = await PlanAtVenue(c,ct);
+            await Bind(c,site,access.Actor,ct);
+            await Policy(c,site,false,ct);
+            await TariffGate(c,site,write,ct);
+            var plan = await PlanAtVenue(c,site,ct);
             var day = ClubRules.Midnight(await Now(c,ct));
             var today = DateOnly.FromDateTime(day.Date);
             int? saved = null;
             if (write)
             {
-                saved = await WriteRate(c,cmd,plan,today,ct);
-                plan = await PlanAtVenue(c,ct);
+                saved = await WriteRate(c,site,cmd,plan,today,ct);
+                plan = await PlanAtVenue(c,site,ct);
             }
             var history = new List<object>();
             await using (var q = Query(c,"""
@@ -96,8 +104,8 @@ internal sealed partial class ClubStore
                 FROM club.tariff_log h
                 LEFT JOIN club.tariff_log prev ON h.action IN ('stop','reprice') AND
                     (prev.tenant,prev.venue,prev.revision)=(h.tenant,h.venue,h.revision-1)
-                WHERE h.tenant=1 AND h.venue=1 AND h.revision>1 ORDER BY h.revision DESC LIMIT 12
-                """))
+                WHERE h.tenant=$1 AND h.venue=$2 AND h.revision>1 ORDER BY h.revision DESC LIMIT 12
+                """,site.Tenant,site.Venue))
             await using (var r = await q.ExecuteReaderAsync(ct))
                 while (await r.ReadAsync(ct))
                     history.Add(new { revision=r.GetInt32(0), actor=r.GetString(1), action=r.GetString(2),

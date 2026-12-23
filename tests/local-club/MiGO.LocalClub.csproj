@@ -17,7 +17,7 @@
     <EmbeddedResource Include="../../infra/local-club/directory.sql" LogicalName="directory.sql" />
     <EmbeddedResource Include="../../infra/local-club/notices.sql" LogicalName="notices.sql" />
     <EmbeddedResource Include="../../infra/local-club/channels.sql" LogicalName="channels.sql" />
-    <Compile Include="../../src/api/Modules/LocalClub/NoticeQueue.cs" Link="NoticeQueue.cs" />
+    <ProjectReference Include="../../src/api/MiGO.Api.csproj" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
   </ItemGroup>
 </Project>

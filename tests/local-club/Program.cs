@@ -65,6 +65,11 @@ settings.Password = password;
 settings.Pooling = true;
 settings.MaxPoolSize = 1;
 await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
+if (args is ["--tariff-sites"])
+{
+    await TariffSiteProof.Run(pool,init);
+    return;
+}
 
 const string insert = """
     INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)

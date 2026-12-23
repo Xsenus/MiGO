@@ -7,16 +7,26 @@ namespace MiGO.Api.Modules.LocalClub;
 
 internal sealed record ClubResult(Guid Id, string Number, int Version);
 
+// A server-side assignment, never bound from a request DTO. The interactive pilot
+// still uses one fixed site. Tests exercise further assignments on the same connection.
+internal readonly record struct ClubSite(int Tenant, int Venue)
+{
+    internal static readonly ClubSite Home = new(1,1);
+    internal string Lock(string resource) =>
+        FormattableString.Invariant($"club:{resource}:{Tenant}:{Venue}");
+}
+
 internal sealed partial class ClubStore(NpgsqlDataSource data)
 {
-    // One fixed synthetic venue. There is no tenant, venue, or user ID parameter on a public route.
-    private static async Task Bind(NpgsqlConnection c, string actor, CancellationToken ct)
+    private static Task Bind(NpgsqlConnection c, string actor, CancellationToken ct) =>
+        Bind(c,ClubSite.Home,actor,ct);
+
+    private static async Task Bind(NpgsqlConnection c, ClubSite site, string actor, CancellationToken ct)
     {
-        await using var scope = new NpgsqlCommand("""
-            SELECT set_config('club.tenant','1',true), set_config('club.venue','1',true),
-                   set_config('club.actor',$1,true), set_config('lock_timeout','2500ms',true)
-            """, c);
-        scope.Parameters.AddWithValue(actor);
+        await using var scope = Query(c,"""
+            SELECT set_config('club.tenant',$1::int::text,true), set_config('club.venue',$2::int::text,true),
+                   set_config('club.actor',$3,true), set_config('lock_timeout','2500ms',true)
+            """,site.Tenant,site.Venue,actor);
         await scope.ExecuteNonQueryAsync(ct);
         await using var access = new NpgsqlCommand("SELECT club.authorize()", c);
         if (await access.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("denied");
@@ -94,7 +104,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             }
         var profiles = await Profiles(c, ct);
         var coachAvailable = profiles.Contains("coach");
-        var sheet = await Prices(c,ct);
+        var sheet = await Prices(c,ClubSite.Home,ct);
         var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
         await tx.CommitAsync(ct);
 
@@ -212,8 +222,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         TariffSheet? sheet = null;
         if (cmd.Action is "book" or "move")
         {
-            await TariffGate(c,false,ct);
-            sheet = await Prices(c,ct);
+            await TariffGate(c,ClubSite.Home,false,ct);
+            sheet = await Prices(c,ClubSite.Home,ct);
         }
         var next = ClubRules.Apply(cmd, actor, old, await Now(c,ct),sheet);
         if (cmd.Action is "book" or "move")

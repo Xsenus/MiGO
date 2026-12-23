@@ -28,16 +28,16 @@ internal sealed record OptionsRequest(string Action, string Actor, Guid? Run, in
 
 internal sealed partial class ClubStore
 {
-    private static async Task<ClubPolicy> Policy(NpgsqlConnection c, bool write, CancellationToken ct)
+    private static async Task<ClubPolicy> Policy(NpgsqlConnection c, ClubSite site, bool write, CancellationToken ct)
     {
         // Serialize a change of options against admissions and new charges, not against other customers.
         var guard = write ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
-        await using (var gate = Query(c, $"SELECT {guard}(hashtextextended('club:options:1:1',0))"))
+        await using (var gate = Query(c, $"SELECT {guard}(hashtextextended($1,0))",site.Lock("options")))
             await gate.ExecuteNonQueryAsync(ct);
         await using var q = Query(c, """
             SELECT revision,access_version,email,sms,require_code,local_pay,yookassa,tbank FROM club.options
-            WHERE tenant=1 AND venue=1 ORDER BY revision DESC LIMIT 1
-            """);
+            WHERE tenant=$1 AND venue=$2 ORDER BY revision DESC LIMIT 1
+            """,site.Tenant,site.Venue);
         await using var r = await q.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw new ClubFailure("denied");
         return new(r.GetInt32(0), r.GetInt32(1), new(r.GetBoolean(2), r.GetBoolean(3), r.GetBoolean(4),
@@ -47,7 +47,7 @@ internal sealed partial class ClubStore
     private static async Task<ClubChoices> BindProfile(NpgsqlConnection c, string actor, HttpContext http, CancellationToken ct)
     {
         await Bind(c, actor, ct);
-        var policy = await Policy(c, false, ct);
+        var policy = await Policy(c, ClubSite.Home, false, ct);
         if (actor is "player" or "guest" && policy.Choices.RequireCode &&
             http.RequestServices.GetRequiredService<ClubSignIn>().Current(
                 http.Request.Headers[ClubSignIn.Header].ToString(), policy.Access) != actor)
@@ -90,7 +90,7 @@ internal sealed partial class ClubStore
             await using var tx = await c.BeginTransactionAsync(ct);
             var visitor = cmd.Actor != "owner" && cmd.Action is "read" or "logout";
             await Bind(c, visitor ? "visitor" : cmd.Actor, ct);
-            var p = await Policy(c, cmd.Action == "save", ct);
+            var p = await Policy(c, ClubSite.Home, cmd.Action == "save", ct);
             string? session = null;
             Guid? challenge = null;
             string? inbox = null;
