@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
+import sys
 from threading import Barrier
+from unittest.mock import patch
 
 from check_club_staff import customer_login, require_codes, staff_client
 from check_local_club import Club, choice, command, find, require, slot, visible
@@ -190,6 +192,154 @@ def linked_roles(post, owner, admin, code, namesake, saved):
     saved.extend([fresh, restored, schedule["bookings"]])
 
 
+def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster):
+    """Use only the synthetic club above. Exercise the real private issuer with no HTTP during maintenance."""
+    launcher = sys.modules[run.__module__]
+    marker = root / "state.json"
+    access = re.findall(r"^[0-9a-f]{24}$", codes.read_text(encoding="utf-8"), re.MULTILINE)
+    bundle, = re.findall(r"^[0-9a-f]{24}$", linked_codes.read_text(encoding="utf-8"), re.MULTILINE)
+    access.append(bundle)
+    separate = []
+    current = dict(action="current")
+    coach = dict(actor="coach")
+    finance = dict(actor="finance")
+    select = dict(action="login", code=access[4])
+    switch = dict(action="switch", code=access[4])
+
+    def change(indices, *, unlink=False, refuse=False, cancel=False):
+        before = marker.read_bytes()
+        op = copy(args)
+        op.link_staff, op.unlink_staff = not unlink, unlink
+        with installation(root, None, repo) as config, \
+                patch.object(launcher, "link_inputs", return_value=[access[i] for i in indices]), \
+                patch.object(launcher, "confirm_links", return_value=not cancel) as confirm:
+            try:
+                run(op, clean, root, state=config)
+                require(not refuse, "Accepted an invalid staff link")
+            except ValueError as exc:
+                require(refuse and "both active staff codes" in str(exc), "Unexpected staff link failure")
+        if refuse:
+            require(not confirm.called, "Unverified staff names disclosed")
+        else:
+            summary, direction = confirm.call_args.args
+            require(direction == unlink and len(summary) >= 3 and
+                    all(code not in str(summary) for code in access), "Invalid confirmation")
+        after = marker.read_bytes()
+        require((before == after) == (refuse or cancel), "Unexpected profile write")
+        require(all(code.encode() not in after for code in access), "Stored raw credential")
+
+    def serve(verify):
+        with installation(root, None, repo) as config:
+            run(args, clean, root, state=config, verify=verify)
+
+    def baseline(port, key):
+        post, login = staff_client(Club(port, key), access)
+        old = login(4)
+        separate.extend([old, login(6), post("", coach, old)["calendar"]["bookings"]])
+        require(separate[2], "No assigned lesson for linked staff")
+
+    def joined(port, key):
+        post, login = staff_client(Club(port, key), access)
+        for previous in separate[:2]:
+            post("/staff", current, previous, 403)
+        owner = login(0)
+        check_roster(roster, post("/staff", dict(action="team"), owner)["members"])
+        roles = ["admin", "coach", "finance"]
+        require(login(4) == dict(signedIn=False, roles=roles), "Missing linked assignments")
+        for i in (2, 6):
+            login(i, 403)
+            post("/staff", dict(select, assignment="finance", code=access[i]), expected=403)
+        post("/staff", dict(select, assignment="owner"), expected=403)
+        user = post("/staff", dict(select, assignment="coach"))
+        other = post("/staff", dict(select, assignment="finance"))
+        require(post("/staff", current, user)["roles"] == roles, "Incomplete linked view")
+        require(post("", coach, user)["calendar"]["bookings"] == separate[2], "Changed linked lessons")
+        post("/report", finance, user, 403)
+        post("/staff", dict(switch, assignment="finance", code=access[6]), user, 403)
+        admin = post("/staff", dict(switch, assignment="admin"), user)
+        post("", coach, user, 403)
+        post("", dict(actor="admin"), admin)
+        post("/staff", dict(action="team"), admin, 403)
+        post("/report", finance, other)
+        pause = dict(action="access", person=7, role="finance", enabled=False, revision=1)
+        post("/staff", pause, owner)
+        post("/report", finance, other, 403)
+        post("/staff", dict(switch, assignment="finance"), admin, 403)
+        require(post("/staff", current, admin)["roles"] == ["admin", "coach"]
+                and login(4)["roles"] == ["admin", "coach"], "Paused role still offered")
+        post("/staff", dict(select, assignment="finance"), expected=403)
+        restored = post("/staff", dict(pause, enabled=True, revision=2), owner)["members"]
+        check_roster([dict(m, revision=3) if m["person"] == 7 else m for m in roster], restored)
+        post("/report", finance, other, 403)
+        fresh = post("/staff", dict(switch, assignment="finance"), admin)
+        post("/report", finance, fresh)
+        separate.extend([fresh, restored])
+
+    def partial(port, key):
+        post, login = staff_client(Club(port, key), access)
+        post("/staff", current, separate[3], 403)
+        require(login(4)["roles"] == ["coach", "finance"], "Lost remaining link")
+        post("", dict(actor="admin"), login(2))
+        login(6, 403)
+
+    def restored(port, key):
+        post, login = staff_client(Club(port, key), access)
+        check_roster(separate[4], post("/staff", dict(action="team"), login(0))["members"])
+        post("/report", finance, login(6))
+        user = login(4)
+        require(post("", coach, user)["calendar"]["bookings"] == separate[2], "Lost lessons after unlink")
+        post("/staff", dict(switch, assignment="finance"), user, 403)
+        require(login(8)["roles"] == ["coach", "finance"], "Unrelated bundle changed")
+
+    # A second installation has the very same labels, roles and local staff numbers.
+    foreign = root.parent / "other"
+    issued = root.parent / "other-codes.txt"
+    another = copy(args)
+    another.staff_codes = issued
+
+    def other_club(port, key):
+        peers = re.findall(r"^[0-9a-f]{24}$", issued.read_text(encoding="utf-8"), re.MULTILINE)
+        post, login = staff_client(Club(port, key), peers)
+        team = post("/staff", dict(action="team"), login(0))["members"]
+        require(team[6]["name"] == roster[6]["name"], "Different namesake fixture")
+        access.extend([peers[0], peers[6]])
+
+    with installation(foreign, issued, repo) as config:
+        run(another, clean, foreign, state=config, verify=other_club)
+    serve(baseline)
+    change((9, 4, 6), refuse=True)
+    change((0, 4, 10), refuse=True)
+    for indices in [(2, 4, 6), (0, 4, 4), (0, 5, 6), (0, 4, 0), (0, 4, 8)]:
+        change(indices, refuse=True)
+    change((0, 4, 6), cancel=True)
+    change((0, 4, 6))
+    change((0, 6, 2), refuse=True)
+    change((0, 4, 7), unlink=True, refuse=True)
+    change((0, 4, 2))
+    serve(joined)
+    change((0, 4, 2), unlink=True)
+    serve(partial)
+    change((0, 4, 6), unlink=True)
+    serve(restored)
+
+    def owner_bundle(port, key):
+        post, login = staff_client(Club(port, key), access)
+        require(login(0)["roles"] == ["coach", "finance", "owner"], "Split a native credential")
+        login(8, 403)
+        owner = post("/staff", dict(action="login", assignment="owner", code=access[0]))
+        check_roster(separate[4], post("/staff", dict(action="team"), owner)["members"])
+        trainer = post("/staff", dict(action="switch", assignment="coach", code=access[0]), owner)
+        post("/staff", dict(action="team"), trainer, 403)
+        require([c["id"] for c in post("", coach, trainer)["calendar"]["coaches"]] == [10],
+                "Namesake received a different calendar")
+
+    change((0, 0, 8))
+    serve(owner_bundle)
+    change((0, 0, 8), unlink=True)
+    serve(restored)
+    print("Existing staff: offline D2 owner approval, rollback, 3 roles, suspension, split and saved lessons OK.")
+
+
 def check_state(run, options, clean, repo):
     args = copy(options)
     with TemporaryDirectory(prefix="migo-restart-") as directory:
@@ -309,4 +459,5 @@ def check_state(run, options, clean, repo):
             run(args, clean, root, state=config, verify=choices)
         print("D2 linked roles: namesake, A-B-A, old views, separate devices, revoke, rollback and restart OK.")
         require(marker.read_bytes() == original, "Restart rewrote settings")
+        check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1])
     print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, full roster, append, rollback and replay OK.")

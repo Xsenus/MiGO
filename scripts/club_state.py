@@ -1,5 +1,6 @@
 """Private, synthetic LocalClub installations. Never attach to a shared server."""
 from contextlib import contextmanager
+import hmac
 import json
 import os
 from pathlib import Path
@@ -14,10 +15,14 @@ PASSWORDS = ("CLUB_PASSWORD", "CLUB_PLAY_PASSWORD", "CLUB_WORKER_PASSWORD",
 
 def private_file(path, content):
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as file:
-        file.write(content)
-        file.flush()
-        os.fsync(file.fileno())
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def credentials(path, roster, codes, url, saved):
@@ -32,7 +37,7 @@ def reopen(root):
     marker = root / "state.json"
     db = root / "data"
     version = db / "PG_VERSION"
-    for path in (root, marker, db, version, root / "launcher.lock", root / "postgres.log"):
+    for path in (root, marker, db, version, root / "launcher.lock", root / "postgres.log", root / "staff-links.key"):
         if path.is_symlink() or path.is_junction():
             raise ValueError("Linked LocalClub installation")
     if os.name != "nt" and (root.stat().st_mode & 0o077):
@@ -40,11 +45,58 @@ def reopen(root):
     if not marker.is_file() or not version.is_file() or version.read_text().strip() != "18":
         raise ValueError("Incomplete or unknown LocalClub installation")
     config = json.loads(marker.read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or set(config) != {*PASSWORDS, "CLUB_INSTALLATION", "format"} or (
+    if not isinstance(config, dict) or set(config) - {"staff_links"} != {*PASSWORDS, "CLUB_INSTALLATION", "format"} or (
             config["format"] not in (FORMAT, "local-club/2") or not re.fullmatch("[0-9a-f]{32}", str(config["CLUB_INSTALLATION"]))
             or any(not re.fullmatch("[0-9a-f]{64}", str(config[name])) for name in PASSWORDS)):
         raise ValueError("Unsupported LocalClub format")
+    if "staff_links" not in config and (root / "staff-links.key").exists():
+        raise ValueError("Missing saved staff links. Restore the entire stopped club together")
+    if "staff_links" in config:
+        profile = config["staff_links"]
+        if (not isinstance(profile, dict) or set(profile) != {"groups", "tag"}
+                or not isinstance(profile["groups"], list) or not isinstance(profile["tag"], str)
+                or not re.fullmatch("[0-9a-f]{64}", profile["tag"])
+                or not hmac.compare_digest(profile["tag"], link_tag(root, config, profile["groups"]))):
+            raise ValueError("Invalid staff links")
     return config
+
+
+def link_tag(root, state, groups):
+    key = root / "staff-links.key"
+    if key.is_symlink() or key.is_junction() or not key.is_file():
+        raise ValueError("Missing private staff link key")
+    secret = key.read_text(encoding="ascii")
+    if not re.fullmatch("[0-9a-f]{64}", secret):
+        raise ValueError("Invalid private staff link key")
+    data = json.dumps([state["CLUB_INSTALLATION"], state["format"], groups],
+                      sort_keys=True, separators=(",", ":")).encode("ascii")
+    return hmac.digest(bytes.fromhex(secret), data, "sha256").hex()
+
+
+def publish_links(root, state, groups):
+    """Caller holds the installation lock. Publish only a fully confirmed profile."""
+    if not isinstance(groups, list) or reopen(root) != state:
+        raise ValueError("Saved club changed")
+    key = root / "staff-links.key"
+    marker = root / "state.json"
+    original = marker.read_bytes()
+    created = not key.exists()
+    if created:
+        private_file(key, secrets.token_hex(32))
+    try:
+        profile = dict(groups=groups, tag=link_tag(root, state, groups))
+        pending = root / ("state-" + uuid4().hex + ".tmp")
+        private_file(pending, json.dumps(dict(state, staff_links=profile)))
+        try:
+            os.replace(pending, marker)
+        finally:
+            pending.unlink(missing_ok=True)
+    except BaseException:
+        # Keep the key if replacement already succeeded. An interrupted restore
+        # of just the pre-link marker must never re-enable a retired code.
+        if created and marker.read_bytes() == original:
+            key.unlink()
+        raise
 
 
 @contextmanager
@@ -60,7 +112,7 @@ def installation(root, codes, repo):
         config.update(CLUB_INSTALLATION=uuid4().hex, format=FORMAT)
         private_file(root / "launcher.lock", "1")
     else:
-        config = reopen(root)
+        reopen(root)  # Refuse linked paths before opening the lock.
     with (root / "launcher.lock").open("r+b") as lock:
         if os.name == "nt":
             import msvcrt
@@ -68,4 +120,4 @@ def installation(root, codes, repo):
         else:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield config
+        yield config if codes else reopen(root)

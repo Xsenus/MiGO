@@ -1,11 +1,12 @@
 using System.Reflection;
+using System.Text.Json;
 using MiGO.Api.Modules.LocalClub;
 using Npgsql;
 
 static string Required(string name) =>
     Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException(name);
 
-if (args is ["--resume"])
+if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff"])
 {
     var limited = new NpgsqlConnectionStringBuilder
     {
@@ -26,6 +27,32 @@ if (args is ["--resume"])
     confirm.Parameters.AddWithValue(format);
     if (saved.PostgreSqlVersion.Major!=18 || await confirm.ExecuteScalarAsync() is not true)
         throw new InvalidOperationException("Unknown LocalClub installation");
+    if (args.Length == 2)
+    {
+        if (!Console.IsInputRedirected || !Console.IsOutputRedirected ||
+            Environment.GetEnvironmentVariable("CLUB_ROSTER") is not null)
+            throw new InvalidOperationException("Use the private launcher.");
+        limited.Username = "club_login";
+        limited.Password = Required("CLUB_LOGIN_PASSWORD");
+        await using var issuer = new NpgsqlConnection(limited.ConnectionString);
+        await issuer.OpenAsync();
+        try
+        {
+            var codes = JsonSerializer.Deserialize<string[]>(Console.ReadLine() ?? "") ?? [];
+            var (groups,summary) = await ClubStore.ApproveLink(issuer,new ClubStaff(),codes,
+                args[1]=="--unlink-staff",CancellationToken.None);
+            // Validate the entire proposed profile before returning it to the private launcher.
+            _ = new StaffLinks(JsonSerializer.Serialize(groups));
+            Console.WriteLine(JsonSerializer.Serialize(new { groups,summary }));
+        }
+        catch (Exception ex) when (ex is ClubFailure or JsonException or NpgsqlException)
+        {
+            Console.Error.WriteLine("Confirmation refused. No account changed.");
+            Environment.ExitCode = 2;
+        }
+        // The launcher does not start HTTP. Normal reopen will close prior sessions.
+        return;
+    }
     if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } additions)
     {
         await using var add = new NpgsqlCommand("SELECT club.enroll($1::jsonb)",saved);

@@ -1,6 +1,10 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+import club_state
 import run_local_club as runner
 from check_club_state import check_roster
 
@@ -56,6 +60,68 @@ class SavedRosterTests(unittest.TestCase):
         for rows in (original, [*original, dict(added, person=10)], [*original, added, added]):
             with self.subTest(size=len(rows)), self.assertRaises(AssertionError):
                 check_roster(original, rows, extended=True)
+
+
+class StaffLinkTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve() / "private"
+        with club_state.installation(self.root, self.root.parent / "codes", runner.ROOT) as state:
+            self.initial = state
+            self.marker = self.root / "state.json"
+            (self.root / "data").mkdir()
+            (self.root / "data" / "PG_VERSION").write_text("18", encoding="ascii")
+            club_state.private_file(self.marker, json.dumps(state))
+
+    def test_require_intact_profile_and_installation(self):
+        with club_state.installation(self.root, None, runner.ROOT) as state:
+            club_state.publish_links(self.root, state, [{"id": 1}])
+            current = club_state.reopen(self.root)
+            self.assertEqual(current["staff_links"]["groups"], [{"id": 1}])
+            with self.assertRaises(ValueError):
+                club_state.publish_links(self.root, self.initial, [])
+            self.marker.write_text(json.dumps(self.initial), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Missing saved staff links"):
+                club_state.reopen(self.root)
+            for edit in (dict(CLUB_INSTALLATION="1"*32), dict(format="local-club/2"),
+                         dict(staff_links=dict(current["staff_links"], groups=[])),
+                         dict(staff_links=None)):
+                self.marker.write_text(json.dumps(dict(current, **edit)), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    club_state.reopen(self.root)
+            self.marker.write_text(json.dumps(current), encoding="utf-8")
+            key = self.root / "staff-links.key"
+            key.write_text("0"*64, encoding="ascii")
+            with self.assertRaises(ValueError):
+                club_state.reopen(self.root)
+            key.unlink()
+            with self.assertRaises(ValueError):
+                club_state.reopen(self.root)
+
+    def test_interrupted_publication_preserves_state(self):
+        with club_state.installation(self.root, None, runner.ROOT) as state:
+            before = self.marker.read_bytes()
+            with patch.object(club_state.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+                club_state.publish_links(self.root, state, [{"id": 1}])
+            self.assertTrue(self.marker.read_bytes() == before and club_state.reopen(self.root) == state)
+            self.assertFalse(list(self.root.glob("*.tmp")))
+            self.assertFalse((self.root / "staff-links.key").exists())
+            club_state.publish_links(self.root, state, [{"id": 1}])
+            linked = club_state.reopen(self.root)
+            with patch.object(club_state.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+                club_state.publish_links(self.root, linked, [])
+            self.assertTrue(club_state.reopen(self.root) == linked)
+
+    def test_no_visible_input_fallback_or_implicit_confirmation(self):
+        with patch.object(runner.sys.stdin, "isatty", return_value=False), self.assertRaises(ValueError):
+            runner.link_inputs()
+        with patch("builtins.input", side_effect=["", "LINK", "UNLINK", "LINK", "UNLINK"]), patch("builtins.print"):
+            self.assertFalse(runner.confirm_links([], False))
+            self.assertFalse(runner.confirm_links([], True))
+            self.assertFalse(runner.confirm_links([], False))
+            self.assertTrue(runner.confirm_links([], False))
+            self.assertTrue(runner.confirm_links([], True))
 
 
 class LocalReadinessTests(unittest.TestCase):

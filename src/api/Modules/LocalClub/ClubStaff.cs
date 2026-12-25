@@ -14,6 +14,7 @@ internal sealed class ClubStaff
 {
     internal const string Header = "X-Club-Staff";
     internal const string Page = "X-Club-View";
+    internal StaffLinks Links { get; } = new(Environment.GetEnvironmentVariable("CLUB_STAFF_LINKS"));
     internal bool Linked { get; } = Environment.GetEnvironmentVariable("CLUB_FORMAT") == "local-club/3";
     private readonly Queue<long> attempts = new();
     internal bool Enabled { get; } = Environment.GetEnvironmentVariable("CLUB_MODE") switch
@@ -107,25 +108,19 @@ internal sealed partial class ClubStore
         await tx.CommitAsync(ct);
     }
 
-    private static async Task<(string Actor,int Id)> ChooseAssignment(NpgsqlTransaction tx, string digest,
-        string? selected, bool switching, Guid session, Guid view, CancellationToken ct)
+    private static async Task<(StaffSubject? Target,StaffLink? Group)> ChooseAssignment(NpgsqlTransaction tx,
+        StaffLinks links, string digest, string? selected, bool switching, Guid session, Guid view, CancellationToken ct)
     {
         var c = tx.Connection!;
-        await using (var bind = Query(c,"SELECT set_config('club.login_digest',$1,true)",digest))
-            await bind.ExecuteNonQueryAsync(ct);
-        // RLS restricts both v2 (single) and v3 (linked) rows to the verified credential.
-        var matches = new Dictionary<string,int>(StringComparer.Ordinal);
-        await using (var accounts = Query(c,"SELECT actor,staff_id FROM club.staff_account WHERE tenant=1 AND venue=1"))
-        await using (var rows = await accounts.ExecuteReaderAsync(ct))
-            while (await rows.ReadAsync(ct))
-                matches.Add(rows.GetString(0),rows.GetInt32(1));
-        if (matches.Count == 0) throw new ClubFailure("denied");
+        var direct = await Credential(c,digest,ct);
+        var group = links.Primary(direct);
+        var matches = (group?.Subjects ?? direct).ToDictionary(m => m.Actor,StringComparer.Ordinal);
         if (selected is null)
         {
-            if (matches.Count != 1) return (string.Empty,0);
+            if (matches.Count != 1) return (null,group);
             selected = matches.Keys.Single();
         }
-        if (!matches.TryGetValue(selected,out int target)) throw new ClubFailure("denied");
+        if (!matches.TryGetValue(selected,out var target)) throw new ClubFailure("denied");
         if (switching)
         {
             // Serialize simultaneous switches before observing the old admission.
@@ -138,11 +133,13 @@ internal sealed partial class ClubStore
             {
                 if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
                 source = row.GetString(0);
-                if (source == selected || !matches.TryGetValue(source,out int original) || original != row.GetInt32(1))
+                if (source == selected || !matches.TryGetValue(source,out var original) || original.Person != row.GetInt32(1))
                     throw new ClubFailure("denied");
             }
             await Bind(c,source,ct);
-            await Admit(tx,session,view,ct);
+            var before = await Admit(tx,session,view,ct);
+            if (before.Scope.SubjectId != matches[source].Account) throw new ClubFailure("denied");
+            group?.Match(before.Scope,source);
         }
         if (session != Guid.Empty)
         {
@@ -153,7 +150,7 @@ internal sealed partial class ClubStore
                 """,session);
             if (await revoke.ExecuteNonQueryAsync(ct)!=1 && switching) throw new ClubFailure("denied");
         }
-        return (selected,target);
+        return (target,group);
     }
 
     internal async Task<IResult> Staff(HttpContext http, ClubStaff staff, NpgsqlDataSource issuer, CancellationToken ct)
@@ -196,28 +193,24 @@ internal sealed partial class ClubStore
             }
 
             string actor;
+            StaffSubject? target = null;
+            StaffLink? group = null;
             if (identity is not null)
             {
-                int staffId;
-                (actor,staffId) = await ChooseAssignment(tx,identity,cmd.Assignment,cmd.Action=="switch",session,view,ct);
-                if (staffId == 0)
+                (target,group) = await ChooseAssignment(tx,staff.Links,identity,cmd.Assignment,
+                    cmd.Action=="switch",session,view,ct);
+                if (target is null)
                 {
+                    if (group is not null)
+                        return Results.Json(new { signedIn=false, roles=await LinkedRoles(tx,group,ct) });
                     await using var options = Query(c,"SELECT club.login_roles()");
                     if (await options.ExecuteScalarAsync(ct) is not string[] { Length: > 0 } choices)
                         throw new ClubFailure("denied");
                     // No handle, view, staff data or mutation before a deliberate choice.
                     return Results.Json(new { signedIn=false, roles=choices });
                 }
-                await Bind(c,actor,ct);
-                session = new Guid(RandomNumberGenerator.GetBytes(16));
-                view = Guid.NewGuid();
-                await using var issue = Query(c,"""
-                    INSERT INTO club.tariff_session(session_id,tenant,venue,actor,staff_id,view_id,expires_at,may_edit)
-                    SELECT $1,tenant,venue,actor,staff_id,$2,clock_timestamp()+interval '30 minutes',actor IN ('owner','admin')
-                    FROM club.staff_assignment WHERE tenant=1 AND venue=1 AND actor=$3 AND staff_id=$4 AND enabled
-                    FOR SHARE
-                    """,session,view,actor,staffId);
-                if (await issue.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("denied");
+                actor = target.Actor;
+                (session,view) = await IssueStaff(c,target,ct);
             }
             else
             {
@@ -235,7 +228,15 @@ internal sealed partial class ClubStore
             await using var person = Query(c,"SELECT current_setting('club.author')");
             var name = (string)(await person.ExecuteScalarAsync(ct))!;
             string[]? roles = null;
-            if (staff.Linked)
+            if (target is not null && admission.Scope.SubjectId != target.Account) throw new ClubFailure("denied");
+            group ??= staff.Links.Find(admission.Scope.SubjectId);
+            if (group is not null)
+            {
+                group.Match(admission.Scope,actor);
+                roles = await LinkedRoles(tx,group,ct);
+                if (!roles.Contains(actor)) throw new ClubFailure("denied");
+            }
+            else if (staff.Linked)
             {
                 await using var choices = Query(c,"SELECT club.staff_roles()");
                 roles = await choices.ExecuteScalarAsync(ct) as string[];

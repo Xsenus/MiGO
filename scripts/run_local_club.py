@@ -1,6 +1,7 @@
 """Start an isolated synthetic club. Never connects to a configured or shared database."""
 import argparse
 import contextlib
+import getpass
 import hashlib
 import json
 import os
@@ -8,13 +9,15 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
+import warnings
 import time
 import urllib.request
 
 from uuid import uuid4
 
-from club_state import FORMAT, credentials, installation, private_file
+from club_state import FORMAT, credentials, installation, private_file, publish_links
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "src/web"
@@ -125,6 +128,39 @@ def enrollment(roster, codes):
     return rows
 
 
+def link_inputs():
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        raise ValueError("Use a private interactive console")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return [getpass.getpass(label + ": ") for label in
+                ("Код владельца", "Основной исходный код", "Второй исходный код")]
+
+
+def confirm_links(summary, unlink):
+    print("\n".join(summary))
+    print("Оба кода снова будут действовать отдельно." if unlink else
+          "Роли второго кода перейдут на основной. Сохраните второй код для разделения.")
+    word = "UNLINK" if unlink else "LINK"
+    return input(f"Введите {word} для подтверждения или нажмите Enter для отмены: ") == word
+
+
+def change_links(setup, private, root, state, unlink):
+    operation = "--unlink-staff" if unlink else "--link-staff"
+    result = subprocess.run([*setup, operation], input=json.dumps(link_inputs()) + "\n",
+                            cwd=ROOT, env=private, capture_output=True, encoding="utf-8")
+    if result.returncode == 2:
+        raise ValueError("The club, owner and both active staff codes must match")
+    if result.returncode:
+        raise ValueError("Staff check unavailable")
+    proposal = json.loads(result.stdout)
+    if not confirm_links(proposal["summary"], unlink):
+        print("Отменено. Учётные записи не изменены.")
+        return
+    publish_links(root, state, proposal["groups"])
+    print("Вход разделён." if unlink else "Вход объединён.")
+
+
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
         cutover=False, staff_check=False, state=None, verify=None):
     db = Path(directory).resolve() / "data"
@@ -136,6 +172,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
     resume = state is not None and (adding or not args.staff_codes)
     if state:
         private.update({k: v for k, v in state.items() if k.startswith("CLUB_")})
+        if "staff_links" in state:
+            private["CLUB_STAFF_LINKS"] = json.dumps(state["staff_links"]["groups"], separators=(",", ":"))
     staff = bool(state) or staff_check or args.staff_codes is not None
     private["CLUB_MODE"] = "staff" if staff else "demo"
     private["CLUB_FORMAT"] = state["format"] if state else FORMAT
@@ -167,6 +205,11 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         setup = ["dotnet", "tests/local-club/bin/Release/net10.0/MiGO.LocalClub.dll"]
         if resume:
             setup.append("--resume")
+        if getattr(args, "link_staff", False) or getattr(args, "unlink_staff", False):
+            if not resume or adding:
+                raise ValueError("Use a saved club without enrollment")
+            change_links(setup, private, db.parent, state, args.unlink_staff)
+            return
         if adding:
             # Write once before activation, so interruption cannot commit an inaccessible account.
             credentials(args.staff_codes, roster, codes, f"http://{HOST}:{args.port}/club/staff", True)
@@ -252,11 +295,14 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--staff-roster", type=Path, help="Optional JSON with synthetic names for each role")
     parser.add_argument("--staff-codes", type=Path, help="Require a personal code. Write to a new file outside the repo")
     parser.add_argument("--state-dir", type=Path, help="Private saved club outside the repository. Supply codes only on creation")
     parser.add_argument("--state-check", action="store_true", help="Exercise saved staff and calendars across restarts")
+    links = parser.add_mutually_exclusive_group()
+    links.add_argument("--link-staff", action="store_true", help="Confirm two existing staff codes for one login")
+    links.add_argument("--unlink-staff", action="store_true", help="Restore separate sign-in using both original codes")
     parser.add_argument("--append-staff", type=Path, help="Append synthetic staff to an existing saved club")
     parser.add_argument("--staff-check", action="store_true", help="Run the isolated staff sign-in and authorization test")
     parser.add_argument("--check", action="store_true")
@@ -267,6 +313,10 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=3137)
     parser.add_argument("--stop-file", type=Path)
     options = parser.parse_args()
+    if (options.link_staff or options.unlink_staff) and (
+            not options.state_dir or options.staff_codes or options.staff_roster or options.append_staff
+            or options.state_check or options.stop_file):
+        parser.error("Use --link-staff or --unlink-staff with only --state-dir")
     if options.append_staff:
         if not options.state_dir or not options.staff_codes or options.staff_roster:
             parser.error("--append-staff requires --state-dir and --staff-codes, without --staff-roster")
@@ -298,7 +348,12 @@ if __name__ == "__main__":
     try:
         if options.state_dir:
             with installation(options.state_dir, None if options.append_staff else options.staff_codes, ROOT) as state:
-                run(options, clean, options.state_dir, state=state)
+                try:
+                    run(options, clean, options.state_dir, state=state)
+                except (ValueError, EOFError, getpass.GetPassWarning):
+                    if not (options.link_staff or options.unlink_staff):
+                        raise
+                    raise SystemExit("Подтверждение отклонено. Учётные записи не изменены.") from None
             raise SystemExit(0)
         if options.state_check or (options.check and not options.database_only):
             from check_club_state import check_state
