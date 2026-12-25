@@ -26,6 +26,8 @@ PICKER_MUTATION = """async (field, [mutation, action, timing]) => {
     const key = value => field.dispatchEvent(new KeyboardEvent("keydown", {
         key: value, bubbles: true, cancelable: true
     }));
+    const replacement = source.cloneNode(false);
+    replacement.append(new Option(renamed, renamed));
     source.append(option, neighbour);
     try {
         field.focus();
@@ -36,6 +38,7 @@ PICKER_MUTATION = """async (field, [mutation, action, timing]) => {
             throw new Error("Missing active QA suggestion");
         field.addEventListener("input", record);
         field.addEventListener("change", record);
+        if (mutation === "replace") source.replaceWith(replacement);
         if (mutation === "remove") option.remove();
         if (mutation === "disable") option.disabled = true;
         if (mutation === "rename") { option.value = renamed; option.text = renamed; }
@@ -64,11 +67,21 @@ PICKER_MUTATION = """async (field, [mutation, action, timing]) => {
         const rows = [...list.querySelectorAll('[role="option"]')];
         const shown = rows.find(r => r.textContent.trim() === old);
         const refreshed = mutation === "disable" ? shown?.getAttribute("aria-disabled") === "true"
-            : !shown && (mutation !== "rename" || rows.some(r => r.textContent.trim() === renamed));
+            : !shown && (!["rename", "replace"].includes(mutation) || rows.some(r => r.textContent.trim() === renamed));
         const noReplacement = !field.hasAttribute("aria-activedescendant");
         if (action === "enter") key("Enter"); else row.click();
         await Promise.resolve();
-        return [field.value, document.activeElement === field, events, timing === "before" || (refreshed && noReplacement)];
+        const result = [field.value, document.activeElement === field, events.slice(),
+                        timing === "before" || (refreshed && noReplacement)];
+        if (mutation === "replace") {
+            if (events.length || field.value !== draft) return result;
+            if (field.getAttribute("aria-expanded") !== "true") field.click();
+            key("ArrowDown");
+            key("Enter");
+            if (field.value !== renamed || events.join(",") !== "input,change")
+                throw new Error("Cannot explicitly select the new source");
+        }
+        return result;
     } finally {
         field.removeEventListener("input", record);
         field.removeEventListener("change", record);
@@ -76,6 +89,7 @@ PICKER_MUTATION = """async (field, [mutation, action, timing]) => {
         field.required = required;
         option.remove();
         neighbour.remove();
+        if (replacement.isConnected) replacement.replaceWith(source);
     }
 }"""
 
@@ -83,7 +97,7 @@ PICKER_MUTATION = """async (field, [mutation, action, timing]) => {
 def check_live_datalist(page, mode, theme):
     field = page.locator("#sample-combobox input")
     field.scroll_into_view_if_needed()
-    for mutation in ("remove", "disable", "rename"):
+    for mutation in ("replace", "remove", "disable", "rename"):
         for action in ("enter", "click"):
             for timing in ("before", "after", "refresh-before", "attribute-after",
                            "input-before", "input-after", "composition-before", "composition-after"):

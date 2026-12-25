@@ -127,19 +127,39 @@
     let lastType = 0;
     let notifying = false;
 
-    // Only the open combobox observes its own suggestion source.
-    const sourceObserver = editable ? new MutationObserver(() => render(true)) : null;
+    // The native list attribute is removed. Resolve its original binding again
+    // even on synchronous Enter/click, before mutations have been delivered.
+    const sourceId = datalist?.id;
+    let observed, parent;
+    const sourceObserver = editable ? new MutationObserver(records => {
+      if (open && (source() !== observed || records.some(record => record.target !== parent))) render(true);
+    }) : null;
+    function source() {
+      const current = field.getRootNode().getElementById?.(sourceId);
+      return current?.tagName === "DATALIST" ? current : null;
+    }
     function options() {
+      const list = editable ? source() : null;
+      if (open && editable && (list !== observed || (list && list.parentNode !== parent))) {
+        sourceObserver.disconnect();
+        observed = list;
+        // Only watch direct replacements next to this list while it is open.
+        // Keep watching the same parent if removal and insertion are separate.
+        parent = list?.parentNode ?? parent;
+        if (parent) sourceObserver.observe(parent, { childList:true });
+        if (list) sourceObserver.observe(list, { subtree:true, childList:true, characterData:true,
+          attributes:true, attributeFilter:["id","value","label","disabled","hidden"] });
+      }
       // Firefox omits disabled options from datalist.options. Render the same
       // disabled rows in every engine and keep them out of keyboard navigation.
-      const collection = editable ? datalist.querySelectorAll("option") : field.options;
+      const collection = editable ? list?.querySelectorAll("option") ?? [] : field.options;
       return Array.from(collection, (item,index) => ({
-        source:item, index, value:item.value, label:(item.label || item.textContent).trim() || item.value,
+        list, source:item, index, value:item.value, label:(item.label || item.textContent).trim() || item.value,
         disabled:item.disabled || !!item.closest("optgroup[disabled]"),
         hidden:item.hidden || !!item.closest("optgroup[hidden]"),
       })).filter(item => !item.hidden);
     }
-    const sameSuggestion = (a,b) => a.source === b.source && a.value === b.value && a.label === b.label;
+    const sameSuggestion = (a,b) => a.list === b.list && a.source === b.source && a.value === b.value && a.label === b.label;
     const normalize = value => value.toLocaleLowerCase("ru").replace(/ё/g,"е").trim();
     const selected = item => editable ? !!field.value && item.value === field.value : item.index === field.selectedIndex;
     const first = () => filtered.findIndex(item => !item.disabled);
@@ -244,17 +264,14 @@
       try { popup.showPopover?.(); } catch { popup.removeAttribute("popover"); }
       trigger.setAttribute("aria-expanded", "true");
       render();
-      if (open) {
-        sourceObserver?.observe(datalist, { subtree:true, childList:true, characterData:true,
-          attributes:true, attributeFilter:["value","label","disabled","hidden"] });
-        listeners("addEventListener");
-      }
+      if (open) listeners("addEventListener");
     }
     function close() {
       if (!open) return;
       open = false;
       listeners("removeEventListener");
       sourceObserver?.disconnect();
+      observed = parent = undefined;
       try { popup.hidePopover?.(); } catch { /* fixed layer fallback */ }
       popup.hidden = true;
       wrapper.append(popup);
