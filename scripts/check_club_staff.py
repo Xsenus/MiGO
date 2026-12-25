@@ -7,10 +7,12 @@ from check_local_club import Club, choice, require
 
 
 def staff_client(api, codes):
-    def post(path, body, who=None, expected=200, *, channel=None):
+    def post(path, body, who=None, expected=200, *, channel=None, pair=None):
         headers = dict(api.headers)
         if channel is not None:
             headers["X-Club-Channel"] = channel
+        if pair is not None:
+            headers["X-Club-Pair"] = pair
         if who:
             headers.update({"X-Club-Staff": who[0], "X-Club-View": who[1]})
         c = HTTPConnection("127.0.0.1", api.port, timeout=10)
@@ -27,6 +29,14 @@ def staff_client(api, codes):
             result = json.loads(r.read())
             require(r.status in (expected if isinstance(expected, tuple) else (expected,)), f"{path} {body.get('action')}: {r.status} expected {expected}")
             ticket = r.getheader("X-Club-Channel")
+            if path == "/staff/channel/request" and r.status == 200:
+                number = result["number"]
+                require(set(result) == {"number", "expires", "code"} and result["code"] is False
+                        and isinstance(number, str) and len(number) == 8 and number.isdigit()
+                        and ticket and len(ticket) == 32 and ticket not in json.dumps(result)
+                        and not r.getheader("X-Club-Staff") and r.getheader("Cache-Control") == "no-store",
+                        "Unexpected linked browser request")
+                return ticket, number
             if ticket:
                 require(path == "/staff/channel/start" and r.status == 200 and result == {"signedIn": False}
                         and r.getheader("Cache-Control") == "no-store" and not r.getheader("X-Club-Staff")

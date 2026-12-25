@@ -15,6 +15,110 @@ from check_local_club import Club, choice, command, find, require
 from club_state import installation
 
 
+def check_coach_pairs(run, options, clean, repo, root):
+    """Two active MAX profiles, two simultaneous lessons and two outstanding browser requests."""
+    args = copy(options)
+    file = root.parent / "coaches.txt"
+    path, channel = "/staff/links", "/staff/channel"
+    status = dict(actor="coach", action="status")
+    method = dict(actor="coach", provider="Max")
+    signin = dict(action="login", assignment="coach")
+    people = (2, 4)
+    previous, profiles, lessons, receipts = {}, {}, {}, {}
+    locked = dict(allowed=False, revision=2)
+
+    def verify(port, key):
+        codes = re.findall(r"^[0-9a-f]{24}$", file.read_text(encoding="utf-8"), re.MULTILINE)
+        post, login = staff_client(Club(port, key), codes)
+        for old in previous.values():
+            post(path, status, old, 403)
+        sessions = {2: login(1), 4: post("/staff", dict(signin, code=codes[-1]))}
+        personal = {2: codes[1], 4: codes[-1]}
+        admin = login(2)
+
+        def remove(person, version, revision):
+            cmd = dict(method, action="remove", code=personal[person], version=version, revision=revision)
+            post(path, cmd, sessions[person], 409)
+
+        def check_records(devices):
+            board = post("", dict(actor="admin"), admin)["calendar"]
+            for person, who in devices.items():
+                profile = post(path, status, who)
+                require(profile["policy"] == locked and profile["channels"] == profiles[person],
+                        "Coach binding or club policy changed")
+                calendar = post("", dict(actor="coach"), who)["calendar"]
+                require([coach["id"] for coach in calendar["coaches"]] == [person] and
+                        calendar["bookings"] == lessons[person], "Personal calendar changed")
+                for view in (calendar, board):
+                    row = find(view, receipts[person])
+                    require(row["coachId"] == person and row["court"] == people.index(person) + 1 and
+                            row["start"] == "15:00" and row["date"] == lessons[person][0]["date"],
+                            "Journal and trainer assignment disagree")
+
+        if not previous:
+            post(channel + "/request", method, None, 404)
+            for person, who in sessions.items():
+                initial = post(path, status, who)
+                require(initial["policy"] == dict(allowed=True, revision=1) and
+                        initial["channels"] == [dict(provider=p, confirmed=False, version=None, intent=None,
+                                                     expires=None) for p in ("Max", "Telegram")],
+                        "Expected unlinked coach")
+                pending = post(path, dict(method, action="start", request=str(uuid4())), who)["channels"][0]
+                confirm = dict(method, action="simulate", intent=pending["intent"])
+                rows = post(path, confirm, who)["channels"]
+                require(len(rows) == 2 and rows[1] == initial["channels"][1] and rows[0]["version"] and
+                        rows[0] == dict(provider="Max", confirmed=True, version=rows[0]["version"],
+                                        intent=None, expires=None), "Incomplete coach confirmation")
+                profiles[person] = rows
+            require(profiles[2][0]["version"] != profiles[4][0]["version"], "Expected distinct bindings")
+            for person, other in ((2, 4), (4, 2)):
+                remove(person, profiles[other][0]["version"], 1)
+                require(post(path, status, sessions[person])["channels"] == profiles[person],
+                        "Mismatched version changed binding")
+
+            board = post("", dict(actor="admin"), admin)
+            day = board["calendar"]["days"][4]
+            for court, person in enumerate(people, 1):
+                slot = choice(board["calendar"], day, "15:00", court, True)
+                book = command("book", coachId=person, customer="player" if court == 1 else "guest", **slot)
+                receipts[person] = post("", dict(actor="admin", run=board["run"], command=book), admin)["result"]
+            require(receipts[2]["id"] != receipts[4]["id"], "Expected distinct lessons")
+            for person, who in sessions.items():
+                calendar = post("", dict(actor="coach"), who)["calendar"]
+                require(len(calendar["bookings"]) == 1 and find(calendar, receipts[person])["date"] == day,
+                        "Coach must see only their own lesson")
+                lessons[person] = calendar["bookings"]
+            post(path, dict(actor="owner", action="policy", revision=1, allowed=False), login(0))
+
+        check_records(sessions)
+        for person in people:
+            remove(person, profiles[person][0]["version"], 2)
+        check_records(sessions)
+        if not previous:
+            previous.update(sessions)
+            return
+
+        # On restart, approve two open requests in reverse order. Finish them
+        # in their original order and check both the new and original devices.
+        requests = {person: post(channel + "/request", method) for person in people}
+        require(requests[2][0] != requests[4][0] and requests[2][1] != requests[4][1],
+                "Expected two independent requests")
+        for person in reversed(people):
+            approval = dict(method, version=profiles[person][0]["version"])
+            reply = post(channel + "/start", approval, sessions[person], pair=requests[person][1])
+            require(reply == {"signedIn": False}, "Expected approval only")
+        signed = {p: post(channel, signin, channel=requests[p][0], pair=requests[p][1]) for p in people}
+        check_records(signed)
+        check_records(sessions)
+        print("D2 coach devices: both MAX profiles, removal policy, restart, journal and parallel lessons OK.")
+
+    for restart in (False, True):
+        args.staff_codes = None if restart else file
+        args.staff_channel_login = ["Max/coach/linked"] if restart else None
+        with installation(root, args.staff_codes, repo, channels=True) as state:
+            run(args, clean, root, state=state, verify=verify)
+
+
 def check_links(run, options, clean, repo):
     args = copy(options)
     path = "/staff/links"
@@ -318,6 +422,7 @@ def check_links(run, options, clean, repo):
         args.staff_roster.write_text(json.dumps({"owner": ["A"], "coach": ["B"],
             "people": [{"name": "D", "roles": ["admin"]},
                        {"name": "C", "roles": ["coach", "finance"]}]}), encoding="utf-8")
+        check_coach_pairs(run, args, clean, repo, base / "coaches")
         for club, restart in (("one", False), ("one", True), ("two", False)):
             same_club = club == "one"
             args.staff_channel_login = (["Max/coach/linked", "Telegram/coach/code"] if restart else
@@ -357,4 +462,4 @@ def check_links(run, options, clean, repo):
         args.staff_channel_login = ["Max/coach/code"]
         with installation(base / "two", None, repo) as state:
             run(args, clean, base / "two", state=state, verify=joined)
-    print("Synthetic staff messengers: consent, duplicates, withdrawal, switch, suspension, two devices, restart and two clubs OK.")
+    print("Synthetic staff messengers: consent, duplicates, withdrawal, switch, suspension, multiple devices, restart and three clubs OK.")
