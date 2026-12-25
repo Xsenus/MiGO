@@ -16,6 +16,42 @@ const roster = require("./linked-roster.json");
 const endpoint = base+"/reissue";
 assert(process.argv.includes("--disposable"),"Use a disposable linked-roster.json installation");
 
+// The coach inspects one particular session before the owner replaces the
+// code. Both cancelled choices must leave every session for reissue to end.
+async function inspectSessions(coach) {
+  const panel=coach.getByRole("dialog");
+  const rows=panel.getByRole("listitem");
+  const details=scope=>scope.locator("strong, time").evaluateAll(nodes=>
+    nodes.map(node=>[node.innerText,node.getAttribute("datetime")]));
+  const actions=[];
+  coach.on("request",r=>{
+    if (r.url()===base+"/devices") actions.push(r.postDataJSON().action);
+  });
+  await button(coach,"Мои сеансы").press("Enter");
+  await expect(rows).toHaveCount(2);
+  const first=await details(rows.first());
+  const selected=await details(rows.last());
+  assert.equal(selected.length,3);
+  assert.notEqual(first[0][0],selected[0][0]);
+  const label=await rows.last().locator("bdi").innerText();
+  const opener=button(panel,"Завершить сеанс "+label);
+  for (const escape of [true,false]) {
+    await opener.press("Enter");
+    await expect(panel.locator("#end-code")).toBeFocused();
+    await expect(panel.getByRole("heading",{name:"Завершить сеанс?"})).toBeVisible();
+    assert.deepEqual(await details(panel.locator("form")),selected);
+    if (escape) await coach.keyboard.press("Escape");
+    else await button(panel,"Отмена").press("Enter");
+    await expect(opener).toBeFocused();
+    await expect(opener).toBeInViewport();
+    assert.deepEqual(await details(rows.first()),first);
+    assert.deepEqual(await details(rows.last()),selected);
+  }
+  await coach.keyboard.press("Escape");
+  await expect(button(coach,"Мои сеансы")).toBeFocused();
+  assert.deepEqual(actions,["list"]);
+}
+
 async function scenario(engine,width) {
   const browser=await engine.launch(engine===chromium ? {channel:"chrome"} : {});
   try {
@@ -38,6 +74,8 @@ async function scenario(engine,width) {
     const p=await signIn(0);
     const coach=await signIn(8,"coach");
     const finance=await signIn(8,"finance");
+    const more=[await signIn(8,"coach"),await signIn(8,"coach")];
+    await inspectSessions(coach);
     const dialog=p.getByRole("dialog");
     const open=button(p,"Перевыпустить код · "+roster.people[0].name+" · Тренер");
     const field=dialog.locator("#reissue-code");
@@ -66,7 +104,10 @@ async function scenario(engine,width) {
     await button(dialog,"Повторить").click();
     await field.waitFor();
     await expect(dialog.getByRole("heading")).toBeFocused();
-    await expect(dialog).toContainText("Финансы");
+    await expect(dialog.getByText(roster.people[0].name,{exact:true})).toBeVisible();
+    await expect(dialog.locator("form b")).toHaveText(["Тренер","Финансы"]);
+    await expect(verify).not.toBeChecked();
+    await expect(field).toBeEmpty();
     await audit("review");
     await submit.press("Enter");
     assert.equal(writes,0);
@@ -96,7 +137,7 @@ async function scenario(engine,width) {
     await button(dialog,"Закрыть и скрыть").click();
     await expect(open).toBeFocused();
     assert.equal(writes,2);
-    for(const device of [coach,finance]) {
+    for(const device of [coach,finance,...more]) {
       await device.reload();
       await device.locator("#staff-code").waitFor();
     }
@@ -135,7 +176,7 @@ async function scenario(engine,width) {
     await button(p,"Выйти").press("Enter");
     await p.locator("#staff-code").waitFor();
     assert.deepEqual(errors,[]);
-    console.log(engine.name(),width,"owner review, confirmation, two assignments, restart of access, lost response and axe OK");
+    console.log(engine.name(),width,"selected session, both cancellations, owner review, four sessions, two assignments, restart of access, lost response and axe OK");
   } finally { await browser.close(); }
 }
 

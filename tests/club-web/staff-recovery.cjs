@@ -1,0 +1,161 @@
+// Replaces a generated employee code. Only run against a fresh linked-roster.json with --channel-links.
+const {chromium,webkit,expect}=require("@playwright/test");
+const {AxeBuilder}=require("@axe-core/playwright");
+const {readFileSync}=require("node:fs");
+const path=require("node:path");
+const assert=require("node:assert/strict");
+assert(process.argv.includes("--disposable"),"Use a disposable club");
+const port=process.env.CLUB_TEST_PORT;
+assert.match(port,/^[1-9]\d{0,4}$/);
+const base="http://127.0.0.1:"+port+"/club/staff";
+const text=readFileSync(process.env.CLUB_TEST_CODES,"utf8").replaceAll("\r\n","\n");
+assert(text.startsWith("MiGO · "+base+"\n"));
+const codes=text.match(/^[a-f0-9]{24}$/gm);
+assert.equal(codes?.length,9);
+const button=(p,name)=>p.getByRole("button",{name,exact:true});
+const endpoint=base+"/recovery";
+const policy="Восстановление кода";
+const action="Восстановить код";
+
+async function scenario(engine,width,provider,lost) {
+  const browser=await engine.launch(engine===chromium?{channel:"chrome"}:{});
+  const errors=[];
+  try {
+    async function signIn(index,role) {
+      const ctx=await browser.newContext({locale:"ru-RU",viewport:{width,height:820},
+        reducedMotion:width===320 ? "reduce" : "no-preference"});
+      ctx.setDefaultTimeout(12000);
+      const page=await ctx.newPage();
+      page.on("pageerror",error=>errors.push(error.name));
+      await page.goto(base);
+      await page.locator("#staff-code").fill(codes[index]);
+      await button(page,"Войти").click();
+      if(role) {
+        const assignment=page.locator("#login-assignment");
+        await expect(assignment).toBeFocused();
+        await assignment.selectOption(role);
+        await button(page,"Войти").click();
+      }
+      await button(page,"Выйти").waitFor();
+      return page;
+    }
+    const owner=await signIn(0);
+    const coach=await signIn(8,"coach");
+    const finance=await signIn(8,"finance");
+    const settings=owner.getByRole("dialog"),panel=coach.getByRole("dialog");
+    let issued=0;
+    coach.on("request",r=>{if(r.url()===endpoint && r.postDataJSON().action==="simulate") issued++;});
+    async function audit(page,label) {
+      const d=page.getByRole("dialog");
+      await page.evaluate(()=>document.fonts.ready);
+      assert(await d.evaluate(el=>el.scrollWidth<=el.clientWidth &&
+        document.documentElement.scrollWidth<=innerWidth &&
+        [...el.querySelectorAll("button,input")].every(b=>b.offsetHeight>=44) &&
+        el.contains(document.activeElement)));
+      if (process.env.CLUB_SCREENSHOTS)
+        await page.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"recovery-"+label+"-"+width+".png"),
+          maskColor:"#505954",mask:[page.locator("input[type=password]:visible, [translate=no]:visible")]});
+      const {violations}=await new AxeBuilder({page}).analyze();
+      assert.deepEqual(violations.map(v=>v.id),[]);
+    }
+    await button(coach,"Мессенджеры").press("Enter");
+    await button(panel,"Привязать "+provider).click();
+    await button(panel,"Подтвердить "+provider).click();
+    await button(panel,"Отключить "+provider).waitFor();
+    await button(panel,"Закрыть").press("Enter");
+    await button(coach,action).press("Enter");
+    await button(panel,"Закрыть").waitFor();
+    await expect(button(panel,"Через "+provider)).toHaveCount(0);
+    await coach.keyboard.press("Escape");
+    await expect(button(coach,action)).toBeFocused();
+    await owner.route(endpoint,r=>r.fulfill({status:503,body:""}),{times:1});
+    await button(owner,policy).press("Enter");
+    await button(settings,"Проверить правило").press("Enter");
+    const allow=button(settings,"Разрешить через мессенджер");
+    await allow.waitFor();
+    await expect(settings.getByRole("heading")).toBeFocused();
+    await audit(owner,"default");
+    await allow.press("Enter");
+    const own=settings.locator("#recover-code");
+    await expect(own).toBeFocused();
+    await own.fill(codes[4]);
+    await own.press("Enter");
+    await settings.getByText(/Код не подошёл/).waitFor();
+    await expect(own).toBeFocused();
+    await expect(own).toBeEmpty();
+    await audit(owner,"error");
+    await own.fill(codes[0]);
+    await button(settings,"Разрешить").press("Enter");
+    await settings.getByText("Правило клуба сохранено.").waitFor();
+    await button(settings,"Закрыть").press("Enter");
+    await expect(button(owner,policy)).toBeFocused();
+    async function preview() {
+      await expect(panel).toHaveCount(0);
+      await button(coach,action).press("Enter");
+      await expect(panel.getByRole("heading",{name:policy})).toBeFocused();
+      await button(panel,"Через "+provider).press("Enter");
+      await expect(panel.getByRole("heading",{name:"Заменить личный код?"})).toBeFocused();
+      await expect(panel.locator("b")).toHaveText(["Тренер","Финансы"]);
+      await expect(panel.getByText(/по Новосибирску/)).toBeVisible();
+    }
+    await preview();
+    await audit(coach,"confirm");
+    await coach.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(button(coach,action)).toBeFocused();
+    assert.equal(issued,0);
+    await preview();
+    if(lost) await coach.route(endpoint,async route=>{
+      const response=await route.fetch();
+      assert.equal(response.status(),200);
+      await route.fulfill({status:200,body:"{"});
+    },{times:1});
+    await button(panel,"Подтвердить в "+provider).press("Enter");
+    await expect(panel.getByRole("heading",{name:lost?"Ответ не получен":"Личный код заменён"})).toBeFocused();
+    await expect(coach.locator("[data-staff-view]")).toHaveCount(0);
+    await expect(panel.locator("[translate=no]")).toHaveCount(0);
+    await audit(coach,lost?"lost":"issued");
+    if(!lost) {
+      await button(panel,"Показать код").press("Enter");
+      const next=await panel.locator("[translate=no]").innerText();
+      assert(/^[a-f0-9]{24}$/.test(next) && !codes.includes(next) && !coach.url().includes(next));
+      codes[8]=next;
+      await coach.keyboard.press("Escape");
+      await button(panel,"Вернуться к выдаче").click();
+      await expect(panel.locator("[translate=no]")).toHaveCount(0);
+    }
+    await button(panel,"Ко входу").press("Enter");
+    if(!lost) await button(panel,"Закрыть и скрыть").click();
+    await expect(coach.locator("#staff-code")).toBeFocused();
+    assert.equal(issued,1);
+    await finance.reload();
+    await finance.locator("#staff-code").waitFor();
+    if(!lost) {
+      const fresh=await signIn(8,"finance");
+      await fresh.getByRole("link",{name:"Сверка платежей"}).waitFor();
+      await button(fresh,"Выйти").click();
+      await fresh.locator("#staff-code").waitFor();
+    }
+    await button(owner,policy).press("Enter");
+    await button(settings,"Отключить восстановление").click();
+    await expect(own).toBeFocused();
+    await own.fill(codes[0]);
+    await button(settings,"Отключить").press("Enter");
+    await settings.getByText("Правило клуба сохранено.").waitFor();
+    await allow.waitFor();
+    await button(settings,"Закрыть").press("Enter");
+    await button(owner,"Выйти").click();
+    await owner.locator("#staff-code").waitFor();
+    assert.deepEqual(errors,[]);
+    console.log(engine.name(),width,provider,lost?"lost response":"new access","owner policy, two roles, retry, focus and axe OK");
+  } finally {await browser.close();}
+}
+
+(async()=>{
+  await scenario(chromium,1440,"MAX",false);
+  await scenario(webkit,320,"Telegram",process.argv.includes("--lost"));
+})().catch(error=>{
+  console.error(error.name,String(error.message).split("\n").slice(0,4).join(" ").replace(/[a-f0-9]{12,}/gi,"…"),
+    error.stack?.split("\n").filter(l=>l.includes("staff-recovery.cjs")).slice(-2));
+  process.exitCode=1;
+});

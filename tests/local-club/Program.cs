@@ -85,6 +85,25 @@ if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff" or "-
             return;
         }
     }
+    if (format==5)
+    {
+        await using var exists = new NpgsqlCommand("SELECT to_regclass('club.recovery_group') IS NOT NULL",saved);
+        if (await exists.ExecuteScalarAsync() is true)
+        {
+            var links = new StaffLinks(Environment.GetEnvironmentVariable("CLUB_STAFF_LINKS"));
+            await Run(saved,"DELETE FROM club.recovery_group");
+            foreach (var group in links.Groups)
+            {
+                await using var sync = new NpgsqlCommand("""
+                    INSERT INTO club.recovery_group(tenant,venue,account_id,leader)
+                    SELECT 1,1,member,$1 FROM unnest($2::uuid[]) AS u(member)
+                    """,saved);
+                sync.Parameters.AddWithValue(group.Credentials[0][0].Account);
+                sync.Parameters.AddWithValue(group.Subjects.Select(s=>s.Account).ToArray());
+                await sync.ExecuteNonQueryAsync();
+            }
+        }
+    }
     await using var close = new NpgsqlCommand("""
         UPDATE club.tariff_session SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL
         """,saved);
@@ -194,7 +213,7 @@ await using (var setup = await init.BeginTransactionAsync())
             keys.Parameters.AddWithValue(Required("CLUB_CONSENT_PASSWORD"));
             keys.Parameters.AddWithValue(Required("CLUB_WRITER_PASSWORD"));
             await keys.ExecuteNonQueryAsync();
-            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql", "link-reader.sql", "channel-removal.sql", "channel-login.sql" })
+            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql", "link-reader.sql", "channel-removal.sql", "channel-login.sql", "channel-recovery.sql" })
             {
                 using var sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)!);
                 await Run(init,await sql.ReadToEndAsync());

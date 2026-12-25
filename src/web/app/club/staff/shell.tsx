@@ -7,6 +7,7 @@ import { Poster, Wordmark } from "../club-art";
 import { clock } from "../club-schedule";
 import { clubFetch } from "../contract";
 import { Messengers } from "./messengers";
+import { Recovery, RecoveryResult } from "./recovery";
 import { Reissue } from "./reissue";
 import { PersonalSessions } from "./sessions";
 import { LoginSettings } from "./login-policy";
@@ -381,6 +382,8 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
   const heading = useRef<HTMLHeadingElement>(null);
   const focusDashboard = useRef(false);
   const rechecking = useRef<{view:string; message:string} | null>(null);
+  const replacing = useRef(false);
+  const [replacement,setReplacement] = useState<string>();
   const broadcast = useRef<BroadcastChannel | null>(null);
   const announce = () => broadcast.current?.postMessage("refresh");
 
@@ -391,11 +394,11 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
     // Even when the newest reply matches the page it supersedes older replies.
     let latest = 0;
     async function check() {
-      if (document.hidden && user !== undefined) return;
+      if (replacing.current || (document.hidden && user !== undefined)) return;
       const reading = ++latest;
       try {
         const current: Staff = await send({ action: "current" }, signal);
-        if (signal.aborted || reading !== latest) return;
+        if (signal.aborted || reading !== latest || replacing.current) return;
         if (user === undefined) {
           if (rechecking.current) {
             const previous = rechecking.current;
@@ -407,7 +410,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
         } else if (user?.view !== current.view) window.location.replace(home);
         else if (user.roles?.join() !== current.roles?.join()) setUser(current);
       } catch (error) {
-        if (signal.aborted || reading !== latest) return;
+        if (signal.aborted || reading !== latest || replacing.current) return;
         if (error instanceof Error && error.message === "403") {
           if (user || rechecking.current) setNotice("Сеанс завершён. Войдите снова.");
           rechecking.current = null;
@@ -467,6 +470,12 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
     finally { setBusy(false); }
   }
 
+  if (replacement!==undefined) return <RecoveryResult code={replacement} close={()=>{
+    setReplacement(undefined);
+    replacing.current=false;
+    setNotice(replacement ? "Войдите с новым личным кодом." : "Если код изменился, обратитесь к владельцу клуба.");
+  }}/>;
+
   if (offline || user === undefined) return <div className={c.club}>
     <main className={c.main}><p role="status">{offline ? "Не удалось проверить доступ." : "Проверяем доступ…"}</p>
       {offline && <button onClick={() => window.location.reload()}>Повторить</button>}</main>
@@ -494,6 +503,14 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
                 onDenied={()=>recheckAccess(checkSessions)} onOpen={()=>{ if (notice===checkSessions) setNotice(""); }}/>}
               {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user} onDenied={()=>recheckAccess(checkLinks)}
                 onOpen={() => { if (notice === checkLinks) setNotice(""); }}/>}
+              {user.staffRecovery && <Recovery key={"recovery-"+user.view} user={user}
+                onDenied={()=>recheckAccess("Проверьте доступ и правила восстановления кода.")}
+                onBusy={active=>{replacing.current=active;}}
+                onDone={code=>{
+                  announce();
+                  setUser(null);
+                  setReplacement(code);
+                }}/>}
               {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}
                 onDenied={()=>recheckAccess(checkSettings)} onOpen={()=>{ if (notice===checkSettings) setNotice(""); }}/>}
             </div>

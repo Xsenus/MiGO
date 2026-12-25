@@ -403,6 +403,71 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
                 launcher.run(args, clean, root, state=state, verify=separate)
 
 
+def verify_paused_reissue(source, old, clean, original):
+    """Start from an extra copy. Pause the primary coach before upgrading, keep finance usable."""
+    expected, codes = original
+    paused = source.with_name("paused")
+    target = source.with_name("paused-copy")
+    shutil.copytree(source, paused)
+    args = SimpleNamespace(append_staff=None, staff_codes=None, database_only=False, port=3137)
+    access = dict(action="access", person=5, role="coach", revision=1, enabled=False)
+    team = [dict(m, revision=2, enabled=False) if m["person"] == 5 else m for m in expected["team"]]
+    replacement = []
+
+    def finance_only(post, code):
+        select = dict(action="login", code=code)
+        require(post("/staff", select) == dict(signedIn=False, roles=["finance"]), "Unexpected enabled role")
+        post("/staff", dict(select, assignment="coach"), expected=403)
+        money = post("/staff", dict(select, assignment="finance"))
+        post("/report", dict(actor="finance"), money)
+        return money
+
+    def suspend(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        check_roster(team, post("/staff", access, login(0))["members"])
+        finance_only(post, codes[4])
+
+    def issue(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        owner = login(0)
+        check_roster(team, post("/staff", dict(action="team"), owner)["members"])
+        money = finance_only(post, codes[4])
+        endpoint = "/staff/reissue"
+        preview = dict(action="preview", role="finance", person=7, revision=1)
+        review = post(endpoint, preview, owner)
+        require([(m["person"], m["role"], m["enabled"]) for m in review["members"]]
+                == [(5, "coach", False), (7, "finance", True)], "Suspended role missing from review")
+        request = dict(preview, action="issue", version=review["version"], verified=True, code=codes[0])
+        replacement.append(post(endpoint, request, owner)["code"])
+        post("/report", dict(actor="finance"), money, 403)
+        login(4, 403)
+        login(6, 403)
+        finance_only(post, replacement[0])
+
+    def resume(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        owner = login(0)
+        check_roster(team, post("/staff", dict(action="team"), owner)["members"])
+        finance_only(post, replacement[0])
+        restored = post("/staff", dict(access, revision=2, enabled=True), owner)["members"]
+        check_roster([dict(m, revision=3) if m["person"] == 5 else m for m in expected["team"]], restored)
+        who = profile(post, replacement[0])
+        require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, login(5))]
+                == expected["lessons"], "Changed personal schedules after reactivation")
+        if "imported_row" in expected:
+            require(post(LINKS, STATUS, who)["channels"][0] == expected["imported_row"], "Changed link after pause")
+
+    with patch.object(launcher, "ROOT", old), installation(paused, None, old) as state:
+        launcher.run(args, clean, paused, state=state, verify=suspend)
+    before = snapshot(paused)
+    upgrade(paused, target, reissue_format=expected["version"])
+    for probe in (issue, resume):
+        with installation(target, None, launcher.ROOT) as state:
+            launcher.run(args, clean, target, state=state, verify=probe)
+    require(before == snapshot(paused), "Source with suspended coach changed")
+    print("Suspended coach, active finance, reissue, restart, explicit resume and personal lessons OK.")
+
+
 def check(old, version, devices=False, reissue=False):
     from_three = version == 3 and not (devices or reissue)
     feature = dict(login_settings=version == 5)
@@ -451,6 +516,8 @@ def check(old, version, devices=False, reissue=False):
                 require(result == wanted and reopen(target)["format"] == f"local-club/{wanted}", "Wrong target")
                 print(f"Stopped copy {version} to {result} plus verification: {monotonic()-start:.2f}s")
                 verify_copy(target, clean, own, other, source == one, devices=devices, reissue=reissue)
+        if reissue:
+            verify_paused_reissue(one, old, clean, left)
         require(before == [snapshot(one), snapshot(two)], "Source changed")
         backup = base / "rollback"
         shutil.copytree(two if version == 2 else one, backup)
@@ -466,6 +533,85 @@ def check(old, version, devices=False, reissue=False):
     print("LocalClub", version, "upgrade: two clubs, accounts, schedules, D2, refusals and rollback OK.")
 
 
+def check_channel_recovery(old):
+    """Two v5 installations with an existing MAX binding, with and without offline grouping."""
+    clean = launcher.clean_environment()
+    endpoint = "/staff/recovery"
+    policy = dict(action="policy", actor="coach")
+    save = dict(action="save", actor="owner", revision=1, allowed=True)
+    args = SimpleNamespace(append_staff=None, staff_codes=None, database_only=False, port=3137)
+    with TemporaryDirectory(prefix="migo-recovery-upgrade-") as tmp:
+        base = Path(tmp).resolve()
+        one, two = base / "one", base / "two"
+        left = create(old, clean, one, True, 5)
+        right = create(old, clean, two, False, 5)
+        before = [snapshot(one), snapshot(two)]
+        recovered = {}
+
+        def verify(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            owner = login(0)
+            who = profile(post, codes[4])
+            require(post(endpoint, policy, who) == dict(revision=1, allowed=False), "Unexpected opt-in on copy")
+            post(endpoint, policy, foreign[0]["old"], 403)
+            post(endpoint, dict(save, code=foreign[1][0]), owner, 400)
+            row = post(LINKS, STATUS, who)["channels"][0]
+            require(row == expected["imported_row"], "Changed existing MAX binding")
+            preview = dict(action="preview", actor="coach", provider="Max", version=row["version"])
+            post(endpoint, preview, who, 403)
+            post(endpoint, dict(save, code=codes[0]), owner)
+            post(endpoint, dict(preview, version=foreign[0]["imported_row"]["version"]), who, 409)
+            if linked:
+                # The confirmed channel is on the retired credential's role.
+                who = post("/staff", dict(action="login", assignment="finance", code=codes[4]))
+                preview = dict(action="preview", actor="finance", provider="Telegram")
+                start = dict(preview, action="start", request=str(uuid4()))
+                intent = post(LINKS, start, who)["channels"][1]["intent"]
+                proof = dict(preview, action="simulate", intent=intent)
+                preview["version"] = post(LINKS, proof, who)["channels"][1]["version"]
+            review = post(endpoint, preview, who)
+            require([r["role"] for r in review["members"]] == (["coach","finance"] if linked else ["coach"]),
+                    "Wrong assignments on upgraded copy")
+            issue = dict(preview, action="simulate", request=review["request"], confirmed=True)
+            recovered["code"] = post(endpoint, issue, who)["code"]
+            login(4, 403)
+            if linked:
+                login(6, 403)
+            else:
+                login(6)
+
+        def restart(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            who = profile(post, recovered["code"])
+            check_roster(expected["team"], post("/staff", dict(action="team"), login(0))["members"])
+            require(post(endpoint, policy, who) == dict(revision=2, allowed=True), "Lost opt-in")
+            require(post(LINKS, STATUS, who)["channels"][0] == expected["imported_row"], "Lost earlier binding")
+            require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, login(5))]
+                    == expected["lessons"], "Changed lessons")
+            if linked:
+                money = post("/staff", dict(action="login", assignment="finance", code=recovered["code"]))
+                post("/report", dict(actor="finance"), money)
+
+        for source, (expected, codes), foreign, linked in ((one, left, right, True), (two, right, left, False)):
+            target = base / (source.name + "-copy")
+            require(upgrade(source, target, recovery=True) == 5, "Wrong recovery upgrade")
+            for probe in (verify, restart):
+                with installation(target, None, launcher.ROOT) as state:
+                    launcher.run(args, clean, target, state=state, verify=probe)
+            try:
+                upgrade(target, base / "again", recovery=True)
+            except ValueError:
+                require(not (base / "again").exists(), "Left partial copy")
+            else:
+                raise AssertionError("Recovery upgrade applied twice")
+        require(before == [snapshot(one), snapshot(two)], "Source changed after recovery upgrade")
+        backup = base / "rollback"
+        shutil.copytree(one, backup)
+        with patch.object(launcher, "ROOT", old):
+            verify_copy(backup, clean, left, right, True, rollback=True)
+    print("Recovery upgrade, two clubs, opt-in, MAX and Telegram, secondary role, restart and rollback OK.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     builds = parser.add_mutually_exclusive_group(required=True)
@@ -477,7 +623,10 @@ if __name__ == "__main__":
     builds.add_argument("--devices-v5-repo", type=Path)
     builds.add_argument("--reissue-v3-repo", type=Path)
     builds.add_argument("--reissue-v5-repo", type=Path)
+    builds.add_argument("--recovery-v5-repo", type=Path)
     args = parser.parse_args()
+    if args.recovery_v5_repo:
+        check_channel_recovery(args.recovery_v5_repo.resolve(strict=True))
     for version, repo in ((3, args.reissue_v3_repo), (5, args.reissue_v5_repo)):
         if repo:
             check(repo.resolve(strict=True), version, reissue=True)
