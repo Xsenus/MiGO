@@ -2,7 +2,8 @@ import { cookies } from "next/headers";
 
 // The disposable runner binds both processes to 127.0.0.1. No browser-supplied URL,
 // forwarding headers, or query parameters reach the private API.
-export async function forwardLocal(request: Request, path: "/local/club/staff/links" | "/local/club/staff" | "/local/club" | "/local/club/report" | "/local/club/play" | "/local/club/lines" | "/local/club/options" | "/local/club/people" | "/local/club/channels" | "/local/club/tariffs") {
+type PairPath = "/local/club/staff/channel/request" | "/local/club/staff/channel/start" | "/local/club/staff/channel";
+export async function forwardLocal(request: Request, path: PairPath | "/local/club/staff/links" | "/local/club/staff" | "/local/club" | "/local/club/report" | "/local/club/play" | "/local/club/lines" | "/local/club/options" | "/local/club/people" | "/local/club/channels" | "/local/club/tariffs") {
   const { CLUB_KEY: key, CLUB_WEB_PORT: web, CLUB_API_PORT: api } = process.env;
   const host = "127.0.0.1:" + web;
   const headers = request.headers;
@@ -21,10 +22,20 @@ export async function forwardLocal(request: Request, path: "/local/club/staff/li
     const staffName = "migo-staff-" + web;
     const staff = jar.get(staffName)?.value ?? "";
     const view = headers.get("x-club-view") ?? "";
+    const opening = path === "/local/club/staff/channel/request";
+    const loggingIn = path === "/local/club/staff/channel";
+    const approving = path === "/local/club/staff/channel/start";
+    const pair = headers.get("x-club-pair");
+    const cookie = "migo-request-" + web;
+    const asking = jar.get(cookie)?.value ?? "";
+    if ((approving || loggingIn || (opening && pair !== null)) && !/^[1-9]\d{7}$/.test(pair ?? ""))
+      return Response.json({ error: "invalid" }, { status: 400 });
     const upstream = await fetch("http://127.0.0.1:" + api + path, {
       method: "POST",
       body: await request.text(),
       headers: { "Content-Type": "application/json", "X-Club-Key": key,
+        ...((loggingIn || opening || approving) && pair ? { "X-Club-Pair": pair } : {}),
+        ...((loggingIn || opening) && /^[a-f0-9]{32}$/.test(asking) ? { "X-Club-Channel": asking } : {}),
         ...(/^[a-f0-9]{32}$/.test(staff) ? { "X-Club-Staff": staff } : {}),
         ...(/^[a-f0-9]{32}$/.test(view) ? { "X-Club-View": view } : {}),
         ...(/^[A-F0-9]{64}$/.test(token) ? { "X-Club-Session": token } : {}) },
@@ -34,7 +45,12 @@ export async function forwardLocal(request: Request, path: "/local/club/staff/li
     });
     if (upstream.status >= 500) throw new Error("unavailable");
     const device = upstream.headers.get("X-Club-Staff");
-    if (path === "/local/club/staff" && upstream.ok && device && (device === "clear" || /^[a-f0-9]{32}$/.test(device))) {
+    if (opening && !pair && upstream.ok) {
+      const handle = upstream.headers.get("X-Club-Channel");
+      if (!handle || !/^[a-f0-9]{32}$/.test(handle)) throw new Error("unavailable");
+      jar.set(cookie,handle,{ httpOnly:true, sameSite:"strict", path:"/club/staff/channel", maxAge:120 });
+    }
+    if ((loggingIn || path === "/local/club/staff") && upstream.ok && device && (device === "clear" || /^[a-f0-9]{32}$/.test(device))) {
       jar.set(staffName, device === "clear" ? "" : device, {
         httpOnly: true, sameSite: "strict", path: "/club", maxAge: device === "clear" ? 0 : 1800,
       });

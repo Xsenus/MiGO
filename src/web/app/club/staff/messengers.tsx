@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { clubFetch } from "../contract";
+import { ApproveDevice } from "./device";
 import { roles, type Staff } from "./access";
 import c from "../club.module.css";
 import s from "./staff.module.css";
@@ -220,6 +221,9 @@ export function Messengers({ user }: { user: Staff }) {
               {channel.confirmed && policy?.allowed &&
                 <button id={"disconnect-"+channel.provider} disabled={busy} aria-label={"Отключить "+label}
                   onClick={event => begin({ action: "remove", channel }, event.currentTarget)}>Отключить</button>}
+              {channel.confirmed && channel.version && <ApproveDevice key={channel.version} actor={user.actor}
+                provider={channel.provider} version={channel.version} blocked={busy} opened={() => setNotice(undefined)}
+                refresh={() => void send("status")}/>}
               {notice?.provider === channel.provider && message}
               {!channel.confirmed && (channel.intent ?
                 <div className={s.rowActions}>

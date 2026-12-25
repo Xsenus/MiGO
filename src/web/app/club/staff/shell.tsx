@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { ChannelRules, DeviceLogin } from "./device";
 import { usePathname } from "next/navigation";
 import { Poster, Wordmark } from "../club-art";
 import { clock } from "../club-schedule";
@@ -35,6 +36,15 @@ async function send(body: object, signal?: AbortSignal) {
 
 function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: string }) {
   const [notice, setNotice] = useState(message);
+  const channelRules = useContext(ChannelRules);
+  const [alternate, setAlternate] = useState(false);
+  const returnToCode = useRef(false);
+  useEffect(() => {
+    if (!alternate && returnToCode.current) {
+      input.current?.focus();
+      returnToCode.current = false;
+    }
+  }, [alternate]);
   const retryFocus = useRef(false);
   const assignment = useRef<HTMLSelectElement>(null);
   const [choices, setChoices] = useState<Staff["roles"]>();
@@ -66,14 +76,17 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
   }
 
   return <div className={c.club}>
-    <a className={c.skip} href="#staff-code">К личному коду</a>
+    <a className={c.skip} href={alternate ? "#device-title" : "#staff-code"}>{alternate ? "К подтверждению" : "К личному коду"}</a>
     <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <a href="/club/login">Вход для игрока</a>
     </header>
     <main className={s.login}>
       <Poster staff/>
-      <form className={s.form} onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
+      {alternate ? <DeviceLogin onLogin={onLogin} back={() => {
+        returnToCode.current = true;
+        setAlternate(false);
+      }}/> : <form className={s.form} onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
         <h2>Вход для сотрудников</h2>
         <p>Скопируйте свой код из файла доступа к тестовому клубу.</p>
         <label htmlFor="staff-code">Личный код</label>
@@ -90,8 +103,13 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
         </>}
         <div id="login-note" role="alert" className={s.error}>{notice}</div>
         <button type="submit" className={c.primary} disabled={busy}>{busy ? "Проверяем…" : "Войти"}</button>
+        {channelRules.length>0 && <button type="button" disabled={busy} onClick={() => {
+          setChoices(undefined);
+          setNotice("");
+          setAlternate(true);
+        }}>Войти через мессенджер</button>}
         <small>Сеанс действует 30 минут. На общем устройстве выйдите из кабинета после работы.</small>
-      </form>
+      </form>}
     </main>
   </div>;
 }

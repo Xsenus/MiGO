@@ -93,6 +93,8 @@ internal static class ClubEndpoints
         {
             if (!staff.Enabled || !staff.SupportsRemoval) throw new InvalidOperationException("Requires LocalClub v5.");
             var channel = new ClubChannelSignIn(rules);
+            routes.MapPost("/staff/channel/request", (HttpContext http, CancellationToken ct) =>
+                ClubStore.PairChannel(http,channel,ct)).ExcludeFromDescription();
             routes.MapPost("/staff/channel/start", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.StartChannelSignIn(http,channel,ct)).ExcludeFromDescription();
             routes.MapPost("/staff/channel", (HttpContext http, ClubStore store, CancellationToken ct) =>
