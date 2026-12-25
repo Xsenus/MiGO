@@ -101,7 +101,19 @@ function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
-  useEffect(() => { if (notice && !busy && !uncertain) input.current?.select(); }, [notice, busy, uncertain]);
+  const [opened, setOpened] = useState<Staff["roles"]>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const confirm = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (busy) return;
+    if (uncertain) { confirm.current?.focus(); return; }
+    // A changed roster invalidates an idle draft only. A submitted switch
+    // must keep its original target and recovery state until resolved.
+    if (dialog.current?.open && opened?.join() !== user.roles?.join()) {
+      dialog.current.close();
+      (trigger.current ?? document.getElementById("staff-sections"))?.focus();
+    } else if (notice) input.current?.select();
+  }, [notice, busy, uncertain, opened, user.roles]);
 
   async function submit(form: HTMLFormElement) {
     if (busy) return;
@@ -125,13 +137,20 @@ function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff
   }
 
   return <>
-    <button className={s.change} aria-haspopup="dialog" onClick={() => {
+    {user.roles && <button ref={trigger} className={s.change} aria-haspopup="dialog" onClick={() => {
       setNotice("");
+      setOpened(user.roles);
+      input.current?.form?.reset();
       dialog.current?.showModal();
-    }}>Сменить роль</button>
+    }}>Сменить роль</button>}
     <dialog ref={dialog} className={c.review} aria-labelledby="change-title"
       onCancel={event => { if (busy || uncertain) event.preventDefault(); }}
-      onClose={() => { if (input.current) input.current.value = ""; }}>
+      onClose={event => {
+        // A queued close event may arrive after an immediate keyboard reopen.
+        if (event.currentTarget.open) return;
+        setOpened(undefined);
+        if (input.current) input.current.value = "";
+      }}>
       <h2 id="change-title">Смена роли</h2>
       <p>{user.name} · {roles[user.actor]}</p>
       <form className={s.form} aria-busy={busy} onSubmit={event => {
@@ -140,7 +159,7 @@ function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff
       }}>
         <label htmlFor="next-assignment">Новая роль</label>
         <select id="next-assignment" name="assignment" disabled={busy || uncertain}>
-          {user.roles?.filter(role => role !== user.actor).map(role =>
+          {(opened ?? user.roles)?.filter(role => role !== user.actor).map(role =>
             <option key={role} value={role}>{roles[role]}</option>)}
         </select>
         <label htmlFor="change-code">Личный код</label>
@@ -148,7 +167,7 @@ function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff
           spellCheck={false} name="code" required maxLength={64} readOnly={busy || uncertain} aria-describedby="change-note"/>
         <small>В этом браузере роль изменится во всех вкладках. На других устройствах она сохранится.</small>
         <div id="change-note" className={s.error} role="alert">{notice}</div>
-        <button type="submit" className={c.primary} disabled={busy}>
+        <button ref={confirm} type="submit" className={c.primary} disabled={busy}>
           {busy ? "Проверяем…" : uncertain ? "Обновить кабинет" : "Подтвердить смену"}
         </button>
         {!uncertain && <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>Отмена</button>}
@@ -415,7 +434,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
           <div className={s.intro}>
             <p>{roles[user.actor]} · Новосибирск</p>
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
-            {user.roles && <ChangeRole key={user.view + user.roles.join()} user={user} onChange={signedIn}/>}
+            <ChangeRole key={user.view} user={user} onChange={signedIn}/>
             {notice && <p role="alert">{notice}</p>}
           </div>
           <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">
