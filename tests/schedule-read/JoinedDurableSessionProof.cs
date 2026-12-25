@@ -15,6 +15,7 @@ internal static class JoinedDurableSessionProof
     private static readonly Guid OldSession = Id("50000000", 6);
     private static readonly Guid Renewed = Id("50000000", 7);
     private static readonly Guid ShortSession = Id("50000000", 8);
+    private static readonly Guid ReadSession = Id("50000000", 26);
     private static readonly Guid BSession = Id("50000000", 16);
     private static readonly Guid Original = Id("70000000", 6);
     private static readonly Guid NewAdmission = Id("70000000", 7);
@@ -24,12 +25,12 @@ internal static class JoinedDurableSessionProof
     private static readonly Guid Item4 = Id("60000000", 4);
     private static readonly Guid Item5 = Id("60000000", 5);
 
-    internal static async Task<int> RunAsync(string path)
+    internal static async Task<int> RunAsync(string path, bool restored)
     {
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
             return 2;
-        var passwords = new string[5];
+        var passwords = new string[restored ? 4 : 5];
         for (var i = 0; i < passwords.Length; i++)
         {
             var password = await Console.In.ReadLineAsync();
@@ -46,24 +47,54 @@ internal static class JoinedDurableSessionProof
             await using var resolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", passwords[0]);
             await using var reader = PersistentBookingMoveProof.Source(socket, "migo_d2_reader", passwords[1], proveNoReset: true);
             await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d2_writer", passwords[2], proveNoReset: true);
-            await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_d2_revoker_a", passwords[3]);
-            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[4], maxPool: 2);
+            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[^1], maxPool: 2);
             await using var observe = await control.OpenConnectionAsync(ct);
-            await using var block = await control.OpenConnectionAsync(ct);
-            await using var revoke = await revoker.OpenConnectionAsync(ct);
             await PersistentBookingMoveProof.IdentityAsync(observe, socket.Run, "migo_bootstrap", ct);
-            await PersistentBookingMoveProof.IdentityAsync(block, socket.Run, "migo_bootstrap", ct);
-            await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_d2_revoker_a", ct);
             var readPid = await CleanAsync(reader, socket.Run, "migo_d2_reader", ct);
             var writePid = await CleanAsync(writer, socket.Run, "migo_d2_writer", ct);
-            Require(new[] { readPid, writePid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 5,
-                "Не наблюдаются раздельные backend reader, writer, revoker, lock holder и независимой сверки.");
             var ef = new StandEfBookingCas(collectEvidence: true);
             var read = new PostgresVenueBookingRead(resolver, reader, VenueSessionAuthority.Durable);
             var move = new PostgresVenueBookingMove(resolver, writer, ef, VenueSessionAuthority.Durable);
             var a = Scope(A, OldSession);
             var b = Scope(B, BSession);
 
+            if (restored)
+            {
+                stage = "восстановленная база D2, отзыв A и квитанция B";
+                Require(new[] { readPid, writePid, observe.ProcessID }.Distinct().Count() == 3 &&
+                        await SnapshotAsync(observe, A, A1, ct) == new Snapshot(Item1, 3, 2, 2, 2) &&
+                        await SnapshotAsync(observe, A, A2, ct) == new Snapshot(Item3, 1, 0, 0, 0) &&
+                        await SnapshotAsync(observe, B, A1, ct) == new Snapshot(Item5, 2, 1, 1, 1),
+                    "Неверные версии или эффекты в восстановленном кластере.");
+                await AssertAccessDeniedAsync(a, Command(Item2, 1, "d2-initial"));
+                await ReadAsync(b, A1, true);
+                var otherClub = Command(Item5, 1, "d2-other-club");
+                await CheckRestrictedSessionAsync();
+                var matched = await move.ReconcileObservedAsync(b, otherClub, ct);
+                Require(matched is { Phase: VenueBookingMovePhase.Reconciled, Result.Status: VenueBookingMoveStatus.Committed } &&
+                        matched.Result.Receipt == new VenueBookingMoveReceipt(Booking, Item5, 2),
+                    "Квитанция B не совпала после восстановления.");
+                await MoveAsync(b, otherClub, VenueBookingMovePhase.Replayed);
+                await AssertAccessDeniedAsync(Scope(A, Renewed), Command(Item1, 2, "d2-write-first"));
+                await AssertAccessDeniedAsync(Scope(B, OldSession), otherClub);
+                await ReadAsync(b, A1, true);
+                Require(ef.Started == 0 &&
+                        await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
+                        await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
+                    "Повтор после восстановления начал UPDATE или сменил соединение.");
+                Console.WriteLine("Joined session D2: restored A rejects old and renewed sessions, B reconciles and replays its own receipt, no EF update, clean pooled readers and writers.");
+                Console.WriteLine("Joined session D2: restored live A reads A1 only, cannot move or reconcile, unchanged A2 and independent B.");
+                return 0;
+            }
+
+            // The restored cluster never receives the revoker login.
+            await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_d2_revoker_a", passwords[3]);
+            await using var block = await control.OpenConnectionAsync(ct);
+            await using var revoke = await revoker.OpenConnectionAsync(ct);
+            await PersistentBookingMoveProof.IdentityAsync(block, socket.Run, "migo_bootstrap", ct);
+            await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_d2_revoker_a", ct);
+            Require(new[] { readPid, writePid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 5,
+                "Не наблюдаются раздельные backend reader, writer, revoker, lock holder и независимой сверки.");
             stage = "A1/A2/B, права и первая запись";
             var outsideA2 = await SnapshotAsync(observe, A, A2, ct);
             var outsideB = await SnapshotAsync(observe, B, A1, ct);
@@ -187,8 +218,11 @@ internal static class JoinedDurableSessionProof
                 await ObserveWaitAsync(observe, revoke.ProcessID, writePid, advisory: true, removing, ct);
                 Require(await SnapshotAsync(observe, A, A1, ct) == baseline, "Ожидающий отзыв увидел незакоммиченные эффекты.");
                 finish.SetResult();
-                Require(await committing is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed } &&
-                        await removing, "Запись под lock должна завершиться перед ждующим отдельным отзывом.");
+                var committed = await committing;
+                Require(committed is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed } &&
+                        committed.Result.Receipt == new VenueBookingMoveReceipt(Booking, Item1, 3),
+                    "Первый ответ A1 до отзыва должен содержать квитанцию именно этой брони, позиции и версии.");
+                Require(await removing, "После записи должен завершиться ожидающий отзыв сессии.");
                 await late.CommitAsync(ct);
             }
             finally
@@ -201,6 +235,23 @@ internal static class JoinedDurableSessionProof
             Require(await SnapshotAsync(observe, A, A2, ct) == outsideA2 &&
                     await SnapshotAsync(observe, B, A1, ct) == outsideB, "Независимые A2/B изменены.");
             await ReadAsync(b, A1, true);
+            stage = "действующая сессия A, смена полномочий и соседний филиал";
+            await IssueAsync(block, NewAdmission, ReadSession, createAdmission: false, "1 hour", ct);
+            await MoveAsync(Scope(A, ReadSession), later, VenueBookingMovePhase.Replayed);
+            await using (var tx = await block.BeginTransactionAsync(ct))
+            {
+                await SetControlScopeAsync(block, tx, ct);
+                await using var restrict = new NpgsqlCommand("""
+                    UPDATE migo_c1_read.venue_grant SET move_allowed=false
+                    WHERE tenant_id=@tenant AND account_id=@account AND venue_id=@venue AND active AND move_allowed
+                    """, block, tx);
+                restrict.Parameters.AddWithValue("tenant", A);
+                restrict.Parameters.AddWithValue("account", Account);
+                restrict.Parameters.AddWithValue("venue", A1);
+                Require(await restrict.ExecuteNonQueryAsync(ct) == 1, "Не отозвано разрешение переноса на A1.");
+                await tx.CommitAsync(ct);
+            }
+            await CheckRestrictedSessionAsync();
             await MoveAsync(b, Command(Item5, 1, "d2-other-club"), VenueBookingMovePhase.Committed);
             Require(ef.Started == 4 && await SnapshotAsync(observe, B, A1, ct) == new Snapshot(Item5, 2, 1, 1, 1) &&
                     await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
@@ -210,13 +261,40 @@ internal static class JoinedDurableSessionProof
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +
                 "PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.");
+            Console.WriteLine("Joined session D2: live A reads A1 only, lost Move denies receipt and new commands, wrong subject and venue denied, B still authorized.");
             return 0;
+
+            async Task CheckRestrictedSessionAsync()
+            {
+                var current = Scope(A, ReadSession);
+                var issued = Command(Item1, 2, "d2-write-first");
+                var newMove = Command(Item2, 3, "d2-read-only");
+                await ReadAsync(current, A1, true);
+                await AssertMoveDeniedAsync(current, issued);
+                await AssertMoveDeniedAsync(current, newMove);
+                // Both A venues have a real booking with this local ID. A2 has no D2 assignment.
+                await AssertAccessDeniedAsync(current, newMove with { Venue = A2, Item = Item3, ExpectedRevision = 1 });
+                var wrong = new VerifiedVenueCalendarContext("fixture-a",
+                    new(ReadSession, new(A, Id("30000000", 7))));
+                await AssertAccessDeniedAsync(wrong, issued);
+                await AssertAccessDeniedAsync(Scope(B, ReadSession), Command(Item5, 1, "d2-other-club"));
+                Require(await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
+                        await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
+                    "После отказов нужны исходные соединения без контекста.");
+                await ReadAsync(current, A1, true);
+                await ReadAsync(b, A1, true);
+                Require(await SnapshotAsync(observe, A, A1, ct) == new Snapshot(Item1, 3, 2, 2, 2) &&
+                        await SnapshotAsync(observe, A, A2, ct) == new Snapshot(Item3, 1, 0, 0, 0),
+                    "Отказ изменил активную или соседнюю площадку.");
+            }
 
             async Task ReadAsync(VerifiedVenueCalendarContext context, Guid venue, bool allowed)
             {
                 var got = await read.ReadObservedAsync(context, venue, Booking, ct);
-                Require(allowed ? got is { Response.Status: ScopedReadStatus.Found, Response.Row: not null,
-                                           Phase: PostgresReadPhase.FinalMatched }
+                // The booking ID repeats across A1, A2 and B. The windows are deliberately distinct.
+                var expected = ExpectedRow(context.Session.Scope.TenantId, venue);
+                Require(allowed ? got is { Response.Status: ScopedReadStatus.Found, Phase: PostgresReadPhase.FinalMatched }
+                                    && got.Response.Row == expected
                                 : got is { Response.Status: ScopedReadStatus.Unavailable, Response.Row: null,
                                            Phase: PostgresReadPhase.NoFinalCheck },
                     "Непредвиденный результат/этап joined чтения D2.");
@@ -227,14 +305,21 @@ internal static class JoinedDurableSessionProof
             {
                 var got = await move.MoveObservedAsync(context, command, ct);
                 var allowed = phase is VenueBookingMovePhase.Committed or VenueBookingMovePhase.Replayed;
-                Require(got.Phase == phase && (allowed ? got.Result is { Receipt: not null, Status: VenueBookingMoveStatus.Committed }
+                var expected = new VenueBookingMoveReceipt(command.Booking, command.Item, command.ExpectedRevision + 1);
+                Require(got.Phase == phase && (allowed ? got.Result.Status == VenueBookingMoveStatus.Committed
+                        && got.Result.Receipt == expected
                     : got.Result is { Receipt: null, Status: VenueBookingMoveStatus.Unavailable }),
                     $"Непредвиденный безопасный этап joined команды: {got.Phase} вместо {phase}.");
             }
 
             async Task AssertAccessDeniedAsync(VerifiedVenueCalendarContext context, VenueBookingMoveCommand known)
             {
-                await ReadAsync(context, A1, false);
+                await ReadAsync(context, known.Venue, false);
+                await AssertMoveDeniedAsync(context, known);
+            }
+
+            async Task AssertMoveDeniedAsync(VerifiedVenueCalendarContext context, VenueBookingMoveCommand known)
+            {
                 await MoveAsync(context, known, VenueBookingMovePhase.FirstAccessDenied);
                 Require(await move.ReconcileObservedAsync(context, known, ct) is
                         { Result.Receipt: null, Result.Status: VenueBookingMoveStatus.Unavailable, Phase: VenueBookingMovePhase.FirstAccessDenied },
@@ -252,6 +337,14 @@ internal static class JoinedDurableSessionProof
             Console.Error.WriteLine($"Joined session: {stage}: {reason}");
             return 1;
         }
+    }
+
+    private static BookingReadRow ExpectedRow(Guid tenant, Guid venue)
+    {
+        int hour = tenant == A && venue == A1 ? 10 : tenant == A && venue == A2 ? 12
+            : tenant == B && venue == A1 ? 14 : throw new ProofFailure("Неизвестная площадка.");
+        var start = new DateTimeOffset(2030, 1, 2, hour, 0, 0, TimeSpan.Zero);
+        return new(Booking, new(start, start.AddHours(1)), ReadBookingState.Confirmed);
     }
 
     private static async Task<int> CleanAsync(NpgsqlDataSource source, string run, string role, CancellationToken ct)
