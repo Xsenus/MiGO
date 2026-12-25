@@ -275,6 +275,7 @@ internal static class ChannelLinkProof
         Require(!await Has(a,max,52) && !await Has(b,max) && !await Has(peer,max),"separate clubs");
         await Counts(4,3);
         var result = await ExerciseConsent(control,issuer,consent,store,input,a,b,peer,other);
+        await SessionCap(control,issuer,routes,consent,a,other);
         await Counts(5+result,4+result);
         await using var raw = writer.CreateCommand("""
             SELECT NOT EXISTS(SELECT FROM migo_channel.intent) AND NOT EXISTS(SELECT FROM migo_channel.binding)
@@ -284,6 +285,46 @@ internal static class ChannelLinkProof
             """);
         Require(await raw.ExecuteScalarAsync() is true,"unbound connection or role");
         Console.WriteLine("PG18 D2: two clubs, both channels, wrong intent, clock, 8 confirmations, conflict and queued revoke OK.");
+    }
+
+    private static async Task SessionCap(NpgsqlConnection control,NpgsqlDataSource issuer,StandChannelVerifier routes,
+        PostgresChannelConsent consent,StandSessionSelection owner,StandSessionSelection other)
+    {
+        var wide = new PostgresChannelConsent(issuer,routes,TimeSpan.FromHours(1));
+        var subject = new StandExternalIdentity(StandIdentityProvider.Telegram,Id(51),Id(62));
+        var request = Id(205);
+        var token = CancellationToken.None;
+        var capped = await wide.BeginAsync(owner,Id(41),request,subject,token)
+            ?? throw new InvalidOperationException("capped intent missing");
+
+        async Task<(DateTime Start,DateTime End)> Window()
+        {
+            await using var q = new NpgsqlCommand("""
+                SELECT i.starts_at,i.expires_at FROM migo_channel.intent i
+                JOIN migo_session_store.verified_session s USING(tenant_id,session_id,account_id,admission_id)
+                WHERE i.tenant_id=$1 AND i.account_id=$2 AND i.request_id=$3 AND i.intent_id=$4
+                    AND i.session_id=$5 AND i.expires_at=s.expires_at AND i.starts_at<i.expires_at
+                    AND i.expires_at<i.starts_at+interval '1 hour'
+                """,control);
+            q.Parameters.AddWithValue(owner.Scope.TenantId);
+            q.Parameters.AddWithValue(owner.Scope.AccountId);
+            q.Parameters.AddWithValue(request);
+            q.Parameters.AddWithValue(capped);
+            q.Parameters.AddWithValue(owner.SessionId);
+            await using var row = await q.ExecuteReaderAsync();
+            Require(await row.ReadAsync(),"session cap missing");
+            return (row.GetDateTime(0),row.GetDateTime(1));
+        }
+
+        var original = await Window();
+        Require(await wide.BeginAsync(owner,Id(41),request,subject,token)==capped && await Window()==original &&
+            await consent.BeginAsync(owner,Id(41),request,subject,token)==capped && await Window()==original,
+            "session cap and immutable retry window");
+        Require(await wide.BeginAsync(other,Id(41),request,subject,token) is null &&
+            await wide.WithdrawAsync(owner,Id(41),capped,token) &&
+            await wide.BeginAsync(owner,Id(41),request,subject,token) is null && await Window()==original,
+            "closed request cannot revive");
+        Console.WriteLine("D2 consent: session cap, unchanged start and expiry on both retries, withdrawal OK.");
     }
 
     private static async Task<int> ExerciseConsent(NpgsqlConnection control,NpgsqlDataSource issuer,
