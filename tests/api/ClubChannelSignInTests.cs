@@ -60,6 +60,63 @@ public sealed class ClubChannelSignInTests
         Assert.Equal("Proof",p.ToString());
     }
 
+    private sealed class Clock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = Start;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public void OnlyTheRequestingBrowserCanRedeemItsOwnApprovedNumber()
+    {
+        var clock = new Clock();
+        var pairs = new ClubChannelPairs(clock);
+        var a = pairs.Open("coach","Max",Guid.Empty);
+        var b = pairs.Open("coach","Max",Guid.Empty);
+        var p = Approval(Start);
+        clock.Now = p.Created;
+        Assert.Equal("waiting",Assert.Throws<ClubFailure>(() => pairs.Take(a.Number,a.Device)).Code);
+        Assert.Throws<ClubFailure>(() => pairs.Challenge(a.Number,"coach","Telegram"));
+        Assert.Throws<ClubFailure>(() => pairs.Challenge(a.Number,"finance","Max"));
+        Assert.Throws<ClubFailure>(() => pairs.Approve(a.Number,p));
+        var challenge = pairs.Challenge(a.Number,"coach","Max");
+        var signed = p with { Launch=p.Launch with { Challenge=challenge } };
+        Assert.Throws<ClubFailure>(() => pairs.Approve(b.Number,signed));
+        pairs.Approve(a.Number,signed);
+        Assert.Throws<ClubFailure>(() => pairs.Approve(a.Number,signed));
+        Assert.Throws<ClubFailure>(() => pairs.Take(a.Number,b.Device));
+        Assert.Throws<ClubFailure>(() => pairs.Take(b.Number,a.Device));
+        pairs.Cancel(a.Number,b.Device);
+        Assert.Equal(signed,pairs.Take(a.Number,a.Device));
+        Assert.Throws<ClubFailure>(() => pairs.Take(a.Number,a.Device));
+        pairs.Cancel(b.Number,b.Device);
+        Assert.Throws<ClubFailure>(() => pairs.Challenge(b.Number,"coach","Max"));
+    }
+
+    [Fact]
+    public void PairReplacementAndDeadlinesAreFinal()
+    {
+        var clock = new Clock();
+        var pairs = new ClubChannelPairs(clock);
+        var a = pairs.Open("coach","Max",Guid.Empty);
+        var b = pairs.Open("coach","Max",a.Device);
+        Assert.Throws<ClubFailure>(() => pairs.Take(a.Number,a.Device));
+        clock.Now = Start.AddSeconds(90);
+        var p = Approval(clock.Now);
+        clock.Now = p.Created;
+        pairs.Approve(b.Number,p with { Launch=p.Launch with { Challenge=pairs.Challenge(b.Number,"coach","Max") } });
+        var proof = pairs.Take(b.Number,b.Device);
+        Assert.True(proof.Current(b.Expires.AddTicks(-1)));
+        Assert.False(proof.Current(b.Expires));
+        var c = pairs.Open("coach","Max",Guid.Empty);
+        clock.Now = c.Expires;
+        Assert.Throws<ClubFailure>(() => pairs.Challenge(c.Number,"coach","Max"));
+        for (int i=0;i<64;i++) pairs.Open("coach","Max",Guid.Empty);
+        Assert.Equal("limit",Assert.Throws<ClubFailure>(() => pairs.Open("coach","Max",Guid.Empty)).Code);
+        clock.Now = clock.Now.AddMinutes(2);
+        Assert.NotEqual(Guid.Empty,pairs.Open("coach","Max",Guid.Empty).Device);
+    }
+
     [Fact]
     public void QueueIsBoundedAndExpiredAttemptsReleaseCapacity()
     {

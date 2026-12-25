@@ -186,7 +186,8 @@ internal sealed partial class ClubStore
                 throw new ClubFailure("invalid");
             Guid session = ClubStaff.Token(http,ClubStaff.Header);
             Guid view = ClubStaff.Token(http,ClubStaff.Page);
-            var proof = channel?.Take(ClubStaff.Token(http,ClubChannelSignIn.Header));
+            var proof = channel?.Take(ClubStaff.Token(http,ClubChannelSignIn.Header),
+                http.Request.Headers.TryGetValue(ClubChannelPairs.Number,out var number) ? number.ToString() : null);
             var mode = proof is null ? ClubChannelSignIn.Mode.Code :
                 channel!.Policy(proof.Launch.Identity.Provider.ToString(),proof.Target.Actor);
             if (proof is not null && (cmd.Assignment!=proof.Target.Actor || mode==ClubChannelSignIn.Mode.Disabled ||
@@ -284,7 +285,7 @@ internal sealed partial class ClubStore
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
         catch (ClubFailure e)
         {
-            int status = e.Code switch { "limit"=>429, "denied"=>403, "stale" or "scheduled"=>409, _=>400 };
+            int status = e.Code switch { "limit"=>429, "denied"=>403, "stale" or "scheduled" or "waiting"=>409, _=>400 };
             return Results.Json(new { error=e.Code },statusCode:status);
         }
         catch (NpgsqlException) { return Results.Json(new { error="unavailable" },statusCode:503); }

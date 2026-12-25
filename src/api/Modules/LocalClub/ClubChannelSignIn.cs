@@ -10,6 +10,7 @@ namespace MiGO.Api.Modules.LocalClub;
 // supplies the explicit provider/assignment pairs, never a request or a saved club.
 internal sealed class ClubChannelSignIn
 {
+    internal ClubChannelPairs Pairs { get; } = new(TimeProvider.System);
     internal const string Header = "X-Club-Channel";
     internal sealed record Proof(BookingSelection Profile, PostgresVenueAuthority.VenueStamp Stamp,
         Guid Session, Guid Device, Guid View, StaffSubject Target, Guid Version, StandVerifiedSignIn Launch, DateTimeOffset Created)
@@ -56,8 +57,9 @@ internal sealed class ClubChannelSignIn
         }
     }
 
-    internal Proof Take(Guid handle)
+    internal Proof Take(Guid handle,string? number=null)
     {
+        if (number is not null) return Pairs.Take(number,handle);
         // A failed code, refusal, cancellation or lost response still consumes this attempt.
         lock (pending)
             return pending.Remove(handle,out var proof) ? proof : throw new ClubFailure("denied");
@@ -89,7 +91,8 @@ internal sealed partial class ClubStore
             var target = new StaffSubject(cmd.Actor,person,access.Scope.SubjectId);
             var tenant = access.Scope.Scope.TenantId;
             var id = profile.Identity;
-            var challenge = Guid.NewGuid();
+            var number = http.Request.Headers[ClubChannelPairs.Number].ToString();
+            var challenge = number.Length==0 ? Guid.NewGuid() : channel.Pairs.Challenge(number,cmd.Actor,cmd.Provider);
             var token = RandomNumberGenerator.GetBytes(32);
             var verifier = new StandChannelVerifier([new(id.Provider,id.InstallationId,tenant,
                 TimeSpan.FromMinutes(1),token,new Dictionary<long,Guid> { [profile.User]=id.SubjectId })]);
@@ -98,15 +101,16 @@ internal sealed partial class ClubStore
             var signed = verifier.VerifySignIn(tenant,challenge,id.Provider,id.InstallationId,launch);
             if (signed is null || signed.Identity != id) throw new ClubFailure("denied");
             await CommitWeb(tx,access,ct);
-            var handle = channel.Publish(new(access.Scope,access.Stamp,access.Session,
-                ClubStaff.Token(http,ClubStaff.Header),ClubStaff.Token(http,ClubStaff.Page),target,cmd.Version,signed,now));
-            http.Response.Headers[ClubChannelSignIn.Header] = handle.ToString("N");
+            var proof = new ClubChannelSignIn.Proof(access.Scope,access.Stamp,access.Session,
+                ClubStaff.Token(http,ClubStaff.Header),ClubStaff.Token(http,ClubStaff.Page),target,cmd.Version,signed,now);
+            if (number.Length!=0) channel.Pairs.Approve(number,proof);
+            else http.Response.Headers[ClubChannelSignIn.Header] = channel.Publish(proof).ToString("N");
             return Results.Json(new { signedIn=false });
         }
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
         catch (ClubFailure e)
         {
-            return Results.Json(new { error=e.Code },statusCode:e.Code switch { "limit"=>429,"denied"=>403,_=>400 });
+            return Results.Json(new { error=e.Code },statusCode:e.Code switch { "limit"=>429,"denied"=>403,"stale"=>409,_=>400 });
         }
         catch (NpgsqlException) { return Results.Json(new { error="unavailable" },statusCode:503); }
     }
