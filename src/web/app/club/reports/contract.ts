@@ -5,7 +5,7 @@ export type Role = "owner" | "finance";
 type Period = {
   days: string[]; // YYYY-MM-DD
   date: string | null; // null = all seven days
-  csv: string;
+  csv?: string | null;
 };
 
 type Usage = {
@@ -56,13 +56,22 @@ export async function loadReport(actor: Role, date: string | null, signal: Abort
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
-  if (!res.ok) throw new Error(res.status === 413 ? "limit" : "unavailable");
+  if (!res.ok) throw new Error(res.status === 413 ? "limit" : res.status === 403 ? "denied" : "unavailable");
   const report: ReportData = await res.json();
   if (report.actor !== actor || report.date !== date) throw new Error("unavailable");
   return report;
 }
 
+// Both LocalClub exports contain a header followed by one line per row.
+export function hasCsv(report: ReportData): report is ReportData & { csv: string } {
+  if (typeof report.csv !== "string" || !report.csv.trim()) return false;
+  const lines = report.csv.trimEnd().split(/\r?\n/);
+  const columns = report.actor === "owner" ? 7 : 9;
+  return lines.length === report.rows.length + 1 && lines.every(line => line.split(";").length === columns);
+}
+
 export function downloadReport(report: ReportData) {
+  if (!hasCsv(report)) throw new Error("incomplete");
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob(["\uFEFF", report.csv], { type: "text/csv;charset=utf-8" }));
   link.download = ["MiGO", report.actor, report.date ?? report.days[0] + "_week"].join("-") + ".csv";
