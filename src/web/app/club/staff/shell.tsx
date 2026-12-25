@@ -7,6 +7,7 @@ import { Poster, Wordmark } from "../club-art";
 import { clock } from "../club-schedule";
 import { clubFetch } from "../contract";
 import { Messengers } from "./messengers";
+import { Reissue } from "./reissue";
 import { PersonalSessions } from "./sessions";
 import { LoginSettings } from "./login-policy";
 import { roles, StaffContext, type Staff } from "./access";
@@ -280,7 +281,8 @@ function EditWeek({ member, close }: { member: Member; close: (members?: Member[
   </dialog>;
 }
 
-function Team() {
+function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
+  const [reset,setReset] = useState<Member>();
   const [editing, setEditing] = useState<Member>();
   const [members, setMembers] = useState<Member[]>();
   const [confirm, setConfirm] = useState<Member>();
@@ -327,6 +329,12 @@ function Team() {
     {!members && !busy && <button onClick={() => void load()}>Обновить список</button>}
     {members && <ul>{members.map(member => <li key={member.person + member.role}>
       <div><b>{member.name}{member.self ? " · Вы" : ""}</b><span>{roles[member.role]}</span>
+        {reissue && !member.self && member.enabled && member.role!=="owner" &&
+          <button type="button" className={s.edit} disabled={busy || !!confirm} aria-haspopup="dialog"
+            aria-label={"Перевыпустить код · "+member.name+" · "+roles[member.role]}
+            onClick={event=>{action.current=event.currentTarget;setReset(member);}}>
+            Перевыпустить код
+          </button>}
         {member.hours && member.enabled && <button className={s.edit} disabled={busy || !!confirm}
           aria-label={"Рабочий график · " + member.name} aria-haspopup="dialog"
           onClick={event => { action.current = event.currentTarget; setNotice(""); setEditing(member); }}>
@@ -349,6 +357,10 @@ function Team() {
         {member.enabled ? "Приостановить" : "Восстановить"}
       </button>}
     </li>)}</ul>}
+    {reset && <Reissue member={reset} onDenied={onDenied} close={()=>{
+      setReset(undefined);
+      action.current?.focus();
+    }}/>}
     {editing && <EditWeek member={editing} close={(rows, refreshed) => {
       if (rows) {
         setMembers(rows);
@@ -490,7 +502,8 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
           <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">
             {sections[user.actor].map(([label, url]) => <a key={url} href={url}>{label}<span aria-hidden="true">↗</span></a>)}
           </nav>
-          {user.actor === "owner" && <Team/>}
+          {user.actor === "owner" && <Team reissue={!!user.staffReissue}
+            onDenied={()=>recheckAccess("Проверьте состояние сотрудника перед повторным перевыпуском кода.")}/>}
         </main>
       </div> : children}
     </div>

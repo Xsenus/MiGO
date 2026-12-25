@@ -219,6 +219,7 @@ internal sealed partial class ClubStore
             StaffLink? group = null;
             if (signIn)
             {
+                if (staff.Linked) await LockIssuance(c,false,ct);
                 if (identity is not null)
                     (target,group) = await ChooseAssignment(tx,staff.Links,identity,cmd.Assignment,
                         cmd.Action=="switch",session,view,ct);
@@ -257,15 +258,17 @@ internal sealed partial class ClubStore
             }
             var admission = await Admit(tx,session,view,ct);
             string name;
-            bool devices;
+            bool devices, reissue;
             await using (var person = Query(c,"""
-                SELECT current_setting('club.author'),to_regprocedure('club.personal_devices(uuid,uuid)') IS NOT NULL
+                SELECT current_setting('club.author'),to_regprocedure('club.personal_devices(uuid,uuid)') IS NOT NULL,
+                    to_regprocedure('club.reissue_roles(text,integer)') IS NOT NULL
                 """))
             await using (var row = await person.ExecuteReaderAsync(ct))
             {
                 if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
                 name = row.GetString(0);
                 devices = row.GetBoolean(1);
+                reissue = row.GetBoolean(2);
             }
             string[]? roles = null;
             if (target is not null && admission.Scope.SubjectId != target.Account) throw new ClubFailure("denied");
@@ -291,6 +294,7 @@ internal sealed partial class ClubStore
             };
             if (staff.Channels) result["simulatedChannels"]=true;
             if (staff.Linked && devices) result["personalDevices"]=true;
+            if (actor=="owner" && staff.Linked && reissue) result["staffReissue"]=true;
             if (roles is { Length: > 1 }) result["roles"]=roles;
             return Results.Json(result);
         }

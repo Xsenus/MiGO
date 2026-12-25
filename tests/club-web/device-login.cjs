@@ -193,13 +193,47 @@ async function scenario(engine,width,provider) {
     await expect(target.getByRole("heading",{level:1})).toContainText(require("./linked-roster.json").people[0].name);
     await audit(target,"signed");
     assert.deepEqual(await coachWeek(target),original);
-    await button(target,"Выйти").press("Enter");
-    await trigger.waitFor();
-    await source.keyboard.press("Escape");
-    await expect(link).toBeFocused();
+    if (process.argv.includes("--end-other")) {
+      await source.keyboard.press("Escape");
+      await expect(link).toBeFocused();
+      const start=button(source,"Мои сеансы");
+      await button(target,"Мои сеансы").press("Enter");
+      await target.getByRole("dialog").getByRole("button",{name:/^Завершить сеанс /}).waitFor();
+      const current=await target.getByRole("dialog").locator("bdi").first().innerText();
+      await target.keyboard.press("Escape");
+      await start.press("Enter");
+      const selected=button(dialog,"Завершить сеанс "+current);
+      await selected.waitFor();
+      await expect(dialog.getByRole("listitem").filter({hasText:current})).toContainText(provider);
+      await audit(source,"sessions");
+      await selected.press("Enter");
+      await expect(dialog.locator("#end-code")).toBeFocused();
+      await expect(dialog).toContainText(provider);
+      await expect(dialog).toContainText(current);
+      await audit(source,"confirm");
+      await dialog.locator("#end-code").fill(codes[8]);
+      await button(dialog,"Завершить сеанс").press("Enter");
+      await dialog.getByText("Сеанс "+current+" больше не активен.").waitFor();
+      await dialog.getByText("Других активных сеансов нет.").waitFor();
+      await audit(source,"closed");
+      await target.reload();
+      await trigger.waitFor();
+      await source.keyboard.press("Escape");
+      await expect(start).toBeFocused();
+    } else {
+      await button(target,"Выйти").press("Enter");
+      await trigger.waitFor();
+      await source.keyboard.press("Escape");
+      await expect(link).toBeFocused();
+    }
     await source.reload();
     await link.waitFor();
     assert.deepEqual(await coachWeek(source),original);
+    if (process.argv.includes("--end-other")) {
+      await button(source,"Выйти").press("Enter");
+      await button(source,"Войти через мессенджер").waitFor();
+      console.log("Closed matching other session, same coach week OK",width);
+    }
     assert.deepEqual(errors,[]);
     console.log("Staff browser pairing OK",engine.name(),width,provider,code?"code":"linked");
   } finally { await browser.close(); }
@@ -208,4 +242,8 @@ async function scenario(engine,width,provider) {
 (async()=>{
   await scenario(chromium,1440,"MAX");
   await scenario(webkit,320,"Telegram");
-})().catch(error=>{console.error(error);process.exitCode=1;});
+})().catch(error=>{
+  console.error(error.name,String(error.message).split("Call log:")[0].slice(0,200).replace(/[a-f0-9]{8,}/gi,"…"),
+    error.stack?.split("\n").filter(l=>l.includes("device-login.cjs")).slice(-2));
+  process.exitCode=1;
+});

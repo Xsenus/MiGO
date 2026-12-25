@@ -178,7 +178,7 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
     await Run(init, await tariffs.ReadToEndAsync());
-    foreach (var name in new[] { "identity.sql", "staff.sql", "d2.sql", "staff-roles.sql", "staff-devices.sql" })
+    foreach (var name in new[] { "identity.sql", "staff.sql", "d2.sql", "staff-roles.sql", "staff-devices.sql", "staff-reissue.sql" })
     {
         using var resource = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!);
         await Run(init, await resource.ReadToEndAsync());
