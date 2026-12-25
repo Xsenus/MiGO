@@ -30,13 +30,7 @@ internal sealed class PostgresChannelLinks(NpgsqlDataSource writer, StandChannel
             var token = limit.Token;
             await using var c = await writer.OpenConnectionAsync(token);
             await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
-            await using (var setup = new NpgsqlCommand("SET LOCAL lock_timeout='2500ms'",c,tx))
-                await setup.ExecuteNonQueryAsync(token);
-            if (!await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,session.Scope,VenueSessionAuthority.Durable,token))
-                return false;
-            await using (var gate = new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()",c,tx))
-                if (await gate.ExecuteScalarAsync(token) is not true) return false;
-            var stamp = await PostgresVenueAuthority.ObserveVenueAsync(tx,choice,session.SessionId,token);
+            var stamp = await Enter(tx,choice,session,token);
             if (stamp is null) return false;
 
             NpgsqlCommand Command(string sql)
@@ -100,6 +94,21 @@ internal sealed class PostgresChannelLinks(NpgsqlDataSource writer, StandChannel
         }
     }
 
+    internal static async Task<PostgresVenueAuthority.VenueStamp?> Enter(NpgsqlTransaction tx,
+        BookingSelection choice, StandSessionSelection session, CancellationToken ct)
+    {
+        if (!choice.Valid || choice.SubjectId != session.Scope.AccountId ||
+            choice.Scope.TenantId != session.Scope.TenantId || session.SessionId == Guid.Empty) return null;
+        var c = tx.Connection!;
+        await using (var setup = new NpgsqlCommand("SET LOCAL lock_timeout='2500ms'",c,tx))
+            await setup.ExecuteNonQueryAsync(ct);
+        if (!await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,session.Scope,VenueSessionAuthority.Durable,ct))
+            return null;
+        await using (var gate = new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()",c,tx))
+            if (await gate.ExecuteScalarAsync(ct) is not true) return null;
+        return await PostgresVenueAuthority.ObserveVenueAsync(tx,choice,session.SessionId,ct);
+    }
+
     private const string Eligible = """
 
         FROM migo_channel.intent i
@@ -110,5 +119,7 @@ internal sealed class PostgresChannelLinks(NpgsqlDataSource writer, StandChannel
           AND i.provider=@provider AND i.installation_id=@installation AND i.subject_id=@subject
           AND i.starts_at>=s.starts_at AND i.starts_at<=@issued AND @issued<=t.observed
           AND t.observed<i.expires_at AND t.observed<@expiry
+          AND NOT EXISTS (SELECT FROM migo_channel.withdrawal w
+              WHERE (w.tenant_id,w.account_id,w.intent_id)=(i.tenant_id,i.account_id,i.intent_id))
         """;
 }
