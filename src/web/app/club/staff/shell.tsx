@@ -330,16 +330,20 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    // A visibility check, a sibling tab and the timer can all overlap.
+    // Even when the newest reply matches the page it supersedes older replies.
+    let latest = 0;
     async function check() {
       if (document.hidden && user !== undefined) return;
+      const reading = ++latest;
       try {
         const current: Staff = await send({ action: "current" }, signal);
-        if (signal.aborted) return;
+        if (signal.aborted || reading !== latest) return;
         if (user === undefined) setUser(current);
         else if (user?.view !== current.view) window.location.replace(home);
         else if (user.roles?.join() !== current.roles?.join()) setUser(current);
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted || reading !== latest) return;
         if (error instanceof Error && error.message === "403") {
           if (user) setNotice("Сеанс завершён. Войдите снова.");
           setUser(null);
@@ -411,7 +415,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
           <div className={s.intro}>
             <p>{roles[user.actor]} · Новосибирск</p>
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
-            {user.roles && <ChangeRole key={user.view} user={user} onChange={signedIn}/>}
+            {user.roles && <ChangeRole key={user.view + user.roles.join()} user={user} onChange={signedIn}/>}
             {notice && <p role="alert">{notice}</p>}
           </div>
           <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">
