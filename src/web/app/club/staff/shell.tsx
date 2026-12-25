@@ -15,6 +15,8 @@ import s from "./staff.module.css";
 type Member = { person: number; role: Staff["actor"]; name: string; enabled: boolean; revision: number; self: boolean;
   hours?: number[]; scheduleVersion?: number };
 const home = "/club/staff";
+const checkSettings = "Проверьте правила входа. Откройте «Вход сотрудников» заново.";
+const checkLinks = "Проверьте статус привязки. Откройте «Мессенджеры» заново.";
 const publicPaths = ["/club", "/club/play", "/club/wait", "/club/login", "/club/channels"];
 const sections = {
   owner: [["Тарифы кортов", "/club/tariffs"], ["Загрузка кортов", "/club/reports"],
@@ -52,6 +54,7 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
   useEffect(() => { if (choices) assignment.current?.focus(); }, [choices]);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (message) input.current?.focus(); }, [message]);
   useEffect(() => { if (retryFocus.current && !busy) input.current?.select(); }, [notice, busy]);
 
   async function enter() {
@@ -362,7 +365,8 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const justSignedIn = useRef(false);
+  const focusDashboard = useRef(false);
+  const rechecking = useRef<{view:string; message:string} | null>(null);
   const broadcast = useRef<BroadcastChannel | null>(null);
   const announce = () => broadcast.current?.postMessage("refresh");
 
@@ -378,13 +382,21 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
       try {
         const current: Staff = await send({ action: "current" }, signal);
         if (signal.aborted || reading !== latest) return;
-        if (user === undefined) setUser(current);
-        else if (user?.view !== current.view) window.location.replace(home);
+        if (user === undefined) {
+          if (rechecking.current) {
+            const previous = rechecking.current;
+            rechecking.current = null;
+            setNotice(previous.view===current.view ? previous.message : "Кабинет изменился. Проверьте текущую роль.");
+            focusDashboard.current = true;
+          }
+          setUser(current);
+        } else if (user?.view !== current.view) window.location.replace(home);
         else if (user.roles?.join() !== current.roles?.join()) setUser(current);
       } catch (error) {
         if (signal.aborted || reading !== latest) return;
         if (error instanceof Error && error.message === "403") {
-          if (user) setNotice("Сеанс завершён. Войдите снова.");
+          if (user || rechecking.current) setNotice("Сеанс завершён. Войдите снова.");
+          rechecking.current = null;
           setUser(null);
         } else setOffline(true);
       }
@@ -409,14 +421,22 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
   }, [user]);
 
   useEffect(() => {
-    if (user && justSignedIn.current) {
+    if (user && focusDashboard.current) {
       heading.current?.focus();
-      justSignedIn.current = false;
+      focusDashboard.current = false;
     }
   }, [user]);
 
+  function recheckAccess(message: string) {
+    // Drop the private view and draft first. A sibling tab may have switched
+    // roles, so read the current assignment before deciding to show login.
+    if (!user) return;
+    rechecking.current = { view:user.view, message };
+    setUser(undefined);
+  }
+
   function signedIn(account: Staff) {
-    justSignedIn.current = true;
+    focusDashboard.current = true;
     setNotice("");
     setUser(account);
     announce();
@@ -456,8 +476,10 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
             <div className={s.personal}>
               <ChangeRole key={user.view} user={user} onChange={signedIn}/>
-              {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user}/>}
-              {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}/>}
+              {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user} onDenied={()=>recheckAccess(checkLinks)}
+                onOpen={() => { if (notice === checkLinks) setNotice(""); }}/>}
+              {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}
+                onDenied={()=>recheckAccess(checkSettings)} onOpen={()=>{ if (notice===checkSettings) setNotice(""); }}/>}
             </div>
             {notice && <p role="alert">{notice}</p>}
           </div>
