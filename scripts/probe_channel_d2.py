@@ -21,7 +21,7 @@ def check():
         root = Path(home).resolve()
         data = root / "data"
         password = root / "setup"
-        args = dict(Setup=secrets.token_hex(32), Writer=secrets.token_hex(32), Data=data.as_posix(),
+        args = dict(Setup=secrets.token_hex(32), Writer=secrets.token_hex(32), Consent=secrets.token_hex(32), Data=data.as_posix(),
                     First=secrets.token_hex(32), Second=secrets.token_hex(32), Other=secrets.token_hex(32))
         with password.open("x", encoding="ascii") as f:
             f.write(args["Setup"] + "\n")
