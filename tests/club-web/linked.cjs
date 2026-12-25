@@ -109,6 +109,31 @@ async function scenario(engine, width) {
     await link("Мои тренировки").waitFor();
     await button("Выйти").click();
     await input.waitFor();
+    // An immediate role selection must keep the focus moved to Submit. Act
+    // when the selector appears, before deferred effects and the next paint.
+    await input.fill(codes[8]);
+    await page.evaluate(() => {
+      const field = document.getElementById("staff-code");
+      const watcher = new MutationObserver(() => {
+        const select = document.getElementById("login-assignment");
+        if (!select || select.disabled) return;
+        watcher.disconnect();
+        select.value = "coach";
+        select.dispatchEvent(new Event("input", { bubbles:true }));
+        select.dispatchEvent(new Event("change", { bubbles:true }));
+        select.form.querySelector('button[type="submit"]').focus();
+      });
+      watcher.observe(field.form, { childList:true, subtree:true, attributes:true });
+    });
+    await input.press("Enter");
+    await expect(role).toHaveValue("coach");
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(button("Войти")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(heading).toBeFocused();
+    await link("Мои тренировки").waitFor();
+    await button("Выйти").click();
+    await input.waitFor();
     assert.deepEqual(errors,[]);
     console.log("Linked login, re-authentication, retry, focus and axe OK", engine.name(), width);
   } finally { await browser.close(); }

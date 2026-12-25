@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChannelRules, DeviceLogin } from "./device";
 import { usePathname } from "next/navigation";
 import { Poster, Wordmark } from "../club-art";
@@ -55,7 +55,8 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
   const retryFocus = useRef(false);
   const assignment = useRef<HTMLSelectElement>(null);
   const [choices, setChoices] = useState<Staff["roles"]>();
-  useEffect(() => { if (choices) assignment.current?.focus(); }, [choices]);
+  // Focus the new selector before a quick selection can move focus on to Submit.
+  useLayoutEffect(() => { if (choices) assignment.current?.focus(); }, [choices]);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (message) input.current?.focus(); }, [message]);
