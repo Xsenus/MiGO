@@ -1,5 +1,6 @@
 """PG18 round trip from a separate trusted Release build of LocalClub 2, 3 or 4."""
 import argparse
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -100,6 +101,15 @@ def create(old, clean, root, linked, version):
             expected["team"] = post("/staff", pause, owner)["members"]
             login(7, 403)
         board = post("", dict(actor="admin"), admin)
+        if version == 2:
+            day = board["calendar"]["days"][4]
+            band = {"from": day, "through": day, "days": [date.fromisoformat(day).isoweekday()],
+                    "court": 1, "start": 15, "end": 16, "price": 157500 if linked else 141000, "coach": 62500}
+            request = dict(actor="owner", run=board["run"], revision=1, **command("add", band=band))
+            saved = post("/tariffs", request, owner)
+            require(saved["saved"] == 2 and saved["history"][0]["band"] == band, "Missing initial tariff")
+            expected["tariff"] = {k: saved[k] for k in ("revision", "rules", "history")}
+            board = post("", dict(actor="admin"), admin)
         cal = board["calendar"]
         expected["lessons"] = []
         for coach, court, customer in ((5, 1, "player"), (6, 2, "guest")):
@@ -107,9 +117,13 @@ def create(old, clean, root, linked, version):
             receipt = post("", dict(actor="admin", run=board["run"], command=lesson), admin)["result"]
             if version == 2:
                 payment = command("pay", find(api.read(customer), receipt))
-                receipt = api.write(customer, payment)
-                require(receipt["payment"] == "paid", "Missing initial test payment")
-                expected["payments"].append((customer, payment, receipt))
+                paid = api.post(customer, payment)
+                receipt = paid["result"]
+                row = find(paid["calendar"], receipt)
+                require(row["payment"] == "paid" and row["price"] == lesson["price"], "Wrong test payment")
+                if court == 1:
+                    require(row["price"] == band["price"] + band["coach"], "Wrong coached price")
+                expected["payments"].append((customer, payment, receipt, row))
             personal = post("", dict(actor="coach"), login(coach-1))["calendar"]
             require(find(personal, receipt)["coachId"] == coach, "Missing initial lesson")
             expected["lessons"].append(personal["bookings"])
@@ -168,10 +182,18 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
     channels = reopen(root)["format"] in ("local-club/4", "local-club/5")
     legacy = expected["version"] == 2
 
-    def replay(api):
-        for customer, payment, receipt in expected["payments"]:
+    def replay(api, post, owner):
+        for customer, payment, receipt, row in expected["payments"]:
             api.read(customer)
-            require(api.write(customer, payment) == receipt, "Payment replay changed a paid lesson")
+            # Verify the original receipt before any replay could create a new one.
+            found = api.post(customer, payment, lookup=True)
+            require(found["result"] == receipt and find(found["calendar"], receipt) == row,
+                    "Lost original receipt or paid lesson")
+            require(api.write(customer, payment) == row, "Payment replay changed a paid lesson")
+        for customer, payment, _, _ in foreign[0]["payments"]:
+            require(api.post(customer, payment, lookup=True)["result"] is None, "Other club's receipt was visible")
+        actual = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
+        require({k: actual[k] for k in expected["tariff"]} == expected["tariff"], "Tariff history changed")
 
     def verify(port, key):
         api = Club(port, key)
@@ -198,7 +220,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
                         "Unrelated coach inherited a channel")
         if legacy:
             login(7, 403)
-            replay(api)
+            replay(api, post, owner)
             if not linked and not rollback:
                 post("/staff", dict(action="login", assignment="finance", code=codes[4]), expected=403)
                 post("/staff", dict(action="login", assignment="coach", code=codes[6]), expected=403)
@@ -254,7 +276,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
         post, login = staff_client(api, codes)
         who, peer = profile(post, codes[4]), login(5)
         if legacy:
-            replay(api)
+            replay(api, post, login(0))
             login(7, 403)
             extra, = credentials(args.staff_codes)
             picked = post("/staff", dict(action="login", code=extra))
@@ -283,7 +305,9 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             require(not post(LINKS, remove, who)["channels"][0]["confirmed"], "Cannot archive new link")
 
     def separate(port, key):
-        post, login = staff_client(Club(port, key), codes)
+        api = Club(port, key)
+        post, login = staff_client(api, codes)
+        replay(api, post, login(0))
         post("/report", dict(actor="finance"), login(6))
         require(post("", dict(actor="coach"), login(4))["calendar"]["bookings"] == expected["lessons"][0],
                 "Splitting old assignments changed schedule")
