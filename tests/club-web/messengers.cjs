@@ -94,6 +94,54 @@ async function scenario(engine, width, assignment) {
     await button("Отменить запрос для Telegram").press("Enter");
     await expect(status).toContainText("отменён");
     await button("Привязать Telegram").waitFor();
+    // A previous dialog can be closed while the server is committing.
+    // Hold its real reply, reopen and withdraw before releasing it.
+    const hold = Promise.withResolvers();
+    const accepted = Promise.withResolvers();
+    const delivered = Promise.withResolvers();
+    await page.route(endpoint, async route => {
+      try {
+        const response = await route.fetch();
+        accepted.resolve(response.ok() && !!(await response.json()).channels[1].intent);
+        await hold.promise;
+        await route.fulfill({response});
+      } catch {
+        // The original fetch may already be gone after Escape.
+        accepted.resolve(false);
+      } finally { delivered.resolve(); }
+    }, {times:1});
+    await button("Привязать Telegram").press("Enter");
+    try {
+      assert.equal(await accepted.promise,true);
+      await page.keyboard.press("Escape");
+      await expect(open).toBeFocused();
+      await open.press("Enter");
+      await button("Отменить запрос для Telegram").press("Enter");
+      await expect(status).toContainText("отменён");
+    } finally { hold.resolve(); }
+    await delivered.promise;
+    await expect(button("Привязать Telegram")).toBeEnabled();
+    await expect(status).toContainText("отменён");
+
+    // A second tab shares the device. An action on a stale pending row
+    // must not confirm or withdraw a newer request for that same channel.
+    await button("Привязать Telegram").press("Enter");
+    await button("Подтвердить Telegram").waitFor();
+    const sibling = await context.newPage();
+    const siblingButton = name => sibling.getByRole("button", {name,exact:true});
+    await sibling.goto(base);
+    await siblingButton("Мессенджеры").press("Enter");
+    await siblingButton("Отменить запрос для Telegram").press("Enter");
+    await siblingButton("Привязать Telegram").press("Enter");
+    await siblingButton("Подтвердить Telegram").waitFor();
+    await sibling.close();
+    await page.bringToFront();
+    await button("Подтвердить Telegram").press("Enter");
+    await expect(dialog.getByRole("alert")).toContainText("Запрос уже изменился");
+    await expect(retry).toBeFocused();
+    await retry.press("Enter");
+    await button("Отменить запрос для Telegram").press("Enter");
+    await expect(status).toContainText("отменён");
     await button("Привязать MAX").press("Enter");
     await button("Подтвердить MAX").waitFor();
     await page.keyboard.press("Escape");
@@ -135,7 +183,7 @@ async function scenario(engine, width, assignment) {
     await button("Выйти").press("Enter");
     await input.waitFor();
     assert.deepEqual(errors,[]);
-    console.log(engine.name(), width, "staff consent, withdrawal, lost response, focus, axe OK (ms)", timings);
+    console.log(engine.name(), width, "staff consent, delayed reply, stale tab, withdrawal, lost response, focus, axe OK (ms)", timings);
   } finally { await browser.close(); }
 }
 
