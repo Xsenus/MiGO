@@ -6,7 +6,7 @@ using Npgsql;
 static string Required(string name) =>
     Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException(name);
 
-if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff"])
+if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff" or "--verify-upgrade"])
 {
     var limited = new NpgsqlConnectionStringBuilder
     {
@@ -27,7 +27,25 @@ if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff"])
     confirm.Parameters.AddWithValue(format);
     if (saved.PostgreSqlVersion.Major!=18 || await confirm.ExecuteScalarAsync() is not true)
         throw new InvalidOperationException("Unknown LocalClub installation");
-    if (args.Length == 2)
+    if (args is ["--resume","--verify-upgrade"])
+    {
+        if (format != 5 || Environment.GetEnvironmentVariable("CLUB_ROSTER") is not null)
+            throw new InvalidOperationException("Expected a copied installation");
+        _ = new StaffLinks(Environment.GetEnvironmentVariable("CLUB_STAFF_LINKS"));
+        foreach (var (role,variable) in new[]
+        {
+            ("club_runtime","CLUB_PASSWORD"), ("club_login","CLUB_LOGIN_PASSWORD"),
+            ("club_play","CLUB_PLAY_PASSWORD"), ("club_dispatch","CLUB_WORKER_PASSWORD"),
+            ("channel_consent","CLUB_CONSENT_PASSWORD"), ("channel_writer","CLUB_WRITER_PASSWORD")
+        })
+        {
+            limited.Username = role;
+            limited.Password = Required(variable);
+            await using var check = new NpgsqlConnection(limited.ConnectionString);
+            await check.OpenAsync();
+        }
+    }
+    else if (args.Length == 2)
     {
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected ||
             Environment.GetEnvironmentVariable("CLUB_ROSTER") is not null)
@@ -173,7 +191,7 @@ await using (var setup = await init.BeginTransactionAsync())
             keys.Parameters.AddWithValue(Required("CLUB_CONSENT_PASSWORD"));
             keys.Parameters.AddWithValue(Required("CLUB_WRITER_PASSWORD"));
             await keys.ExecuteNonQueryAsync();
-            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql", "channel-removal.sql" })
+            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql", "link-reader.sql", "channel-removal.sql" })
             {
                 using var sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)!);
                 await Run(init,await sql.ReadToEndAsync());

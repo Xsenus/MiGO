@@ -163,7 +163,7 @@ def change_links(setup, private, root, state, unlink):
 
 
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
-        cutover=False, staff_check=False, state=None, verify=None):
+        cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -209,6 +209,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         setup = ["dotnet", "tests/local-club/bin/Release/net10.0/MiGO.LocalClub.dll"]
         if resume:
             setup.append("--resume")
+            if verify_upgrade:
+                setup.append("--verify-upgrade")
         if getattr(args, "link_staff", False) or getattr(args, "unlink_staff", False):
             if not resume or adding:
                 raise ValueError("Use a saved club without enrollment")
@@ -222,7 +224,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         if report_limit:
             setup.append("--report-limit")
         subprocess.run(setup,
-                       cwd=ROOT, env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()), check=True)
+                       cwd=ROOT, env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()),
+                       capture_output=verify_upgrade, check=True)
         if args.database_only or tariff_sites:
             return
         key = secrets.token_hex(32)
@@ -301,6 +304,11 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         subprocess.run([*control, "-m", "fast", "stop"], env=base, check=True)
 
 
+def clean_environment():
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(
+        ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--channel-links", action="store_true", help="Enable synthetic Telegram/MAX consent on creation")
@@ -354,8 +362,7 @@ if __name__ == "__main__":
         parser.error("--tariffs runs separately or as part of --check")
     if options.report_limit and (options.check or options.database_only):
         parser.error("--report-limit runs separately or as part of --check")
-    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(
-        ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
+    clean = clean_environment()
     if not subprocess.check_output(["initdb", "--version"], env=clean).startswith(b"initdb (PostgreSQL) 18."):
         raise RuntimeError("PostgreSQL 18 required")
     try:

@@ -1,0 +1,140 @@
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from club_state import installation, private_file, publish_links, reopen
+import upgrade_local_club as copy
+
+
+class UpgradeTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        version = patch.object(subprocess, "check_output", return_value=b"postgres (PostgreSQL) 18.0")
+        version.start()
+        self.addCleanup(version.stop)
+        self.source = self.root / "source"
+        self.dest = self.root / "destination"
+        self.db = self.source / "data"
+        with installation(self.source, self.root / "codes", copy.ROOT, channels=True) as state:
+            self.db.mkdir()
+            (self.db / "pg_tblspc").mkdir()
+            (self.db / "PG_VERSION").write_text("18")
+            (self.db / "postgresql.conf").write_text("max_connections = 100\n")
+            (self.db / "postgresql.auto.conf").write_text("# initdb\n")
+            (self.db / "pg_hba.conf").write_text("host all all 127.0.0.1/32 scram-sha-256\n")
+            self.state = dict(state, format="local-club/4")
+            self.marker = self.source / "state.json"
+            private_file(self.marker, json.dumps(self.state))
+
+    def refused(self):
+        with patch.object(copy, "migrate") as migrate, self.assertRaises((ValueError, OSError)):
+            copy.upgrade(self.source, self.dest)
+        migrate.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(list(self.root.glob(".migo-copy-*")))
+
+    def test_locked_or_running(self):
+        with installation(self.source, None, copy.ROOT):
+            self.refused()
+        (self.db / "postmaster.pid").touch()
+        self.refused()
+
+    def test_unsupported_format(self):
+        for version in (2, 3, 5, 6):
+            with self.subTest(version=version):
+                self.marker.write_text(json.dumps(dict(self.state, format=f"local-club/{version}")))
+                self.refused()
+
+    def test_refuse_nested_existing_or_relative_destination(self):
+        for dest in (self.source, self.db / "nested", Path("relative"), self.db / ".." / "new"):
+            with self.subTest(dest=dest), self.assertRaises(ValueError):
+                copy.upgrade(self.source, dest)
+        self.dest.mkdir()
+        (self.dest / "keep").touch()
+        with self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest)
+        self.assertTrue((self.dest / "keep").exists())
+
+    def test_external_files_and_config(self):
+        (self.db / "pg_tblspc" / "external").mkdir()
+        self.refused()
+        (self.db / "pg_tblspc" / "external").rmdir()
+        outside = self.root / "external"
+        outside.touch()
+        linked = self.db / "linked"
+        linked.hardlink_to(outside)
+        self.refused()
+        linked.unlink()
+        for name, line in (("postgresql.conf", "data_directory = 'elsewhere'"),
+                           ("postgresql.auto.conf", "include = 'elsewhere'"),
+                           ("pg_hba.conf", "host all all 127.0.0.1/32 trust")):
+            file = self.db / name
+            before = file.read_bytes()
+            file.write_text(line)
+            self.refused()
+            file.write_bytes(before)
+
+    def test_reject_broken_group_before_retag(self):
+        with installation(self.source, None, copy.ROOT) as old:
+            publish_links(self.source, old, [])
+        state = reopen(self.source)
+        state["staff_links"]["groups"].append({})
+        self.marker.write_text(json.dumps(state))
+        self.refused()
+
+    def test_single_user_exit_zero_without_result_is_not_success(self):
+        for out in (b"", b"migo_upgrade_complete (typeid = 25)", b'migo_upgrade_complete = "ok"'*2):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=out)), \
+                    self.assertRaises(ValueError):
+                copy.upgrade(self.source, self.dest)
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(list(self.root.glob(".migo-copy-*")))
+
+    def test_restart_failure_or_new_destination_does_not_replace_anything(self):
+        def competing_writer(*args, **kwargs):
+            self.dest.mkdir()
+            (self.dest / "original").touch()
+
+        with patch.object(copy, "migrate"), patch.object(copy, "run", side_effect=ValueError), \
+                self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest)
+        self.assertFalse(self.dest.exists())
+        with patch.object(copy, "migrate"), patch.object(subprocess, "run"), \
+                patch.object(copy, "run", side_effect=competing_writer), \
+                self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest)
+        self.assertTrue((self.dest / "original").exists())
+        self.assertFalse(list(self.root.glob(".migo-copy-*")))
+        self.assertEqual(self.state, reopen(self.source))
+
+    def test_failed_flush_after_database_commit_refuses_publication(self):
+        with patch.object(copy, "migrate"), patch.object(copy, "run"), \
+                patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["initdb"])), \
+                self.assertRaises(subprocess.CalledProcessError):
+            copy.upgrade(self.source, self.dest)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(list(self.root.glob(".migo-copy-*")))
+        self.assertEqual(self.state, reopen(self.source))
+
+    def test_only_publish_verified_copy_with_retagged_groups(self):
+        with installation(self.source, None, copy.ROOT) as old:
+            publish_links(self.source, old, [])
+        original = self.marker.read_bytes()
+        (self.source / "old.log").touch()
+        with patch.object(copy, "migrate"), patch.object(subprocess, "run") as sync, \
+                patch.object(copy, "run") as verify:
+            copy.upgrade(self.source, self.dest)
+        sync.assert_called_once()
+        verify.assert_called_once()
+        self.assertTrue(verify.call_args.kwargs["verify_upgrade"])
+        self.assertEqual(self.marker.read_bytes(), original)
+        result = reopen(self.dest)
+        self.assertEqual(result["format"], "local-club/5")
+        self.assertEqual(result["staff_links"]["groups"], [])
+        self.assertNotEqual(result["staff_links"]["tag"], reopen(self.source)["staff_links"]["tag"])
+        self.assertFalse((self.dest / "old.log").exists())
