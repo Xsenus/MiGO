@@ -76,9 +76,11 @@ async function scenario(browserType,width) {
     await telegram.selectOption("code");
     await audit("choice");
 
-    // Another owner saves a different role after the first form was opened.
+    // The second owner changes an unrelated role and, on mobile, the same
+    // field. Reconciliation must show both values before any further write.
     await button(b,title).press("Enter");
     await field(b,"MAX · Администратор").selectOption("code");
+    if (browserType===webkit) await field(b,"MAX · Тренер").selectOption("code");
     await button(b,"Проверить изменения").press("Enter");
     await button(b,"Сохранить правила").press("Enter");
     await expect(b.getByRole("dialog").getByRole("status")).toContainText("сохранены");
@@ -91,6 +93,10 @@ async function scenario(browserType,width) {
     await expect(alert).toContainText("Сравните");
     await expect(alert).toBeFocused();
     await expect(alert).toBeInViewport({ratio:1});
+    const conflicting=dialog.getByRole("listitem").filter({hasText:"MAX · Тренер"});
+    await expect(conflicting).toHaveCount(1);
+    const previous=browserType===webkit ? "С личным кодом" : "Выключен";
+    await expect(conflicting).toContainText("В клубе — "+previous+". Ваш выбор — Без повтора кода.");
     await audit("conflict");
     await button(dialog,"Совместить изменения").press("Enter");
     await expect(max).toHaveValue("linked");
@@ -98,7 +104,9 @@ async function scenario(browserType,width) {
     await expect(field(a,"MAX · Администратор")).toHaveValue("code");
     await field(a,"MAX · Администратор").selectOption("off");
     await review.press("Enter");
+    assert.equal(writes,1);
     await expect(dialog.getByRole("listitem")).toHaveCount(3);
+    await expect(conflicting).toContainText(previous+" → Без повтора кода");
     await audit("review");
     await a.route(settings,async route=>{
       if (route.request().postDataJSON().action!=="save") return route.continue();

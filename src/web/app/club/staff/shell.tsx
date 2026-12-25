@@ -15,6 +15,7 @@ import s from "./staff.module.css";
 type Member = { person: number; role: Staff["actor"]; name: string; enabled: boolean; revision: number; self: boolean;
   hours?: number[]; scheduleVersion?: number };
 const home = "/club/staff";
+const checkSettings = "Проверьте правила входа. Откройте «Вход сотрудников» заново.";
 const checkLinks = "Проверьте статус привязки. Откройте «Мессенджеры» заново.";
 const publicPaths = ["/club", "/club/play", "/club/wait", "/club/login", "/club/channels"];
 const sections = {
@@ -365,7 +366,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
   const [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusDashboard = useRef(false);
-  const recheckingLinks = useRef(false);
+  const rechecking = useRef<{view:string; message:string} | null>(null);
   const broadcast = useRef<BroadcastChannel | null>(null);
   const announce = () => broadcast.current?.postMessage("refresh");
 
@@ -382,9 +383,10 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
         const current: Staff = await send({ action: "current" }, signal);
         if (signal.aborted || reading !== latest) return;
         if (user === undefined) {
-          if (recheckingLinks.current) {
-            recheckingLinks.current = false;
-            setNotice(checkLinks);
+          if (rechecking.current) {
+            const previous = rechecking.current;
+            rechecking.current = null;
+            setNotice(previous.view===current.view ? previous.message : "Кабинет изменился. Проверьте текущую роль.");
             focusDashboard.current = true;
           }
           setUser(current);
@@ -393,8 +395,8 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
       } catch (error) {
         if (signal.aborted || reading !== latest) return;
         if (error instanceof Error && error.message === "403") {
-          if (user || recheckingLinks.current) setNotice("Сеанс завершён. Войдите снова.");
-          recheckingLinks.current = false;
+          if (user || rechecking.current) setNotice("Сеанс завершён. Войдите снова.");
+          rechecking.current = null;
           setUser(null);
         } else setOffline(true);
       }
@@ -425,10 +427,11 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
     }
   }, [user]);
 
-  function recheckAccess() {
+  function recheckAccess(message: string) {
     // Drop the private view and draft first. A sibling tab may have switched
     // roles, so read the current assignment before deciding to show login.
-    recheckingLinks.current = true;
+    if (!user) return;
+    rechecking.current = { view:user.view, message };
     setUser(undefined);
   }
 
@@ -473,9 +476,10 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
             <div className={s.personal}>
               <ChangeRole key={user.view} user={user} onChange={signedIn}/>
-              {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user} onDenied={recheckAccess}
+              {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user} onDenied={()=>recheckAccess(checkLinks)}
                 onOpen={() => { if (notice === checkLinks) setNotice(""); }}/>}
-              {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}/>}
+              {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}
+                onDenied={()=>recheckAccess(checkSettings)} onOpen={()=>{ if (notice===checkSettings) setNotice(""); }}/>}
             </div>
             {notice && <p role="alert">{notice}</p>}
           </div>

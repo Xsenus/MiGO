@@ -70,21 +70,23 @@ export function LoginPolicy({enabled,children}:{enabled:boolean;children:React.R
   </Policy.Provider>;
 }
 
-export function LoginSettings() {
+export function LoginSettings({onDenied,onOpen}:{onDenied:()=>void;onOpen:()=>void}) {
   const policy = useContext(Policy);
   const control = useRef<HTMLButtonElement>(null);
   const [open,setOpen] = useState(false);
   if (!policy || policy.current?.revision===0) return null;
   return <>
-    <button ref={control} aria-haspopup="dialog" onClick={()=>setOpen(true)}>Вход сотрудников</button>
-    {open && <Editor publish={policy.publish} close={()=>{
+    <button ref={control} aria-haspopup="dialog" onClick={()=>{onOpen();setOpen(true);}}>Вход сотрудников</button>
+    {open && <Editor publish={policy.publish} onDenied={onDenied} close={()=>{
       setOpen(false);
       control.current?.focus();
     }}/>}
   </>;
 }
 
-function Editor({publish,close}:{publish:(next:Settings)=>void;close:()=>void}) {
+function Editor({publish,close,onDenied}:{
+  publish:(next:Settings)=>void;close:()=>void;onDenied:()=>void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const note = useRef<HTMLParagraphElement>(null);
@@ -177,7 +179,11 @@ function Editor({publish,close}:{publish:(next:Settings)=>void;close:()=>void}) 
       }
     } catch (reason) {
       if (controller.signal.aborted) return;
-      if (reason instanceof Error && reason.message==="403") { window.location.reload(); return; }
+      if (reason instanceof Error && reason.message==="403") {
+        dialog.current?.close();
+        onDenied();
+        return;
+      }
       setError(reason instanceof Error && reason.message==="409"
         ? "Другой владелец уже изменил правила. Проверьте настройки перед повтором."
         : save ? "Ответ не получен. Проверьте, сохранились ли настройки."

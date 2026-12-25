@@ -167,6 +167,70 @@ def check_coach_pairs(run, options, clean, repo, root):
         with installation(root, args.staff_codes, repo, channels=True) as state:
             run(args, clean, root, state=state, verify=verify)
 
+    # A saved choice of "code only" must survive even when the operator
+    # supplies a temporary policy at the next startup. Check every slot using
+    # the real local session issuer, including two roles of the same person.
+    def verify_roles(port, key):
+        codes = re.findall(r"^[0-9a-f]{24}$", file.read_text(encoding="utf-8"), re.MULTILINE)
+        post, _ = staff_client(Club(port, key), codes)
+        settings = channel + "/settings"
+        read = dict(action="options")
+        require(post(settings, read) == dict(revision=5, rules=[], temporary=False),
+                "Launch parameters overrode the saved code-only choice")
+        post(channel + "/request", method, None, 404)
+        roles = {"owner": (0, "A"), "admin": (2, "D"), "coach": (3, "C"), "finance": (3, "C")}
+        channels = ("Max", "Telegram")
+        sources, approved = {}, {}
+        for role, (index, _) in roles.items():
+            who = post("/staff", dict(action="login", assignment=role, code=codes[index]))
+            sources[role] = who
+            state = post(path, dict(status, actor=role), who)
+            require(state["policy"] == locked, "Login mode changed the withdrawal rule")
+            if role == "coach":
+                require(state["channels"] == profiles[4], "Restart changed the coach profiles")
+            for n, provider in enumerate(channels):
+                row = state["channels"][n]
+                pair = dict(actor=role, provider=provider)
+                if not row["confirmed"]:
+                    request = dict(pair, action="start", request=str(uuid4()))
+                    intent = post(path, request, who)["channels"][n]["intent"]
+                    state = post(path, dict(pair, action="simulate", intent=intent), who)
+                    row = state["channels"][n]
+                require(row["confirmed"] and row["provider"] == provider and row["version"],
+                        "Incomplete test profile")
+                approved[role, provider] = dict(pair, version=row["version"])
+
+        for turn in (0, 1):
+            rules = sorted(f"{provider}/{role}/{'code' if (i + j + turn) % 2 else 'linked'}"
+                           for i, role in enumerate(roles) for j, provider in enumerate(channels))
+            save = dict(action="save", revision=5+turn, rules=rules)
+            expected = dict(revision=6+turn, rules=rules, temporary=False)
+            require(post(settings, save, sources["owner"]) == post(settings, read) == expected,
+                    "Expected eight distinct login rules")
+            for rule in rules:
+                provider, role, mode = rule.split("/")
+                who = sources[role]
+                confirmed = approved[role, provider]
+                payload = dict(action="login", assignment=role)
+                if mode == "code":
+                    ticket = post(channel + "/start", confirmed, who)
+                    post(channel, payload, None, 403, channel=ticket)
+                    payload["code"] = codes[roles[role][0]]
+                ticket = post(channel + "/start", confirmed, who)
+                device = post(channel, payload, channel=ticket)
+                account = post("/staff", dict(action="current"), device)
+                require(account["actor"] == role and account["name"] == roles[role][1],
+                        "Wrong role or name after channel login")
+                if role == "coach":
+                    require(post("", dict(actor=role), device)["calendar"]["bookings"] == lessons[4],
+                            "Wrong coach schedule after policy change")
+                post("/staff", dict(action="logout"), device)
+        print("Saved code-only policy beat launch options. Both modes for all eight channel/role pairs OK.")
+
+    args.staff_channel_login = ["Max/coach/linked", "Telegram/owner/code"]
+    with installation(root, None, repo, channels=True) as state:
+        run(args, clean, root, state=state, verify=verify_roles)
+
 
 def check_links(run, options, clean, repo):
     args = copy(options)
