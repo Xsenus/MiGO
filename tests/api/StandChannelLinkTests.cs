@@ -51,10 +51,11 @@ public sealed class StandChannelLinkTests
     }
 
     // Independent issuer for a fixed synthetic example. Compose the canonical text explicitly.
-    private static string Launch(byte[] key, string? date = null, string? user = Profile, Guid? nonce = null)
+    private static string Launch(byte[] key, string? date = null, string? user = Profile, Guid? nonce = null,
+        bool signIn = false)
     {
         date ??= Start.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        var start = (nonce ?? Intent).ToString("N");
+        var start = (signIn ? "signin_" : "") + (nonce ?? Intent).ToString("N");
         string text = $"auth_date={date}\nquery_id=Test=2\nsignature=extra\nstart_param={start}";
         if (user is not null) text += $"\nuser={user}";
         using var derive = new HMACSHA256("WebAppData"u8.ToArray());
@@ -62,6 +63,38 @@ public sealed class StandChannelLinkTests
         var tag = Convert.ToHexStringLower(sign.ComputeHash(Encoding.UTF8.GetBytes(text)));
         string profile = user is null ? "" : "&user=" + Uri.EscapeDataString(user).Replace("%20", "+");
         return $"signature=extra&hash={tag}{profile}&start_param={start}&query_id=Test%3D2&auth_date={date}";
+    }
+
+    [Fact]
+    public void SignInAndLinkingHaveDisjointSignedPurposes()
+    {
+        foreach (var provider in new[] { StandIdentityProvider.Max, StandIdentityProvider.Telegram })
+        {
+            var f = new Fixture(provider);
+            var verifier = new StandChannelVerifier([Registration(provider,Installation,A.Scope.TenantId,f.Key)]);
+            var signed = Launch(f.Key,signIn:true);
+            var tenant = A.Scope.TenantId;
+            var other = provider == StandIdentityProvider.Max ? StandIdentityProvider.Telegram : StandIdentityProvider.Max;
+            Assert.False(f.Confirm(signed));
+            Assert.False(f.Confirm(signed.Replace("signin_", "")));
+            Assert.Null(verifier.VerifySignIn(tenant,Intent,provider,Installation,Launch(f.Key)));
+            Assert.Null(verifier.VerifySignIn(tenant,Intent,provider,Installation,signed.Replace("signin_", "")));
+            Assert.Null(verifier.VerifySignIn(tenant,Guid.NewGuid(),provider,Installation,signed));
+            Assert.Null(verifier.VerifySignIn(tenant,Guid.Empty,provider,Installation,Launch(f.Key,nonce:Guid.Empty,signIn:true)));
+            Assert.Null(verifier.VerifySignIn(B.Scope.TenantId,Intent,provider,Installation,signed));
+            Assert.Null(verifier.VerifySignIn(tenant,Intent,other,Installation,signed));
+            Assert.Null(verifier.VerifySignIn(tenant,Intent,provider,f.OtherInstallation,signed));
+            Assert.Null(verifier.VerifySignIn(tenant,Intent,provider,Installation,Launch(f.OtherKey,signIn:true)));
+            var proof = verifier.VerifySignIn(tenant,Intent,provider,Installation,signed);
+            Assert.NotNull(proof);
+            Assert.Equal(tenant,proof.Tenant);
+            Assert.Equal(f.Identity,proof.Identity);
+            Assert.Equal(Intent,proof.Challenge);
+            Assert.Equal(Start,proof.OccurredAt);
+            Assert.Equal(Start+Age,proof.ExpiresAt);
+            Assert.False(f.Boundary.HasConfirmedLink(A, f.Identity));
+            Assert.True(f.Confirm(Launch(f.Key)));
+        }
     }
 
     [Fact]
