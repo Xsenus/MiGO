@@ -100,8 +100,8 @@ if (args is ["--enrolled-hold-holder", var holderSocket])
 if (args is ["--confirm-durable-booking", var confirmSocket])
     return await DurableBookingConfirmProof.RunAsync(confirmSocket);
 
-if (args.Length == 2 && args[0] == "--joined-durable-session")
-    return await JoinedDurableSessionProof.RunAsync(args[1]);
+if (args.Length == 2 && args[0] is "--joined-durable-session" or "--joined-restored-session")
+    return await JoinedDurableSessionProof.RunAsync(args[1], restored: args[0] == "--joined-restored-session");
 
 if (args.Length == 2 && args[0] is "--session-store-live" or "--session-store-restored")
     return await DurableSessionStoreProof.RunAsync(args[1], restored: args[0] == "--session-store-restored");

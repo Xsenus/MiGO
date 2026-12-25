@@ -10,7 +10,8 @@ const base = "http://127.0.0.1:" + port + "/club";
 const source = readFileSync(process.env.CLUB_TEST_CODES, "utf8").replaceAll("\r\n","\n");
 assert(source.startsWith("MiGO · " + base + "/staff\n"));
 const codes = source.match(/^[a-f0-9]{24}$/gm);
-assert.equal(codes?.length, 8);
+const linked = process.argv.includes("--linked");
+assert.equal(codes?.length, linked ? 9 : 8);
 
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
@@ -25,7 +26,7 @@ async function scenario(engine, width) {
     const editor = page.getByRole("dialog");
     const dayIndex = width === 320 ? 3 : 1;
     const weekdays = ["Воскресенье","Понедельник","Вторник","Среда","Четверг","Пятница","Суббота"];
-    const trainer = source.split("\n").filter(l=>l.startsWith("Тренер · "))[0].slice(9);
+    const trainer = linked ? require("./linked-roster.json").people[0].name : source.split("\n").filter(l=>l.startsWith("Тренер · "))[0].slice(9);
     async function other() {
       const c = await browser.newContext({locale:"ru-RU", viewport:{width,height:900},
         reducedMotion:width===320 ? "reduce" : "no-preference"});
@@ -39,6 +40,10 @@ async function scenario(engine, width) {
       const input = p.getByLabel("Личный код");
       await input.fill(codes[index]);
       await input.press("Enter");
+      if (linked && index === 8) {
+        await p.getByLabel("Роль в клубе").selectOption("coach");
+        await button(p,"Войти").press("Enter");
+      }
       await button(p,"Выйти").waitFor();
     }
     async function audit(page,label) {
@@ -101,7 +106,7 @@ async function scenario(engine, width) {
     await expect(edit).toBeFocused();
 
     const coach = await other();
-    await login(coach,4);
+    await login(coach,linked ? 8 : 4);
     await coach.getByRole("link",{name:/Мои тренировки/}).click();
     const week = coach.getByRole("region",{name:"Мои смены"}).getByRole("button");
     await week.nth(dayIndex).press("Enter");
@@ -109,6 +114,37 @@ async function scenario(engine, width) {
     await expect(week.nth(dayIndex)).toContainText("10:00–14:00");
     await expect(coach.getByRole("article")).toContainText("11:00–12:00");
     await audit(coach,"week");
+    if (linked) {
+      // Switch in one tab while the other is showing the personal schedule,
+      // then return with the financial report open in the second tab.
+      const dashboard = await coach.context().newPage();
+      await dashboard.goto(base+"/staff");
+      await button(dashboard,"Выйти").waitFor();
+      async function change(to) {
+        await dashboard.bringToFront();
+        await button(dashboard,"Сменить роль").press("Enter");
+        await expect(dashboard.getByLabel("Новая роль")).toHaveValue(to);
+        await dashboard.getByLabel("Личный код").fill(codes[8]);
+        await button(dashboard,"Подтвердить смену").press("Enter");
+        const name = to === "finance" ? "Сверка платежей" : "Мои тренировки";
+        await dashboard.getByRole("link",{name}).waitFor();
+        await coach.bringToFront();
+        await coach.getByRole("link",{name}).waitFor();
+      }
+      await change("finance");
+      await expect(coach.getByRole("region",{name:"Мои смены"})).toHaveCount(0);
+      await coach.getByRole("link",{name:"Сверка платежей"}).click();
+      await expect(button(coach,"Скачать CSV")).toBeEnabled();
+      await change("coach");
+      await expect(button(coach,"Скачать CSV")).toHaveCount(0);
+      await expect(coach.locator("[data-club-report]")).toHaveCount(0);
+      await coach.getByRole("link",{name:/Мои тренировки/}).click();
+      await week.nth(dayIndex).press("Enter");
+      await expect(week.nth(dayIndex)).toContainText("10:00–14:00");
+      await expect(coach.getByRole("article")).toContainText("11:00–12:00");
+      await audit(coach,"restored");
+      await dashboard.close();
+    }
     const peer = await other();
     await login(peer,5);
     await peer.getByRole("link",{name:/Мои тренировки/}).click();
@@ -122,14 +158,14 @@ async function scenario(engine, width) {
     const filter = admin.locator("select[name=record-coach]");
     await filter.selectOption("6");
     await expect(admin.getByText("Нет записей по выбранным условиям.")).toBeVisible();
-    await filter.selectOption("5");
+    await filter.selectOption(linked ? {label:trainer} : "5");
     await admin.locator("select[name=record-status]").selectOption("confirmed");
     await expect(admin.getByRole("article")).toContainText(trainer);
     await audit(admin,"filters");
     await button(admin,"Сбросить фильтры").click();
     await expect(filter).toHaveValue("");
     assert.deepEqual(errors,[]);
-    console.log("Coach Web OK",engine.name(),width);
+    console.log(linked ? "Coach / finance / coach Web OK" : "Coach Web OK",engine.name(),width);
   } finally { await browser.close(); }
 }
 
