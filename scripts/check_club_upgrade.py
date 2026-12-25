@@ -1,4 +1,4 @@
-"""PG18 round trip from a separate trusted Release build of LocalClub 4 (#103)."""
+"""PG18 round trip from a separate trusted Release build of LocalClub 3 (#95) or 4 (#103)."""
 import argparse
 import hashlib
 import json
@@ -40,9 +40,10 @@ def profile(post, code):
     return post("/staff", dict(action="login", assignment="coach", code=code))
 
 
-def create(old, clean, root, linked):
+def create(old, clean, root, linked, from_three):
     file = root.with_suffix(".txt")
-    args = SimpleNamespace(staff_roster=None, staff_codes=file, append_staff=None, port=3137, database_only=False)
+    roster = launcher.ROOT / "tests/club-web/linked-roster.json" if from_three else None
+    args = SimpleNamespace(staff_roster=roster, staff_codes=file, append_staff=None, port=3137, database_only=False)
     expected = {}
 
     def prepare(port, key):
@@ -64,6 +65,11 @@ def create(old, clean, root, linked):
         post, _ = staff_client(Club(port, key), access)
         who = profile(post, access[4])
         expected["old"] = who
+        if from_three:
+            expected["native"] = post("/staff", dict(action="login", code=access[8]))
+            require(expected["native"] == dict(signedIn=False, roles=["coach", "finance"]), "Missing native roles")
+            require(not post("/staff", dict(action="current"), who).get("simulatedChannels"), "Unexpected channels")
+            return
         cancelled = dict(actor="coach", action="start", provider="Telegram", request=str(uuid4()))
         idle = post(LINKS, cancelled, who)["channels"][1]["intent"]
         expected["cancelled"] = dict(actor="coach", action="simulate", provider="Telegram", intent=idle)
@@ -78,10 +84,10 @@ def create(old, clean, root, linked):
             else:
                 require(post(LINKS, proof, who)["channels"][0]["confirmed"], "Initial link unavailable")
 
-    # Use the actual v4 initializer and API for both clubs. Never downgrade a v5 database.
+    # Use the older initializer and API for both clubs. Never downgrade a v5 database.
     with patch.object(launcher, "ROOT", old):
-        with installation(root, file, old, channels=True) as state:
-            state["format"] = "local-club/4"
+        with installation(root, file, old, channels=not from_three) as state:
+            state["format"] = "local-club/3" if from_three else "local-club/4"
             launcher.run(args, clean, root, state=state, verify=prepare)
         access = credentials(file)
         args.staff_codes = None
@@ -102,8 +108,11 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
 
     def verify(port, key):
         post, login = staff_client(Club(port, key), codes)
-        post(LINKS, STATUS, expected["old"], 403)
-        post(LINKS, STATUS, foreign[0]["old"], 403)
+        post("/staff", dict(action="current"), expected["old"], 403)
+        post("/staff", dict(action="current"), foreign[0]["old"], 403)
+        if not rollback:
+            post(LINKS, STATUS, expected["old"], 403)
+            post(LINKS, STATUS, foreign[0]["old"], 403)
         post("/staff", dict(action="login", code=foreign[1][4]), expected=403)
         owner = login(0)
         check_roster(expected["team"], post("/staff", dict(action="team"), owner)["members"])
@@ -112,6 +121,13 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             login(6, 403)
         else:
             login(6)
+        if "native" in expected:
+            require(login(8) == expected["native"], "Native assignments changed")
+            native = profile(post, codes[8])
+            require(not post("", dict(actor="coach"), native)["calendar"]["bookings"], "Unrelated coach got lessons")
+            if not rollback:
+                require(not any(row["confirmed"] or row["intent"] for row in post(LINKS, STATUS, native)["channels"]),
+                        "Unrelated coach inherited a channel")
         who = profile(post, codes[4])
         peer = login(5)
 
@@ -119,9 +135,22 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             return [post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
 
         require(lessons() == expected["lessons"], "Personal schedule changed")
-        post(LINKS, expected["cancelled"], who, 409)
-        post(LINKS, expected["pending"], who, 409)
-        current = post(LINKS, STATUS, who)
+        if "pending" in expected:
+            post(LINKS, expected["cancelled"], who, 409)
+            post(LINKS, expected["pending"], who, 409)
+            current = post(LINKS, STATUS, who)
+        elif rollback:
+            require(not post("/staff", dict(action="current"), who).get("simulatedChannels"), "Changed source")
+            return
+        else:
+            for device in (who, peer):
+                fresh = post(LINKS, STATUS, device)
+                require([r["provider"] for r in fresh["channels"]] == ["Max", "Telegram"] and
+                        not any(r["confirmed"] or r["version"] or r["intent"] for r in fresh["channels"]),
+                        "Enabling test providers must not link any account")
+            start = dict(actor="coach", action="start", provider="Max", request=str(uuid4()))
+            pending = post(LINKS, start, who)["channels"][0]["intent"]
+            current = post(LINKS, dict(actor="coach", action="simulate", provider="Max", intent=pending), who)
         row, other = current["channels"]
         require(row["confirmed"] and not other["confirmed"] and not other["intent"], "Wrong restored links")
         if rollback:
@@ -150,6 +179,11 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
         who, peer = profile(post, codes[4]), login(5)
         current = post(LINKS, STATUS, who)
         target = dict(allowed=False, revision=2) if linked else dict(allowed=True, revision=1)
+        if "native" in expected:
+            require(login(8) == expected["native"], "Native assignments changed after restart")
+            other = profile(post, codes[8])
+            require(not any(row["confirmed"] or row["intent"] for row in post(LINKS, STATUS, other)["channels"]),
+                    "Link crossed assignments after restart")
         require(current["policy"] == target and current["channels"][0] == expected["replacement"],
                 "Rule or link changed on second restart")
         require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
@@ -170,22 +204,22 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             launcher.run(args, clean, root, state=state, verify=after_restart)
 
 
-def check(old):
+def check(old, from_three):
     clean = launcher.clean_environment()
     with TemporaryDirectory(prefix="migo-upgrade-test-") as tmp:
         base = Path(tmp).resolve()
         one, two = base / "one", base / "two"
-        left = create(old, clean, one, True)
-        right = create(old, clean, two, False)
+        left = create(old, clean, one, True, from_three)
+        right = create(old, clean, two, False, from_three)
         before = [snapshot(one), snapshot(two)]
         mixed = base / "mixed"
         shutil.copytree(two, mixed)
-        for key in ("CLUB_INSTALLATION", "CLUB_WRITER_PASSWORD"):
+        for key in ("CLUB_INSTALLATION", "CLUB_LOGIN_PASSWORD" if from_three else "CLUB_WRITER_PASSWORD"):
             state = reopen(two)
             state[key] = reopen(one)[key]
             (mixed / "state.json").write_text(json.dumps(state), encoding="utf-8")
             try:
-                upgrade(mixed, base / "rejected")
+                upgrade(mixed, base / "rejected", channels=from_three)
             except (ValueError, subprocess.CalledProcessError):
                 require(not (base / "rejected").exists() and not list(base.glob(".migo-copy-*")),
                         "Partial copy left after refusal")
@@ -193,8 +227,14 @@ def check(old):
                 raise AssertionError("Accepted mismatched installation")
         for source, own, other in ((one, left, right), (two, right, left)):
             target = base / (source.name + "-upgraded")
+            try:
+                upgrade(source, target, channels=not from_three)
+            except ValueError:
+                require(not target.exists(), "Published copy with wrong opt-in")
+            else:
+                raise AssertionError("Wrong opt-in accepted")
             start = monotonic()
-            upgrade(source, target)
+            upgrade(source, target, channels=from_three)
             print(f"Stopped copy plus verification: {monotonic()-start:.2f}s")
             verify_copy(target, clean, own, other, source == one)
         require(before == [snapshot(one), snapshot(two)], "Source changed")
@@ -202,11 +242,13 @@ def check(old):
         shutil.copytree(one, backup)
         with patch.object(launcher, "ROOT", old):
             verify_copy(backup, clean, left, right, True, rollback=True)
-    print("LocalClub 4 to 5: two clubs, account groups, coach schedules, D2, channels, refusals and rollback OK.")
+    print("LocalClub", 3 if from_three else 4, "to 5: two clubs, accounts, schedules, D2, refusals and rollback OK.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--v4-repo", type=Path, required=True)
-    repo = parser.parse_args().v4_repo.resolve(strict=True)
-    check(repo)
+    builds = parser.add_mutually_exclusive_group(required=True)
+    builds.add_argument("--v4-repo", type=Path)
+    builds.add_argument("--v3-repo", type=Path)
+    args = parser.parse_args()
+    check((args.v4_repo or args.v3_repo).resolve(strict=True), args.v3_repo is not None)

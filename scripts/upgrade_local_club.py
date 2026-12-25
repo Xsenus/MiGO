@@ -1,9 +1,10 @@
-"""Copy a trusted, stopped synthetic LocalClub 4 to a new private LocalClub 5 folder."""
+"""Copy a trusted, stopped synthetic LocalClub 3 or 4 to a new private LocalClub 5 folder."""
 import argparse
 import hmac
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import stat
 import subprocess
@@ -11,7 +12,7 @@ import tempfile
 from types import SimpleNamespace
 from uuid import UUID
 
-from club_state import CHANNEL_FORMAT, installation, link_tag, private_file, reopen
+from club_state import CHANNEL_FORMAT, CHANNEL_PASSWORDS, installation, link_tag, private_file, reopen
 from run_local_club import ROOT, clean_environment, run
 
 SQL = ROOT / "infra/local-club"
@@ -72,11 +73,24 @@ def check_settings(db):
         raise ValueError("Expected unmodified launcher configuration")
 
 
-def migrate(db, identity, clean):
-    sql = (SQL / "upgrade-4.sql").read_text(encoding="utf-8")
-    sql = sql.replace("@installation@", str(UUID(identity)))
+def migrate(db, identity, clean, *, channels):
+    sql = (SQL / "upgrade-5.sql").read_text(encoding="utf-8")
+    sql = sql.replace("@installation@", str(UUID(identity))).replace("@from@", "3" if channels else "4")
+    source = "upgrade-3.sql" if channels else "upgrade-4.sql"
+    sql = sql.replace("-- include source.sql", (SQL / source).read_text(encoding="utf-8"))
+    passwords = {}
+    if channels:
+        # Only the two new roles get generated credentials. Use the same grants
+        # and fixtures as a fresh installation. None of the staff codes change.
+        passwords = {name: secrets.token_hex(32) for name in CHANNEL_PASSWORDS}
+        sql = sql.replace("@consent@", passwords["CLUB_CONSENT_PASSWORD"])
+        sql = sql.replace("@writer@", passwords["CLUB_WRITER_PASSWORD"])
+        for path in (SQL / "consent.sql", ROOT / "infra/stand/channel-links.sql", SQL / "link-status.sql"):
+            sql = sql.replace("-- include " + path.name, path.read_text(encoding="utf-8"))
     for name in ("link-reader.sql", "channel-removal.sql"):
         sql = sql.replace("-- include " + name, (SQL / name).read_text(encoding="utf-8"))
+    if "-- include " in sql:
+        raise ValueError("Missing upgrade resource")
     # In single-user -j mode a semicolon followed by a blank line ends input.
     # Submit one block: an error must prevent the post-COMMIT result row.
     block = "\n".join(line for line in sql.splitlines() if line.strip()) + "\n\n"
@@ -86,17 +100,19 @@ def migrate(db, identity, clean):
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
         raise ValueError("PostgreSQL did not confirm the upgrade")
+    return passwords
 
 
-def upgrade(source, destination):
+def upgrade(source, destination, *, channels=False):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
-        if (state["format"] != "local-club/4" or CHANNEL_FORMAT != "local-club/5"
+        expected = "local-club/3" if channels else "local-club/4"
+        if (state["format"] != expected or CHANNEL_FORMAT != "local-club/5"
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
-            raise ValueError("Expected a LocalClub 4 source")
+            raise ValueError("Use --channel-links only for an unmodified LocalClub 3 source")
         check_cluster(source / "data")
         clean = clean_environment()
         if not subprocess.check_output(["postgres", "--version"], env=clean).startswith(b"postgres (PostgreSQL) 18."):
@@ -107,8 +123,8 @@ def upgrade(source, destination):
             shutil.copytree(source / "data", db, symlinks=True)
             check_cluster(db)
             check_settings(db)
-            migrate(db, state["CLUB_INSTALLATION"], clean)
-            updated = dict(state, format=CHANNEL_FORMAT)
+            extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels)
+            updated = dict(state, format=CHANNEL_FORMAT, **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
                 private_file(stage / "staff-links.key", (source / "staff-links.key").read_text(encoding="ascii"))
@@ -138,9 +154,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--destination", type=Path, required=True)
+    parser.add_argument("--channel-links", action="store_true",
+                        help="Required for format 3 only. Create empty synthetic MAX and Telegram channels.")
     options = parser.parse_args()
     try:
-        upgrade(options.source, options.destination)
+        upgrade(options.source, options.destination, channels=options.channel_links)
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
-        raise SystemExit("Copy not published. Check stopped LocalClub 4, PG18, Release build and private folders.") from None
+        version = 3 if options.channel_links else 4
+        raise SystemExit(f"Copy not published. Check stopped LocalClub {version}, PG18, Release build and private folders.") from None
     print("LocalClub 5 copy verified. Use the original separate codes file. Keep the stopped source for rollback.")
