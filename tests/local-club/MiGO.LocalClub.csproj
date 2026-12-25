@@ -7,6 +7,8 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../infra/local-club/identity.sql" LogicalName="identity.sql" />
+    <EmbeddedResource Include="../../infra/local-club/staff-roles.sql" LogicalName="staff-roles.sql" />
     <EmbeddedResource Include="../../infra/local-club/staff.sql" LogicalName="staff.sql" />
     <EmbeddedResource Include="../../infra/local-club/channel-removal.sql" LogicalName="channel-removal.sql" />
     <EmbeddedResource Include="../../infra/local-club/consent.sql" LogicalName="consent.sql" />

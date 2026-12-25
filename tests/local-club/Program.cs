@@ -29,15 +29,17 @@ if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff" or "-
         throw new InvalidOperationException("Unknown LocalClub installation");
     if (args is ["--resume","--verify-upgrade"])
     {
-        if (format != 5 || Environment.GetEnvironmentVariable("CLUB_ROSTER") is not null)
+        if (format is not (3 or 5) || Environment.GetEnvironmentVariable("CLUB_ROSTER") is not null)
             throw new InvalidOperationException("Expected a copied installation");
         _ = new StaffLinks(Environment.GetEnvironmentVariable("CLUB_STAFF_LINKS"));
-        foreach (var (role,variable) in new[]
-        {
+        List<(string,string)> checks =
+        [
             ("club_runtime","CLUB_PASSWORD"), ("club_login","CLUB_LOGIN_PASSWORD"),
-            ("club_play","CLUB_PLAY_PASSWORD"), ("club_dispatch","CLUB_WORKER_PASSWORD"),
-            ("channel_consent","CLUB_CONSENT_PASSWORD"), ("channel_writer","CLUB_WRITER_PASSWORD")
-        })
+            ("club_play","CLUB_PLAY_PASSWORD"), ("club_dispatch","CLUB_WORKER_PASSWORD")
+        ];
+        if (format == 5)
+            checks.AddRange([("channel_consent","CLUB_CONSENT_PASSWORD"), ("channel_writer","CLUB_WRITER_PASSWORD")]);
+        foreach (var (role,variable) in checks)
         {
             limited.Username = role;
             limited.Password = Required(variable);
@@ -176,10 +178,11 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
     await Run(init, await tariffs.ReadToEndAsync());
-    using var staffSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("staff.sql")!);
-    await Run(init, await staffSql.ReadToEndAsync());
-    using var d2Sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("d2.sql")!);
-    await Run(init, await d2Sql.ReadToEndAsync());
+    foreach (var name in new[] { "identity.sql", "staff.sql", "d2.sql", "staff-roles.sql" })
+    {
+        using var resource = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!);
+        await Run(init, await resource.ReadToEndAsync());
+    }
     if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } roster)
     {
         bool channels = Required("CLUB_FORMAT") == "local-club/5";

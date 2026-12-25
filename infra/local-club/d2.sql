@@ -23,24 +23,6 @@ INSERT INTO migo_c1_read.tenant_state(tenant) SELECT DISTINCT tenant FROM club.a
 INSERT INTO club.d2_site(tenant,venue,tenant_id)
     SELECT DISTINCT tenant,venue,tenant_id FROM club.access JOIN migo_c1_read.tenant_state USING(tenant);
 
--- Credential lookup can offer role labels, never issue a session or select a
--- person's details. A suspended tenant offers no choices. Signing in still
--- requires the complete joined D2 check on the explicitly selected role.
-GRANT USAGE ON SCHEMA migo_c1_read TO club_role_list;
-GRANT SELECT(tenant,enabled) ON migo_c1_read.tenant_state TO club_role_list;
-GRANT SELECT(tenant,venue,identity_id) ON club.staff_identity TO club_role_list;
-ALTER POLICY verified_identity ON club.staff_identity TO club_login,club_role_list;
-CREATE FUNCTION club.login_roles() RETURNS text[]
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
-    SELECT array_agg(a.actor ORDER BY a.actor)
-    FROM club.staff_identity i JOIN club.staff_account a USING(tenant,venue,identity_id)
-    JOIN club.staff_assignment r USING(tenant,venue,actor,staff_id)
-    JOIN migo_c1_read.tenant_state t USING(tenant)
-    WHERE t.enabled AND r.enabled
-$$;
-ALTER FUNCTION club.login_roles() OWNER TO club_role_list;
-GRANT EXECUTE ON FUNCTION club.login_roles() TO club_login;
-
 -- One D2 principal per assignment, even for roles linked to the same personal
 -- credential. Revocation of one admission must not close a sibling assignment.
 CREATE TABLE club.d2_account (
@@ -279,8 +261,6 @@ ALTER TABLE migo_session_store.verified_session ENABLE ROW LEVEL SECURITY;
 ALTER TABLE migo_session_store.verified_session FORCE ROW LEVEL SECURITY;
 ALTER TABLE migo_d2_scope.venue_admission ENABLE ROW LEVEL SECURITY;
 ALTER TABLE migo_d2_scope.venue_admission FORCE ROW LEVEL SECURITY;
-CREATE POLICY list_enabled_tenant ON migo_c1_read.tenant_state FOR SELECT TO club_role_list
-    USING (enabled AND tenant::text=current_setting('club.tenant',true));
 CREATE POLICY lock_tenant ON migo_c1_read.tenant_state TO club_tariff_guard USING(true) WITH CHECK(false);
 CREATE POLICY lock_grant ON migo_c1_read.venue_grant TO club_tariff_guard USING(true) WITH CHECK(false);
 CREATE POLICY lock_session ON migo_session_store.verified_session TO club_tariff_guard USING(true) WITH CHECK(false);

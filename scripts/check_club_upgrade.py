@@ -1,5 +1,6 @@
-"""PG18 round trip from a separate trusted Release build of LocalClub 3 (#95) or 4 (#103)."""
+"""PG18 round trip from a separate trusted Release build of LocalClub 2, 3 or 4."""
 import argparse
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import run_local_club as launcher
 from check_club_staff import staff_client
@@ -32,6 +33,30 @@ def snapshot(folder):
     return result
 
 
+def confirmation_time(root, clean, intent, *, removed=False):
+    """Read one timestamp only, in a stopped, temporary format-4 test's upgraded copy."""
+    table = "club.channel_removal" if removed else "migo_channel.binding"
+    removal = "AND isfinite(b.removed_at) AND b.removed_at >= coalesce(b.linked_at,i.starts_at)" if removed else ""
+    sql = f"""
+        SELECT coalesce((extract(epoch FROM b.linked_at)*1000000)::bigint::text,'unknown') AS migo_confirmation
+        FROM {table} b JOIN migo_channel.intent i USING(tenant_id,account_id,intent_id)
+        WHERE b.intent_id='{UUID(intent)}' AND i.provider='Max'
+          AND (b.linked_at IS NULL OR (b.linked_at >= i.starts_at AND b.linked_at < i.expires_at))
+          {removal};
+    """
+    with installation(root, None, launcher.ROOT) as state:
+        db = root / "data"
+        require(state["format"] == "local-club/5" and not (db / "postmaster.pid").exists(),
+                "Expected a stopped test copy")
+        result = subprocess.run(
+            ["postgres", "--single", "-D", db, "-j", "-c", "default_transaction_read_only=on", "postgres"],
+            input=(sql.strip()+"\n\n").encode("ascii"), cwd=root, env=clean,
+            capture_output=True, timeout=30, check=True)
+    values = re.findall(rb'migo_confirmation = "(unknown|[0-9]+)"', result.stdout)
+    require(len(values) == 1, "Missing, duplicate or invalid confirmation time")
+    return values[0]
+
+
 def credentials(file):
     return re.findall(r"^[0-9a-f]{24}$", file.read_text(encoding="utf-8"), re.MULTILINE)
 
@@ -40,32 +65,82 @@ def profile(post, code):
     return post("/staff", dict(action="login", assignment="coach", code=code))
 
 
-def create(old, clean, root, linked, from_three):
+def legacy_rows(roster, codes):
+    # The v2 initializer assigned staff numbers from the launcher, including
+    # for people who happen to have the same display name across two roles.
+    return [dict(id=i, actor=role, label=name, digest=hashlib.sha256(code.encode("ascii")).hexdigest())
+            for i, ((role, _, name), code) in enumerate(zip(roster, codes, strict=True), 1)]
+
+
+def change_group(root, clean, access, *, unlink=False):
+    args = SimpleNamespace(append_staff=None, staff_codes=None, link_staff=not unlink, unlink_staff=unlink)
+    with installation(root, None, launcher.ROOT) as state, \
+            patch.object(launcher, "link_inputs", return_value=[access[i] for i in (0, 4, 6)]), \
+            patch.object(launcher, "confirm_links", return_value=True):
+        launcher.run(args, clean, root, state=state)
+
+
+def create(old, clean, root, linked, version):
     file = root.with_suffix(".txt")
-    roster = launcher.ROOT / "tests/club-web/linked-roster.json" if from_three else None
+    roster = launcher.ROOT / "tests/club-web/linked-roster.json" if version == 3 else None
+    if version == 2:
+        roster = root.with_suffix(".json")
+        roster.write_text(json.dumps(dict(owner=["One", "Two"], admin=["Three", "Four"],
+                                          coach=["Same", "Six"], finance=["Same", "Eight"])))
     args = SimpleNamespace(staff_roster=roster, staff_codes=file, append_staff=None, port=3137, database_only=False)
-    expected = {}
+    expected = {"version": version, "payments": []}
 
     def prepare(port, key):
-        post, login = staff_client(Club(port, key), credentials(file))
+        api = Club(port, key)
+        post, login = staff_client(api, credentials(file))
         owner, admin = login(0), login(2)
         shift = dict(action="hours", role="coach", person=5, revision=1, hours=[10, 17 if linked else 18]*7)
         expected["team"] = post("/staff", shift, owner)["members"]
+        if version == 2:
+            pause = dict(action="access", person=8, role="finance", enabled=False, revision=1)
+            expected["team"] = post("/staff", pause, owner)["members"]
+            login(7, 403)
         board = post("", dict(actor="admin"), admin)
+        if version == 2:
+            day = board["calendar"]["days"][4]
+            band = {"from": day, "through": day, "days": [date.fromisoformat(day).isoweekday()],
+                    "court": 1, "start": 15, "end": 16, "price": 157500 if linked else 141000, "coach": 62500}
+            request = dict(actor="owner", run=board["run"], revision=1, **command("add", band=band))
+            saved = post("/tariffs", request, owner)
+            require(saved["saved"] == 2 and saved["history"][0]["band"] == band, "Missing initial tariff")
+            expected["tariff"] = {k: saved[k] for k in ("revision", "rules", "history")}
+            board = post("", dict(actor="admin"), admin)
         cal = board["calendar"]
         expected["lessons"] = []
         for coach, court, customer in ((5, 1, "player"), (6, 2, "guest")):
             lesson = command("book", coachId=coach, customer=customer, **choice(cal, cal["days"][4], "15:00", court, True))
             receipt = post("", dict(actor="admin", run=board["run"], command=lesson), admin)["result"]
+            if version == 2:
+                payment = command("pay", find(api.read(customer), receipt))
+                paid = api.post(customer, payment)
+                receipt = paid["result"]
+                row = find(paid["calendar"], receipt)
+                require(row["payment"] == "paid" and row["price"] == lesson["price"], "Wrong test payment")
+                if court == 1:
+                    require(row["price"] == band["price"] + band["coach"], "Wrong coached price")
+                expected["payments"].append((customer, payment, receipt, row))
             personal = post("", dict(actor="coach"), login(coach-1))["calendar"]
             require(find(personal, receipt)["coachId"] == coach, "Missing initial lesson")
             expected["lessons"].append(personal["bookings"])
 
     def confirm(port, key):
-        post, _ = staff_client(Club(port, key), access)
-        who = profile(post, access[4])
+        post, login = staff_client(Club(port, key), access)
+        who = login(4) if version == 2 and not linked else profile(post, access[4])
         expected["old"] = who
-        if from_three:
+        if version == 2:
+            login(7, 403)
+            if linked:
+                require(login(4)["roles"] == ["coach", "finance"], "Missing original group")
+                login(6, 403)
+            else:
+                login(6)
+            return
+        if version == 3:
             expected["native"] = post("/staff", dict(action="login", code=access[8]))
             require(expected["native"] == dict(signedIn=False, roles=["coach", "finance"]), "Missing native roles")
             require(not post("/staff", dict(action="current"), who).get("simulatedChannels"), "Unexpected channels")
@@ -83,34 +158,49 @@ def create(old, clean, root, linked, from_three):
                 expected["pending"] = proof
             else:
                 require(post(LINKS, proof, who)["channels"][0]["confirmed"], "Initial link unavailable")
+                expected["imported_intent"] = pending
 
-    # Use the older initializer and API for both clubs. Never downgrade a v5 database.
-    with patch.object(launcher, "ROOT", old):
-        with installation(root, file, old, channels=not from_three) as state:
-            state["format"] = "local-club/3" if from_three else "local-club/4"
+    # Always initialize the old schema with its original Release build.
+    enroll = legacy_rows if version == 2 else launcher.enrollment
+    with patch.object(launcher, "ROOT", old), patch.object(launcher, "enrollment", enroll):
+        with installation(root, file, old, channels=version == 4) as state:
+            state["format"] = f"local-club/{version}"
             launcher.run(args, clean, root, state=state, verify=prepare)
-        access = credentials(file)
-        args.staff_codes = None
+    access = credentials(file)
+    args.staff_codes = None
+    # Grouping was added later and supports stopped v2 installations.
+    with patch.object(launcher, "ROOT", launcher.ROOT if version == 2 and linked else old):
         if linked:
-            with installation(root, None, old) as state, \
-                    patch.object(launcher, "link_inputs", return_value=[access[i] for i in (0, 4, 6)]), \
-                    patch.object(launcher, "confirm_links", return_value=True):
-                args.link_staff, args.unlink_staff = True, False
-                launcher.run(args, clean, root, state=state)
-                args.link_staff = False
-        with installation(root, None, old) as state:
+            change_group(root, clean, access)
+        with installation(root, None, launcher.ROOT) as state:
             launcher.run(args, clean, root, state=state, verify=confirm)
     return expected, access
 
 
 def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
     expected, codes = original
+    channels = reopen(root)["format"] in ("local-club/4", "local-club/5")
+    legacy = expected["version"] == 2
+
+    def replay(api, post, owner):
+        for customer, payment, receipt, row in expected["payments"]:
+            api.read(customer)
+            # Verify the original receipt before any replay could create a new one.
+            found = api.post(customer, payment, lookup=True)
+            require(found["result"] == receipt and find(found["calendar"], receipt) == row,
+                    "Lost original receipt or paid lesson")
+            require(api.write(customer, payment) == row, "Payment replay changed a paid lesson")
+        for customer, payment, _, _ in foreign[0]["payments"]:
+            require(api.post(customer, payment, lookup=True)["result"] is None, "Other club's receipt was visible")
+        actual = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
+        require({k: actual[k] for k in expected["tariff"]} == expected["tariff"], "Tariff history changed")
 
     def verify(port, key):
-        post, login = staff_client(Club(port, key), codes)
+        api = Club(port, key)
+        post, login = staff_client(api, codes)
         post("/staff", dict(action="current"), expected["old"], 403)
         post("/staff", dict(action="current"), foreign[0]["old"], 403)
-        if not rollback:
+        if not rollback and channels:
             post(LINKS, STATUS, expected["old"], 403)
             post(LINKS, STATUS, foreign[0]["old"], 403)
         post("/staff", dict(action="login", code=foreign[1][4]), expected=403)
@@ -128,7 +218,13 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             if not rollback:
                 require(not any(row["confirmed"] or row["intent"] for row in post(LINKS, STATUS, native)["channels"]),
                         "Unrelated coach inherited a channel")
-        who = profile(post, codes[4])
+        if legacy:
+            login(7, 403)
+            replay(api, post, owner)
+            if not linked and not rollback:
+                post("/staff", dict(action="login", assignment="finance", code=codes[4]), expected=403)
+                post("/staff", dict(action="login", assignment="coach", code=codes[6]), expected=403)
+        who = profile(post, codes[4]) if linked or not rollback else login(4)
         peer = login(5)
 
         def lessons():
@@ -139,7 +235,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             post(LINKS, expected["cancelled"], who, 409)
             post(LINKS, expected["pending"], who, 409)
             current = post(LINKS, STATUS, who)
-        elif rollback:
+        elif not channels:
             require(not post("/staff", dict(action="current"), who).get("simulatedChannels"), "Changed source")
             return
         else:
@@ -172,11 +268,28 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
         if linked:
             post(LINKS, dict(actor="owner", action="policy", revision=1, allowed=False), owner)
         expected["replacement"] = replacement
+        expected["new_intent"] = pending
         require(lessons() == expected["lessons"], "Removal changed lessons")
 
     def after_restart(port, key):
-        post, login = staff_client(Club(port, key), codes)
+        api = Club(port, key)
+        post, login = staff_client(api, codes)
         who, peer = profile(post, codes[4]), login(5)
+        if legacy:
+            replay(api, post, login(0))
+            login(7, 403)
+            extra, = credentials(args.staff_codes)
+            picked = post("/staff", dict(action="login", code=extra))
+            require(picked == dict(signedIn=False, roles=["coach", "finance"]), "Cannot append linked roles")
+            new_coach = profile(post, extra)
+            require(not post("", dict(actor="coach"), new_coach)["calendar"]["bookings"], "Lessons leaked to new coach")
+            finance = post("/staff", dict(action="login", assignment="finance", code=extra))
+            post("/report", dict(actor="finance"), finance)
+        require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
+                == expected["lessons"], "Lost lesson on second restart")
+        if not channels:
+            require(not post("/staff", dict(action="current"), who).get("simulatedChannels"), "Unexpected channels")
+            return
         current = post(LINKS, STATUS, who)
         target = dict(allowed=False, revision=2) if linked else dict(allowed=True, revision=1)
         if "native" in expected:
@@ -186,40 +299,75 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
                     "Link crossed assignments after restart")
         require(current["policy"] == target and current["channels"][0] == expected["replacement"],
                 "Rule or link changed on second restart")
-        require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
-                == expected["lessons"], "Lost lesson on second restart")
+        if expected["version"] == 4 and not linked:
+            remove = dict(actor="coach", action="remove", provider="Max", revision=1,
+                          version=expected["replacement"]["version"], code=codes[4])
+            require(not post(LINKS, remove, who)["channels"][0]["confirmed"], "Cannot archive new link")
 
+    def separate(port, key):
+        api = Club(port, key)
+        post, login = staff_client(api, codes)
+        replay(api, post, login(0))
+        post("/report", dict(actor="finance"), login(6))
+        require(post("", dict(actor="coach"), login(4))["calendar"]["bookings"] == expected["lessons"][0],
+                "Splitting old assignments changed schedule")
+
+    history = expected["version"] == 4 and not rollback
+    if history:
+        require(confirmation_time(root, clean, expected["imported_intent"]) == b"unknown",
+                "Import invented a confirmation time")
     args = SimpleNamespace(append_staff=None, staff_codes=None, database_only=False, port=3137)
     with installation(root, None, launcher.ROOT) as state:
         launcher.run(args, clean, root, state=state, verify=verify)
+    if history:
+        require(confirmation_time(root, clean, expected["imported_intent"], removed=True) == b"unknown",
+                "Removal backdated an imported link")
+        actual_time = confirmation_time(root, clean, expected["new_intent"])
+        require(actual_time != b"unknown", "Fresh confirmation has no timestamp")
     if not rollback:
-        snapshot5 = snapshot(root)
+        before = snapshot(root)
         try:
             upgrade(root, root.with_suffix(".again"))
         except ValueError:
-            require(not root.with_suffix(".again").exists() and snapshot(root) == snapshot5, "Repeat changed club")
+            require(not root.with_suffix(".again").exists() and snapshot(root) == before, "Repeat changed club")
         else:
             raise AssertionError("Repeated upgrade accepted")
+        if legacy:
+            args.append_staff = root.with_suffix(".add")
+            args.staff_codes = root.with_suffix(".codes")
+            args.append_staff.write_text(json.dumps({"people": [{"name": "New", "roles": ["coach", "finance"]}]}))
         with installation(root, None, launcher.ROOT) as state:
             launcher.run(args, clean, root, state=state, verify=after_restart)
+        if history:
+            require(confirmation_time(root, clean, expected["imported_intent"], removed=True) == b"unknown",
+                    "Historical confirmation time changed")
+            require(confirmation_time(root, clean, expected["new_intent"], removed=not linked) == actual_time,
+                    "Fresh confirmation time changed during restart or removal")
+            print("Format 4: unknown historical time and exact new timestamp preserved.")
+        if legacy and linked:
+            change_group(root, clean, codes, unlink=True)
+            args.append_staff = args.staff_codes = None
+            with installation(root, None, launcher.ROOT) as state:
+                launcher.run(args, clean, root, state=state, verify=separate)
 
 
-def check(old, from_three):
+def check(old, version):
+    from_three = version == 3
     clean = launcher.clean_environment()
     with TemporaryDirectory(prefix="migo-upgrade-test-") as tmp:
         base = Path(tmp).resolve()
         one, two = base / "one", base / "two"
-        left = create(old, clean, one, True, from_three)
-        right = create(old, clean, two, False, from_three)
+        left = create(old, clean, one, True, version)
+        right = create(old, clean, two, False, version)
         before = [snapshot(one), snapshot(two)]
         mixed = base / "mixed"
         shutil.copytree(two, mixed)
-        for key in ("CLUB_INSTALLATION", "CLUB_LOGIN_PASSWORD" if from_three else "CLUB_WRITER_PASSWORD"):
+        for key in ("CLUB_INSTALLATION", "CLUB_LOGIN_PASSWORD" if version < 4 else "CLUB_WRITER_PASSWORD"):
             state = reopen(two)
             state[key] = reopen(one)[key]
             (mixed / "state.json").write_text(json.dumps(state), encoding="utf-8")
             try:
-                upgrade(mixed, base / "rejected", channels=from_three)
+                upgrade(mixed, base / "rejected", channels=from_three, accounts=version == 2)
             except (ValueError, subprocess.CalledProcessError):
                 require(not (base / "rejected").exists() and not list(base.glob(".migo-copy-*")),
                         "Partial copy left after refusal")
@@ -233,16 +381,27 @@ def check(old, from_three):
                 require(not target.exists(), "Published copy with wrong opt-in")
             else:
                 raise AssertionError("Wrong opt-in accepted")
-            start = monotonic()
-            upgrade(source, target, channels=from_three)
-            print(f"Stopped copy plus verification: {monotonic()-start:.2f}s")
-            verify_copy(target, clean, own, other, source == one)
+            for channels in ((False, True) if version == 2 else (from_three,)):
+                target = base / (source.name + ("-channels" if channels else "-copy"))
+                start = monotonic()
+                result = upgrade(source, target, channels=channels, accounts=version == 2)
+                wanted = 3 if version == 2 and not channels else 5
+                require(result == wanted and reopen(target)["format"] == f"local-club/{wanted}", "Wrong target")
+                print(f"Stopped copy {version} to {result} plus verification: {monotonic()-start:.2f}s")
+                verify_copy(target, clean, own, other, source == one)
         require(before == [snapshot(one), snapshot(two)], "Source changed")
         backup = base / "rollback"
-        shutil.copytree(one, backup)
+        shutil.copytree(two if version == 2 else one, backup)
         with patch.object(launcher, "ROOT", old):
-            verify_copy(backup, clean, left, right, True, rollback=True)
-    print("LocalClub", 3 if from_three else 4, "to 5: two clubs, accounts, schedules, D2, refusals and rollback OK.")
+            if version == 2:
+                verify_copy(backup, clean, right, left, False, rollback=True)
+            else:
+                verify_copy(backup, clean, left, right, True, rollback=True)
+        if version == 2:
+            grouped = base / "grouped"
+            shutil.copytree(one, grouped)
+            verify_copy(grouped, clean, left, right, True, rollback=True)
+    print("LocalClub", version, "upgrade: two clubs, accounts, schedules, D2, refusals and rollback OK.")
 
 
 if __name__ == "__main__":
@@ -250,5 +409,8 @@ if __name__ == "__main__":
     builds = parser.add_mutually_exclusive_group(required=True)
     builds.add_argument("--v4-repo", type=Path)
     builds.add_argument("--v3-repo", type=Path)
+    builds.add_argument("--v2-repo", type=Path)
     args = parser.parse_args()
-    check((args.v4_repo or args.v3_repo).resolve(strict=True), args.v3_repo is not None)
+    for version, repo in ((2, args.v2_repo), (3, args.v3_repo), (4, args.v4_repo)):
+        if repo:
+            check(repo.resolve(strict=True), version)
