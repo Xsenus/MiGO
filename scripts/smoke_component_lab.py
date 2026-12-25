@@ -13,6 +13,114 @@ def setup_select(page, selector, value):
     }""", value)
 
 
+# Mutate the real suggestion source, not a copied list of view models. Keep a second
+# match at the next index: a deleted row must never silently select its neighbour.
+PICKER_MUTATION = """async (field, [mutation, action, timing]) => {
+    const source = document.querySelector("#sample-combobox datalist");
+    const list = document.getElementById(field.getAttribute("aria-controls"));
+    const draft = "QA-", old = "QA-old", renamed = "QA-new";
+    const option = new Option(old, old), neighbour = new Option("QA-next", "QA-next");
+    const required = field.required;
+    const events = [];
+    const record = e => events.push(e.type);
+    const key = value => field.dispatchEvent(new KeyboardEvent("keydown", {
+        key: value, bubbles: true, cancelable: true
+    }));
+    source.append(option, neighbour);
+    try {
+        field.focus();
+        field.value = draft;
+        field.dispatchEvent(new Event("input", {bubbles: true}));
+        const row = document.getElementById(field.getAttribute("aria-activedescendant"));
+        if (!row || row.textContent.trim() !== old || field.getAttribute("aria-expanded") !== "true")
+            throw new Error("Missing active QA suggestion");
+        field.addEventListener("input", record);
+        field.addEventListener("change", record);
+        if (mutation === "remove") option.remove();
+        if (mutation === "disable") option.disabled = true;
+        if (mutation === "rename") { option.value = renamed; option.text = renamed; }
+        // Check the stale snapshot both before and after the observer's delivery.
+        if (timing === "refresh-before") window.MiGOPickers.refresh(field);
+        if (timing.endsWith("after")) await Promise.resolve();
+        if (timing === "attribute-after") {
+            field.required = !required;
+            await Promise.resolve();
+        }
+        if (timing.startsWith("input-")) {
+            field.dispatchEvent(new Event("input", {bubbles: true}));
+            // Only the input deliberately sent above is allowed, not an extra
+            // input or change emitted by the picker while reconciling its source.
+            if (events.length !== 1 || events[0] !== "input")
+                throw new Error("Unexpected input/change during reconciliation: " + events);
+            events.length = 0;
+            await Promise.resolve();
+        }
+        if (timing.startsWith("composition-")) {
+            field.dispatchEvent(new CompositionEvent("compositionend", {
+                data: draft, bubbles: true
+            }));
+            await Promise.resolve();
+        }
+        const rows = [...list.querySelectorAll('[role="option"]')];
+        const shown = rows.find(r => r.textContent.trim() === old);
+        const refreshed = mutation === "disable" ? shown?.getAttribute("aria-disabled") === "true"
+            : !shown && (mutation !== "rename" || rows.some(r => r.textContent.trim() === renamed));
+        const noReplacement = !field.hasAttribute("aria-activedescendant");
+        if (action === "enter") key("Enter"); else row.click();
+        await Promise.resolve();
+        return [field.value, document.activeElement === field, events, timing === "before" || (refreshed && noReplacement)];
+    } finally {
+        field.removeEventListener("input", record);
+        field.removeEventListener("change", record);
+        key("Escape");
+        field.required = required;
+        option.remove();
+        neighbour.remove();
+    }
+}"""
+
+
+def check_live_datalist(page, mode, theme):
+    field = page.locator("#sample-combobox input")
+    field.scroll_into_view_if_needed()
+    for mutation in ("remove", "disable", "rename"):
+        for action in ("enter", "click"):
+            for timing in ("before", "after", "refresh-before", "attribute-after",
+                           "input-before", "input-after", "composition-before", "composition-after"):
+                actual = field.evaluate(PICKER_MUTATION, [mutation, action, timing])
+                assert actual == ["QA-", True, [], True], (mode, theme, mutation, action, timing, actual)
+
+    # Real pointer/keyboard controls: accepting a live suggestion still works, free
+    # input does not require a suggestion, and a readonly field cannot reopen.
+    field.fill("Тренер")
+    page.get_by_role("option", name="Тренер А", exact=True).click()
+    expect(field).to_have_value("Тренер А")
+    expect(field).to_be_focused()
+    field.fill("нер Б")
+    field.press("Enter")
+    expect(field).to_have_value("Тренер Б")
+    # A genuine IME change must still permit applying the newly queried suggestion.
+    field.fill("Свободный ввод QA")
+    field.evaluate("""el => {
+        el.value = "нер Б";
+        el.dispatchEvent(new InputEvent("input", {bubbles: true, isComposing: true}));
+        el.dispatchEvent(new CompositionEvent("compositionend", {data: "нер Б", bubbles: true}));
+    }""")
+    field.press("Enter")
+    expect(field).to_have_value("Тренер Б")
+    field.fill("Свободный ввод QA")
+    field.press("Enter")
+    expect(field).to_have_value("Свободный ввод QA")
+    field.evaluate("el => { el.readOnly = true; }")
+    try:
+        field.click()
+        field.press("ArrowDown")
+        expect(field).to_have_attribute("aria-expanded", "false")
+        expect(field).to_have_value("Свободный ввод QA")
+    finally:
+        field.evaluate("el => { el.readOnly = false; }")
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
     page = browser.new_page(reduced_motion="reduce")
@@ -52,6 +160,12 @@ with sync_playwright() as pw:
                 expect(page.locator("#state-preview")).to_have_attribute("data-state", state)
             setup_select(page, "#state", "default")
             expect(page.locator("#state-preview")).to_be_hidden()
+            check_live_datalist(page, mode, theme)
+            # Spoken names must include the same date the user sees.
+            dates = page.locator('.mp-trigger[role="button"], #sample-calendar-grid [data-day]')
+            assert dates.count() >= 11
+            assert dates.evaluate_all("""items => items.every(item =>
+                item.getAttribute("aria-label")?.includes(item.textContent.trim()))"""), (mode, theme)
     page.locator("#component-filter").fill("пагинация")
     expect(page.locator(".specimen:not([hidden])")).to_have_count(1)
     table_pages = page.get_by_role("navigation", name="Страницы демо")

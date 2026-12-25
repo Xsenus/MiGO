@@ -120,20 +120,26 @@
     trigger.setAttribute("aria-controls", choices.id);
     let open = false;
     let query = "";
+    let lastSearch = "";
     let filtered = [];
     let active = -1;
     let typed = "";
     let lastType = 0;
     let notifying = false;
 
+    // Only the open combobox observes its own suggestion source.
+    const sourceObserver = editable ? new MutationObserver(() => render(true)) : null;
     function options() {
-      const collection = editable ? datalist.options : field.options;
+      // Firefox omits disabled options from datalist.options. Render the same
+      // disabled rows in every engine and keep them out of keyboard navigation.
+      const collection = editable ? datalist.querySelectorAll("option") : field.options;
       return Array.from(collection, (item,index) => ({
-        index, value:item.value, label:(item.label || item.textContent).trim() || item.value,
+        source:item, index, value:item.value, label:(item.label || item.textContent).trim() || item.value,
         disabled:item.disabled || !!item.closest("optgroup[disabled]"),
         hidden:item.hidden || !!item.closest("optgroup[hidden]"),
       })).filter(item => !item.hidden);
     }
+    const sameSuggestion = (a,b) => a.source === b.source && a.value === b.value && a.label === b.label;
     const normalize = value => value.toLocaleLowerCase("ru").replace(/ё/g,"е").trim();
     const selected = item => editable ? !!field.value && item.value === field.value : item.index === field.selectedIndex;
     const first = () => filtered.findIndex(item => !item.disabled);
@@ -156,9 +162,9 @@
       }
     }
 
-    function render() {
+    function render(preserveActiveOnly = false) {
       const term = normalize(query);
-      const previous = filtered[active]?.index;
+      const previous = filtered[active];
       filtered = options().filter(item => !term || normalize(item.label).includes(term) || normalize(item.value).includes(term));
       const rows = filtered.map((item,index) => {
         const option = element("div", "mp-option");
@@ -174,10 +180,12 @@
       empty.hidden = !!filtered.length;
       empty.textContent = filtered.length ? "" : "Ничего не найдено";
       active = -1;
-      const restored = filtered.findIndex(item => item.index === previous && !item.disabled);
+      const restored = previous ? filtered.findIndex(item => !item.disabled
+        && (editable ? sameSuggestion(item,previous) : item.index === previous.index)) : -1;
       const preferred = filtered.findIndex(item => selected(item) && !item.disabled);
       position();
-      if (open) setActive(restored >= 0 ? restored : preferred >= 0 ? preferred : editable && !term ? -1 : first());
+      // A replacement row must not inherit the old keyboard selection.
+      if (open) setActive(preserveActiveOnly || restored >= 0 ? restored : preferred >= 0 ? preferred : editable && !term ? -1 : first());
     }
     function position() {
       if (!open) return;
@@ -216,11 +224,18 @@
     }
     function show(search) {
       if (blocked(field)) return;
-      if (open) { query = search ?? query; render(); return; }
+      if (open) {
+        const nextQuery = search ?? query;
+        // refresh() also updates query while an IME composition is in progress.
+        const unchangedSearch = editable && nextQuery === lastSearch;
+        lastSearch = query = nextQuery;
+        render(unchangedSearch);
+        return;
+      }
       closePopup?.();
       closePopup = close;
       open = true;
-      query = search ?? "";
+      lastSearch = query = search ?? "";
       active = -1;
       filtered = [];
       const parent = trigger.closest("dialog[open]") || document.body;
@@ -229,12 +244,17 @@
       try { popup.showPopover?.(); } catch { popup.removeAttribute("popover"); }
       trigger.setAttribute("aria-expanded", "true");
       render();
-      if (open) listeners("addEventListener");
+      if (open) {
+        sourceObserver?.observe(datalist, { subtree:true, childList:true, characterData:true,
+          attributes:true, attributeFilter:["value","label","disabled","hidden"] });
+        listeners("addEventListener");
+      }
     }
     function close() {
       if (!open) return;
       open = false;
       listeners("removeEventListener");
+      sourceObserver?.disconnect();
       try { popup.hidePopover?.(); } catch { /* fixed layer fallback */ }
       popup.hidden = true;
       wrapper.append(popup);
@@ -254,13 +274,19 @@
         if (blocked(field)) close();
         else {
           if (editable) query = field.value;
-          render();
+          // Passive refresh must not activate a replacement after a source invalidation.
+          render(editable);
         }
       }
     }
     function pick(index) {
       const item = filtered[index];
-      if (!item || item.disabled || blocked(field)) return;
+      if (!open || !item || item.disabled || blocked(field)) return;
+      // Enter/click can arrive in the same turn as a mutation, before the observer runs.
+      if (editable && !options().some(live => !live.disabled && sameSuggestion(live,item))) {
+        render(true);
+        return;
+      }
       const changed = !selected(item);
       if (editable) field.value = item.value;
       else field.selectedIndex = item.index;
@@ -332,7 +358,7 @@
     choices.addEventListener("mousedown", event => event.preventDefault());
     choices.addEventListener("click", event => {
       const row = event.target.closest("[data-index]");
-      if (row) pick(Number(row.dataset.index));
+      if (row && choices.contains(row)) pick(Number(row.dataset.index));
     });
     if (editable) {
       const search = event => { if (!notifying && !event.isComposing) show(field.value); };
@@ -368,6 +394,7 @@
     String(d(date)).padStart(2,"0")].join("-");
   const formMonth = new Intl.DateTimeFormat("ru", { month:"long", year:"numeric", timeZone:"UTC" });
   const formFull = new Intl.DateTimeFormat("ru", { dateStyle:"full", timeZone:"UTC" });
+  const formWeekday = new Intl.DateTimeFormat("ru", { weekday:"long", timeZone:"UTC" });
   const formDate = new Intl.DateTimeFormat("ru", { day:"numeric", month:"short", year:"numeric", timeZone:"UTC" });
   const toTitle = text => text.replace(/^./u, letter => letter.toLocaleUpperCase("ru"));
   const TODAY = (() => { const local = new Date(); return dateOf(local.getFullYear(),local.getMonth(),local.getDate()); })();
@@ -451,7 +478,7 @@
       const chosen = parse(field.value);
       display.textContent = chosen ? formDate.format(chosen) : "Выбрать дату";
       trigger.title = chosen ? toTitle(formFull.format(chosen)) : "Выбрать дату";
-      syncStandIn(chosen ? ": " + formFull.format(chosen) : "");
+      syncStandIn(": " + display.textContent + (chosen ? ", " + formWeekday.format(chosen) : ""));
       if (panel.open) {
         if (blocked(field)) panel.close();
         else {
