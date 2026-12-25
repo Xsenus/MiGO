@@ -50,6 +50,42 @@ class UpgradeTests(unittest.TestCase):
                 self.marker.write_text(json.dumps(dict(self.state, format=f"local-club/{version}")))
                 self.refused()
 
+    def test_opt_in_matches_exactly_format_three(self):
+        with patch.object(copy, "migrate") as migrate:
+            with self.assertRaises(ValueError):
+                copy.upgrade(self.source, self.dest, channels=True)
+            plain = {k: v for k, v in self.state.items() if k not in copy.CHANNEL_PASSWORDS}
+            for version in (2, 3):
+                self.marker.write_text(json.dumps(dict(plain, format=f"local-club/{version}")))
+                with self.assertRaises(ValueError):
+                    copy.upgrade(self.source, self.dest)
+                if version == 2:
+                    with self.assertRaises(ValueError):
+                        copy.upgrade(self.source, self.dest, channels=True)
+            migrate.assert_not_called()
+        self.assertFalse(self.dest.exists())
+
+    def test_channel_enrollment_only_on_explicit_three_to_five(self):
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for opt_in in (False, True):
+                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=opt_in)
+                block = process.call_args.kwargs["input"]
+                self.assertEqual(block.count(b"CREATE ROLE channel_writer "), int(opt_in))
+                self.assertEqual(block.count(b"INSERT INTO migo_channel.installation"), int(opt_in))
+                self.assertEqual(block.count(b"DROP FUNCTION club.link_status()"), int(not opt_in))
+                self.assertEqual(block.count(b"CREATE FUNCTION club.link_status()"), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_removal("), 1)
+                self.assertEqual(block.count(b";\n\n"), 1)
+                self.assertFalse(b"@" in block or b"-- include " in block)
+                self.assertEqual(set(extra), set(copy.CHANNEL_PASSWORDS) if opt_in else set())
+                self.assertEqual(len(set(extra.values())), len(extra))
+                for password in extra.values():
+                    self.assertTrue(len(password) == 64 and block.count(password.encode()) == 1)
+                    self.assertFalse(password in str(process.call_args.args) or password in str(process.call_args.kwargs["env"]))
+                self.assertFalse(any(value.encode() in block for name, value in self.state.items()
+                                     if name.endswith("_PASSWORD")))
+
     def test_refuse_nested_existing_or_relative_destination(self):
         for dest in (self.source, self.db / "nested", Path("relative"), self.db / ".." / "new"):
             with self.subTest(dest=dest), self.assertRaises(ValueError):
@@ -100,11 +136,11 @@ class UpgradeTests(unittest.TestCase):
             self.dest.mkdir()
             (self.dest / "original").touch()
 
-        with patch.object(copy, "migrate"), patch.object(copy, "run", side_effect=ValueError), \
+        with patch.object(copy, "migrate", return_value={}), patch.object(copy, "run", side_effect=ValueError), \
                 self.assertRaises(ValueError):
             copy.upgrade(self.source, self.dest)
         self.assertFalse(self.dest.exists())
-        with patch.object(copy, "migrate"), patch.object(subprocess, "run"), \
+        with patch.object(copy, "migrate", return_value={}), patch.object(subprocess, "run"), \
                 patch.object(copy, "run", side_effect=competing_writer), \
                 self.assertRaises(ValueError):
             copy.upgrade(self.source, self.dest)
@@ -113,7 +149,7 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(self.state, reopen(self.source))
 
     def test_failed_flush_after_database_commit_refuses_publication(self):
-        with patch.object(copy, "migrate"), patch.object(copy, "run"), \
+        with patch.object(copy, "migrate", return_value={}), patch.object(copy, "run"), \
                 patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["initdb"])), \
                 self.assertRaises(subprocess.CalledProcessError):
             copy.upgrade(self.source, self.dest)
@@ -126,7 +162,7 @@ class UpgradeTests(unittest.TestCase):
             publish_links(self.source, old, [])
         original = self.marker.read_bytes()
         (self.source / "old.log").touch()
-        with patch.object(copy, "migrate"), patch.object(subprocess, "run") as sync, \
+        with patch.object(copy, "migrate", return_value={}), patch.object(subprocess, "run") as sync, \
                 patch.object(copy, "run") as verify:
             copy.upgrade(self.source, self.dest)
         sync.assert_called_once()
