@@ -73,8 +73,13 @@ export function hasCsv(report: ReportData): report is ReportData & { csv: string
 export function downloadReport(report: ReportData) {
   if (!hasCsv(report)) throw new Error("incomplete");
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob(["\uFEFF", report.csv], { type: "text/csv;charset=utf-8" }));
-  link.download = ["MiGO", report.actor, report.date ?? report.days[0] + "_week"].join("-") + ".csv";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  const href = URL.createObjectURL(new Blob(["\uFEFF", report.csv], { type: "text/csv;charset=utf-8" }));
+  try {
+    link.href = href;
+    link.download = ["MiGO", report.actor, report.date ?? report.days[0] + "_week"].join("-") + ".csv";
+    link.click();
+  } finally {
+    // Let the browser start reading the file, even if the click handler throws.
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
 }
