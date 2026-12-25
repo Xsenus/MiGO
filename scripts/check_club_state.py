@@ -1,6 +1,7 @@
 """Saved LocalClub, real PG18, distinct staff sessions and two service lifetimes."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
+from dataclasses import dataclass
 from datetime import date
 import json
 from pathlib import Path
@@ -119,6 +120,51 @@ def exercise(api, post, login):
     return admin, first, receipt, original, api.headers["X-Club-Session"]
 
 
+@dataclass(frozen=True)
+class PaidTariff:
+    tariff: dict
+    payment: dict
+    receipt: dict
+    lesson: dict
+
+
+def capture_tariff(api, post, owner):
+    # Existing fixture: coach 5 starts at 10, with later bookings on the same day.
+    day = api.read("player")["days"][1]
+    read = dict(actor="owner", action="read", run=api.run)
+    previous = post("/tariffs", read, owner)
+    band = {"from": day, "through": day, "days": [date.fromisoformat(day).isoweekday()],
+            "court": 3, "start": 10, "end": 11, "price": 157500, "coach": 62500}
+    changed = post("/tariffs", dict(actor="owner", run=api.run, revision=previous["revision"],
+                                    **command("add", band=band)), owner)
+    require(changed["saved"] == previous["revision"] + 1 and changed["history"][0]["band"] == band,
+            "Missing saved tariff")
+    calendar = api.read("player")
+    fields = choice(calendar, day, "10:00", 3, True)
+    require(fields["price"] == 220000 and 5 in slot(calendar, day, "10:00", 3)["availableCoaches"],
+            "Wrong price or coach at start of shift")
+    booked = api.post("player", command("book", coachId=5, **fields))["result"]
+    pay = command("pay", booked)
+    paid = api.post("player", pay)
+    receipt = paid["result"]
+    lesson = find(paid["calendar"], receipt)
+    require(lesson["price"] == 220000 and lesson["payment"] == "paid" and lesson["coachId"] == 5,
+            "Test payment did not match the quote")
+    return PaidTariff(
+        {k: changed[k] for k in ("revision", "rules", "history")}, pay, receipt,
+        {k: lesson[k] for k in ("id", "number", "version", "date", "start", "court", "coachId", "price", "payment")})
+
+
+def verify_tariff(api, post, owner, saved):
+    actual = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
+    require({k: actual[k] for k in saved.tariff} == saved.tariff, "Tariff rules or audit changed on restart")
+    # Read the original receipt. Sending a payment again could mask a lost entry.
+    reply = api.post("player", saved.payment, lookup=True)
+    require(reply["result"] == saved.receipt, "Payment receipt changed on restart")
+    lesson = find(reply["calendar"], saved.receipt)
+    require({k: lesson[k] for k in saved.lesson} == saved.lesson, "Paid lesson changed on restart")
+
+
 def linked_roles(post, owner, admin, code, namesake, saved):
     current = dict(action="current")
     coach = dict(actor="coach")
@@ -192,14 +238,17 @@ def linked_roles(post, owner, admin, code, namesake, saved):
     saved.extend([fresh, restored, schedule["bookings"]])
 
 
-def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster):
+def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster, extra_codes, lesson, paid_tariff):
     """Use only the synthetic club above. Exercise the real private issuer with no HTTP during maintenance."""
     launcher = sys.modules[run.__module__]
     marker = root / "state.json"
     access = re.findall(r"^[0-9a-f]{24}$", codes.read_text(encoding="utf-8"), re.MULTILINE)
     bundle, = re.findall(r"^[0-9a-f]{24}$", linked_codes.read_text(encoding="utf-8"), re.MULTILINE)
     access.append(bundle)
+    added = re.findall(r"^[0-9a-f]{24}$", extra_codes.read_text(encoding="utf-8"), re.MULTILINE)
+    require(len(added) == 1, "Missing extra coach fixture")
     separate = []
+    extra_lessons = []
     current = dict(action="current")
     coach = dict(actor="coach")
     finance = dict(actor="finance")
@@ -232,11 +281,39 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         with installation(root, None, repo) as config:
             run(args, clean, root, state=config, verify=verify)
 
+    def read_extra(port, key):
+        post, login = staff_client(Club(port, key), added)
+        calendar = post("", coach, login(0))["calendar"]
+        require([c["id"] for c in calendar["coaches"]] == [9], "Wrong extra coach calendar")
+        return calendar
+
+    def check_extra(port, key):
+        require(read_extra(port, key)["bookings"] == extra_lessons,
+                "Extra coach lessons changed during link lifecycle")
+
     def baseline(port, key):
         post, login = staff_client(Club(port, key), access)
         old = login(4)
-        separate.extend([old, login(6), post("", coach, old)["calendar"]["bookings"]])
+        personal = post("", coach, old)["calendar"]
+        separate.extend([old, login(6), personal["bookings"]])
         require(separate[2], "No assigned lesson for linked staff")
+        first = find(personal, lesson)
+        require(first["coachId"] == 5, "Wrong primary lesson fixture")
+        admin = login(2)
+        response = post("", dict(actor="admin"), admin)
+        require(read_extra(port, key)["bookings"] == [], "Extra coach fixture must start empty")
+        fields = choice(response["calendar"], first["date"], first["start"], 2, True)
+        book = command("book", coachId=9, customer="guest", **fields)
+        receipt = post("", dict(actor="admin", run=response["run"], command=book), admin)["result"]
+        second_calendar = read_extra(port, key)
+        second = find(second_calendar, receipt)
+        require(len(second_calendar["bookings"]) == 1
+                and second["coachId"] == 9 and second["id"] != first["id"]
+                and (second["date"], second["start"], second["court"]) ==
+                (first["date"], first["start"], 2), "Wrong same-day second lesson fixture")
+        extra_lessons.extend(second_calendar["bookings"])
+        require(post("", coach, old)["calendar"]["bookings"] == separate[2],
+                "Second lesson changed the primary schedule")
 
     def joined(port, key):
         post, login = staff_client(Club(port, key), access)
@@ -254,6 +331,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         other = post("/staff", dict(select, assignment="finance"))
         require(post("/staff", current, user)["roles"] == roles, "Incomplete linked view")
         require(post("", coach, user)["calendar"]["bookings"] == separate[2], "Changed linked lessons")
+        check_extra(port, key)
         post("/report", finance, user, 403)
         post("/staff", dict(switch, assignment="finance", code=access[6]), user, 403)
         admin = post("/staff", dict(switch, assignment="admin"), user)
@@ -308,6 +386,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         calendar = post("", coach, trainer)["calendar"]
         require([c["id"] for c in calendar["coaches"]] == [5]
                 and calendar["bookings"] == separate[2], "Primary restoration changed assigned lessons")
+        check_extra(port, key)
         post("/report", finance, other)
         separate[3:5] = [other, restored]
 
@@ -320,15 +399,21 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         calendar = post("", coach, trainer)["calendar"]
         require([c["id"] for c in calendar["coaches"]] == [5]
                 and calendar["bookings"] == separate[2], "Partial split changed assigned lessons")
+        check_extra(port, key)
         post("", dict(actor="admin"), login(2))
         login(6, 403)
 
     def restored(port, key):
-        post, login = staff_client(Club(port, key), access)
-        check_roster(separate[4], post("/staff", dict(action="team"), login(0))["members"])
+        api = Club(port, key)
+        post, login = staff_client(api, access)
+        owner = login(0)
+        check_roster(separate[4], post("/staff", dict(action="team"), owner)["members"])
+        customer_login(api, post, "player")
+        verify_tariff(api, post, owner, paid_tariff)
         post("/report", finance, login(6))
         user = login(4)
         require(post("", coach, user)["calendar"]["bookings"] == separate[2], "Lost lessons after unlink")
+        check_extra(port, key)
         post("/staff", dict(switch, assignment="finance"), user, 403)
         require(login(8)["roles"] == ["coach", "finance"], "Unrelated bundle changed")
 
@@ -340,10 +425,21 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
 
     def other_club(port, key):
         peers = re.findall(r"^[0-9a-f]{24}$", issued.read_text(encoding="utf-8"), re.MULTILINE)
-        post, login = staff_client(Club(port, key), peers)
-        team = post("/staff", dict(action="team"), login(0))["members"]
+        api = Club(port, key)
+        post, login = staff_client(api, peers)
+        owner = login(0)
+        team = post("/staff", dict(action="team"), owner)["members"]
         require(team[6]["name"] == roster[6]["name"], "Different namesake fixture")
         access.extend([peers[0], peers[6]])
+        api.read("player")
+        require_codes(api, post, owner)
+        customer_login(api, post, "player")
+        initial = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
+        require(initial["revision"] == 1 and not initial["rules"] and not initial["history"],
+                "Other club inherited a tariff")
+        lookup = api.post("player", paid_tariff.payment, lookup=True)
+        require(lookup["result"] is None and not visible(lookup["calendar"], paid_tariff.receipt),
+                "Other club inherited the receipt or paid lesson")
 
     with installation(foreign, issued, repo) as config:
         run(another, clean, foreign, state=config, verify=other_club)
@@ -390,24 +486,36 @@ def check_state(run, options, clean, repo):
         codes = root.parent / "codes.txt"
         args.staff_codes = codes
         saved = []
+        paid_tariff = None
         extended = False
 
         def check(port, key):
+            nonlocal paid_tariff
             api = Club(port, key)
             access = re.findall(r"^[0-9a-f]{24}$", codes.read_text(encoding="utf-8"), re.MULTILINE)
             require(len(access) == 8, "Missing credentials")
             post, login = staff_client(api, access)
             if not saved:
                 saved.extend(exercise(api, post, login))
+                paid_tariff = capture_tariff(api, post, login(0))
                 return
             previous, first, receipt, roster, former = saved
             api.headers["X-Club-Session"] = former
             api.post("player", statuses=(403,))
-            require(post("/options", dict(actor="player", action="read"))["signedIn"] is None, "Restored player ticket")
+            status = post("/options", dict(actor="player", action="read"))
+            require(status["signedIn"] is None, "Restored player ticket")
+            api.run = status["run"]
+            api.post("player", paid_tariff.payment, lookup=True, statuses=(403,))
             customer_login(api, post, "player")
             post("/staff", dict(action="current"), previous, 403)
             login(5, 403)
             owner, admin, peer = login(0), login(2), login(3)
+            verify_tariff(api, post, owner, paid_tariff)
+            guest = Club(port, key)
+            guest_post, _ = staff_client(guest, access)
+            customer_login(guest, guest_post, "guest")
+            require(guest.post("guest", paid_tariff.payment, lookup=True)["result"] is None,
+                    "Guest saw the original payer's receipt")
             check_roster(roster, post("/staff", dict(action="team"), owner)["members"], extended=extended)
             calendar = api.read("player")
             require(find(calendar, receipt)["coachId"] == 5, "Lost assignment")
@@ -417,6 +525,7 @@ def check_state(run, options, clean, repo):
             post("", dict(actor="coach"), coach, 403)
             fresh = login(4)
             current = post("", dict(actor="coach"), fresh)["calendar"]
+            require(find(current, paid_tariff.receipt)["coachId"] == 5, "Paid lesson missing from coach schedule")
             require(coach != fresh and current["bookings"] == personal["bookings"]
                     and find(current, receipt)["coachId"] == 5, "Re-login changed personal schedule")
             expected = [5, 9] if extended else [5]
@@ -502,5 +611,6 @@ def check_state(run, options, clean, repo):
             run(args, clean, root, state=config, verify=choices)
         print("D2 linked roles: namesake, A-B-A, old views, separate devices, revoke, rollback and restart OK.")
         require(marker.read_bytes() == original, "Restart rewrote settings")
-        check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1])
+        check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1], extra, saved[2], paid_tariff)
+        print("Saved tariff: quote, audit, paid lesson, read-only receipt, old device, guest and second club OK.")
     print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, full roster, append, rollback and replay OK.")
