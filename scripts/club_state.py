@@ -9,6 +9,8 @@ import secrets
 from uuid import uuid4
 
 FORMAT = "local-club/3"
+CHANNEL_FORMAT = "local-club/4"
+CHANNEL_PASSWORDS = ("CLUB_CONSENT_PASSWORD", "CLUB_WRITER_PASSWORD")
 PASSWORDS = ("CLUB_PASSWORD", "CLUB_PLAY_PASSWORD", "CLUB_WORKER_PASSWORD",
              "CLUB_LOGIN_PASSWORD", "CLUB_RESTART_PASSWORD")
 
@@ -45,9 +47,12 @@ def reopen(root):
     if not marker.is_file() or not version.is_file() or version.read_text().strip() != "18":
         raise ValueError("Incomplete or unknown LocalClub installation")
     config = json.loads(marker.read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or set(config) - {"staff_links"} != {*PASSWORDS, "CLUB_INSTALLATION", "format"} or (
-            config["format"] not in (FORMAT, "local-club/2") or not re.fullmatch("[0-9a-f]{32}", str(config["CLUB_INSTALLATION"]))
-            or any(not re.fullmatch("[0-9a-f]{64}", str(config[name])) for name in PASSWORDS)):
+    required = PASSWORDS
+    if isinstance(config, dict) and config.get("format") == CHANNEL_FORMAT:
+        required += CHANNEL_PASSWORDS
+    if not isinstance(config, dict) or set(config) - {"staff_links"} != {*required, "CLUB_INSTALLATION", "format"} or (
+            config["format"] not in (FORMAT, CHANNEL_FORMAT, "local-club/2") or not re.fullmatch("[0-9a-f]{32}", str(config["CLUB_INSTALLATION"]))
+            or any(not re.fullmatch("[0-9a-f]{64}", str(config[name])) for name in required)):
         raise ValueError("Unsupported LocalClub format")
     if "staff_links" not in config and (root / "staff-links.key").exists():
         raise ValueError("Missing saved staff links. Restore the entire stopped club together")
@@ -100,7 +105,7 @@ def publish_links(root, state, groups):
 
 
 @contextmanager
-def installation(root, codes, repo):
+def installation(root, codes, repo, *, channels=False):
     """Keep the lock until pg_ctl stop. A failed initialization is never silently retried."""
     if not root.is_absolute() or root.resolve().is_relative_to(repo) or root.is_symlink() or root.is_junction():
         raise ValueError("Choose a private absolute folder outside the repository")
@@ -109,7 +114,9 @@ def installation(root, codes, repo):
     if codes:
         root.mkdir(mode=0o700)
         config = {name: secrets.token_hex(32) for name in PASSWORDS}
-        config.update(CLUB_INSTALLATION=uuid4().hex, format=FORMAT)
+        if channels:
+            config.update({name: secrets.token_hex(32) for name in CHANNEL_PASSWORDS})
+        config.update(CLUB_INSTALLATION=uuid4().hex, format=CHANNEL_FORMAT if channels else FORMAT)
         private_file(root / "launcher.lock", "1")
     else:
         reopen(root)  # Refuse linked paths before opening the lock.

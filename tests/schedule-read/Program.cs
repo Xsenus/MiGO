@@ -2,6 +2,9 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--channel-d2"])
+    return await ChannelLinkProof.RunAsync();
+
 if (args.Length == 2 && args[0] is "--booking-rls-write" or "--booking-rls-write-lifecycle")
     return await BookingRlsWriteProof.RunAsync(args[1], withLifecycle: args[0] == "--booking-rls-write-lifecycle");
 

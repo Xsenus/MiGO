@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { Poster, Wordmark } from "../club-art";
 import { clock } from "../club-schedule";
 import { clubFetch } from "../contract";
+import { Messengers } from "./messengers";
 import { roles, StaffContext, type Staff } from "./access";
 import c from "../club.module.css";
 import s from "./staff.module.css";
@@ -434,7 +435,10 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
           <div className={s.intro}>
             <p>{roles[user.actor]} · Новосибирск</p>
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
-            <ChangeRole key={user.view} user={user} onChange={signedIn}/>
+            <div className={s.personal}>
+              <ChangeRole key={user.view} user={user} onChange={signedIn}/>
+              {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user}/>}
+            </div>
             {notice && <p role="alert">{notice}</p>}
           </div>
           <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">

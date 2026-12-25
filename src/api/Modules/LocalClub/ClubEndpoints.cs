@@ -39,6 +39,18 @@ internal static class ClubEndpoints
         services.AddSingleton(staff);
         if (staff.Enabled)
         {
+            if (staff.Channels)
+            {
+                foreach (var (role,secret) in new[] {
+                    ("channel_writer","CLUB_WRITER_PASSWORD"), ("channel_consent","CLUB_CONSENT_PASSWORD") })
+                {
+                    var db = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+                    {
+                        Username = role, Password = Secret(secret), MaxPoolSize = 3
+                    };
+                    services.AddKeyedSingleton<NpgsqlDataSource>(role, (_, _) => NpgsqlDataSource.Create(db.ConnectionString));
+                }
+            }
             var login = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
             {
                 Username = "club_login", Password = Secret("CLUB_LOGIN_PASSWORD"), MaxPoolSize = 3
@@ -74,6 +86,9 @@ internal static class ClubEndpoints
             routes.MapPost("/staff", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.Staff(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
                 .ExcludeFromDescription();
+        if (staff.Enabled && staff.Channels)
+            routes.MapPost("/staff/links", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.MessengerLinks(http,ct)).ExcludeFromDescription();
         // Only the legacy disposable demo uses the following two fixture sessions.
         var owner = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_OWNER_SESSION")!, "N");
         var admin = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_ADMIN_SESSION")!, "N");

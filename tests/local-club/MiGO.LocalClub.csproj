@@ -8,6 +8,9 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../infra/local-club/staff.sql" LogicalName="staff.sql" />
+    <EmbeddedResource Include="../../infra/local-club/consent.sql" LogicalName="consent.sql" />
+    <EmbeddedResource Include="../../infra/stand/channel-links.sql" LogicalName="channel-links.sql" />
+    <EmbeddedResource Include="../../infra/local-club/link-status.sql" LogicalName="link-status.sql" />
     <EmbeddedResource Include="../../infra/local-club/d2.sql" LogicalName="d2.sql" />
     <EmbeddedResource Include="../../infra/local-club/tariffs.sql" LogicalName="tariffs.sql" />
     <EmbeddedResource Include="report-limit.sql" LogicalName="report-limit.sql" />
