@@ -194,7 +194,7 @@ await using (var setup = await init.BeginTransactionAsync())
             keys.Parameters.AddWithValue(Required("CLUB_CONSENT_PASSWORD"));
             keys.Parameters.AddWithValue(Required("CLUB_WRITER_PASSWORD"));
             await keys.ExecuteNonQueryAsync();
-            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql", "link-reader.sql", "channel-removal.sql" })
+            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql", "link-reader.sql", "channel-removal.sql", "channel-login.sql" })
             {
                 using var sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)!);
                 await Run(init,await sql.ReadToEndAsync());
@@ -324,15 +324,21 @@ if (Required("CLUB_FORMAT")=="local-club/5")
             AND NOT has_any_column_privilege(oid,'club.channel_policy','UPDATE,REFERENCES')
             AND NOT has_table_privilege(oid,'club.channel_policy','DELETE,TRUNCATE,TRIGGER')
             AND has_any_column_privilege(oid,'club.channel_policy','INSERT')=(rolname='club_runtime')
+            AND NOT has_any_column_privilege(oid,'club.channel_login','UPDATE,REFERENCES')
+            AND NOT has_table_privilege(oid,'club.channel_login','DELETE,TRUNCATE,TRIGGER')
+            AND has_any_column_privilege(oid,'club.channel_login','INSERT')=(rolname='club_runtime')
+            AND has_column_privilege(oid,'club.channel_login','rules','SELECT')=(rolname='club_runtime')
+            AND NOT has_column_privilege(oid,'club.channel_login','account_id','SELECT')
+            AND NOT has_column_privilege(oid,'club.channel_login','session_id','SELECT')
             AND has_function_privilege(oid,'club.remove_channel(text,uuid,int)','EXECUTE')=(rolname='club_login')
             AND NOT pg_has_role(oid,'club_channel_guard','MEMBER'))
         FROM pg_roles WHERE rolname IN ('club_login','club_runtime','club_play','channel_consent','channel_writer')
         """,true);
     await Check(init,"""
-        SELECT count(*)=2 AND bool_and(relrowsecurity AND relforcerowsecurity
+        SELECT count(*)=3 AND bool_and(relrowsecurity AND relforcerowsecurity
             AND NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)
         FROM pg_class CROSS JOIN pg_roles WHERE rolname='club_channel_guard'
-            AND pg_class.oid IN ('club.channel_policy'::regclass,'club.channel_removal'::regclass)
+            AND pg_class.oid IN ('club.channel_policy'::regclass,'club.channel_removal'::regclass,'club.channel_login'::regclass)
         """,true);
     await using var missing = await init.BeginTransactionAsync();
     await Run(init,"SET LOCAL ROLE channel_consent");
@@ -340,6 +346,8 @@ if (Required("CLUB_FORMAT")=="local-club/5")
     await Run(init,"RESET ROLE; SET LOCAL ROLE club_runtime");
     await Check(init,"SELECT count(*)::int FROM club.link_status()",0);
     await Check(init,"SELECT count(revision)::int FROM club.channel_policy",0);
+    await Check(init,"SELECT count(revision)::int FROM club.channel_login WHERE revision=1 AND rules='{}'",1);
+    await Check(init,"SELECT count(revision)::int FROM club.channel_login WHERE tenant<>1",0);
     await missing.RollbackAsync();
 }
 else await Check(init,"SELECT to_regnamespace('migo_channel') IS NULL",true);

@@ -6,10 +6,10 @@ using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
 
-// LocalClub has one tenant and one process. Only the private fixture launcher
-// supplies the explicit provider/assignment pairs, never a request or a saved club.
+// One instance per effective login policy revision, scoped to this LocalClub.
 internal sealed class ClubChannelSignIn
 {
+    internal int Revision { get; init; }
     internal ClubChannelPairs Pairs { get; } = new(TimeProvider.System);
     internal const string Header = "X-Club-Channel";
     internal sealed record Proof(BookingSelection Profile, PostgresVenueAuthority.VenueStamp Stamp,

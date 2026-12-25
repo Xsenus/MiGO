@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 
 // The disposable runner binds both processes to 127.0.0.1. No browser-supplied URL,
 // forwarding headers, or query parameters reach the private API.
-type PairPath = "/local/club/staff/channel/request" | "/local/club/staff/channel/start" | "/local/club/staff/channel";
+type PairPath = "/local/club/staff/channel/settings" | "/local/club/staff/channel/request" | "/local/club/staff/channel/start" | "/local/club/staff/channel";
 export async function forwardLocal(request: Request, path: PairPath | "/local/club/staff/links" | "/local/club/staff" | "/local/club" | "/local/club/report" | "/local/club/play" | "/local/club/lines" | "/local/club/options" | "/local/club/people" | "/local/club/channels" | "/local/club/tariffs") {
   const { CLUB_KEY: key, CLUB_WEB_PORT: web, CLUB_API_PORT: api } = process.env;
   const host = "127.0.0.1:" + web;
