@@ -57,11 +57,21 @@ async function scenario(engine, width) {
     await page.bringToFront();
     await page.reload();
     await change.waitFor();
-    await change.press("Enter");
-    await expect(page.getByLabel("Новая роль")).toBeFocused();
+    async function openChange() {
+      await change.press("Enter");
+      const target = page.getByLabel("Новая роль");
+      await expect(target).toBeFocused();
+      // WebKit can ignore Tab before its first modal paint, even with a plain
+      // HTML dialog. Verify initial focus both before and after that paint.
+      if (engine === webkit) {
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await expect(target).toBeFocused();
+      }
+    }
+    await openChange();
     await page.keyboard.press("Escape");
     await expect(change).toBeFocused();
-    await change.press("Enter");
+    await openChange();
     await page.keyboard.press("Tab");
     await expect(input).toBeFocused();
     await input.fill("wrong");
