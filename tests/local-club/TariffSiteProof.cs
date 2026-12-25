@@ -42,8 +42,15 @@ internal static class TariffSiteProof
                 ON CONFLICT DO NOTHING
                 """,
                 """
-                INSERT INTO club.staff_account(tenant,venue,actor,staff_id,digest)
-                VALUES($1,$2,$3,$4,decode(replace(gen_random_uuid()::text||gen_random_uuid()::text,'-',''),'hex'))
+                WITH credential AS (
+                    INSERT INTO club.staff_identity(tenant,venue,identity_id,digest)
+                    SELECT $1,$2,gen_random_uuid(),decode(replace(gen_random_uuid()::text||gen_random_uuid()::text,'-',''),'hex')
+                    WHERE NOT EXISTS (SELECT FROM club.staff_account
+                        WHERE (tenant,venue,actor,staff_id)=($1,$2,$3,$4))
+                    RETURNING identity_id
+                )
+                INSERT INTO club.staff_account(tenant,venue,actor,staff_id,identity_id)
+                SELECT $1,$2,$3,$4,identity_id FROM credential
                 ON CONFLICT DO NOTHING
                 """ })
             {

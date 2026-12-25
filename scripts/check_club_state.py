@@ -117,6 +117,79 @@ def exercise(api, post, login):
     return admin, first, receipt, original, api.headers["X-Club-Session"]
 
 
+def linked_roles(post, owner, admin, code, namesake, saved):
+    current = dict(action="current")
+    coach = dict(actor="coach")
+    finance = dict(actor="finance")
+    select = dict(action="login", code=code)
+    switch = dict(action="switch", code=code)
+    if saved:
+        old, team, lesson = saved
+        post("/staff", current, old, 403)
+        check_roster(team, post("/staff", dict(action="team"), owner)["members"])
+        fresh = post("/staff", dict(select, assignment="coach"))
+        require(post("", coach, fresh)["calendar"]["bookings"] == lesson, "Linked lessons lost after restart")
+        post("/staff", dict(switch, assignment="finance"), fresh)
+        return
+    require(post("/staff", select) == dict(signedIn=False, roles=["coach", "finance"]), "Implicit role selection")
+    post("/staff", dict(select, assignment="owner"), expected=403)
+    post("/staff", dict(select, assignment="player"), expected=400)
+    first = post("/staff", dict(select, assignment="coach"))
+    peer = post("/staff", dict(select, assignment="finance"))
+    require(post("/staff", current, first) == dict(signedIn=True, actor="coach", name="Анна Белова",
+            view=first[1], roles=["coach", "finance"]), "Wrong assignments")
+    post("/staff", dict(switch, assignment="owner", code=namesake), first, 403)
+    post("/staff", dict(switch, assignment="coach"), first, 403)
+    post("/staff", dict(switch, assignment="finance"), (first[0], peer[1]), 403)
+    post("/staff", dict(switch, assignment="finance"), None, 403)
+    post("/staff", dict(action="team"), first, 403)
+    post("/report", finance, first, 403)
+    schedule = post("", coach, first)["calendar"]
+    require([c["id"] for c in schedule["coaches"]] == [10], "Namesake calendar")
+    response = post("", dict(actor="admin"), admin)
+    board = response["calendar"]
+    book = command("book", coachId=10, customer="player", **choice(board, board["days"][4], "15:00", 3, True))
+    result = post("", dict(actor="admin", run=response["run"], command=book), admin)["result"]
+    schedule = post("", coach, first)["calendar"]
+    require(find(schedule, result)["coachId"] == 10, "Linked lesson missing")
+    gate = Barrier(2)
+
+    def competing_switch(_):
+        gate.wait(timeout=5)
+        return post("/staff", dict(switch, assignment="finance"), first, (200, 403))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(competing_switch, range(2)))
+    require(results.count({"error": "denied"}) == 1, "Two switches consumed the same device")
+    second, = [result for result in results if isinstance(result, tuple)]
+    post("", coach, first, 403)
+    post("", coach, second, 403)
+    post("/report", finance, (second[0], first[1]), 403)
+    post("/staff", dict(switch, assignment="coach"), (second[0], first[1]), 403)
+    post("/report", finance, second)
+    again = post("/staff", dict(switch, assignment="coach"), second)
+    post("/report", finance, second, 403)
+    require(len({first[0], second[0], again[0], peer[0]}) == 4 and len({first[1], second[1], again[1], peer[1]}) == 4,
+            "Device or view reused")
+    change = dict(action="access", person=10, role="coach", enabled=False, revision=1)
+    before = post("/staff", dict(action="team"), owner)["members"]
+    paused = post("/staff", change, owner)["members"]
+    check_roster([dict(m, enabled=False, revision=2) if m["person"] == 10 else m for m in before], paused)
+    post("", coach, again, 403)
+    post("/staff", dict(switch, assignment="finance"), again, 403)
+    post("/staff", dict(select, assignment="coach"), expected=403)
+    post("/staff", dict(switch, assignment="coach"), peer, 403)
+    require("roles" not in post("/staff", current, peer) and
+            post("/staff", select) == dict(signedIn=False, roles=["finance"]), "Suspended role offered")
+    post("/report", finance, peer)
+    restored = post("/staff", dict(change, revision=2, enabled=True), owner)["members"]
+    post("", coach, again, 403)
+    post("/report", finance, peer)
+    fresh = post("/staff", dict(switch, assignment="coach"), peer)
+    require(post("", coach, fresh)["calendar"]["bookings"] == schedule["bookings"], "Role swap lost schedule")
+    saved.extend([fresh, restored, schedule["bookings"]])
+
+
 def check_state(run, options, clean, repo):
     args = copy(options)
     with TemporaryDirectory(prefix="migo-restart-") as directory:
@@ -212,5 +285,28 @@ def check_state(run, options, clean, repo):
         args.append_staff, args.staff_codes = None, None
         with installation(root, None, repo) as config:
             run(args, clean, root, state=config, verify=check)
+        # A separate enrollment deliberately repeats an existing owner's name.
+        args.append_staff = new_staff
+        args.staff_codes = root.parent / "multi-codes.txt"
+        new_staff.write_text(json.dumps({"people": [{"name": "Анна Белова", "roles": ["coach", "finance"]}]}),
+                             encoding="utf-8")
+        linked_codes = args.staff_codes
+        linked = []
+
+        def choices(port, key):
+            api = Club(port, key)
+            def read_codes(path):
+                return re.findall(r"^[0-9a-f]{24}$", path.read_text(encoding="utf-8"), re.MULTILINE)
+            access = read_codes(codes)
+            post, login = staff_client(api, access)
+            single, = read_codes(linked_codes)
+            linked_roles(post, login(0), login(2), single, access[0], linked)
+
+        with installation(root, None, repo) as config:
+            run(args, clean, root, state=config, verify=choices)
+        args.append_staff, args.staff_codes = None, None
+        with installation(root, None, repo) as config:
+            run(args, clean, root, state=config, verify=choices)
+        print("D2 linked roles: namesake, A-B-A, old views, separate devices, revoke, rollback and restart OK.")
         require(marker.read_bytes() == original, "Restart rewrote settings")
     print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, full roster, append, rollback and replay OK.")

@@ -16,8 +16,8 @@ def staff_client(api, codes):
             c.request("POST", "/local/club"+path, json.dumps(body), headers)
             r = c.getresponse()
             result = json.loads(r.read())
-            require(r.status == expected, f"{path} {body.get('action')}: {r.status} expected {expected}")
-            if expected != 200:
+            require(r.status in (expected if isinstance(expected, tuple) else (expected,)), f"{path} {body.get('action')}: {r.status} expected {expected}")
+            if r.status != 200:
                 require(set(result) == {"error"} and not r.getheader("X-Club-Staff"), "Refusal leaked data")
             customer = r.getheader("X-Club-Session")
             if customer:
@@ -27,8 +27,12 @@ def staff_client(api, codes):
                     api.headers.pop("X-Club-Session", None)
                 else:
                     api.headers["X-Club-Session"] = customer
-            if body.get("action") == "login" and expected == 200:
+            if body.get("action") in ("login", "switch") and r.status == 200:
                 handle = r.getheader("X-Club-Staff")
+                if result.get("signedIn") is False:
+                    require(not handle and body["action"] == "login" and set(result) == {"signedIn", "roles"},
+                            "Unconfirmed selection received a device")
+                    return result
                 require(handle and handle not in json.dumps(result) and body["code"] not in json.dumps(result),
                         "Private login material in payload")
                 return handle, result["view"]
@@ -117,7 +121,10 @@ def check_staff(port, key, codes, roster, change_access):
         require(visit("/options", dict(actor=role, action="read"))["signedIn"] is None, "Inactive club showed identity")
         for path in ("", "/lines", "/play", "/channels"):
             visit(path, dict(actor=role, **(read if path == "/channels" else {})), expected=403)
+        prior = client.headers["X-Club-Session"]
         customer_login(client, visit, role, 403)
+        customer_login(client, visit, "guest" if role == "player" else "player", 403)
+        require(client.headers["X-Club-Session"] == prior, "Failed profile change replaced the ticket")
     for path, request, who in probes:
         post(path, request, who, 403)
     post("/staff", dict(action="current"), coach, 403)

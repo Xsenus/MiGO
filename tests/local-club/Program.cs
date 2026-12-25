@@ -16,8 +16,14 @@ if (args is ["--resume"])
     await using var saved = new NpgsqlConnection(limited.ConnectionString);
     await saved.OpenAsync();
     await using var transaction = await saved.BeginTransactionAsync();
-    await using var confirm = new NpgsqlCommand("SELECT id=$1 AND format=2 FROM club.installation",saved);
+    var format = Required("CLUB_FORMAT") switch
+    {
+        "local-club/2" => 2, "local-club/3" => 3,
+        _ => throw new InvalidOperationException("Unknown LocalClub format")
+    };
+    await using var confirm = new NpgsqlCommand("SELECT id=$1 AND format=$2 FROM club.installation",saved);
     confirm.Parameters.AddWithValue(Guid.Parse(Required("CLUB_INSTALLATION")));
+    confirm.Parameters.AddWithValue(format);
     if (saved.PostgreSqlVersion.Major!=18 || await confirm.ExecuteScalarAsync() is not true)
         throw new InvalidOperationException("Unknown LocalClub installation");
     if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } additions)
@@ -134,27 +140,13 @@ await using (var setup = await init.BeginTransactionAsync())
         await using var login = new NpgsqlCommand("SELECT set_config('club.login_pass',$1,true)",init);
         login.Parameters.AddWithValue(Required("CLUB_LOGIN_PASSWORD"));
         await login.ExecuteNonQueryAsync();
-        await using var staff = new NpgsqlCommand("""
-            INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
-            SELECT 1,1,actor,id,label FROM jsonb_to_recordset($1::jsonb) AS a(id int,actor text,label text)
-            """,init);
+        await using var staff = new NpgsqlCommand("SELECT club.enroll($1::jsonb)",init);
         staff.Parameters.AddWithValue(roster);
         await staff.ExecuteNonQueryAsync();
-        await Run(init, """
-            INSERT INTO club.coach_calendar(tenant,venue,staff_id)
-            SELECT tenant,venue,staff_id FROM club.staff_assignment WHERE actor='coach' AND staff_id>0;
-            """);
-        await using var accounts = new NpgsqlCommand("""
-            INSERT INTO club.staff_account(tenant,venue,actor,staff_id,digest)
-            SELECT 1,1,actor,id,decode(digest,'hex')
-            FROM jsonb_to_recordset($1::jsonb) AS a(id int,actor text,digest text)
-            """,init);
-        accounts.Parameters.AddWithValue(roster);
-        await accounts.ExecuteNonQueryAsync();
         if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is { } installation)
         {
             await using var mark = new NpgsqlCommand("""
-                INSERT INTO club.installation(id,format) VALUES($1,2)
+                INSERT INTO club.installation(id,format) VALUES($1,3)
                 RETURNING set_config('club.restart_pass',$2,true)
                 """,init);
             mark.Parameters.AddWithValue(Guid.Parse(installation));
@@ -230,7 +222,12 @@ await Check(init,"""
         AND has_function_privilege(r.oid,'club.d2_client_open(uuid,integer)','EXECUTE')=(r.oid='club_runtime'::regrole)
         AND NOT has_function_privilege(r.oid,'club.d2_assign()','EXECUTE')
         AND NOT has_function_privilege(r.oid,'club.d2_device()','EXECUTE')
-        AND NOT pg_has_role(r.oid,'club_d2_issuer','MEMBER'))
+        AND NOT pg_has_role(r.oid,'club_d2_issuer','MEMBER')
+        AND NOT pg_has_role(r.oid,'club_role_list','MEMBER')
+        AND NOT has_any_column_privilege(r.oid,'club.staff_identity','INSERT,UPDATE,REFERENCES')
+        AND NOT has_table_privilege(r.oid,'club.staff_identity','DELETE,TRUNCATE,TRIGGER')
+        AND has_function_privilege(r.oid,'club.login_roles()','EXECUTE')=(r.oid='club_login'::regrole)
+        AND has_function_privilege(r.oid,'club.staff_roles()','EXECUTE')=(r.oid='club_login'::regrole))
     FROM logins r CROSS JOIN facts f
     """,true);
 
@@ -240,9 +237,14 @@ await using (var probe = await init.BeginTransactionAsync())
     await Run(init, """
         INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
             SELECT tenant,venue,actor,2000000000,tenant::text||venue::text FROM club.access WHERE actor='coach';
-        INSERT INTO club.staff_account(tenant,venue,actor,staff_id,digest)
-            SELECT tenant,venue,actor,staff_id,decode(repeat(display_name,32),'hex')
+        INSERT INTO club.staff_identity(tenant,venue,identity_id,digest)
+            SELECT tenant,venue,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',decode(repeat(display_name,32),'hex')
             FROM club.staff_assignment WHERE staff_id=2000000000;
+        INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
+            VALUES(1,1,'finance',2000000001,'11');
+        INSERT INTO club.staff_account(tenant,venue,actor,staff_id,identity_id)
+            SELECT tenant,venue,actor,staff_id,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+            FROM club.staff_assignment WHERE staff_id>=2000000000;
         INSERT INTO club.coach_calendar(tenant,venue,staff_id)
             SELECT tenant,venue,staff_id FROM club.staff_assignment WHERE staff_id=2000000000;
         SET LOCAL ROLE club_login;
@@ -251,7 +253,10 @@ await using (var probe = await init.BeginTransactionAsync())
     foreach (var (tenant,venue) in new[] { (1,1),(1,2),(2,1) })
     {
         await Run(init,$"SET LOCAL club.tenant='{tenant}';SET LOCAL club.venue='{venue}';SET LOCAL ROLE club_login");
-        await Check(init,"SELECT count(*)::int FROM club.staff_account",tenant==1 && venue==1 ? 1 : 0);
+        await Check(init,"SELECT count(*)::int FROM club.staff_account",tenant==1 && venue==1 ? 2 : 0);
+        await Check(init,"SELECT count(*)::int FROM club.staff_identity",tenant==1 && venue==1 ? 1 : 0);
+        await Check(init,"SELECT club.staff_roles() IS NULL",true);
+        await Check(init,"SELECT coalesce(club.login_roles()=ARRAY['coach','finance'],false)",tenant==1 && venue==1);
         await Run(init,"RESET ROLE;SET LOCAL ROLE club_runtime;SET LOCAL club.actor='player'");
         await Check(init,"SELECT label FROM club.coaches() WHERE person=2000000000",$"{tenant}{venue}");
         await Check(init,"SELECT count(*)::int FROM club.coach_calendar",0);
@@ -259,6 +264,11 @@ await using (var probe = await init.BeginTransactionAsync())
         await Check(init,"SELECT count(*)::int FROM club.coaches()",1);
         await Run(init,"RESET ROLE");
     }
+    await Run(init,"""
+        UPDATE migo_c1_read.tenant_state SET enabled=false WHERE tenant=1;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL ROLE club_login;
+        """);
+    await Check(init,"SELECT club.login_roles() IS NULL",true);
     await probe.RollbackAsync();
 }
 Console.WriteLine("Personal schedules: login digest, projections and roster isolated across two clubs and a branch.");

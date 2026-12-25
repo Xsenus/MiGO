@@ -1,9 +1,22 @@
 -- LocalClub only. A durable account is distinct from any one sign-in or role.
 -- The loader generates high-entropy access codes and sends only their digests.
+CREATE TABLE club.staff_identity (
+    tenant int NOT NULL, venue int NOT NULL, identity_id uuid NOT NULL,
+    digest bytea NOT NULL CHECK(octet_length(digest)=32),
+    PRIMARY KEY (tenant,venue,identity_id), UNIQUE(tenant,venue,digest)
+);
+ALTER TABLE club.staff_identity ENABLE ROW LEVEL SECURITY;
+ALTER TABLE club.staff_identity FORCE ROW LEVEL SECURITY;
+GRANT SELECT ON club.staff_identity TO club_login;
+CREATE POLICY verified_identity ON club.staff_identity FOR SELECT TO club_login
+    USING (club.scoped(tenant,venue) AND digest=decode(current_setting('club.login_digest',true),'hex'));
+
+-- Stable, independent D2 principals. A credential proves identity, never a union of privileges.
 CREATE TABLE club.staff_account (
     tenant int NOT NULL, venue int NOT NULL, actor text NOT NULL, staff_id int NOT NULL CHECK(staff_id>0),
-    account_id uuid NOT NULL DEFAULT gen_random_uuid(), digest bytea NOT NULL CHECK(octet_length(digest)=32),
-    PRIMARY KEY (tenant,venue,account_id), UNIQUE(tenant,venue,digest),
+    account_id uuid NOT NULL DEFAULT gen_random_uuid(), identity_id uuid NOT NULL,
+    PRIMARY KEY (tenant,venue,account_id), UNIQUE(tenant,venue,identity_id,actor),
+    FOREIGN KEY(tenant,venue,identity_id) REFERENCES club.staff_identity,
     UNIQUE(tenant,venue,actor,staff_id),
     FOREIGN KEY(tenant,venue,actor,staff_id) REFERENCES club.staff_assignment(tenant,venue,actor,staff_id)
 );
@@ -11,7 +24,29 @@ ALTER TABLE club.staff_account ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.staff_account FORCE ROW LEVEL SECURITY;
 GRANT SELECT ON club.staff_account TO club_login;
 CREATE POLICY verified_account ON club.staff_account FOR SELECT TO club_login
-    USING (club.scoped(tenant,venue) AND digest=decode(current_setting('club.login_digest',true),'hex'));
+    USING (club.scoped(tenant,venue) AND EXISTS (
+        SELECT FROM club.staff_identity i WHERE (i.tenant,i.venue,i.identity_id)=
+            (staff_account.tenant,staff_account.venue,staff_account.identity_id)));
+
+-- After admission, expose the person's other enabled roles, never the identity or digest.
+CREATE ROLE club_role_list NOLOGIN NOSUPERUSER NOBYPASSRLS;
+GRANT USAGE ON SCHEMA club TO club_role_list;
+GRANT EXECUTE ON FUNCTION club.scoped(int,int),club.actor(),club.staff_id(),club.staff_session_ok(boolean)
+    TO club_role_list;
+GRANT SELECT(tenant,venue,actor,staff_id,identity_id) ON club.staff_account TO club_role_list;
+GRANT SELECT(tenant,venue,actor,staff_id,enabled) ON club.staff_assignment TO club_role_list;
+CREATE POLICY own_site_links ON club.staff_account FOR SELECT TO club_role_list USING (club.scoped(tenant,venue));
+CREATE POLICY own_site_roles ON club.staff_assignment FOR SELECT TO club_role_list
+    USING (club.scoped(tenant,venue) AND staff_id>0 AND enabled);
+CREATE FUNCTION club.staff_roles() RETURNS text[]
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
+    SELECT array_agg(b.actor ORDER BY b.actor)
+    FROM club.staff_account a JOIN club.staff_account b USING(tenant,venue,identity_id)
+    JOIN club.staff_assignment r ON (r.tenant,r.venue,r.actor,r.staff_id)=(b.tenant,b.venue,b.actor,b.staff_id)
+    WHERE a.actor=club.actor() AND a.staff_id=club.staff_id() AND (SELECT club.staff_session_ok(false))
+$$;
+ALTER FUNCTION club.staff_roles() OWNER TO club_role_list;
+GRANT EXECUTE ON FUNCTION club.staff_roles() TO club_login;
 
 -- A restart never needs the bootstrap superuser. Only the launcher checks
 -- the installation, optionally appends staff and closes old sessions before HTTP.
@@ -170,7 +205,8 @@ CREATE ROLE club_enroll NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA club TO club_enroll;
 GRANT EXECUTE ON FUNCTION club.valid_hours(int[]) TO club_enroll;
 GRANT SELECT,INSERT ON club.staff_assignment TO club_enroll;
-GRANT INSERT ON club.staff_account,club.coach_calendar TO club_enroll;
+GRANT INSERT ON club.staff_identity,club.staff_account,club.coach_calendar TO club_enroll;
+CREATE POLICY new_identity ON club.staff_identity FOR INSERT TO club_enroll WITH CHECK (tenant=1 AND venue=1);
 CREATE POLICY new_assignment ON club.staff_assignment FOR INSERT TO club_enroll
     WITH CHECK (tenant=1 AND venue=1 AND staff_id>0);
 CREATE POLICY existing_names ON club.staff_assignment FOR SELECT TO club_enroll
@@ -185,7 +221,10 @@ DECLARE
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('club:roster:1:1'),1);
     SELECT coalesce(max(staff_id),0) INTO person FROM club.staff_assignment;
-    FOR member IN SELECT * FROM jsonb_to_recordset(rows_json) AS x(actor text,label text,digest text)
+    INSERT INTO club.staff_identity(tenant,venue,identity_id,digest)
+        SELECT DISTINCT 1,1,x.identity,decode(x.digest,'hex')
+        FROM jsonb_to_recordset(rows_json) AS x(identity uuid,digest text);
+    FOR member IN SELECT * FROM jsonb_to_recordset(rows_json) AS x(identity uuid,actor text,label text)
     LOOP
         IF length(member.label) NOT BETWEEN 1 AND 80 OR EXISTS (
             SELECT FROM club.staff_assignment WHERE actor=member.actor
@@ -194,8 +233,8 @@ BEGIN
         person := person+1;
         INSERT INTO club.staff_assignment(tenant,venue,actor,staff_id,display_name)
             VALUES(1,1,member.actor,person,member.label);
-        INSERT INTO club.staff_account(tenant,venue,actor,staff_id,digest)
-            VALUES(1,1,member.actor,person,decode(member.digest,'hex'));
+        INSERT INTO club.staff_account(tenant,venue,actor,staff_id,identity_id)
+            VALUES(1,1,member.actor,person,member.identity);
         IF member.actor='coach' THEN
             INSERT INTO club.coach_calendar(tenant,venue,staff_id) VALUES(1,1,person);
         END IF;

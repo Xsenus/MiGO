@@ -8,12 +8,13 @@ using Npgsql;
 namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record StaffRequest(string Action, string? Code, int? Person, string? Role, int? Revision, bool? Enabled, int[]? Hours);
+internal sealed record StaffRequest(string Action, string? Code, int? Person, string? Role, int? Revision, bool? Enabled, int[]? Hours, string? Assignment);
 
 internal sealed class ClubStaff
 {
     internal const string Header = "X-Club-Staff";
     internal const string Page = "X-Club-View";
+    internal bool Linked { get; } = Environment.GetEnvironmentVariable("CLUB_FORMAT") == "local-club/3";
     private readonly Queue<long> attempts = new();
     internal bool Enabled { get; } = Environment.GetEnvironmentVariable("CLUB_MODE") switch
     {
@@ -106,21 +107,74 @@ internal sealed partial class ClubStore
         await tx.CommitAsync(ct);
     }
 
+    private static async Task<(string Actor,int Id)> ChooseAssignment(NpgsqlTransaction tx, string digest,
+        string? selected, bool switching, Guid session, Guid view, CancellationToken ct)
+    {
+        var c = tx.Connection!;
+        await using (var bind = Query(c,"SELECT set_config('club.login_digest',$1,true)",digest))
+            await bind.ExecuteNonQueryAsync(ct);
+        // RLS restricts both v2 (single) and v3 (linked) rows to the verified credential.
+        var matches = new Dictionary<string,int>(StringComparer.Ordinal);
+        await using (var accounts = Query(c,"SELECT actor,staff_id FROM club.staff_account WHERE tenant=1 AND venue=1"))
+        await using (var rows = await accounts.ExecuteReaderAsync(ct))
+            while (await rows.ReadAsync(ct))
+                matches.Add(rows.GetString(0),rows.GetInt32(1));
+        if (matches.Count == 0) throw new ClubFailure("denied");
+        if (selected is null)
+        {
+            if (matches.Count != 1) return (string.Empty,0);
+            selected = matches.Keys.Single();
+        }
+        if (!matches.TryGetValue(selected,out int target)) throw new ClubFailure("denied");
+        if (switching)
+        {
+            // Serialize simultaneous switches before observing the old admission.
+            string source;
+            await using (var device = Query(c,"""
+                SELECT actor,staff_id FROM club.tariff_session
+                WHERE session_id=$1 AND view_id=$2 AND revoked_at IS NULL FOR UPDATE
+                """,session,view))
+            await using (var row = await device.ExecuteReaderAsync(ct))
+            {
+                if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
+                source = row.GetString(0);
+                if (source == selected || !matches.TryGetValue(source,out int original) || original != row.GetInt32(1))
+                    throw new ClubFailure("denied");
+            }
+            await Bind(c,source,ct);
+            await Admit(tx,session,view,ct);
+        }
+        if (session != Guid.Empty)
+        {
+            // Failure to establish the target rolls this close (including D2) back.
+            await using var revoke = Query(c,"""
+                UPDATE club.tariff_session SET revoked_at=clock_timestamp()
+                WHERE session_id=$1 AND revoked_at IS NULL
+                """,session);
+            if (await revoke.ExecuteNonQueryAsync(ct)!=1 && switching) throw new ClubFailure("denied");
+        }
+        return (selected,target);
+    }
+
     internal async Task<IResult> Staff(HttpContext http, ClubStaff staff, NpgsqlDataSource issuer, CancellationToken ct)
     {
         try
         {
             var cmd = await http.Request.ReadFromJsonAsync<StaffRequest>(ct);
             if (cmd is null) throw new ClubFailure("invalid");
-            if (cmd.Code is not null && cmd.Action != "login" || cmd.Hours is not null && cmd.Action != "hours")
+            bool signIn = cmd.Action is "login" or "switch";
+            if (!signIn && (cmd.Code is not null || cmd.Assignment is not null) ||
+                cmd.Action == "switch" && cmd.Assignment is null ||
+                cmd.Assignment is not (null or "coach" or "finance" or "owner" or "admin") ||
+                cmd.Hours is not null && cmd.Action != "hours")
                 throw new ClubFailure("invalid");
             if (cmd.Action is "team" or "access" or "hours") return await Team(http,cmd,ct);
             if (cmd is { Person:not null } or { Role:not null } or { Revision:not null } or { Enabled:not null } ||
-                cmd.Action is not ("login" or "current" or "logout"))
+                !signIn && cmd.Action is not ("current" or "logout"))
                 throw new ClubFailure("invalid");
             Guid session = ClubStaff.Token(http,ClubStaff.Header);
             Guid view = ClubStaff.Token(http,ClubStaff.Page);
-            var identity = cmd.Action == "login" ? staff.Verify(cmd.Code) : null;
+            var identity = signIn ? staff.Verify(cmd.Code) : null;
             await using var c = await issuer.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             await using (var scope = Query(c,"""
@@ -144,27 +198,15 @@ internal sealed partial class ClubStore
             string actor;
             if (identity is not null)
             {
-                // Rotate only this browser's session. A second device is independent.
-                if (session != Guid.Empty)
-                {
-                    await using var revoke = Query(c,"""
-                        UPDATE club.tariff_session SET revoked_at=clock_timestamp()
-                        WHERE session_id=$1 AND revoked_at IS NULL
-                        """,session);
-                    await revoke.ExecuteNonQueryAsync(ct);
-                }
                 int staffId;
-                await using (var digest = Query(c,"SELECT set_config('club.login_digest',$1,true)",identity))
-                    await digest.ExecuteNonQueryAsync(ct);
-                await using (var account = Query(c,"""
-                    SELECT staff_id,actor FROM club.staff_account
-                    WHERE tenant=1 AND venue=1 AND digest=decode($1,'hex')
-                    """,identity))
-                await using (var row = await account.ExecuteReaderAsync(ct))
+                (actor,staffId) = await ChooseAssignment(tx,identity,cmd.Assignment,cmd.Action=="switch",session,view,ct);
+                if (staffId == 0)
                 {
-                    if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
-                    staffId = row.GetInt32(0);
-                    actor = row.GetString(1);
+                    await using var options = Query(c,"SELECT club.login_roles()");
+                    if (await options.ExecuteScalarAsync(ct) is not string[] { Length: > 0 } choices)
+                        throw new ClubFailure("denied");
+                    // No handle, view, staff data or mutation before a deliberate choice.
+                    return Results.Json(new { signedIn=false, roles=choices });
                 }
                 await Bind(c,actor,ct);
                 session = new Guid(RandomNumberGenerator.GetBytes(16));
@@ -192,8 +234,17 @@ internal sealed partial class ClubStore
             var admission = await Admit(tx,session,view,ct);
             await using var person = Query(c,"SELECT current_setting('club.author')");
             var name = (string)(await person.ExecuteScalarAsync(ct))!;
+            string[]? roles = null;
+            if (staff.Linked)
+            {
+                await using var choices = Query(c,"SELECT club.staff_roles()");
+                roles = await choices.ExecuteScalarAsync(ct) as string[];
+                if (roles is null || !roles.Contains(actor)) throw new ClubFailure("denied");
+            }
             await CommitWeb(tx,admission,ct);
             if (identity is not null) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
+            if (roles is { Length: > 1 })
+                return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), roles });
             return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N") });
         }
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }

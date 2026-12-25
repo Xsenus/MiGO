@@ -12,7 +12,9 @@ import tempfile
 import time
 import urllib.request
 
-from club_state import credentials, installation, private_file
+from uuid import uuid4
+
+from club_state import FORMAT, credentials, installation, private_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "src/web"
@@ -64,7 +66,7 @@ def process(args, cwd, env):
                     child.kill()
 
 
-# One independent credential per synthetic assignment. No plaintext in the API, Web or logs.
+# One independent credential per synthetic person. No plaintext in the API, Web or logs.
 STAFF = (
     ("owner", "Владелец", "Анна Белова"), ("owner", "Владелец", "Марк Елисеев"),
     ("admin", "Администратор", "Ирина Миронова"), ("admin", "Администратор", "Александр Александров-Рождественский"),
@@ -74,23 +76,52 @@ STAFF = (
 
 
 def staff_roster(config, *, adding=False):
-    """Expand a synthetic, per-role roster. Order determines initial IDs."""
-    roles = {actor: label for actor, label, _ in STAFF}
-    if not isinstance(config, dict) or set(config) - roles.keys() or not adding and not config.get("owner"):
-        raise ValueError("Provide staff by role, including an owner")
-    rows = []
-    for role, label in roles.items():
+    """Only roles explicitly grouped in a single entry share one personal code."""
+    labels = {actor: label for actor, label, _ in STAFF}
+    if not isinstance(config, dict) or set(config) - labels.keys() - {"people"}:
+        raise ValueError("Provide staff by role or person")
+    rows, seen = [], set()
+
+    def add(name, roles):
+        if not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 80:
+            raise ValueError("Use a synthetic name of 1 to 80 printable characters")
+        if not isinstance(roles, list) or not roles:
+            raise ValueError("Provide at least one role per person")
+        for role in roles:
+            if not isinstance(role, str) or role not in labels:
+                raise ValueError("Unknown staff role")
+            key = role, name.strip().casefold()
+            if key in seen:
+                raise ValueError("Provide distinct labels for staff in the same role")
+            seen.add(key)
+        rows.append((roles[0] if len(roles) == 1 else tuple(roles),
+                     " / ".join(labels[r] for r in roles), name.strip()))
+
+    for role in labels:
         names = config.get(role, [])
         if not isinstance(names, list):
             raise ValueError("Each role must contain a list of synthetic names")
         for name in names:
-            if not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 80:
-                raise ValueError("Use a synthetic name of 1 to 80 printable characters")
-            rows.append((role, label, name.strip()))
-    if not rows:
-        raise ValueError("Provide at least one new employee")
-    if len({(role, name.casefold()) for role, _, name in rows}) != len(rows):
-        raise ValueError("Provide distinct labels for staff in the same role")
+            add(name, [role])
+    people = config.get("people", [])
+    if not isinstance(people, list):
+        raise ValueError("Provide a list of people")
+    for person in people:
+        if not isinstance(person, dict) or set(person) != {"name", "roles"}:
+            raise ValueError("Each person needs only a name and roles")
+        add(person["name"], person["roles"])
+    if not rows or not adding and not any(role == "owner" for role, _ in seen):
+        raise ValueError("Provide staff, including an owner for a new club")
+    return rows
+
+
+def enrollment(roster, codes):
+    rows = []
+    for (roles, _, name), code in zip(roster, codes, strict=True):
+        identity = uuid4().hex
+        digest = hashlib.sha256(code.encode("ascii")).hexdigest()
+        for role in (roles,) if isinstance(roles, str) else roles:
+            rows.append(dict(identity=identity, actor=role, label=name, digest=digest))
     return rows
 
 
@@ -107,15 +138,16 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         private.update({k: v for k, v in state.items() if k.startswith("CLUB_")})
     staff = bool(state) or staff_check or args.staff_codes is not None
     private["CLUB_MODE"] = "staff" if staff else "demo"
+    private["CLUB_FORMAT"] = state["format"] if state else FORMAT
     codes = []
     if staff and (not resume or adding):
         private.setdefault("CLUB_LOGIN_PASSWORD", secrets.token_hex(32))
         path = args.append_staff or args.staff_roster
         roster = staff_roster(json.loads(path.read_text(encoding="utf-8-sig")), adding=adding) if path else STAFF
+        if private["CLUB_FORMAT"] != FORMAT and any(isinstance(row[0], tuple) for row in roster):
+            raise ValueError("Multiple assignments require a new version 3 club")
         codes = [secrets.token_hex(12) for _ in roster]
-        private["CLUB_ROSTER"] = json.dumps([
-            dict(id=i, actor=role, label=name, digest=hashlib.sha256(codes[i-1].encode("ascii")).hexdigest())
-            for i, (role, _, name) in enumerate(roster, 1)])
+        private["CLUB_ROSTER"] = json.dumps(enrollment(roster, codes))
     if not resume:
         password_file = db.parent / "initial"
         private_file(password_file, init + "\n")

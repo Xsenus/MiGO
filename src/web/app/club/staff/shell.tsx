@@ -35,6 +35,9 @@ async function send(body: object, signal?: AbortSignal) {
 function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: string }) {
   const [notice, setNotice] = useState(message);
   const retryFocus = useRef(false);
+  const assignment = useRef<HTMLSelectElement>(null);
+  const [choices, setChoices] = useState<Staff["roles"]>();
+  useEffect(() => { if (choices) assignment.current?.focus(); }, [choices]);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (retryFocus.current && !busy) input.current?.select(); }, [notice, busy]);
@@ -45,7 +48,12 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
     setBusy(true);
     setNotice("");
     try {
-      const account = await send({ action: "login", code });
+      const account = await send({ action: "login", code, assignment: assignment.current?.value || undefined });
+      if (account.signedIn === false) {
+        retryFocus.current = false;
+        setChoices(account.roles);
+        return;
+      }
       onLogin(account);
     } catch (error) {
       const status = error instanceof Error ? error.message : "";
@@ -69,13 +77,84 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
         <p>Скопируйте свой код из файла доступа к тестовому клубу.</p>
         <label htmlFor="staff-code">Личный код</label>
         <input id="staff-code" name="code" ref={input} type="password" autoComplete="off" autoCapitalize="none"
-          spellCheck={false} required readOnly={busy} maxLength={64} aria-describedby="login-note"/>
+          spellCheck={false} required readOnly={busy} maxLength={64} aria-describedby="login-note"
+          onChange={() => { setChoices(undefined); setNotice(""); }}/>
+        {choices && <>
+          <label htmlFor="login-assignment">Роль в клубе</label>
+          <select ref={assignment} id="login-assignment" name="assignment" defaultValue="" required
+            disabled={busy} aria-describedby="login-note">
+            <option value="" disabled>Выберите роль</option>
+            {choices.map(role => <option key={role} value={role}>{roles[role]}</option>)}
+          </select>
+        </>}
         <div id="login-note" role="alert" className={s.error}>{notice}</div>
         <button type="submit" className={c.primary} disabled={busy}>{busy ? "Проверяем…" : "Войти"}</button>
         <small>Сеанс действует 30 минут. На общем устройстве выйдите из кабинета после работы.</small>
       </form>
     </main>
   </div>;
+}
+
+function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  useEffect(() => { if (notice && !busy && !uncertain) input.current?.select(); }, [notice, busy, uncertain]);
+
+  async function submit(form: HTMLFormElement) {
+    if (busy) return;
+    if (uncertain) { window.location.reload(); return; }
+    const assignment = new FormData(form).get("assignment");
+    setBusy(true);
+    setNotice("");
+    try {
+      const account: Staff = await send({ action: "switch", assignment, code: input.current!.value.trim() });
+      dialog.current?.close();
+      onChange(account);
+    } catch (error) {
+      const status = error instanceof Error ? error.message : "";
+      if (status === "403") setNotice("Роль недоступна или код не подошёл. Проверьте код и повторите попытку.");
+      else if (status === "429") setNotice("Слишком много попыток. Попробуйте через минуту.");
+      else {
+        setUncertain(true);
+        setNotice("Не удалось подтвердить смену роли. Обновите кабинет, чтобы проверить текущую роль.");
+      }
+    } finally { setBusy(false); }
+  }
+
+  return <>
+    <button className={s.change} aria-haspopup="dialog" onClick={() => {
+      setNotice("");
+      dialog.current?.showModal();
+    }}>Сменить роль</button>
+    <dialog ref={dialog} className={c.review} aria-labelledby="change-title"
+      onCancel={event => { if (busy || uncertain) event.preventDefault(); }}
+      onClose={() => { if (input.current) input.current.value = ""; }}>
+      <h2 id="change-title">Смена роли</h2>
+      <p>{user.name} · {roles[user.actor]}</p>
+      <form className={s.form} aria-busy={busy} onSubmit={event => {
+        event.preventDefault();
+        void submit(event.currentTarget);
+      }}>
+        <label htmlFor="next-assignment">Новая роль</label>
+        <select id="next-assignment" name="assignment" disabled={busy || uncertain}>
+          {user.roles?.filter(role => role !== user.actor).map(role =>
+            <option key={role} value={role}>{roles[role]}</option>)}
+        </select>
+        <label htmlFor="change-code">Личный код</label>
+        <input ref={input} id="change-code" type="password" autoComplete="off" autoCapitalize="none"
+          spellCheck={false} name="code" required maxLength={64} readOnly={busy || uncertain} aria-describedby="change-note"/>
+        <small>В этом браузере роль изменится во всех вкладках. На других устройствах она сохранится.</small>
+        <div id="change-note" className={s.error} role="alert">{notice}</div>
+        <button type="submit" className={c.primary} disabled={busy}>
+          {busy ? "Проверяем…" : uncertain ? "Обновить кабинет" : "Подтвердить смену"}
+        </button>
+        {!uncertain && <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>Отмена</button>}
+      </form>
+    </dialog>
+  </>;
 }
 
 const weekdays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
@@ -180,7 +259,7 @@ function Team() {
         revision: member.revision, enabled: !member.enabled } : { action: "team" }, signal);
       if (signal?.aborted) return;
       setMembers(data.members);
-      if (member) setNotice(member.name + (member.enabled ? " · Доступ приостановлен. Все сеансы завершены."
+      if (member) setNotice(member.name + " · " + roles[member.role] + (member.enabled ? " · Доступ приостановлен. Все сеансы завершены."
         : " · Доступ восстановлен. Нужно войти заново."));
     } catch {
       if (!signal?.aborted) {
@@ -212,15 +291,16 @@ function Team() {
       </div>
       <strong className={member.enabled ? s.active : s.paused}>{member.enabled ? "Есть доступ" : "Приостановлен"}</strong>
       {confirm === member && <div className={s.confirm}>
-        <p>{member.enabled ? "Завершить все сеансы сотрудника и приостановить доступ?"
-          : "Восстановить доступ по личному коду? Старые сеансы останутся закрыты."}</p>
+        <p>{member.enabled ? `Завершить сеансы в роли «${roles[member.role]}» и приостановить этот доступ?`
+          : `Восстановить доступ в роли «${roles[member.role]}»? Старые сеансы останутся закрыты.`}</p>
         <button ref={cancel} disabled={busy} onClick={() => setConfirm(undefined)}>Отмена</button>
         <button className={member.enabled ? c.danger : c.primary} disabled={busy}
           onClick={() => void load(member)}>{member.enabled ? "Завершить сеансы" : "Вернуть доступ"}</button>
       </div>}
       {!member.self && <button style={confirm === member ? { display: "none" } : undefined}
         disabled={busy || !!confirm} aria-label={
-        (member.enabled ? "Приостановить доступ" : "Восстановить доступ") + " · " + member.name}
+        (member.enabled ? "Приостановить доступ" : "Восстановить доступ") + " · " + member.name +
+          (members.some(other => other !== member && other.name === member.name) ? " · " + roles[member.role] : "")}
         onClick={event => { action.current = event.currentTarget; setNotice(""); setConfirm(member); }}>
         {member.enabled ? "Приостановить" : "Восстановить"}
       </button>}
@@ -257,6 +337,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
         if (signal.aborted) return;
         if (user === undefined) setUser(current);
         else if (user?.view !== current.view) window.location.replace(home);
+        else if (user.roles?.join() !== current.roles?.join()) setUser(current);
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof Error && error.message === "403") {
@@ -284,7 +365,19 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
     };
   }, [user]);
 
-  useEffect(() => { if (user && justSignedIn.current) heading.current?.focus(); }, [user]);
+  useEffect(() => {
+    if (user && justSignedIn.current) {
+      heading.current?.focus();
+      justSignedIn.current = false;
+    }
+  }, [user]);
+
+  function signedIn(account: Staff) {
+    justSignedIn.current = true;
+    setNotice("");
+    setUser(account);
+    announce();
+  }
 
   async function logout() {
     setBusy(true);
@@ -303,7 +396,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
   </div>;
 
   if (!user && (!publicPaths.includes(path) || notice)) return <Login message={notice}
-    onLogin={account => { justSignedIn.current = true; setNotice(""); setUser(account); announce(); }}/>;
+    onLogin={signedIn}/>;
 
   const available = user ? sections[user.actor].some(([, url]) => url === path) : true;
   return <StaffContext.Provider value={user}>
@@ -318,6 +411,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
           <div className={s.intro}>
             <p>{roles[user.actor]} · Новосибирск</p>
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
+            {user.roles && <ChangeRole key={user.view} user={user} onChange={signedIn}/>}
             {notice && <p role="alert">{notice}</p>}
           </div>
           <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">

@@ -11,7 +11,8 @@
 .form p, .form small, .team span, .intro p { color: var(--muted); }
 .form small, .team span { font-size: .9375rem; }
 .form label { margin-top: 6px; font-weight: 650; }
-.form input {
+.intro .change { margin-top: 10px; }
+.form input, .form select {
   font: inherit;
   width: 100%;
   min-width: 0;
@@ -25,7 +26,7 @@
 .error { color: var(--danger); }
 .error:empty, .team p:empty { display: none; }
 .dashboard { grid-template-columns: minmax(0, 1fr); }
-.intro h1 { width: fit-content; margin-block: 8px; font-size: clamp(2rem, 5vw, 3.25rem); }
+.intro h1 { overflow-wrap: anywhere; width: fit-content; margin-block: 8px; font-size: clamp(2rem, 5vw, 3.25rem); }
 .links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: 12px; }
 .links a {
   justify-content: space-between;

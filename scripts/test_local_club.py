@@ -10,6 +10,25 @@ class StaffRosterTests(unittest.TestCase):
         team = runner.staff_roster({"admin": ["А", "Б", "В"], "owner": ["Д", "Е"], "coach": ["Т"]})
         self.assertEqual([x[2] for x in team], ["Д", "Е", "А", "Б", "В", "Т"])
 
+    def test_explicit_people_only(self):
+        same = "Тёзка"
+        team = runner.staff_roster({"people": [{"name": same, "roles": ["owner", "coach"]}],
+                                    "finance": [same]})
+        self.assertEqual(len(team), 2)
+        self.assertEqual(team[1], (("owner", "coach"), "Владелец / Тренер", same))
+        rows = runner.enrollment(team, ["a"*24, "b"*24])
+        self.assertEqual([x["actor"] for x in rows], ["finance", "owner", "coach"])
+        for field in ("identity", "digest"):
+            self.assertEqual(rows[1][field], rows[2][field])
+            self.assertNotEqual(rows[0][field], rows[1][field])
+        self.assertNotIn("a"*24, str(rows))
+        for roles in ([], ["coach", "coach"], ["guest"], ["owner", "coach"], None, "coach", [{}]):
+            with self.subTest(roles=roles), self.assertRaises(ValueError):
+                runner.staff_roster({"owner": [same], "people": [{"name": same, "roles": roles}]})
+        for entry in (None, {}, {"name": same, "roles": ["coach"], "identity": "existing"}):
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                runner.staff_roster({"owner": [same], "people": [entry]})
+
     def test_ambiguous_or_missing_assignment(self):
         for config in (None, {}, {"admin": ["А"]}, {"owner": [" "]}, {"owner": ["А", " а "]},
                        {"owner": "Б"}, {"owner": ["А"], "other": []}, {"owner": ["Кто\nКод"]}):
