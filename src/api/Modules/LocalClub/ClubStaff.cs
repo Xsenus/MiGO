@@ -100,13 +100,20 @@ internal sealed partial class ClubStore
         return new(scope,device,stamp,staff);
     }
 
-    private static async Task CommitWeb(NpgsqlTransaction tx, VenueAccess? access, CancellationToken ct, bool edit=false)
+    private static async Task CommitWeb(NpgsqlTransaction tx, VenueAccess? access, CancellationToken ct, bool edit=false,
+        ClubChannelSignIn.Proof? proof=null)
     {
         if (access is not null)
         {
             if (access.Staff) await RequireStaff(tx.Connection!,edit,ct);
             if (await PostgresVenueAuthority.ObserveVenueAsync(tx,access.Scope,access.Session,ct) != access.Stamp)
                 throw new ClubFailure("denied");
+        }
+        if (proof is not null)
+        {
+            if (access?.Scope!=proof.Profile || access.Stamp!=proof.Stamp) throw new ClubFailure("denied");
+            await RequireChannelDevice(tx,proof,ct);
+            if (!proof.Current(await Now(tx.Connection!,ct))) throw new ClubFailure("denied");
         }
         await tx.CommitAsync(ct);
     }
@@ -156,12 +163,17 @@ internal sealed partial class ClubStore
         return (target,group);
     }
 
-    internal async Task<IResult> Staff(HttpContext http, ClubStaff staff, NpgsqlDataSource issuer, CancellationToken ct)
+    internal async Task<IResult> Staff(HttpContext http, ClubStaff staff, NpgsqlDataSource issuer, CancellationToken ct,
+        ClubChannelSignIn? channel=null)
     {
         try
         {
             var cmd = await http.Request.ReadFromJsonAsync<StaffRequest>(ct);
             if (cmd is null) throw new ClubFailure("invalid");
+            if (channel is null && http.Request.Headers.ContainsKey(ClubChannelSignIn.Header) ||
+                channel is not null && (cmd.Action!="login" || cmd.Assignment is null ||
+                    http.Request.Headers.ContainsKey(ClubStaff.Header) || http.Request.Headers.ContainsKey(ClubStaff.Page)))
+                throw new ClubFailure("invalid");
             bool signIn = cmd.Action is "login" or "switch";
             if (!signIn && (cmd.Code is not null || cmd.Assignment is not null) ||
                 cmd.Action == "switch" && cmd.Assignment is null ||
@@ -174,7 +186,13 @@ internal sealed partial class ClubStore
                 throw new ClubFailure("invalid");
             Guid session = ClubStaff.Token(http,ClubStaff.Header);
             Guid view = ClubStaff.Token(http,ClubStaff.Page);
-            var identity = signIn ? staff.Verify(cmd.Code) : null;
+            var proof = channel?.Take(ClubStaff.Token(http,ClubChannelSignIn.Header));
+            var mode = proof is null ? ClubChannelSignIn.Mode.Code :
+                channel!.Policy(proof.Launch.Identity.Provider.ToString(),proof.Target.Actor);
+            if (proof is not null && (cmd.Assignment!=proof.Target.Actor || mode==ClubChannelSignIn.Mode.Disabled ||
+                mode==ClubChannelSignIn.Mode.Linked && cmd.Code is not null))
+                throw new ClubFailure("denied");
+            var identity = signIn && mode==ClubChannelSignIn.Mode.Code ? staff.Verify(cmd.Code) : null;
             await using var c = await issuer.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             await using (var scope = Query(c,"""
@@ -198,10 +216,14 @@ internal sealed partial class ClubStore
             string actor;
             StaffSubject? target = null;
             StaffLink? group = null;
-            if (identity is not null)
+            if (signIn)
             {
-                (target,group) = await ChooseAssignment(tx,staff.Links,identity,cmd.Assignment,
-                    cmd.Action=="switch",session,view,ct);
+                if (identity is not null)
+                    (target,group) = await ChooseAssignment(tx,staff.Links,identity,cmd.Assignment,
+                        cmd.Action=="switch",session,view,ct);
+                else target = proof?.Target ?? throw new ClubFailure("denied");
+                if (proof is not null)
+                    await CheckChannelSource(tx,proof,target ?? throw new ClubFailure("denied"),ct);
                 if (target is null)
                 {
                     if (group is not null)
@@ -245,8 +267,8 @@ internal sealed partial class ClubStore
                 roles = await choices.ExecuteScalarAsync(ct) as string[];
                 if (roles is null || !roles.Contains(actor)) throw new ClubFailure("denied");
             }
-            await CommitWeb(tx,admission,ct);
-            if (identity is not null) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
+            await CommitWeb(tx,admission,ct,proof:proof);
+            if (signIn) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
             // A single assignment has no role picker, including after revocation.
             // Keep the same optional field contract with and without messengers.
             if (staff.Channels)

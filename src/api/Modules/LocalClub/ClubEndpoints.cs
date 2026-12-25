@@ -89,6 +89,16 @@ internal static class ClubEndpoints
         if (staff.Enabled && staff.Channels)
             routes.MapPost("/staff/links", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.MessengerLinks(http,ct)).ExcludeFromDescription();
+        if (Environment.GetEnvironmentVariable("CLUB_CHANNEL_SIGNIN") is { } rules)
+        {
+            if (!staff.Enabled || !staff.SupportsRemoval) throw new InvalidOperationException("Requires LocalClub v5.");
+            var channel = new ClubChannelSignIn(rules);
+            routes.MapPost("/staff/channel/start", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.StartChannelSignIn(http,channel,ct)).ExcludeFromDescription();
+            routes.MapPost("/staff/channel", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.Staff(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct,channel))
+                .ExcludeFromDescription();
+        }
         // Only the legacy disposable demo uses the following two fixture sessions.
         var owner = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_OWNER_SESSION")!, "N");
         var admin = Guid.ParseExact(Environment.GetEnvironmentVariable("CLUB_ADMIN_SESSION")!, "N");

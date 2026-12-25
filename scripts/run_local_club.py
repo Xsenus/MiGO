@@ -181,6 +181,12 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
     if not state and getattr(args, "channel_links", False):
         private.update({name: secrets.token_hex(32) for name in CHANNEL_PASSWORDS})
         private["CLUB_FORMAT"] = CHANNEL_FORMAT
+    sign_in = getattr(args, "staff_channel_login", None)
+    if sign_in:
+        if not staff or private["CLUB_FORMAT"] != CHANNEL_FORMAT or adding:
+            raise ValueError("Staff channel login requires a version 5 club")
+        if len(set(entry.rsplit("/", 1)[0] for entry in sign_in)) != len(sign_in):
+            raise ValueError("Only one login rule per channel and role")
     codes = []
     if staff and (not resume or adding):
         private.setdefault("CLUB_LOGIN_PASSWORD", secrets.token_hex(32))
@@ -233,6 +239,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         api_url = f"http://{HOST}:{api_port}"
         api_env = dict(private, DOTNET_ENVIRONMENT="LocalClub", ASPNETCORE_ENVIRONMENT="LocalClub",
                        ASPNETCORE_URLS=api_url, CLUB_KEY=key, Logging__LogLevel__Default="Warning")
+        if sign_in:
+            api_env["CLUB_CHANNEL_SIGNIN"] = json.dumps(sign_in)
         for name in ("CLUB_ROSTER", "CLUB_RESTART_PASSWORD", "CLUB_INSTALLATION"):
             api_env.pop(name, None)
         with process(["dotnet", "bin/Release/net10.0/MiGO.Api.dll"], ROOT / "src/api", api_env) as api:
@@ -312,6 +320,10 @@ def clean_environment():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--channel-links", action="store_true", help="Enable synthetic Telegram/MAX consent on creation")
+    parser.add_argument("--staff-channel-login", action="append", metavar="CHANNEL/ROLE/MODE",
+                        choices=[f"{p}/{r}/{m}" for p in ("Telegram", "Max")
+                                 for r in ("coach", "admin", "finance", "owner") for m in ("code", "linked")],
+                        help="Opt in for this LocalClub v5 run only. Repeat per channel and role")
     parser.add_argument("--staff-roster", type=Path, help="Optional JSON with synthetic names for each role")
     parser.add_argument("--staff-codes", type=Path, help="Require a personal code. Write to a new file outside the repo")
     parser.add_argument("--state-dir", type=Path, help="Private saved club outside the repository. Supply codes only on creation")
@@ -330,6 +342,9 @@ if __name__ == "__main__":
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--channel-check", action="store_true", help="Run the synthetic staff messenger check alone")
     options = parser.parse_args()
+    if options.staff_channel_login and (not (options.state_dir or options.channel_links)
+            or options.link_staff or options.unlink_staff or options.append_staff):
+        parser.error("Use --staff-channel-login only with a version 5 club or --channel-links")
     if options.channel_check and len(sys.argv) != 2:
         parser.error("--channel-check runs separately")
     if (options.link_staff or options.unlink_staff) and (
