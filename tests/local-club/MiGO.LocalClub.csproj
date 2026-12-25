@@ -9,6 +9,7 @@
   <ItemGroup>
     <EmbeddedResource Include="../../infra/local-club/identity.sql" LogicalName="identity.sql" />
     <EmbeddedResource Include="../../infra/local-club/staff-roles.sql" LogicalName="staff-roles.sql" />
+    <EmbeddedResource Include="../../infra/local-club/staff-devices.sql" LogicalName="staff-devices.sql" />
     <EmbeddedResource Include="../../infra/local-club/staff.sql" LogicalName="staff.sql" />
     <EmbeddedResource Include="../../infra/local-club/channel-removal.sql" LogicalName="channel-removal.sql" />
     <EmbeddedResource Include="../../infra/local-club/channel-login.sql" LogicalName="channel-login.sql" />

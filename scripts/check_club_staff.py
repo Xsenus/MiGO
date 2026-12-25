@@ -101,7 +101,7 @@ def check_staff(port, key, codes, roster, change_access):
     users = [login(n) for n in range(len(roster))]
     for user, (actor, _, label) in zip(users, roster, strict=True):
         require(post("/staff", dict(action="current"), user) ==
-                dict(signedIn=True, actor=actor, name=label, view=user[1]), "Wrong confirmed employee")
+                dict(signedIn=True, actor=actor, name=label, view=user[1], personalDevices=True), "Wrong confirmed employee")
 
     first, second, alice, bob, coach, _, finance, _ = users
     read = dict(action="read")

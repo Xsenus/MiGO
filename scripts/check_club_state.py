@@ -139,7 +139,7 @@ def linked_roles(post, owner, admin, code, namesake, saved):
     first = post("/staff", dict(select, assignment="coach"))
     peer = post("/staff", dict(select, assignment="finance"))
     require(post("/staff", current, first) == dict(signedIn=True, actor="coach", name="Анна Белова",
-            view=first[1], roles=["coach", "finance"]), "Wrong assignments")
+            view=first[1], roles=["coach", "finance"], personalDevices=True), "Wrong assignments")
     post("/staff", dict(switch, assignment="owner", code=namesake), first, 403)
     post("/staff", dict(switch, assignment="coach"), first, 403)
     post("/staff", dict(switch, assignment="finance"), (first[0], peer[1]), 403)
