@@ -38,21 +38,30 @@ internal sealed class StandChannelInstallation
     internal bool Matches(ReadOnlySpan<byte> text, ReadOnlySpan<byte> tag) =>
         CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(key, text), tag);
 
+    internal bool Contains(Guid subjectId) => subjects.ContainsValue(subjectId);
+
     internal StandExternalIdentity Subject(long userId) => new(Provider, Id, subjects.GetValueOrDefault(userId));
 }
 
 // A signed launch can confirm only a pre-existing, short-lived intent of a current stand session.
 // This adapter has no endpoint, transport, account creation, session issuance or grant capability.
-internal sealed class StandChannelLinks
+internal sealed class StandChannelLinks(StandIdentityBoundary boundary, IEnumerable<StandChannelInstallation> registrations)
 {
-    private readonly StandIdentityBoundary boundary;
+    private readonly StandChannelVerifier verifier = new(registrations);
+
+    internal bool Confirm(StandSessionSelection selection, Guid intentId, StandIdentityProvider provider,
+        Guid installationId, string? initData) => boundary.ConfirmLink(selection, intentId,
+            verifier.Verify(selection, intentId, provider, installationId, initData));
+}
+
+internal sealed class StandChannelVerifier
+{
     private readonly Dictionary<(StandIdentityProvider Provider, Guid Id), StandChannelInstallation> installations = new();
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly JsonDocumentOptions UserOptions = new() { AllowDuplicateProperties = false, MaxDepth = 8 };
 
-    internal StandChannelLinks(StandIdentityBoundary boundary, IEnumerable<StandChannelInstallation> registrations)
+    internal StandChannelVerifier(IEnumerable<StandChannelInstallation> registrations)
     {
-        this.boundary = boundary;
         foreach (var registration in registrations)
         {
             // The two providers use the same token-based verification scheme. No shared verification key.
@@ -62,18 +71,22 @@ internal sealed class StandChannelLinks
         }
     }
 
-    internal bool Confirm(StandSessionSelection selection, Guid intentId, StandIdentityProvider provider,
+    internal bool Registered(Guid tenant, StandExternalIdentity identity) =>
+        installations.TryGetValue((identity.Provider,identity.InstallationId), out var route) &&
+        route.TenantId == tenant && route.Contains(identity.SubjectId);
+
+    internal StandVerifiedLink? Verify(StandSessionSelection selection, Guid intentId, StandIdentityProvider provider,
         Guid installationId, string? initData)
     {
         if (!selection.Scope.Valid || selection.SessionId == Guid.Empty || intentId == Guid.Empty ||
             !installations.TryGetValue((provider,installationId), out var route) ||
             route.TenantId != selection.Scope.TenantId || initData is not { Length: > 0 and <= 16384 })
-            return false;
+            return null;
         try
         {
             var fields = Parse(initData);
             if (fields is null || !fields.Remove("hash", out var hash) || hash.Length != 64 ||
-                !hash.All(char.IsAsciiHexDigit)) return false;
+                !hash.All(char.IsAsciiHexDigit)) return null;
             var tag = Convert.FromHexString(hash);
             // Hash the original decoded values exactly once. Even unknown fields and a provider
             // signature, if present, remain in the signed text for the bot-token protocol.
@@ -83,26 +96,25 @@ internal sealed class StandChannelLinks
                 !fields.TryGetValue("auth_date", out var date) ||
                 !long.TryParse(date, NumberStyles.None, CultureInfo.InvariantCulture, out long seconds) ||
                 seconds is <= 0 or > 253402300799 || !fields.TryGetValue("user", out var user))
-                return false;
+                return null;
             var issued = DateTimeOffset.FromUnixTimeSeconds(seconds);
-            if (DateTimeOffset.MaxValue - issued < route.MaxAge) return false;
+            if (DateTimeOffset.MaxValue - issued < route.MaxAge) return null;
             using var doc = JsonDocument.Parse(user, UserOptions);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("id", out var id) ||
                 id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out long userId) || userId <= 0 ||
                 root.TryGetProperty("is_bot", out var bot) && bot.ValueKind != JsonValueKind.False)
-                return false;
+                return null;
             var identity = route.Subject(userId);
-            if (!identity.Valid) return false;
+            if (!identity.Valid) return null;
             // Keep no launch data. The boundary rechecks trusted time, exact session, membership,
             // intent and identity, then consumes the event once while holding its lock.
-            var verified = new StandVerifiedLink(new Guid(SHA256.HashData(tag).AsSpan(0,16)), intentId, identity,
+            return new StandVerifiedLink(new Guid(SHA256.HashData(tag).AsSpan(0,16)), intentId, identity,
                 issued, issued + route.MaxAge);
-            return boundary.ConfirmLink(selection, intentId, verified);
         }
         catch (Exception ex) when (ex is DecoderFallbackException or JsonException)
         {
-            return false;
+            return null;
         }
     }
 

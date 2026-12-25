@@ -23,6 +23,7 @@ on:
       - 'scripts/persistent_move_restore_proof.py'
       - 'scripts/probe_resolver_acl.py'
       - 'scripts/probe_session_store.py'
+      - 'scripts/probe_channel_d2.py'
       - 'scripts/probe_joined_session.py'
       - 'scripts/probe_booking_ledger.py'
       - 'scripts/probe_booking_confirm.py'
@@ -143,6 +144,9 @@ jobs:
 
       - name: Prove disposable joined durable-session authority
         run: python3 scripts/probe_joined_session.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove signed channel links under D2 and reopen the same private PG18
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/probe_channel_d2.py
 
       - name: Prove disposable opt-in booking ledger D3
         run: python3 scripts/probe_booking_ledger.py --pg-bin /usr/lib/postgresql/18/bin
