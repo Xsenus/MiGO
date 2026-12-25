@@ -1,0 +1,135 @@
+"""Login and provider changes in the private, disposable LocalClub only."""
+from http.client import HTTPConnection
+import json
+import time
+from uuid import uuid4
+
+
+def check_options(port, secret):
+    from check_local_club import Club, choice, command, find, require
+    api = Club(port, secret)
+    api.read("player")
+
+    def send(path="/options", expected=200, **body):
+        c = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            c.request("POST", "/local/club" + path, json.dumps(body if path == "/report" else {"run": api.run, **body}), api.headers)
+            r = c.getresponse()
+            data = json.loads(r.read())
+            require(r.status == expected, f"{path} {body.get('action')}: {r.status} expected {expected}")
+            token = r.getheader("X-Club-Session")
+            if expected != 200:
+                require(set(data) == {"error"} and not token, "Failed request disclosed data")
+            elif token:
+                require(body.get("action") in ("verify", "logout"), "Unexpected session")
+                if token == "clear":
+                    api.headers.pop("X-Club-Session", None)
+                else:
+                    require(len(token) == 64 and token not in json.dumps(data), "Unsafe ticket")
+                    api.headers["X-Club-Session"] = token
+            return data
+        finally:
+            c.close()
+
+    state = send(action="read", actor="owner")
+    initial = state["choices"]
+    routes = dict(initial, email=False, sms=True, requireCode=True, localPay=False, yooKassa=True, tBank=True)
+
+    def save(choices):
+        nonlocal state
+        cmd = dict(actor="owner", action="save", revision=state["revision"], key=str(uuid4()), choices=choices)
+        state = send(**cmd)
+        require(state["revision"] == cmd["revision"] + 1 and state["choices"] == choices, "Settings lost")
+        require(send(**cmd) == state, "Save replay created another revision")
+        send(**dict(cmd, key=str(uuid4())), expected=409)
+        send(**dict(cmd, choices=dict(choices, tBank=not choices["tBank"])), expected=400)
+
+    bad = dict(actor="owner", action="save", revision=state["revision"], key=str(uuid4()), choices=routes)
+    send(**dict(bad, actor="player"), expected=403)
+    send(**dict(bad, actor="admin"), expected=403)
+    send(**dict(bad, tenant=2), expected=400)
+    send(**dict(bad, run=str(uuid4())), expected=409)
+    send(**dict(bad, choices=dict(routes, sms=False)), expected=400)
+    send(**dict(bad, choices=dict(routes, bank="unknown")), expected=400)
+    save(routes)
+    for path in ("", "/lines", "/play"):
+        send(path, actor="player", expected=403)
+    send("/channels", actor="player", action="read", expected=403)
+    start = dict(actor="player", action="start", revision=state["revision"], method="sms")
+    send(**dict(start, method="email"), expected=403)
+    old = send(**start)
+    send(actor="player", action="cancel", challenge=old["challenge"])
+    send(actor="player", action="verify", code=old["inbox"], challenge=old["challenge"], expected=409)
+    code = send(**start)
+    confirm = dict(actor="player", action="verify", code=code["inbox"], challenge=code["challenge"])
+    send(**dict(confirm, actor="guest"), expected=409)
+    require(send(**confirm)["signedIn"] == "player", "Wrong player")
+    send("/channels", actor="player", action="read")
+    send("/channels", actor="guest", action="read", expected=403)
+    send(**confirm, expected=409)
+    for path in ("", "/lines", "/play"):
+        send(path, actor="guest", expected=403)
+        send(path, actor="player")
+    calendar = api.read("player")
+    require(calendar["providers"] == ["yookassa", "tbank"], "Route set lost")
+    day = calendar["days"][-1]
+    free = [s for s in calendar["slots"] if s["date"] == day and s["available"]]
+    require(len(free) >= 3, "Need three open slots")
+    book = command("book", **choice(calendar, day, free[0]["start"], free[0]["court"]))
+    booked = api.post("player", book)["result"]
+    pay = command("pay", booked, provider="yookassa")
+    for route in (None, "local", "unknown"):
+        api.post("player", dict(pay, provider=route), statuses=(409,))
+    paid = api.post("player", pay)
+    require(find(paid["calendar"], paid["result"])["provider"] == "yookassa", "Payment provider lost")
+
+    def game(slot, fee):
+        terms = dict(minimum=1, capacity=2, cutoffMinutes=60, fee=fee,
+                     seats=dict(order="fifo", minutes=15, rejoin=True))
+        create = command("create", date=day, start=slot["start"], court=slot["court"], coach=False, terms=terms)
+        result = send("/play", actor="admin", command=create)
+        return command("join", id=result["changed"], revision=1, fee=fee)
+
+    join = dict(game(free[1], 50000), provider="tbank")
+    send("/play", actor="player", command=dict(join, provider="local"), expected=409)
+    seat = send("/play", actor="player", command=join)
+    save(dict(routes, tBank=False, yooKassa=False))
+    require(api.read("player")["providers"] == [], "Disabled routes still available")
+    require(api.post("player", pay)["result"] == paid["result"], "Old charge lost after routing change")
+    api.post("player", dict(pay, provider="tbank"), statuses=(400,))
+    require(send("/play", actor="player", command=join)["changed"] == seat["changed"], "Seat replay lost")
+    send("/play", actor="player", command=dict(join, key=str(uuid4()), revision=2), expected=409)
+    send("/play", actor="player", command=game(free[2], 0))
+    send("/play", actor="player", command=command("leave", id=join["id"], revision=2))
+    cancel = api.post("player", command("cancel", paid["result"]))["result"]
+    until = time.monotonic() + 32
+    while True:
+        row = find(api.read("player"), cancel)
+        games = send("/play", actor="player")["board"]
+        game_row = next(g for g in games if g["id"] == join["id"])
+        if row["payment"] == "refunded" and game_row["refunded"] == 50000:
+            break
+        require(time.monotonic() < until, "Disabled providers blocked an existing refund")
+        time.sleep(0.6)
+    require(row["provider"] == "yookassa", "Refund used another route")
+    report = send("/report", actor="finance", date=day)
+    for route, label, amount, seat_row in (("tbank", "Т-Банк", 50000, True),
+                                           ("yookassa", "ЮKassa", book["price"], False)):
+        hits = [r for r in report["rows"] if r["provider"] == route and r["seat"] == seat_row]
+        require(len(hits) == 1 and hits[0]["price"] == amount and hits[0]["payment"] == "refunded"
+                and hits[0]["matched"], "Finance lost the original provider")
+        line = next(r for r in report["csv"].splitlines() if r.startswith(hits[0]["number"] + ";"))
+        require(line.endswith(";" + label), "Wrong CSV provider")
+    before = send(**dict(start, revision=state["revision"]))
+    save(dict(routes, email=True, sms=False))
+    send(actor="player", action="verify", code=before["inbox"], challenge=before["challenge"], expected=409)
+    send("", actor="player", lookup=pay, expected=403)
+    send("/play", actor="player", command=join, expected=403)
+    fresh = send(**dict(start, revision=state["revision"], method="email"))
+    send(actor="player", action="verify", challenge=fresh["challenge"], code=fresh["inbox"])
+    last = api.headers["X-Club-Session"]
+    send(actor="player", action="logout")
+    api.headers["X-Club-Session"] = last
+    send("", actor="player", expected=403)
+    save(initial)
+    print("LocalClub options: roles, revision conflicts, codes, sessions, provider choice, replay and refunds OK.")

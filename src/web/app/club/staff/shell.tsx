@@ -1,0 +1,448 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
+import { Poster, Wordmark } from "../club-art";
+import { clock } from "../club-schedule";
+import { clubFetch } from "../contract";
+import { roles, StaffContext, type Staff } from "./access";
+import c from "../club.module.css";
+import s from "./staff.module.css";
+
+type Member = { person: number; role: Staff["actor"]; name: string; enabled: boolean; revision: number; self: boolean;
+  hours?: number[]; scheduleVersion?: number };
+const home = "/club/staff";
+const publicPaths = ["/club", "/club/play", "/club/wait", "/club/login", "/club/channels"];
+const sections = {
+  owner: [["Тарифы кортов", "/club/tariffs"], ["Загрузка кортов", "/club/reports"],
+    ["Люди клуба", "/club/people"], ["Настройки клуба", "/club/settings"], ["Уведомления", "/club/channels"]],
+  admin: [["Расписание", "/club"], ["Люди клуба", "/club/people"], ["Тарифы кортов", "/club/tariffs"],
+    ["Открытые игры", "/club/play"], ["Очередь на корт", "/club/wait"], ["Уведомления", "/club/channels"]],
+  coach: [["Мои тренировки", "/club"]],
+  finance: [["Сверка платежей", "/club/reports"]],
+};
+
+async function send(body: object, signal?: AbortSignal) {
+  const response = await clubFetch("/club/staff/data", {
+    method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+  });
+  if (response.status === 409 && (await response.json()).error === "scheduled") throw new Error("scheduled");
+  if (!response.ok) throw new Error(String(response.status));
+  return response.json();
+}
+
+function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: string }) {
+  const [notice, setNotice] = useState(message);
+  const retryFocus = useRef(false);
+  const assignment = useRef<HTMLSelectElement>(null);
+  const [choices, setChoices] = useState<Staff["roles"]>();
+  useEffect(() => { if (choices) assignment.current?.focus(); }, [choices]);
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (retryFocus.current && !busy) input.current?.select(); }, [notice, busy]);
+
+  async function enter() {
+    if (!input.current || busy) return;
+    const code = input.current.value.trim();
+    setBusy(true);
+    setNotice("");
+    try {
+      const account = await send({ action: "login", code, assignment: assignment.current?.value || undefined });
+      if (account.signedIn === false) {
+        retryFocus.current = false;
+        setChoices(account.roles);
+        return;
+      }
+      onLogin(account);
+    } catch (error) {
+      const status = error instanceof Error ? error.message : "";
+      setNotice(status === "403" ? "Код не подошёл или доступ приостановлен. Проверьте код и повторите вход."
+        : status === "429" ? "Слишком много попыток. Попробуйте через минуту."
+        : "Нет ответа от клуба. Проверьте соединение и повторите вход.");
+      retryFocus.current = true;
+    } finally { setBusy(false); }
+  }
+
+  return <div className={c.club}>
+    <a className={c.skip} href="#staff-code">К личному коду</a>
+    <header className={c.top}>
+      <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
+      <a href="/club/login">Вход для игрока</a>
+    </header>
+    <main className={s.login}>
+      <Poster staff/>
+      <form className={s.form} onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
+        <h2>Вход для сотрудников</h2>
+        <p>Скопируйте свой код из файла доступа к тестовому клубу.</p>
+        <label htmlFor="staff-code">Личный код</label>
+        <input id="staff-code" name="code" ref={input} type="password" autoComplete="off" autoCapitalize="none"
+          spellCheck={false} required readOnly={busy} maxLength={64} aria-describedby="login-note"
+          onChange={() => { setChoices(undefined); setNotice(""); }}/>
+        {choices && <>
+          <label htmlFor="login-assignment">Роль в клубе</label>
+          <select ref={assignment} id="login-assignment" name="assignment" defaultValue="" required
+            disabled={busy} aria-describedby="login-note">
+            <option value="" disabled>Выберите роль</option>
+            {choices.map(role => <option key={role} value={role}>{roles[role]}</option>)}
+          </select>
+        </>}
+        <div id="login-note" role="alert" className={s.error}>{notice}</div>
+        <button type="submit" className={c.primary} disabled={busy}>{busy ? "Проверяем…" : "Войти"}</button>
+        <small>Сеанс действует 30 минут. На общем устройстве выйдите из кабинета после работы.</small>
+      </form>
+    </main>
+  </div>;
+}
+
+function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [opened, setOpened] = useState<Staff["roles"]>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const confirm = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (busy) return;
+    if (uncertain) { confirm.current?.focus(); return; }
+    // A changed roster invalidates an idle draft only. A submitted switch
+    // must keep its original target and recovery state until resolved.
+    if (dialog.current?.open && opened?.join() !== user.roles?.join()) {
+      dialog.current.close();
+      (trigger.current ?? document.getElementById("staff-sections"))?.focus();
+    } else if (notice) input.current?.select();
+  }, [notice, busy, uncertain, opened, user.roles]);
+
+  async function submit(form: HTMLFormElement) {
+    if (busy) return;
+    if (uncertain) { window.location.reload(); return; }
+    const assignment = new FormData(form).get("assignment");
+    setBusy(true);
+    setNotice("");
+    try {
+      const account: Staff = await send({ action: "switch", assignment, code: input.current!.value.trim() });
+      dialog.current?.close();
+      onChange(account);
+    } catch (error) {
+      const status = error instanceof Error ? error.message : "";
+      if (status === "403") setNotice("Роль недоступна или код не подошёл. Проверьте код и повторите попытку.");
+      else if (status === "429") setNotice("Слишком много попыток. Попробуйте через минуту.");
+      else {
+        setUncertain(true);
+        setNotice("Не удалось подтвердить смену роли. Обновите кабинет, чтобы проверить текущую роль.");
+      }
+    } finally { setBusy(false); }
+  }
+
+  return <>
+    {user.roles && <button ref={trigger} className={s.change} aria-haspopup="dialog" onClick={() => {
+      setNotice("");
+      setOpened(user.roles);
+      input.current?.form?.reset();
+      dialog.current?.showModal();
+    }}>Сменить роль</button>}
+    <dialog ref={dialog} className={c.review} aria-labelledby="change-title"
+      onCancel={event => { if (busy || uncertain) event.preventDefault(); }}
+      onClose={event => {
+        // A queued close event may arrive after an immediate keyboard reopen.
+        if (event.currentTarget.open) return;
+        setOpened(undefined);
+        if (input.current) input.current.value = "";
+      }}>
+      <h2 id="change-title">Смена роли</h2>
+      <p>{user.name} · {roles[user.actor]}</p>
+      <form className={s.form} aria-busy={busy} onSubmit={event => {
+        event.preventDefault();
+        void submit(event.currentTarget);
+      }}>
+        <label htmlFor="next-assignment">Новая роль</label>
+        <select id="next-assignment" name="assignment" disabled={busy || uncertain}>
+          {(opened ?? user.roles)?.filter(role => role !== user.actor).map(role =>
+            <option key={role} value={role}>{roles[role]}</option>)}
+        </select>
+        <label htmlFor="change-code">Личный код</label>
+        <input ref={input} id="change-code" type="password" autoComplete="off" autoCapitalize="none"
+          spellCheck={false} name="code" required maxLength={64} readOnly={busy || uncertain} aria-describedby="change-note"/>
+        <small>В этом браузере роль изменится во всех вкладках. На других устройствах она сохранится.</small>
+        <div id="change-note" className={s.error} role="alert">{notice}</div>
+        <button ref={confirm} type="submit" className={c.primary} disabled={busy}>
+          {busy ? "Проверяем…" : uncertain ? "Обновить кабинет" : "Подтвердить смену"}
+        </button>
+        {!uncertain && <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>Отмена</button>}
+      </form>
+    </dialog>
+  </>;
+}
+
+const weekdays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+const fromHours = Array.from({ length: 12 }, (_, i) => i + 9);
+
+function EditWeek({ member, close }: { member: Member; close: (members?: Member[], refreshed?: boolean) => void }) {
+  const [hours, setHours] = useState(member.hours!);
+  const [notice, setNotice] = useState("");
+  const [reload, setReload] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLDialogElement>(null);
+  const message = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  useEffect(() => { if (notice) message.current?.focus(); }, [notice]);
+  function dismiss(rows?: Member[]) {
+    ref.current?.close();
+    close(rows, reload);
+  }
+  function change(index: number, from: number, until: number) {
+    const next = hours.slice();
+    next[index] = from;
+    next[index + 1] = from ? Math.max(from + 1, until || 21) : 0;
+    setHours(next);
+    setNotice("");
+  }
+  async function save() {
+    if (busy) return;
+    setNotice("");
+    setBusy(true);
+    try {
+      const data = await send(reload ? { action: "team" } : { action: "hours", role: member.role,
+        person: member.person, revision: member.scheduleVersion, hours });
+      dismiss(data.members);
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : "";
+      if (problem === "409") {
+        setReload(true);
+        setNotice("График изменился или сотрудник отключён. Обновите список и откройте график заново.");
+      } else if (problem === "scheduled") {
+        setNotice("На это время уже есть запись. Оставьте часы занятия в графике или сначала перенесите его.");
+      } else setNotice("Не удалось подтвердить график. Проверьте соединение и повторите попытку.");
+    } finally { setBusy(false); }
+  }
+  return <dialog ref={ref} className={c.review + " " + s.editor} aria-labelledby="week-title"
+    onCancel={event => { event.preventDefault(); if (!busy) dismiss(); }}>
+    <div className={c.line}>
+      <h2 id="week-title">Рабочая неделя</h2>
+      <button className={c.close} aria-label="Закрыть" disabled={busy} onClick={() => dismiss()}>×</button>
+    </div>
+    <p><b>{member.name}</b></p>
+    <p>Время Новосибирска. График повторяется каждую неделю.</p>
+    <div className={s.week}>
+      {weekdays.map((day, i) => {
+        const index = i * 2, from = hours[index], until = hours[index + 1];
+        return <div key={day}>
+          <b>{day}</b>
+          <select name={"from-" + i} aria-label={day + " · Начало"} disabled={busy || reload} value={from}
+            onChange={event => change(index, Number(event.target.value), until)}>
+            <option value={0}>Выходной</option>
+            {fromHours.map(h => <option key={h} value={h}>{clock(h)}</option>)}
+          </select>
+          {from > 0 && <select name={"until-" + i} aria-label={day + " · Конец"} disabled={busy || reload} value={until}
+            onChange={event => change(index, from, Number(event.target.value))}>
+            {fromHours.filter(h => h >= from).map(h => <option key={h} value={h+1}>{clock(h+1)}</option>)}
+          </select>}
+        </div>;
+      })}
+    </div>
+    <p role="alert" tabIndex={-1} ref={message} className={s.error}>{notice}</p>
+    <div className={c.operations}>
+      <button disabled={busy} onClick={() => dismiss()}>Отмена</button>
+      <button className={c.primary} disabled={busy || !reload && hours.every((h,i) => h === member.hours![i])}
+        onClick={() => void save()}>{busy ? "Проверяем…" : reload ? "Обновить список" : "Сохранить график"}</button>
+    </div>
+  </dialog>;
+}
+
+function Team() {
+  const [editing, setEditing] = useState<Member>();
+  const [members, setMembers] = useState<Member[]>();
+  const [confirm, setConfirm] = useState<Member>();
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(true);
+  const action = useRef<HTMLButtonElement | null>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const result = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (confirm) cancel.current?.focus();
+    else if (notice) result.current?.focus();
+    else action.current?.focus();
+  }, [confirm, notice]);
+
+  async function load(member?: Member, signal?: AbortSignal) {
+    setBusy(true);
+    setNotice("");
+    try {
+      const data = await send(member ? { action: "access", role: member.role, person: member.person,
+        revision: member.revision, enabled: !member.enabled } : { action: "team" }, signal);
+      if (signal?.aborted) return;
+      setMembers(data.members);
+      if (member) setNotice(member.name + " · " + roles[member.role] + (member.enabled ? " · Доступ приостановлен. Все сеансы завершены."
+        : " · Доступ восстановлен. Нужно войти заново."));
+    } catch {
+      if (!signal?.aborted) {
+        setMembers(undefined);
+        setNotice("Не удалось подтвердить состояние доступа. Обновите список перед следующим действием.");
+      }
+    } finally {
+      if (!signal?.aborted) { setBusy(false); setConfirm(undefined); }
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(undefined, controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  return <section className={s.team} aria-labelledby="team-heading" aria-busy={busy}>
+    <h2 id="team-heading">Сотрудники</h2>
+    <p ref={result} tabIndex={-1} role="status">{busy ? "Проверяем доступ…" : notice}</p>
+    {!members && !busy && <button onClick={() => void load()}>Обновить список</button>}
+    {members && <ul>{members.map(member => <li key={member.person + member.role}>
+      <div><b>{member.name}{member.self ? " · Вы" : ""}</b><span>{roles[member.role]}</span>
+        {member.hours && member.enabled && <button className={s.edit} disabled={busy || !!confirm}
+          aria-label={"Рабочий график · " + member.name} aria-haspopup="dialog"
+          onClick={event => { action.current = event.currentTarget; setNotice(""); setEditing(member); }}>
+          Рабочий график
+        </button>}
+      </div>
+      <strong className={member.enabled ? s.active : s.paused}>{member.enabled ? "Есть доступ" : "Приостановлен"}</strong>
+      {confirm === member && <div className={s.confirm}>
+        <p>{member.enabled ? `Завершить сеансы в роли «${roles[member.role]}» и приостановить этот доступ?`
+          : `Восстановить доступ в роли «${roles[member.role]}»? Старые сеансы останутся закрыты.`}</p>
+        <button ref={cancel} disabled={busy} onClick={() => setConfirm(undefined)}>Отмена</button>
+        <button className={member.enabled ? c.danger : c.primary} disabled={busy}
+          onClick={() => void load(member)}>{member.enabled ? "Завершить сеансы" : "Вернуть доступ"}</button>
+      </div>}
+      {!member.self && <button style={confirm === member ? { display: "none" } : undefined}
+        disabled={busy || !!confirm} aria-label={
+        (member.enabled ? "Приостановить доступ" : "Восстановить доступ") + " · " + member.name +
+          (members.some(other => other !== member && other.name === member.name) ? " · " + roles[member.role] : "")}
+        onClick={event => { action.current = event.currentTarget; setNotice(""); setConfirm(member); }}>
+        {member.enabled ? "Приостановить" : "Восстановить"}
+      </button>}
+    </li>)}</ul>}
+    {editing && <EditWeek member={editing} close={(rows, refreshed) => {
+      if (rows) {
+        setMembers(rows);
+        setNotice(refreshed ? "Список сотрудников обновлён." : editing.name + " · График сохранён.");
+      }
+      setEditing(undefined);
+      if (!rows) action.current?.focus();
+    }}/>}
+  </section>;
+}
+
+export default function StaffShell({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  const [user, setUser] = useState<Staff | null>();
+  const [notice, setNotice] = useState("");
+  const [offline, setOffline] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const justSignedIn = useRef(false);
+  const broadcast = useRef<BroadcastChannel | null>(null);
+  const announce = () => broadcast.current?.postMessage("refresh");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    // A visibility check, a sibling tab and the timer can all overlap.
+    // Even when the newest reply matches the page it supersedes older replies.
+    let latest = 0;
+    async function check() {
+      if (document.hidden && user !== undefined) return;
+      const reading = ++latest;
+      try {
+        const current: Staff = await send({ action: "current" }, signal);
+        if (signal.aborted || reading !== latest) return;
+        if (user === undefined) setUser(current);
+        else if (user?.view !== current.view) window.location.replace(home);
+        else if (user.roles?.join() !== current.roles?.join()) setUser(current);
+      } catch (error) {
+        if (signal.aborted || reading !== latest) return;
+        if (error instanceof Error && error.message === "403") {
+          if (user) setNotice("Сеанс завершён. Войдите снова.");
+          setUser(null);
+        } else setOffline(true);
+      }
+    }
+    const refresh = () => { void check(); };
+    const channel = "BroadcastChannel" in window ? new BroadcastChannel("migo.staff") : null;
+    broadcast.current = channel;
+    if (channel) channel.onmessage = refresh;
+    if (user === undefined) refresh();
+    const timer = user ? window.setInterval(refresh, 30000) : undefined;
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
+    window.addEventListener("pageshow", restore);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      broadcast.current = null;
+      channel?.close();
+      window.removeEventListener("pageshow", restore);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [user]);
+
+  useEffect(() => {
+    if (user && justSignedIn.current) {
+      heading.current?.focus();
+      justSignedIn.current = false;
+    }
+  }, [user]);
+
+  function signedIn(account: Staff) {
+    justSignedIn.current = true;
+    setNotice("");
+    setUser(account);
+    announce();
+  }
+
+  async function logout() {
+    setBusy(true);
+    try {
+      await send({ action: "logout" });
+      announce();
+      setUser(null);
+      setNotice("");
+    } catch { setNotice("Не удалось подтвердить выход. Повторите попытку."); }
+    finally { setBusy(false); }
+  }
+
+  if (offline || user === undefined) return <div className={c.club}>
+    <main className={c.main}><p role="status">{offline ? "Не удалось проверить доступ." : "Проверяем доступ…"}</p>
+      {offline && <button onClick={() => window.location.reload()}>Повторить</button>}</main>
+  </div>;
+
+  if (!user && (!publicPaths.includes(path) || notice)) return <Login message={notice}
+    onLogin={signedIn}/>;
+
+  const available = user ? sections[user.actor].some(([, url]) => url === path) : true;
+  return <StaffContext.Provider value={user}>
+    <div data-staff-view={user?.view}>
+      {user && !available ? <div className={c.club}>
+        <a className={c.skip} href="#staff-sections">К разделам клуба</a>
+        <header className={c.top}>
+          <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
+          <button onClick={() => void logout()} disabled={busy}>{busy ? "Выходим…" : "Выйти"}</button>
+        </header>
+        <main className={s.dashboard}>
+          <div className={s.intro}>
+            <p>{roles[user.actor]} · Новосибирск</p>
+            <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
+            <ChangeRole key={user.view} user={user} onChange={signedIn}/>
+            {notice && <p role="alert">{notice}</p>}
+          </div>
+          <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">
+            {sections[user.actor].map(([label, url]) => <a key={url} href={url}>{label}<span aria-hidden="true">↗</span></a>)}
+          </nav>
+          {user.actor === "owner" && <Team/>}
+        </main>
+      </div> : children}
+    </div>
+  </StaffContext.Provider>;
+}

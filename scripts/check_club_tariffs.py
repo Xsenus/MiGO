@@ -1,0 +1,176 @@
+"""Synthetic LocalClub pricing, authorization and reservation snapshots over loopback HTTP."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from http.client import HTTPConnection
+import json
+from threading import Barrier
+from uuid import uuid4
+
+from check_local_club import Club, choice, command, find, require, slot
+
+
+def check_tariffs(port, key, *, cutover=False):
+    api = Club(port,key)
+    old = api.read("player")
+    today, day, other = old["days"][:3]
+
+    def send(body, statuses=(200,), gate=None, path="/tariffs"):
+        c = HTTPConnection("127.0.0.1",port,timeout=10)
+        try:
+            c.connect()
+            if gate:
+                gate.wait(timeout=10)
+            c.request("POST","/local/club"+path,json.dumps({"run":api.run, **body}),api.headers)
+            r = c.getresponse()
+            data = json.loads(r.read())
+            require(r.status in statuses, f"{path} {body.get('action')}: HTTP {r.status} expected {statuses}")
+            if r.status != 200:
+                require(set(data)=={"error"}, "Tariff refusal leaked data")
+            else:
+                require(data["run"]==api.run, "Wrong club")
+            return data
+        finally:
+            c.close()
+
+    def write(rev, action="add", actor="owner", **args):
+        return dict(actor=actor,revision=rev,**command(action,**args))
+
+    def race(commands):
+        gate = Barrier(len(commands))
+        with ThreadPoolExecutor(len(commands)) as pool:
+            return list(pool.map(lambda cmd: send(cmd,(200,409),gate),commands))
+
+    if cutover:
+        start, switch, following, last = old["days"][1:5]
+        rule = {"from":start, "through":last, "days":list(range(1,8)), "court":2,
+                "start":14, "end":16, "price":128000, "coach":50000}
+        add = write(1,band=rule)
+        saved = send(add)
+        rule_id = saved["rules"][0]["id"]
+        before = api.read("player")
+        original = command("book",**choice(before,switch,"15:00",2,True))
+        stale = command("book",**choice(before,following,"15:00",2,True))
+        first = api.write("player",original)
+        require(first["price"]==178000 and saved["saved"]==2,"Initial quote")
+        revised = dict(rule,price=114444,**{"from":switch})
+        change = write(2,"reprice",id=rule_id,band=revised)
+        split = send(change)
+        require(split["saved"]==3 and len(split["rules"])==2 and split["history"][0]["previous"]==rule,
+                "Cutover must keep previous terms")
+        # Splitting creates a new ID for the prefix. Capture the full original fragment
+        # by identity, not order or amount. A different price/coach pair may total the same.
+        prefix = [r for r in split["rules"] if r["id"] != rule_id]
+        require(len(prefix)==1 and prefix[0]["band"]==dict(rule,through=start) and
+                {"id":rule_id,"band":revised} in split["rules"],"Wrong split identity or terms")
+        current = api.read("player")
+        for day_key,price in ((start,178000),(switch,164444),(following,164444),(last,164444)):
+            require(slot(current,day_key,"14:00",2)["coachedPrice"]==price and
+                    slot(current,day_key,"16:00",2)["coachedPrice"]==200000 and
+                    slot(current,day_key,"14:00",3)["coachedPrice"]==200000,
+                    "Cutover day, hour or adjacent court")
+        require(api.post("player",stale,statuses=(409,))["error"]=="stale","Accepted stale coached price")
+        second_cmd = command("book",**choice(current,following,"15:00",2,True))
+        second = api.write("player",second_cmd)
+        require(second["price"]==164444 and first["id"]!=second["id"],"New price not saved")
+        # Page out the original addition. The audit still needs its previous terms to render v3.
+        for revision in range(3,14):
+            page = send(write(revision,"policy",policy=dict(adminEdit=revision%2==1,sameDay=False)))
+        require([value["revision"] for value in page["history"]]==list(range(14,2,-1)) and
+                page["history"][-1]==split["history"][0],"Truncated history changed the first visible event")
+        stop = send(write(14,"stop",id=rule_id))
+        require(stop["history"][0]["band"]==revised and stop["history"][1:]==page["history"][:-1]
+                and stop["rules"]==prefix,"Stopping new period altered the audit or original period")
+        replay = send(change)
+        require(replay["saved"]==3 and replay["revision"]==15 and replay["history"]==stop["history"]
+                and replay["rules"]==prefix,
+                "Replay of a command outside the history window")
+        now = api.read("player")
+        require(slot(now,start,"14:00",2)["coachedPrice"]==178000 and
+                slot(now,switch,"14:00",2)["coachedPrice"]==200000 and
+                slot(now,last,"14:00",2)["coachedPrice"]==200000,"Stop must keep the original period")
+        for cmd, booked in ((original,first),(second_cmd,second)):
+            require(find(now,booked)["price"]==booked["price"] and api.write("player",cmd)["id"]==booked["id"],
+                    "Changed stored booking after stop or retry")
+        return first["id"],second["id"]
+
+    read = dict(actor="owner",action="read")
+    state = send(read)
+    require(state["revision"]==1 and not state["history"] and not state["rules"]
+            and not send(dict(read,actor="admin"))["canEdit"],"Unsafe defaults")
+    for actor in ("player","guest","coach","finance","unknown"):
+        send(dict(read,actor=actor),(403,))
+    send(dict(read,tenant=2),(400,))
+    band = {"from":day,"through":other,"days":[date.fromisoformat(day).isoweekday()],
+            "court":1,"start":16,"end":18,"price":157500,"coach":62500}
+    policy = dict(adminEdit=True,sameDay=False)
+    send(write(1,actor="admin",band=band),(403,))
+    send(write(1,"policy","admin",policy=policy),(403,))
+    send(dict(write(1,band=band),run=str(uuid4())),(409,))
+    send(write(1,band=dict(band,**{"from":today})),(400,))
+    for bad in (dict(price=-1),dict(end=16),dict(court=4),dict(days=[]),dict(coach=-1)):
+        send(write(1,band=dict(band,**bad)),(400,))
+    before = choice(old,day,"16:00",1,True)
+    stale = choice(old,day,"17:00",1)
+    original = api.write("player",command("book",**before))
+    enabled = write(1,"policy",policy=policy)
+    require(all(row.get("saved")==2 for row in race([enabled]*6)), "Policy replay")
+    send(dict(enabled,policy=dict(policy,sameDay=True)),(400,))
+    send(write(2,"policy","admin",policy=policy),(403,))
+    add = write(2,actor="admin",band=band)
+    changed = send(add)
+    require(changed["saved"]==3 and changed["history"][0]["actor"]=="admin","Missing audit")
+    require(send(add)["saved"]==3,"Missing receipt")
+    require(send(write(3,band=dict(band,court=0)),(409,))["error"]=="overlap","Overlap not reported")
+    current = api.read("player")
+    require(find(current,original)["price"]==200000 and slot(current,day,"16:00",1)["coachedPrice"]==220000
+            and slot(current,day,"17:00",1)["price"]==157500 and slot(current,day,"18:00",1)["price"]==180000
+            and slot(current,day,"16:00",2)["price"]==120000 and slot(current,other,"16:00",1)["price"]==120000,
+            "Historical, coach, court, weekday or boundary price")
+    require(api.post("player",command("book",**stale),statuses=(409,))["error"]=="stale","Accepted stale quote")
+    line = command("create",date=day,start="16:00",court=1,coach=True,
+                   policy=dict(order="fifo",minutes=10,rejoin=True))
+    queue = send(dict(actor="admin",command=line),path="/lines")
+    require(queue["board"][0]["price"]==220000,"Wait list price drift")
+    fresh = command("book",**choice(current,day,"17:00",1))
+    booked = api.write("player",fresh)
+    require(booked["price"]==157500,"Published price was not stored")
+    adjacent = dict(band,start=18,end=20)
+    another = dict(band,court=2)
+    answers = race([write(3,band=adjacent),write(3,actor="admin",band=another)])
+    require(sum(a.get("saved")==4 for a in answers)==1 and sum(a.get("error")=="stale" for a in answers)==1,
+            "Two writes to one tariff revision")
+    current = send(write(4,"policy",policy=dict(adminEdit=False,sameDay=True)))
+    require(len(current["history"])==4 and not current["policy"]["adminEdit"],"Lost audit")
+    send(add,(403,))
+    send(write(5,"stop","admin",id=changed["rules"][0]["id"]),(403,))
+    stopped = send(write(5,"stop",id=changed["rules"][0]["id"]))
+    require(stopped["revision"]==6 and len(stopped["rules"])==1,"Rule not stopped")
+    require(changed["history"][0]["band"]==band==stopped["history"][0]["band"]
+            and stopped["history"][1]["band"] is None,"Audit lost original terms")
+    after = api.read("player")
+    require(slot(after,day,"17:00",1)["price"]==180000 and find(after,booked)["price"]==157500
+            and api.write("player",fresh)["id"]==booked["id"],"Rate changed booking or replay")
+    require(send(dict(actor="player"),path="/lines")["board"][0]["price"]==200000,"Stale queue quote")
+    paid = api.write("player",command("pay",booked,provider="local"))
+    require(paid["price"]==157500 and paid["payment"]=="paid","Payment lost original price")
+    require(api.post("player", command("move",paid,**choice(after,other,"17:00",2)),statuses=(409,))["error"]=="stale",
+            "Paid booking repriced on move")
+    same = dict(band,through=today,days=[date.fromisoformat(today).isoweekday()],**{"from":today})
+    added = send(write(6,band=same))
+    require(added["saved"]==7, "Same-day policy")
+    grant = send(write(7,"policy",policy=dict(adminEdit=True,sameDay=True)))
+    original_id = grant["rules"][-1]["id"]
+    updated = dict(same,price=98234,coach=0)
+    replace = write(8,"reprice","admin",id=original_id,band=updated)
+    send(dict(replace,band=dict(updated,court=3)),(400,))
+    repriced = send(replace)
+    row = repriced["history"][0]
+    require(row["band"]==updated and row["previous"]==same and row["action"]=="reprice"
+            and row["id"]==original_id and repriced["saved"]==9 and send(replace)["saved"]==9,
+            "Missing price change history or replay")
+    view = api.read("player")
+    require(slot(view,today,"16:00",1)["coachedPrice"]==98234 and find(view,paid)["price"]==157500,
+            "Price replacement lost quote or affected payment")
+    send(write(9,"policy",policy=dict(adminEdit=False,sameDay=True)))
+    send(replace,(403,))
+    print("Tariffs: grant and revoke, replay, revision race, calendar, queue, price snapshot, payment and move OK.")
