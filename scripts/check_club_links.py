@@ -35,6 +35,11 @@ def check_links(run, options, clean, repo):
         post, login = staff_client(Club(port, key), codes)
         coach = post("/staff", dict(action="login", code=codes[-1], assignment="coach"))
         other = login(1)
+        single = post("/staff", dict(action="current"), other)
+        multiple = post("/staff", dict(action="current"), coach)
+        require(single.get("simulatedChannels") is True and "roles" not in single
+                and multiple.get("simulatedChannels") is True and multiple["roles"] == ["coach", "finance"],
+                "Messenger support changed the role selection contract")
         fresh(post(path, status, other))
         if first:
             old, proof, pending = first
