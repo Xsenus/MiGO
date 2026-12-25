@@ -13,6 +13,47 @@ const codes = text.match(/^[a-f0-9]{24}$/gm);
 assert.equal(codes?.length,9);
 const button = (page,name) => page.getByRole("button",{name,exact:true});
 
+// Compare the visible schedule of the original device and the new session.
+// On a reopened fixture we also require two existing lessons on different days.
+const scheduled = process.argv.includes("--scheduled");
+async function coachWeek(dashboard) {
+  const page = await dashboard.context().newPage();
+  try {
+    await page.goto(base);
+    await page.getByRole("link",{name:"Мои тренировки"}).click();
+    const days = page.getByRole("region",{name:"Мои смены"}).getByRole("button");
+    await expect(days).toHaveCount(7);
+    const result = [];
+    for (const day of await days.all()) {
+      await day.press("Enter");
+      await expect(day).toHaveAttribute("aria-pressed","true");
+      await expect(day).toBeFocused();
+      const date = (await day.locator("span").first().innerText()).split(", ")[1];
+      assert(date);
+      await expect(page.locator("#record-heading")).toHaveText("Мои тренировки · "+date);
+      const lessons = await page.getByRole("article").allInnerTexts();
+      if (!lessons.length) await expect(page.getByText("На этот день записей нет.")).toBeVisible();
+      for (const lesson of lessons) assert(lesson.includes(date+" · "), "lesson on a different day");
+      result.push({shift:await day.innerText(), lessons});
+    }
+    if (scheduled) {
+      const booked = result.filter(day => day.lessons.length);
+      assert.equal(booked.length,2,"expected two booked days in the restored fixture");
+      const numbers = booked.map(({shift,lessons})=>{
+        assert.match(shift,/10:00–14:00/);
+        assert.match(shift,/Занятий · 1/);
+        assert.equal(lessons.length,1);
+        assert.match(lessons[0],/11:00–12:00/);
+        const number = lessons[0].match(/№\s*(MG-\d+)/);
+        assert(number);
+        return number[1];
+      });
+      assert.notEqual(numbers[0],numbers[1]);
+    }
+    return result;
+  } finally { await page.close(); }
+}
+
 async function scenario(engine,width,provider) {
   const browser = await engine.launch(engine===chromium ? {channel:"chrome"} : {});
   const code = provider==="Telegram";
@@ -50,10 +91,13 @@ async function scenario(engine,width,provider) {
     await personal.press("Enter");
     await source.getByLabel("Роль в клубе").selectOption("coach");
     await button(source,"Войти").press("Enter");
+    await link.waitFor();
+    const original = await coachWeek(source);
     await link.press("Enter");
     const region = dialog.getByRole("region",{name:provider});
     await region.getByRole("heading",{name:provider}).waitFor();
-    if (await button(source,"Привязать "+provider).isVisible()) {
+    if (scheduled) await expect(region.getByText("Профиль привязан",{exact:true})).toBeVisible();
+    else if (await button(source,"Привязать "+provider).isVisible()) {
       await button(source,"Привязать "+provider).click();
       await button(source,"Подтвердить "+provider).click();
     }
@@ -148,12 +192,14 @@ async function scenario(engine,width,provider) {
     await expect(target.getByRole("link",{name:"Сверка платежей"})).toHaveCount(0);
     await expect(target.getByRole("heading",{level:1})).toContainText(require("./linked-roster.json").people[0].name);
     await audit(target,"signed");
+    assert.deepEqual(await coachWeek(target),original);
     await button(target,"Выйти").press("Enter");
     await trigger.waitFor();
     await source.keyboard.press("Escape");
     await expect(link).toBeFocused();
     await source.reload();
     await link.waitFor();
+    assert.deepEqual(await coachWeek(source),original);
     assert.deepEqual(errors,[]);
     console.log("Staff browser pairing OK",engine.name(),width,provider,code?"code":"linked");
   } finally { await browser.close(); }
