@@ -192,14 +192,17 @@ def linked_roles(post, owner, admin, code, namesake, saved):
     saved.extend([fresh, restored, schedule["bookings"]])
 
 
-def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster):
+def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster, extra_codes, lesson):
     """Use only the synthetic club above. Exercise the real private issuer with no HTTP during maintenance."""
     launcher = sys.modules[run.__module__]
     marker = root / "state.json"
     access = re.findall(r"^[0-9a-f]{24}$", codes.read_text(encoding="utf-8"), re.MULTILINE)
     bundle, = re.findall(r"^[0-9a-f]{24}$", linked_codes.read_text(encoding="utf-8"), re.MULTILINE)
     access.append(bundle)
+    added = re.findall(r"^[0-9a-f]{24}$", extra_codes.read_text(encoding="utf-8"), re.MULTILINE)
+    require(len(added) == 1, "Missing extra coach fixture")
     separate = []
+    extra_lessons = []
     current = dict(action="current")
     coach = dict(actor="coach")
     finance = dict(actor="finance")
@@ -232,11 +235,39 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         with installation(root, None, repo) as config:
             run(args, clean, root, state=config, verify=verify)
 
+    def read_extra(port, key):
+        post, login = staff_client(Club(port, key), added)
+        calendar = post("", coach, login(0))["calendar"]
+        require([c["id"] for c in calendar["coaches"]] == [9], "Wrong extra coach calendar")
+        return calendar
+
+    def check_extra(port, key):
+        require(read_extra(port, key)["bookings"] == extra_lessons,
+                "Extra coach lessons changed during link lifecycle")
+
     def baseline(port, key):
         post, login = staff_client(Club(port, key), access)
         old = login(4)
-        separate.extend([old, login(6), post("", coach, old)["calendar"]["bookings"]])
+        personal = post("", coach, old)["calendar"]
+        separate.extend([old, login(6), personal["bookings"]])
         require(separate[2], "No assigned lesson for linked staff")
+        first = find(personal, lesson)
+        require(first["coachId"] == 5, "Wrong primary lesson fixture")
+        admin = login(2)
+        response = post("", dict(actor="admin"), admin)
+        require(read_extra(port, key)["bookings"] == [], "Extra coach fixture must start empty")
+        fields = choice(response["calendar"], first["date"], first["start"], 2, True)
+        book = command("book", coachId=9, customer="guest", **fields)
+        receipt = post("", dict(actor="admin", run=response["run"], command=book), admin)["result"]
+        second_calendar = read_extra(port, key)
+        second = find(second_calendar, receipt)
+        require(len(second_calendar["bookings"]) == 1
+                and second["coachId"] == 9 and second["id"] != first["id"]
+                and (second["date"], second["start"], second["court"]) ==
+                (first["date"], first["start"], 2), "Wrong same-day second lesson fixture")
+        extra_lessons.extend(second_calendar["bookings"])
+        require(post("", coach, old)["calendar"]["bookings"] == separate[2],
+                "Second lesson changed the primary schedule")
 
     def joined(port, key):
         post, login = staff_client(Club(port, key), access)
@@ -254,6 +285,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         other = post("/staff", dict(select, assignment="finance"))
         require(post("/staff", current, user)["roles"] == roles, "Incomplete linked view")
         require(post("", coach, user)["calendar"]["bookings"] == separate[2], "Changed linked lessons")
+        check_extra(port, key)
         post("/report", finance, user, 403)
         post("/staff", dict(switch, assignment="finance", code=access[6]), user, 403)
         admin = post("/staff", dict(switch, assignment="admin"), user)
@@ -308,6 +340,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         calendar = post("", coach, trainer)["calendar"]
         require([c["id"] for c in calendar["coaches"]] == [5]
                 and calendar["bookings"] == separate[2], "Primary restoration changed assigned lessons")
+        check_extra(port, key)
         post("/report", finance, other)
         separate[3:5] = [other, restored]
 
@@ -320,6 +353,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         calendar = post("", coach, trainer)["calendar"]
         require([c["id"] for c in calendar["coaches"]] == [5]
                 and calendar["bookings"] == separate[2], "Partial split changed assigned lessons")
+        check_extra(port, key)
         post("", dict(actor="admin"), login(2))
         login(6, 403)
 
@@ -329,6 +363,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         post("/report", finance, login(6))
         user = login(4)
         require(post("", coach, user)["calendar"]["bookings"] == separate[2], "Lost lessons after unlink")
+        check_extra(port, key)
         post("/staff", dict(switch, assignment="finance"), user, 403)
         require(login(8)["roles"] == ["coach", "finance"], "Unrelated bundle changed")
 
@@ -502,5 +537,5 @@ def check_state(run, options, clean, repo):
             run(args, clean, root, state=config, verify=choices)
         print("D2 linked roles: namesake, A-B-A, old views, separate devices, revoke, rollback and restart OK.")
         require(marker.read_bytes() == original, "Restart rewrote settings")
-        check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1])
+        check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1], extra, saved[2])
     print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, full roster, append, rollback and replay OK.")
