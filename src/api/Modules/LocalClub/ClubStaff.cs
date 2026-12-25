@@ -247,9 +247,14 @@ internal sealed partial class ClubStore
             }
             await CommitWeb(tx,admission,ct);
             if (identity is not null) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
+            // A single assignment has no role picker, including after revocation.
+            // Keep the same optional field contract with and without messengers.
             if (staff.Channels)
-                return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"),
-                    roles=roles is { Length: > 1 } ? roles : null, simulatedChannels=true });
+            {
+                if (roles is { Length: > 1 })
+                    return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), roles, simulatedChannels=true });
+                return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), simulatedChannels=true });
+            }
             if (roles is { Length: > 1 })
                 return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), roles });
             return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N") });
