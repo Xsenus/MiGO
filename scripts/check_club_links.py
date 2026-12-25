@@ -7,6 +7,7 @@ import re
 import sys
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from uuid import uuid4
 
 from check_club_staff import staff_client
@@ -21,6 +22,16 @@ def check_links(run, options, clean, repo):
     start = dict(actor="coach", action="start", provider="Max", request=str(uuid4()))
     first = []
     lessons = []
+
+    def concurrent(post, *operations):
+        ready = Barrier(len(operations), timeout=5)
+
+        def invoke(operation):
+            ready.wait()
+            return post(path, *operation)
+
+        with ThreadPoolExecutor(len(operations)) as pool:
+            return list(pool.map(invoke, operations))
 
     def max_row(reply):
         rows = reply["channels"]
@@ -88,7 +99,36 @@ def check_links(run, options, clean, repo):
         require(result["confirmed"] and result["version"] != version, "Reused old binding")
         post(path, remove, coach, 409)
         require(max_row(post(path, status, coach)) == result, "Stale request removed replacement")
-        post(path, dict(policy, revision=3), owner)
+        # A concurrent prohibition cannot undo an already committed removal,
+        # and a refused removal must preserve the exact previous link.
+        latest = dict(remove, version=result["version"])
+        decision, change = concurrent(post, (latest, coach, (200, 409)), (dict(policy, revision=3), owner))
+        closed = post(path, status, coach)
+        require(closed["policy"] == change["policy"] == dict(allowed=False, revision=4), "Lost owner decision")
+        if "channels" in decision:
+            require(decision["policy"] == dict(allowed=True, revision=3) and
+                    max_row(decision) == max_row(closed) == dict(provider="Max", confirmed=False,
+                                                                 intent=None, expires=None, version=None),
+                    "Committed disconnection did not survive the rule change")
+        else:
+            require(decision == {"error": "stale"} and max_row(closed) == result, "Refusal changed link")
+        require(closed["channels"][1] == telegram and
+                max_row(post(path, dict(status, actor="finance"), finance)) == financial and
+                post("", dict(actor="coach"), coach)["calendar"]["bookings"] == lessons[0],
+                "Concurrent decision changed another profile or lesson")
+        require(post(path, dict(policy, allowed=True, revision=4), owner)["policy"] ==
+                dict(allowed=True, revision=5), "Failed to reopen after concurrent decisions")
+        post(path, latest, coach, 409)
+        if "channels" in decision:
+            new = max_row(post(path, dict(start, request=str(uuid4())), coach))
+            replacement = max_row(post(path, dict(relink, intent=new["intent"]), coach))
+            require(replacement["confirmed"] and replacement["version"] not in (version, result["version"]),
+                    "A retired link version was reused")
+            post(path, dict(latest, revision=5), coach, 409)
+            require(max_row(post(path, status, coach)) == replacement, "Old version removed fresh profile")
+        require(post(path, dict(policy, revision=5), owner)["policy"] == dict(allowed=False, revision=6),
+                "Final prohibition missing")
+        print("D2 simultaneous policy and disconnect:", "removal first" if "channels" in decision else "rule first")
         print("D2 disconnect: code, owner rule, stale policy, competing devices, prior intent, roles and relink OK.")
 
     def verify(port, key):
@@ -103,7 +143,7 @@ def check_links(run, options, clean, repo):
                 "Messenger support changed the role selection contract")
         fresh(post(path, status, other))
         if first:
-            expected = dict(allowed=False, revision=4) if same_club else dict(allowed=True, revision=1)
+            expected = dict(allowed=False, revision=6) if same_club else dict(allowed=True, revision=1)
             require(post(path, status, coach)["policy"] == expected, "Policy not isolated after restart")
             old, proof, pending = first
             post(path, status, old, 403)
@@ -156,12 +196,16 @@ def check_links(run, options, clean, repo):
         fresh(post(path, dict(status, actor="finance"), switched))
         observer = post("/staff", dict(action="login", code=codes[-1], assignment="coach"))
         previous = max_row(post(path, dict(start, request=str(uuid4())), observer))
-        current = max_row(post(path, dict(start, request=str(uuid4())), second_device))
-        proof = dict(confirm, intent=current["intent"])
-        with ThreadPoolExecutor(2) as pool:
-            replies = list(pool.map(lambda _: post(path, proof, second_device, (200, 409)), range(2)))
-        require(sum("channels" in r for r in replies) == 1 and
-                max_row(post(path, status, second_device))["confirmed"], "Expected one confirmed link")
+        before_approval = post(path, dict(start, request=str(uuid4())), second_device)
+        proof = dict(confirm, intent=max_row(before_approval)["intent"])
+        attempt = proof, second_device, (200, 409)
+        left, right, observed = concurrent(post, attempt, attempt, (status, second_device))
+        final = post(path, status, second_device)
+        confirmed = max_row(final)
+        require([r for r in (left, right) if "channels" in r] == [final] and confirmed["confirmed"]
+                and not confirmed["intent"] and not confirmed["expires"], "Expected one confirmed link")
+        require(observed in (before_approval, final) and final["channels"][1] == before_approval["channels"][1],
+                "Concurrent read showed a partial confirmation")
         post(path, dict(proof, action="withdraw"), second_device, 409)
         fresh(post(path, status, other))
         fresh(post(path, dict(status, actor="finance"), switched))
