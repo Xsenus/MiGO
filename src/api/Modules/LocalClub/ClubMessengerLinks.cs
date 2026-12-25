@@ -61,6 +61,23 @@ internal sealed partial class ClubStore
         return result.ToArray();
     }
 
+    private static async Task LockProfile(NpgsqlConnection c, Guid account, CancellationToken ct)
+    {
+        await using var gate = Query(c,"SELECT pg_advisory_xact_lock(hashtextextended('club:profile:'||$1,0))",
+            account.ToString("D"));
+        await gate.ExecuteNonQueryAsync(ct);
+    }
+
+    private static string SimulateLaunch(byte[] token, long subject, DateTimeOffset now, string start)
+    {
+        var issued = now.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var user = JsonSerializer.Serialize(new { id=subject });
+        var fields = $"auth_date={issued}\nstart_param={start}\nuser={user}";
+        var key = HMACSHA256.HashData("WebAppData"u8,token);
+        var hash = Convert.ToHexString(HMACSHA256.HashData(key,Encoding.UTF8.GetBytes(fields)));
+        return $"auth_date={issued}&start_param={start}&user={Uri.EscapeDataString(user)}&hash={hash}";
+    }
+
     // LocalClub simulates a separate launch. No bot keys, external IDs or
     // raw launches enter or leave HTTP. A test link cannot authorize sign-in.
     private static async Task<bool> ApplyLink(IServiceProvider services, NpgsqlConnection c,
@@ -95,12 +112,7 @@ internal sealed partial class ClubStore
             await Task.Delay(earliest-now+TimeSpan.FromMilliseconds(5),ct);
             now = await Now(c,ct);
         }
-        var issued = now.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var user = JsonSerializer.Serialize(new { id=profile.User });
-        var fields = $"auth_date={issued}\nstart_param={intent:N}\nuser={user}";
-        var key = HMACSHA256.HashData("WebAppData"u8,token);
-        var hash = Convert.ToHexString(HMACSHA256.HashData(key,Encoding.UTF8.GetBytes(fields)));
-        var launch = $"auth_date={issued}&start_param={intent:N}&user={Uri.EscapeDataString(user)}&hash={hash}";
+        var launch = SimulateLaunch(token,profile.User,now,intent.ToString("N"));
         var links = new PostgresChannelLinks(services.GetRequiredKeyedService<NpgsqlDataSource>("channel_writer"),verifier);
         return await links.ConfirmAsync(session,venue,intent,id.Provider,id.InstallationId,launch,ct);
     }
@@ -118,9 +130,7 @@ internal sealed partial class ClubStore
             var access = await BindWeb(tx,cmd.Actor,http,ct) ?? throw new ClubFailure("denied");
             // Include status reads after closing and reopening a dialog while a
             // writer is in flight. Keep D2 row locks until we have the final state.
-            await using var gate = Query(c,"SELECT pg_advisory_xact_lock(hashtextextended('club:profile:'||$1,0))",
-                access.Scope.SubjectId.ToString("D"));
-            await gate.ExecuteNonQueryAsync(ct);
+            await LockProfile(c,access.Scope.SubjectId,ct);
             var rule = staff.SupportsRemoval ? await ChannelPolicy(c,access,cmd,ct) : null;
             if (cmd.Action=="remove") await Disconnect(c,staff,access,cmd,rule!,ct);
             else if (cmd.Action is not ("status" or "policy"))

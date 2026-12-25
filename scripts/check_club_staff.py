@@ -7,16 +7,31 @@ from check_local_club import Club, choice, require
 
 
 def staff_client(api, codes):
-    def post(path, body, who=None, expected=200):
+    def post(path, body, who=None, expected=200, *, channel=None):
         headers = dict(api.headers)
+        if channel is not None:
+            headers["X-Club-Channel"] = channel
         if who:
             headers.update({"X-Club-Staff": who[0], "X-Club-View": who[1]})
         c = HTTPConnection("127.0.0.1", api.port, timeout=10)
         try:
             c.request("POST", "/local/club"+path, json.dumps(body), headers)
             r = c.getresponse()
+            if expected == 404:
+                problem = json.loads(r.read())
+                require(r.status == problem.get("status") == 404 and problem.get("code") == "not_found"
+                        and set(problem) == {"type", "title", "status", "code", "traceId"}
+                        and not r.getheader("X-Club-Channel")
+                        and not r.getheader("X-Club-Staff"), "Channel login should be absent")
+                return
             result = json.loads(r.read())
             require(r.status in (expected if isinstance(expected, tuple) else (expected,)), f"{path} {body.get('action')}: {r.status} expected {expected}")
+            ticket = r.getheader("X-Club-Channel")
+            if ticket:
+                require(path == "/staff/channel/start" and r.status == 200 and result == {"signedIn": False}
+                        and r.getheader("Cache-Control") == "no-store" and not r.getheader("X-Club-Staff")
+                        and len(ticket) == 32, "Unexpected channel authorization")
+                return ticket
             if r.status != 200:
                 require(set(result) == {"error"} and not r.getheader("X-Club-Staff"), "Refusal leaked data")
             customer = r.getheader("X-Club-Session")
@@ -33,7 +48,8 @@ def staff_client(api, codes):
                     require(not handle and body["action"] == "login" and set(result) == {"signedIn", "roles"},
                             "Unconfirmed selection received a device")
                     return result
-                require(handle and handle not in json.dumps(result) and body["code"] not in json.dumps(result),
+                require(handle and handle not in json.dumps(result) and (not body.get("code") or body["code"] not in json.dumps(result))
+                        and (not channel or channel not in json.dumps(result)),
                         "Private login material in payload")
                 return handle, result["view"]
             return result

@@ -54,8 +54,16 @@ internal sealed class StandChannelLinks(StandIdentityBoundary boundary, IEnumera
             verifier.Verify(selection, intentId, provider, installationId, initData));
 }
 
+// Sign-in proof is never a link intent. The caller must bind the challenge to
+// a current account and consume it once, under its own clock and access checks.
+internal sealed record StandVerifiedSignIn(Guid Tenant, Guid Challenge, StandExternalIdentity Identity,
+    DateTimeOffset OccurredAt, DateTimeOffset ExpiresAt);
+
 internal sealed class StandChannelVerifier
 {
+    private sealed record SignedLaunch(Guid EventId, StandExternalIdentity Identity,
+        DateTimeOffset OccurredAt, DateTimeOffset ExpiresAt);
+
     private readonly Dictionary<(StandIdentityProvider Provider, Guid Id), StandChannelInstallation> installations = new();
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly JsonDocumentOptions UserOptions = new() { AllowDuplicateProperties = false, MaxDepth = 8 };
@@ -78,9 +86,26 @@ internal sealed class StandChannelVerifier
     internal StandVerifiedLink? Verify(StandSessionSelection selection, Guid intentId, StandIdentityProvider provider,
         Guid installationId, string? initData)
     {
-        if (!selection.Scope.Valid || selection.SessionId == Guid.Empty || intentId == Guid.Empty ||
-            !installations.TryGetValue((provider,installationId), out var route) ||
-            route.TenantId != selection.Scope.TenantId || initData is not { Length: > 0 and <= 16384 })
+        if (!selection.Scope.Valid || selection.SessionId == Guid.Empty || intentId == Guid.Empty) return null;
+        var signed = VerifyLaunch(selection.Scope.TenantId,intentId.ToString("N"),provider,installationId,initData);
+        return signed is null ? null : new StandVerifiedLink(signed.EventId,intentId,signed.Identity,
+            signed.OccurredAt,signed.ExpiresAt);
+    }
+
+    internal StandVerifiedSignIn? VerifySignIn(Guid tenant, Guid challenge, StandIdentityProvider provider,
+        Guid installationId, string? initData)
+    {
+        if (challenge == Guid.Empty) return null;
+        var signed = VerifyLaunch(tenant,$"signin_{challenge:N}",provider,installationId,initData);
+        return signed is null ? null : new StandVerifiedSignIn(tenant,challenge,signed.Identity,
+            signed.OccurredAt,signed.ExpiresAt);
+    }
+
+    private SignedLaunch? VerifyLaunch(Guid tenant, string expected, StandIdentityProvider provider,
+        Guid installationId, string? initData)
+    {
+        if (!installations.TryGetValue((provider,installationId), out var route) ||
+            route.TenantId != tenant || initData is not { Length: > 0 and <= 16384 })
             return null;
         try
         {
@@ -92,7 +117,7 @@ internal sealed class StandChannelVerifier
             // signature, if present, remain in the signed text for the bot-token protocol.
             var text = string.Join('\n', fields.Select(pair => $"{pair.Key}={pair.Value}"));
             if (!route.Matches(StrictUtf8.GetBytes(text), tag) ||
-                !fields.TryGetValue("start_param", out var start) || start != intentId.ToString("N") ||
+                !fields.TryGetValue("start_param", out var start) || start != expected ||
                 !fields.TryGetValue("auth_date", out var date) ||
                 !long.TryParse(date, NumberStyles.None, CultureInfo.InvariantCulture, out long seconds) ||
                 seconds is <= 0 or > 253402300799 || !fields.TryGetValue("user", out var user))
@@ -107,10 +132,8 @@ internal sealed class StandChannelVerifier
                 return null;
             var identity = route.Subject(userId);
             if (!identity.Valid) return null;
-            // Keep no launch data. The boundary rechecks trusted time, exact session, membership,
-            // intent and identity, then consumes the event once while holding its lock.
-            return new StandVerifiedLink(new Guid(SHA256.HashData(tag).AsSpan(0,16)), intentId, identity,
-                issued, issued + route.MaxAge);
+            // Keep no launch data. The caller rechecks trusted time and consumes the proof.
+            return new SignedLaunch(new Guid(SHA256.HashData(tag).AsSpan(0,16)),identity,issued,issued + route.MaxAge);
         }
         catch (Exception ex) when (ex is DecoderFallbackException or JsonException)
         {
