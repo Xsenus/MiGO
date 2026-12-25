@@ -67,6 +67,25 @@ async function scenario(engine, width) {
     await reload.press("Enter");
     await expect(save).toBeEnabled();
 
+    for (const [label,reply] of [
+      ["offline",{status:503,json:{error:"unavailable"}}],
+      ["limit",{status:413,json:{error:"limit"}}],
+      ["wrong-role",{json:{...original,actor:"owner"}}],
+    ]) {
+      await page.route(endpoint, route => route.fulfill(reply), {times:1});
+      await save.press("Enter");
+      const retry = button(page,"Повторить");
+      await expect(retry).toBeFocused();
+      await expect(save).toBeDisabled();
+      await expect(data).toHaveCount(0);
+      assert.equal(files.length,0);
+      await audit(label);
+      await retry.press("Enter");
+      await expect(data).toBeVisible();
+      await expect(save).toBeEnabled();
+      await expect(reload).toBeFocused();
+    }
+
     // A changed but complete report requires another explicit confirmation.
     const changed = {...original, csv:original.csv.replace("Номер;", "Номер записи;")};
     await page.route(endpoint, route => route.fulfill({json:changed}), {times:1});
