@@ -7,6 +7,7 @@ import { Poster, Wordmark } from "../club-art";
 import { clock } from "../club-schedule";
 import { clubFetch } from "../contract";
 import { Messengers } from "./messengers";
+import { PersonalSessions } from "./sessions";
 import { LoginSettings } from "./login-policy";
 import { roles, StaffContext, type Staff } from "./access";
 import c from "../club.module.css";
@@ -15,6 +16,7 @@ import s from "./staff.module.css";
 type Member = { person: number; role: Staff["actor"]; name: string; enabled: boolean; revision: number; self: boolean;
   hours?: number[]; scheduleVersion?: number };
 const home = "/club/staff";
+const checkSessions = "Проверьте список входов. Откройте «Мои сеансы» заново.";
 const checkSettings = "Проверьте правила входа. Откройте «Вход сотрудников» заново.";
 const checkLinks = "Проверьте статус привязки. Откройте «Мессенджеры» заново.";
 const publicPaths = ["/club", "/club/play", "/club/wait", "/club/login", "/club/channels"];
@@ -476,6 +478,8 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
             <div className={s.personal}>
               <ChangeRole key={user.view} user={user} onChange={signedIn}/>
+              {user.personalDevices && <PersonalSessions key={"sessions-"+user.view} user={user}
+                onDenied={()=>recheckAccess(checkSessions)} onOpen={()=>{ if (notice===checkSessions) setNotice(""); }}/>}
               {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user} onDenied={()=>recheckAccess(checkLinks)}
                 onOpen={() => { if (notice === checkLinks) setNotice(""); }}/>}
               {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}

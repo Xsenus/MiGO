@@ -39,16 +39,7 @@ internal sealed partial class ClubStore
         MessengerRequest cmd, ChannelRule rule, CancellationToken ct)
     {
         if (!rule.Allowed) throw new ClubFailure("stale");
-        try
-        {
-            // Reuse the normal throttle and the primary-only credential lookup.
-            // No new login or change of device, role or membership is performed.
-            var direct = await Credential(c,staff.Verify(cmd.Code),ct);
-            if (staff.Links.Primary(direct) is { } group) group.Match(access.Scope,cmd.Actor);
-            else if (!direct.Any(s => s.Actor==cmd.Actor && s.Account==access.Scope.SubjectId))
-                throw new ClubFailure("denied");
-        }
-        catch (ClubFailure e) when (e.Code=="denied") { throw new ClubFailure("wrong"); }
+        await VerifyPersonalCode(c,staff,access,cmd.Actor,cmd.Code,ct);
 
         await using var q = Query(c,"SELECT club.remove_channel($1,$2,$3)",
             cmd.Provider!,cmd.Version!.Value,rule.Revision);
