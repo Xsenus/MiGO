@@ -17,7 +17,7 @@ import urllib.request
 
 from uuid import uuid4
 
-from club_state import FORMAT, credentials, installation, private_file, publish_links
+from club_state import CHANNEL_FORMAT, CHANNEL_PASSWORDS, FORMAT, credentials, installation, private_file, publish_links
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "src/web"
@@ -177,12 +177,15 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
     staff = bool(state) or staff_check or args.staff_codes is not None
     private["CLUB_MODE"] = "staff" if staff else "demo"
     private["CLUB_FORMAT"] = state["format"] if state else FORMAT
+    if not state and getattr(args, "channel_links", False):
+        private.update({name: secrets.token_hex(32) for name in CHANNEL_PASSWORDS})
+        private["CLUB_FORMAT"] = CHANNEL_FORMAT
     codes = []
     if staff and (not resume or adding):
         private.setdefault("CLUB_LOGIN_PASSWORD", secrets.token_hex(32))
         path = args.append_staff or args.staff_roster
         roster = staff_roster(json.loads(path.read_text(encoding="utf-8-sig")), adding=adding) if path else STAFF
-        if private["CLUB_FORMAT"] != FORMAT and any(isinstance(row[0], tuple) for row in roster):
+        if private["CLUB_FORMAT"] not in (FORMAT, CHANNEL_FORMAT) and any(isinstance(row[0], tuple) for row in roster):
             raise ValueError("Multiple assignments require a new version 3 club")
         codes = [secrets.token_hex(12) for _ in roster]
         private["CLUB_ROSTER"] = json.dumps(enrollment(roster, codes))
@@ -296,6 +299,7 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--channel-links", action="store_true", help="Enable synthetic Telegram/MAX consent on creation")
     parser.add_argument("--staff-roster", type=Path, help="Optional JSON with synthetic names for each role")
     parser.add_argument("--staff-codes", type=Path, help="Require a personal code. Write to a new file outside the repo")
     parser.add_argument("--state-dir", type=Path, help="Private saved club outside the repository. Supply codes only on creation")
@@ -312,7 +316,10 @@ if __name__ == "__main__":
     parser.add_argument("--database-only", action="store_true")
     parser.add_argument("--port", type=int, default=3137)
     parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--channel-check", action="store_true", help="Run the synthetic staff messenger check alone")
     options = parser.parse_args()
+    if options.channel_check and len(sys.argv) != 2:
+        parser.error("--channel-check runs separately")
     if (options.link_staff or options.unlink_staff) and (
             not options.state_dir or options.staff_codes or options.staff_roster or options.append_staff
             or options.state_check or options.stop_file):
@@ -327,6 +334,8 @@ if __name__ == "__main__":
                 options.tariff_sites, options.tariffs, options.report_limit, options.check, options.database_only,
                 options.staff_check)):
             parser.error("Use a separate run for saved staff")
+    if options.channel_links and (not options.staff_codes or options.append_staff):
+        parser.error("--channel-links requires a new club with --staff-codes")
     if options.staff_roster and not options.staff_codes:
         parser.error("--staff-roster requires --staff-codes")
     if options.staff_codes or options.staff_check:
@@ -346,8 +355,14 @@ if __name__ == "__main__":
     if not subprocess.check_output(["initdb", "--version"], env=clean).startswith(b"initdb (PostgreSQL) 18."):
         raise RuntimeError("PostgreSQL 18 required")
     try:
+        if options.channel_check or options.check and not options.database_only:
+            from check_club_links import check_links
+            check_links(run, options, clean, ROOT)
+            if options.channel_check:
+                raise SystemExit(0)
         if options.state_dir:
-            with installation(options.state_dir, None if options.append_staff else options.staff_codes, ROOT) as state:
+            with installation(options.state_dir, None if options.append_staff else options.staff_codes,
+                              ROOT, channels=options.channel_links) as state:
                 try:
                     run(options, clean, options.state_dir, state=state)
                 except (ValueError, EOFError, getpass.GetPassWarning):

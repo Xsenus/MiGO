@@ -19,7 +19,7 @@ if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff"])
     await using var transaction = await saved.BeginTransactionAsync();
     var format = Required("CLUB_FORMAT") switch
     {
-        "local-club/2" => 2, "local-club/3" => 3,
+        "local-club/2" => 2, "local-club/3" => 3, "local-club/4" => 4,
         _ => throw new InvalidOperationException("Unknown LocalClub format")
     };
     await using var confirm = new NpgsqlCommand("SELECT id=$1 AND format=$2 FROM club.installation",saved);
@@ -164,6 +164,21 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await d2Sql.ReadToEndAsync());
     if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } roster)
     {
+        bool channels = Required("CLUB_FORMAT") == "local-club/4";
+        if (channels)
+        {
+            await using var keys = new NpgsqlCommand("""
+                SELECT set_config('club.consent_pass',$1,true),set_config('club.writer_pass',$2,true)
+                """,init);
+            keys.Parameters.AddWithValue(Required("CLUB_CONSENT_PASSWORD"));
+            keys.Parameters.AddWithValue(Required("CLUB_WRITER_PASSWORD"));
+            await keys.ExecuteNonQueryAsync();
+            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql" })
+            {
+                using var sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)!);
+                await Run(init,await sql.ReadToEndAsync());
+            }
+        }
         await using var login = new NpgsqlCommand("SELECT set_config('club.login_pass',$1,true)",init);
         login.Parameters.AddWithValue(Required("CLUB_LOGIN_PASSWORD"));
         await login.ExecuteNonQueryAsync();
@@ -173,11 +188,12 @@ await using (var setup = await init.BeginTransactionAsync())
         if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is { } installation)
         {
             await using var mark = new NpgsqlCommand("""
-                INSERT INTO club.installation(id,format) VALUES($1,3)
+                INSERT INTO club.installation(id,format) VALUES($1,$3)
                 RETURNING set_config('club.restart_pass',$2,true)
                 """,init);
             mark.Parameters.AddWithValue(Guid.Parse(installation));
             mark.Parameters.AddWithValue(Required("CLUB_RESTART_PASSWORD"));
+            mark.Parameters.AddWithValue(channels ? 4 : 3);
             await mark.ExecuteNonQueryAsync();
             await Run(init, """
                 DO $$ BEGIN
@@ -257,6 +273,36 @@ await Check(init,"""
         AND has_function_privilege(r.oid,'club.staff_roles()','EXECUTE')=(r.oid='club_login'::regrole))
     FROM logins r CROSS JOIN facts f
     """,true);
+
+if (Required("CLUB_FORMAT")=="local-club/4")
+{
+    await Check(init,"""
+        SELECT count(*)=2 AND bool_and(NOT rolsuper AND NOT rolbypassrls
+            AND NOT has_schema_privilege(oid,'club','USAGE')
+            AND NOT has_any_column_privilege(oid,'migo_session_store.verified_session','INSERT,UPDATE')
+            AND NOT has_column_privilege(oid,'migo_session_store.verified_session','handle','SELECT')
+            AND NOT has_column_privilege(oid,'migo_session_store.verified_session','client_device','SELECT')
+            AND NOT has_table_privilege(oid,'migo_channel.installation','INSERT,DELETE,UPDATE')
+            AND has_any_column_privilege(oid,'migo_channel.intent','INSERT')=(rolname='channel_consent')
+            AND has_any_column_privilege(oid,'migo_channel.withdrawal','INSERT')=(rolname='channel_consent')
+            AND has_any_column_privilege(oid,'migo_channel.binding','INSERT')=(rolname='channel_writer')
+            AND has_any_column_privilege(oid,'migo_channel.consumed','INSERT')=(rolname='channel_writer'))
+        FROM pg_roles WHERE rolname IN ('channel_consent','channel_writer')
+        """,true);
+    await Check(init,"""
+        SELECT count(*)=5 AND bool_and(relrowsecurity AND relforcerowsecurity AND
+            NOT has_any_column_privilege('club_runtime',oid,'SELECT,INSERT,UPDATE,REFERENCES') AND
+            NOT has_table_privilege('club_runtime',oid,'DELETE,TRUNCATE,TRIGGER'))
+        FROM pg_class WHERE relnamespace='migo_channel'::regnamespace AND relkind='r'
+        """,true);
+    await using var missing = await init.BeginTransactionAsync();
+    await Run(init,"SET LOCAL ROLE channel_consent");
+    await Check(init,"SELECT count(*)::int FROM migo_channel.installation",0);
+    await Run(init,"RESET ROLE; SET LOCAL ROLE club_runtime");
+    await Check(init,"SELECT count(*)::int FROM club.link_status()",0);
+    await missing.RollbackAsync();
+}
+else await Check(init,"SELECT to_regnamespace('migo_channel') IS NULL",true);
 
 // Matching IDs and different credentials in three scopes. All probes roll back together.
 await using (var probe = await init.BeginTransactionAsync())

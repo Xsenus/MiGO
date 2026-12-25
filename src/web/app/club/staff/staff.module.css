@@ -11,7 +11,33 @@
 .form p, .form small, .team span, .intro p { color: var(--muted); }
 .form small, .team span { font-size: .9375rem; }
 .form label { margin-top: 6px; font-weight: 650; }
+.personal { display: flex; flex-wrap: wrap; column-gap: 10px; }
 .intro .change { margin-top: 10px; }
+.messengers .identity { color: var(--muted); margin-block: 4px 16px; }
+.messengers .test { color: var(--ink); background: var(--selected); padding: 12px 14px; border-radius: 12px; }
+.messengers .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  border-block-start: 1px solid var(--line);
+}
+.row > div:first-child { display: grid; gap: 4px; }
+.row span, .test, .identity { font-size: .9375rem; }
+.rowActions { display: flex; gap: 8px; flex-wrap: wrap; }
+.row .rowActions { flex-basis: 100%; }
+.rowActions button { flex: 1 1 auto; }
+.messengers .error { color: var(--danger); }
+.messengers .result { flex-basis: 100%; color: var(--ring); font-weight: 600; margin: 0; border-radius: 4px; }
+.messengers .row:last-child { border-block-end: 1px solid var(--line); }
+.messengers .row > div { min-width: 0; }
+.messengers > .result { margin-block: 14px; }
+.messengers .footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; justify-content: flex-end; }
 .form input, .form select {
   font: inherit;
   width: 100%;

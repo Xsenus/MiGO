@@ -100,8 +100,13 @@ internal sealed class PostgresChannelLinks(NpgsqlDataSource writer, StandChannel
         if (!choice.Valid || choice.SubjectId != session.Scope.AccountId ||
             choice.Scope.TenantId != session.Scope.TenantId || session.SessionId == Guid.Empty) return null;
         var c = tx.Connection!;
-        await using (var setup = new NpgsqlCommand("SET LOCAL lock_timeout='2500ms'",c,tx))
+        await using (var setup = new NpgsqlCommand("""
+            SELECT set_config('lock_timeout','2500ms',true),set_config('migo.channel_session',$1,true)
+            """,c,tx))
+        {
+            setup.Parameters.AddWithValue(session.SessionId.ToString("D"));
             await setup.ExecuteNonQueryAsync(ct);
+        }
         if (!await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,session.Scope,VenueSessionAuthority.Durable,ct))
             return null;
         await using (var gate = new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()",c,tx))

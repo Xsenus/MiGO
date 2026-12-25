@@ -15,7 +15,8 @@ internal sealed class ClubStaff
     internal const string Header = "X-Club-Staff";
     internal const string Page = "X-Club-View";
     internal StaffLinks Links { get; } = new(Environment.GetEnvironmentVariable("CLUB_STAFF_LINKS"));
-    internal bool Linked { get; } = Environment.GetEnvironmentVariable("CLUB_FORMAT") == "local-club/3";
+    internal bool Channels { get; } = Environment.GetEnvironmentVariable("CLUB_FORMAT") == "local-club/4";
+    internal bool Linked { get; } = Environment.GetEnvironmentVariable("CLUB_FORMAT") is "local-club/3" or "local-club/4";
     private readonly Queue<long> attempts = new();
     internal bool Enabled { get; } = Environment.GetEnvironmentVariable("CLUB_MODE") switch
     {
@@ -244,6 +245,9 @@ internal sealed partial class ClubStore
             }
             await CommitWeb(tx,admission,ct);
             if (identity is not null) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
+            if (staff.Channels)
+                return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"),
+                    roles=roles is { Length: > 1 } ? roles : null, simulatedChannels=true });
             if (roles is { Length: > 1 })
                 return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), roles });
             return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N") });
