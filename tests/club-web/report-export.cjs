@@ -170,8 +170,91 @@ async function scenario(engine, width) {
     await restore.click();
     await button(owner,"Вернуть доступ").click();
     await button(owner,"Приостановить доступ · Мария Орлова").waitFor();
+    // A changed nonempty owner report requires review before any file is created.
+    const usage = (booked, capacity, attended, maintenance) => {
+      const days = ["2030-01-02","2030-01-03"];
+      const rows = [
+        {date:days[0],court:1,booked,capacity,attended,maintenance,cancelled:0},
+        {date:days[1],court:2,booked:1,capacity:8,attended:0,maintenance:0,cancelled:1},
+      ];
+      return {actor:"owner",date:null,days,rows,
+        total:{booked:booked+1,capacity:capacity+8,attended,maintenance,cancelled:1},
+        csv:["Дата;Корт;Занято;Доступно;Посещения;Ремонт;Отмены",
+          ...rows.map(r => [r.date,r.court,r.booked,r.capacity,r.attended,r.maintenance,r.cancelled].join(";"))].join("\n")};
+    };
+    const viewedUsage = usage(2,8,1,0);
+    const changedUsage = usage(4,7,2,1);
+    let ownerReply = viewedUsage, ownerReads = 0;
+    const ownerFiles = [];
+    owner.on("pageerror", e => errors.push(e.name));
+    owner.on("download", item => ownerFiles.push(item));
+    await owner.route(endpoint, route => {
+      assert.deepEqual(route.request().postDataJSON(),{actor:"owner",date:null});
+      ownerReads++;
+      return route.fulfill({json:ownerReply});
+    });
+    try {
+      await owner.getByRole("link",{name:"Загрузка кортов"}).click();
+      const ownerSave = button(owner,"Скачать CSV");
+      const ownerStatus = owner.getByRole("status");
+      const usageTable = owner.getByRole("table",{name:"Загрузка по дням и кортам"});
+      const court = number => usageTable.getByRole("row").filter({
+        has:owner.getByRole("cell",{name:"Корт "+number,exact:true}),
+      });
+      const total = label => owner.locator("dl > div").filter({
+        has:owner.locator("dt").filter({hasText:new RegExp("^"+label+"$")}),
+      }).locator("dd");
+      await expect(ownerSave).toBeEnabled();
+      await expect(usageTable.locator("tbody tr")).toHaveCount(2);
+      await expect(court(1)).toContainText("2 из 8");
+      await expect(court(1).locator("meter")).toHaveAttribute("value","2");
+      await expect(court(1).locator("meter")).toHaveAttribute("max","8");
+      await expect(court(1).locator("td").nth(2)).toHaveText(/Посещения\s*1$/);
+      await expect(court(1).locator("td").nth(3)).toHaveText(/Ремонт, ч\s*0$/);
+      await expect(court(2)).toContainText("1 из 8");
+      await expect(total("Занято часов")).toHaveText("3 из 16");
+      await expect(total("Посещения")).toHaveText("1");
+      await expect(total("Ремонт")).toHaveText("0 ч");
+      const initialReads = ownerReads;
+      await owner.evaluate(() => {
+        const create = URL.createObjectURL;
+        window.ownerCsvCount = 0;
+        URL.createObjectURL = function(blob) {
+          if (blob.type.startsWith("text/csv")) window.ownerCsvCount++;
+          return create.call(URL,blob);
+        };
+      });
+
+      ownerReply = changedUsage;
+      await ownerSave.press("Enter");
+      await expect(ownerStatus).toContainText("Отчёт изменился");
+      await expect(ownerSave).toBeFocused();
+      await expect(usageTable.locator("tbody tr")).toHaveCount(2);
+      await expect(court(1)).toContainText("4 из 7");
+      await expect(court(1).locator("meter")).toHaveAttribute("value","4");
+      await expect(court(1).locator("meter")).toHaveAttribute("max","7");
+      await expect(court(1).locator("td").nth(2)).toHaveText(/Посещения\s*2$/);
+      await expect(court(1).locator("td").nth(3)).toHaveText(/Ремонт, ч\s*1$/);
+      await expect(court(2)).toContainText("1 из 8");
+      await expect(total("Занято часов")).toHaveText("5 из 15");
+      await expect(total("Посещения")).toHaveText("2");
+      await expect(total("Ремонт")).toHaveText("1 ч");
+      assert.equal(ownerReads,initialReads+1);
+      assert.equal(await owner.evaluate(() => window.ownerCsvCount),0);
+      assert.equal(ownerFiles.length,0,"Changed utilization must be reviewed before download");
+
+      const confirmed = owner.waitForEvent("download");
+      await ownerSave.press("Enter");
+      const usageFile = await confirmed;
+      assert.equal(usageFile.suggestedFilename(),"MiGO-owner-2030-01-02_week.csv");
+      assert.equal(readFileSync(await usageFile.path(),"utf8"),"\uFEFF"+changedUsage.csv);
+      assert.equal(ownerReads,initialReads+2);
+      assert.equal(await owner.evaluate(() => window.ownerCsvCount),1);
+      assert.equal(ownerFiles.length,1,"Only the confirmed current report may be downloaded");
+    } finally { await owner.unroute(endpoint); }
+
     assert.deepEqual(errors,[]);
-    console.log("CSV: incomplete, changed, retry, header only, date change and revoked assignment OK",engine.name(),width);
+    console.log("CSV: incomplete, changed, retry, header only, owner utilization, date change and revoked assignment OK",engine.name(),width);
   } finally { await browser.close(); }
 }
 
