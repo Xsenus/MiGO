@@ -31,7 +31,7 @@ async function send(operation: "request" | "approve" | "login", body: object, si
   });
   const reply = await response.json();
   signal.throwIfAborted();
-  if (!response.ok) throw new Error(response.status >= 500 ? "unavailable" : reply.error);
+  if (!response.ok) throw new Error(response.status >= 500 ? "unavailable" : response.status===404 ? "not_found" : reply.error);
   return reply;
 }
 
@@ -55,7 +55,9 @@ function useOperation() {
 }
 
 export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; back: () => void }) {
-  const options = useContext(ChannelRules);
+  // A background refresh must not change the selected role in a pending form.
+  const current = useContext(ChannelRules);
+  const [options] = useState(current);
   const [choice,choose] = useState(0);
   const { actor,provider,code } = options[choice];
   const [pair,setPair] = useState<Request>();
@@ -66,7 +68,9 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
   const input = useRef<HTMLInputElement>(null);
   const { busy,run } = useOperation();
   useEffect(() => { title.current?.focus(); }, [pair]);
-  useEffect(() => { if (!busy && error) notice.current?.focus(); }, [error,busy]);
+  const changed = !uncertain && !busy && (current.length!==options.length || current.some((rule,i)=>
+    rule.actor!==options[i].actor || rule.provider!==options[i].provider || rule.code!==options[i].code));
+  useEffect(() => { if (!busy && (error || changed)) notice.current?.focus(); }, [error,busy,changed]);
 
   function submit(cancel=false) {
     setError("");
@@ -90,9 +94,10 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
     }, reason => {
       if (reason==="waiting") {
         setError("Подтверждения пока нет. Введите номер в открытом кабинете и попробуйте войти снова.");
-      } else if (reason==="limit" || reason==="stale" || reason==="denied") {
+      } else if (reason==="limit" || reason==="stale" || reason==="denied" || reason==="not_found") {
         setPair(undefined);
         setError(reason==="limit" ? "Слишком много запросов. Повторите через минуту."
+          : reason==="not_found" ? "Правила входа изменились. Вернитесь к личному коду."
           : !pair ? "Откройте второе окно в другом браузере или приватном режиме без активного входа."
           : reason==="denied" && code ? "Проверьте личный код и запросите новый номер."
           : "Запрос недействителен. Получите новый номер и подтвердите вход заново.");
@@ -103,6 +108,11 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
     });
   }
 
+  if (changed) return <div className={s.form}>
+    <h2 id="device-title">Вход через мессенджер</h2>
+    <p role="alert" tabIndex={-1} ref={notice} className={s.error}>Клуб изменил правила входа. Выберите способ заново.</p>
+    <button type="button" onClick={back}>Вернуться к личному коду</button>
+  </div>;
   return <form className={s.form} aria-busy={busy} onSubmit={event => {
     event.preventDefault();
     if (uncertain) window.location.reload();

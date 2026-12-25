@@ -295,8 +295,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
                 return
             web_env = dict(base, CLUB_MODE=private["CLUB_MODE"], CLUB_KEY=key, CLUB_API_PORT=str(api_port), CLUB_WEB_PORT=str(args.port),
                            NODE_ENV="production", NEXT_TELEMETRY_DISABLED="1")
-            if sign_in:
-                web_env["CLUB_CHANNEL_SIGNIN"] = api_env["CLUB_CHANNEL_SIGNIN"]
+            if staff and private["CLUB_FORMAT"] == CHANNEL_FORMAT:
+                web_env["CLUB_CHANNEL_SETTINGS"] = "1"
             with process(["node", "node_modules/next/dist/bin/next", "start", "-H", HOST, "-p", str(args.port)],
                          WEB, web_env) as web:
                 # A cold Next.js process on Windows can need more than ten

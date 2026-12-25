@@ -89,16 +89,17 @@ internal static class ClubEndpoints
         if (staff.Enabled && staff.Channels)
             routes.MapPost("/staff/links", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.MessengerLinks(http,ct)).ExcludeFromDescription();
-        if (Environment.GetEnvironmentVariable("CLUB_CHANNEL_SIGNIN") is { } rules)
+        if (staff.Enabled && staff.SupportsRemoval)
         {
-            if (!staff.Enabled || !staff.SupportsRemoval) throw new InvalidOperationException("Requires LocalClub v5.");
-            var channel = new ClubChannelSignIn(rules);
-            routes.MapPost("/staff/channel/request", (HttpContext http, CancellationToken ct) =>
-                ClubStore.PairChannel(http,channel,ct)).ExcludeFromDescription();
+            routes.MapPost("/staff/channel/settings", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.StaffLoginSettings(http,ct)).ExcludeFromDescription();
+            routes.MapPost("/staff/channel/request", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.WithLogin(channel=>ClubStore.PairChannel(http,channel,ct),ct)).ExcludeFromDescription();
             routes.MapPost("/staff/channel/start", (HttpContext http, ClubStore store, CancellationToken ct) =>
-                store.StartChannelSignIn(http,channel,ct)).ExcludeFromDescription();
+                store.WithLogin(channel=>store.StartChannelSignIn(http,channel,ct),ct)).ExcludeFromDescription();
             routes.MapPost("/staff/channel", (HttpContext http, ClubStore store, CancellationToken ct) =>
-                store.Staff(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct,channel))
+                store.WithLogin(channel=>store.Staff(http,staff,
+                    http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct,channel),ct))
                 .ExcludeFromDescription();
         }
         // Only the legacy disposable demo uses the following two fixture sessions.

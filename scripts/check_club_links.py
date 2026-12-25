@@ -94,9 +94,29 @@ def check_coach_pairs(run, options, clean, repo, root):
         for person in people:
             remove(person, profiles[person][0]["version"], 2)
         check_records(sessions)
+        settings = channel + "/settings"
+        read = dict(action="options")
+        enabled = ["Max/coach/linked", "Telegram/coach/code"]
+        expected = dict(revision=2, rules=enabled, temporary=False)
         if not previous:
+            owner = login(0)
+            initial = dict(revision=1, rules=[], temporary=False)
+            require(post(settings, read) == initial, "Login must start with code only")
+            save = dict(action="save", revision=1, rules=enabled)
+            for device in (None, admin, sessions[2], sessions[4]):
+                post(settings, save, device, 403)
+            for rules in (None, ["Other/coach/code"], ["Max/unknown/code"], ["Max/coach/other"],
+                          ["Max/coach/code", "Max/coach/linked"], ["Max/coach/linked"] * 9):
+                post(settings, dict(save, rules=rules), owner, 400)
+            post(settings, dict(save, tenant=1), owner, 400)
+            require(post(settings, read) == initial, "Refusal changed rules")
+            require(post(settings, save, owner) == expected, "Failed to activate login")
+            post(settings, save, owner, 409)
+            require(post(settings, dict(save, revision=2, rules=list(reversed(enabled))), owner) == expected,
+                    "Reordering changed the policy")
             previous.update(sessions)
             return
+        require(post(settings, read) == expected, "Restart lost saved login settings")
 
         # On restart, approve two open requests in reverse order. Finish them
         # in their original order and check both the new and original devices.
@@ -110,11 +130,40 @@ def check_coach_pairs(run, options, clean, repo, root):
         signed = {p: post(channel, signin, channel=requests[p][0], pair=requests[p][1]) for p in people}
         check_records(signed)
         check_records(sessions)
+        # Outstanding approvals cannot survive an edit, even if a subsequent
+        # save restores exactly the previous modes. Active sessions are unchanged.
+        ticket, number = post(channel + "/request", method)
+        approval = dict(method, version=profiles[2][0]["version"])
+        post(channel + "/start", approval, sessions[2], pair=number)
+        other = post(channel + "/start", approval, sessions[2])
+        owners = (login(0), login(0))
+        ready = Barrier(2, timeout=5)
+
+        def save(index):
+            ready.wait()
+            rules = ["Max/coach/code"] if index else ["Telegram/coach/code"]
+            return post(settings, dict(action="save", revision=2, rules=rules), owners[index], (200, 409))
+
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(save, (0, 1)))
+        current = post(settings, read)
+        require(current["revision"] == 3 and current in outcomes and outcomes.count({"error": "stale"}) == 1,
+                "Two owners overwrote each other")
+        require(post(settings, dict(action="save", revision=3, rules=enabled), owners[0]) ==
+                dict(expected, revision=4), "Could not restore former modes")
+        post(channel, signin, None, 409, channel=ticket, pair=number)
+        post(channel, signin, None, 403, channel=other)
+        require(post(settings, dict(action="save", revision=4, rules=[]), owners[0]) ==
+                dict(revision=5, rules=[], temporary=False), "Failed to disable messenger login")
+        post(channel + "/request", method, None, 404)
+        check_records(sessions)
+        check_records(signed)
+        print("Owner login settings: retained on restart, concurrent updates, old approvals and code-only reset OK.")
         print("D2 coach devices: both MAX profiles, removal policy, restart, journal and parallel lessons OK.")
 
     for restart in (False, True):
         args.staff_codes = None if restart else file
-        args.staff_channel_login = ["Max/coach/linked"] if restart else None
+        args.staff_channel_login = None
         with installation(root, args.staff_codes, repo, channels=True) as state:
             run(args, clean, root, state=state, verify=verify)
 
@@ -298,6 +347,9 @@ def check_links(run, options, clean, repo):
                 and multiple.get("simulatedChannels") is True and multiple["roles"] == ["coach", "finance"],
                 "Messenger support changed the role selection contract")
         fresh(post(path, status, other))
+        require(post(channel + "/settings", dict(action="options")) ==
+                dict(revision=1, rules=args.staff_channel_login or [], temporary=bool(args.staff_channel_login)),
+                "Another installation inherited saved login options")
         if first:
             expected = dict(allowed=False, revision=6) if same_club else dict(allowed=True, revision=1)
             require(post(path, status, coach)["policy"] == expected, "Policy not isolated after restart")

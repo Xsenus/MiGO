@@ -85,13 +85,19 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(reopen(self.dest), expected)
         self.assertEqual(reopen(self.source), old)
 
+    def test_login_settings_require_existing_channels(self):
+        for flags in ({}, {"channels": True}, {"accounts": True}):
+            with self.assertRaises(ValueError):
+                copy.upgrade(self.source, self.dest, login_settings=True, **flags)
+        self.assertFalse(self.dest.exists())
+
     def test_one_transaction_for_each_route(self):
         result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
         with patch.object(subprocess, "run", return_value=result) as process:
-            for start, target in ((2, 3), (2, 5), (3, 5), (4, 5)):
+            for start, target in ((2, 3), (2, 5), (3, 5), (4, 5), (5, 5)):
                 opt_in = start < 4 and target == 5
                 extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
-                                     channels=opt_in, accounts=start == 2)
+                                     channels=opt_in, accounts=start == 2, login_settings=start == 5)
                 block = process.call_args.kwargs["input"]
                 self.assertIn(f"format={start} AND id=".encode(), block)
                 self.assertIn(f"UPDATE club.installation SET format={target} ".encode(), block)
@@ -103,8 +109,9 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(block.count(b"CREATE ROLE channel_writer "), int(opt_in))
                 self.assertEqual(block.count(b"INSERT INTO migo_channel.installation"), int(opt_in))
                 self.assertEqual(block.count(b"DROP FUNCTION club.link_status()"), int(start == 4))
-                self.assertEqual(block.count(b"CREATE FUNCTION club.link_status()"), int(target == 5))
-                self.assertEqual(block.count(b"CREATE TABLE club.channel_removal("), int(target == 5))
+                self.assertEqual(block.count(b"CREATE FUNCTION club.link_status()"), int(target == 5 and start < 5))
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_removal("), int(target == 5 and start < 5))
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_login ("), int(target == 5))
                 self.assertEqual(block.count(b";\n\n"), 1)
                 self.assertFalse(b"@" in block or b"-- include " in block)
                 self.assertEqual(set(extra), set(copy.CHANNEL_PASSWORDS) if opt_in else set())
