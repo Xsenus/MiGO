@@ -118,6 +118,28 @@ internal static class PostgresVenueAuthority
         WHERE a.venue_id=@venue AND t.enabled AND g.active
         """;
 
+    // Only the shared venue boundary. Each caller still needs its own action
+    // policy. In particular a staff member is not implicitly a venue admin.
+    internal sealed record VenueStamp(long TenantRevision, long GrantRevision, Guid Admission);
+
+    internal const string VenueSql = CurrentSessionCte +
+        "SELECT t.revision,g.revision,s.admission_id " + DurableVenueFacts +
+        "WHERE a.venue_id=@venue AND t.enabled AND g.active";
+
+    internal static async Task<VenueStamp?> ObserveVenueAsync(NpgsqlTransaction tx, BookingSelection scope,
+        Guid session, CancellationToken ct)
+    {
+        if (!scope.Valid || session == Guid.Empty) return null;
+        await using var q = new NpgsqlCommand(VenueSql, tx.Connection, tx);
+        AddScope(q, scope);
+        q.Parameters.AddWithValue("session", session);
+        q.Parameters.AddWithValue("subject", scope.SubjectId);
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        if (!await rows.ReadAsync(ct)) return null;
+        var found = new VenueStamp(rows.GetInt64(0), rows.GetInt64(1), rows.GetGuid(2));
+        return await rows.ReadAsync(ct) ? null : found;
+    }
+
     internal sealed record ConfirmStamp(long TenantRevision, long VenueGrantRevision, Guid Admission, Guid Permission);
 
     internal static async Task<ConfirmStamp?> ObserveConfirmAsync(NpgsqlConnection c, NpgsqlTransaction tx,
