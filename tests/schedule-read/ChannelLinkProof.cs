@@ -225,7 +225,12 @@ internal static class ChannelLinkProof
         if (input.Resume)
         {
             var saved = await ExerciseConsent(control,issuer,consent,store,input,a,b,peer,other);
-            Require(await Has(a,tg) && await Has(other,max) && await Has(b,max,52),"durable D2 links");
+            // Read after restart without relying on the client's confirmation response.
+            // Consent has its own fixture and may have won the race on the first run.
+            await Counts(6+saved,5+saved);
+            Require(await Has(a,tg) && await Has(other,max) && await Has(b,max,52)
+                && !await Has(peer,max) && !await Has(b,max) && !await Has(a,max,52),"durable D2 links");
+            await Counts(6+saved,5+saved);
             Require(!await Send(a,101,tg,input.First) && !await Send(peer,104,tg,input.First),"replay after restart");
             await Counts(6+saved,5+saved);
             await Run(control,$"UPDATE migo_session_store.verified_session SET revoked_at=now() WHERE session_id='{Id(21)}'");
@@ -271,7 +276,10 @@ internal static class ChannelLinkProof
         await RevokeDuringWait(control, () => Send(peer,106,max,input.Second));
         await Counts(2,1);
         await Run(control,$"UPDATE migo_c1_read.venue_grant SET active=true,revision=revision+1 WHERE tenant_id='{Id(1)}' AND account_id='{Id(12)}'");
-        Require(await Send(a,102,max,input.Second) && await Send(b,103,max,input.Other,52),"independent routes");
+        // Discard the second reply after a normal commit, then recover by reading
+        // through a new process. This does not simulate an uncertain database commit.
+        Require(await Send(a,102,max,input.Second),"independent MAX link");
+        _ = await Send(b,103,max,input.Other,52);
         Require(!await Has(a,max,52) && !await Has(b,max) && !await Has(peer,max),"separate clubs");
         await Counts(4,3);
         var result = await ExerciseConsent(control,issuer,consent,store,input,a,b,peer,other);

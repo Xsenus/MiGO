@@ -17,7 +17,8 @@ import urllib.request
 
 from uuid import uuid4
 
-from club_state import CHANNEL_FORMAT, CHANNEL_PASSWORDS, FORMAT, credentials, installation, private_file, publish_links
+from club_state import (CHANNEL_FORMAT, CHANNEL_FORMATS, CHANNEL_PASSWORDS, FORMAT, credentials,
+                        installation, private_file, publish_links)
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "src/web"
@@ -185,7 +186,7 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         private.setdefault("CLUB_LOGIN_PASSWORD", secrets.token_hex(32))
         path = args.append_staff or args.staff_roster
         roster = staff_roster(json.loads(path.read_text(encoding="utf-8-sig")), adding=adding) if path else STAFF
-        if private["CLUB_FORMAT"] not in (FORMAT, CHANNEL_FORMAT) and any(isinstance(row[0], tuple) for row in roster):
+        if private["CLUB_FORMAT"] not in (FORMAT, *CHANNEL_FORMATS) and any(isinstance(row[0], tuple) for row in roster):
             raise ValueError("Multiple assignments require a new version 3 club")
         codes = [secrets.token_hex(12) for _ in roster]
         private["CLUB_ROSTER"] = json.dumps(enrollment(roster, codes))

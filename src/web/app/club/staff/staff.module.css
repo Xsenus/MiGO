@@ -37,6 +37,10 @@
 .messengers .row:last-child { border-block-end: 1px solid var(--line); }
 .messengers .row > div { min-width: 0; }
 .messengers > .result { margin-block: 14px; }
+.messengers .disconnect p { margin: 0; color: var(--muted); }
+.messengers .rule { margin-block: 16px; }
+.messengers .rule h3 { font-size: 1.0625rem; }
+.messengers .rule p { margin-block: 6px 12px; font-size: .9375rem; }
 .messengers .footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; justify-content: flex-end; }
 .form input, .form select {
   font: inherit;
