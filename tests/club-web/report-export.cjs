@@ -95,13 +95,46 @@ async function scenario(engine, width) {
     assert.equal(files.length,0);
     await reload.press("Enter");
     await expect(status).toContainText("За этот период нет записей");
+    // Simulate the browser declining the local save after a Blob URL exists.
+    await page.evaluate(() => {
+      const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+      const click = HTMLAnchorElement.prototype.click;
+      const live = new Set();
+      window.csvFiles = {created:0, released:0};
+      URL.createObjectURL = function(blob) {
+        const url = create.call(URL,blob);
+        if (blob.type.startsWith("text/csv")) { live.add(url); window.csvFiles.created++; }
+        return url;
+      };
+      URL.revokeObjectURL = function(url) {
+        if (live.delete(url)) window.csvFiles.released++;
+        return revoke.call(URL,url);
+      };
+      HTMLAnchorElement.prototype.click = function() {
+        if (live.has(this.href)) {
+          HTMLAnchorElement.prototype.click = click;
+          throw new Error("Local download declined");
+        }
+        return click.call(this);
+      };
+    });
+    await save.press("Enter");
+    await expect(status).toContainText("Не удалось скачать CSV");
+    await expect(save).toBeFocused();
+    assert.equal(files.length,0);
+    const counts = () => page.evaluate(() => window.csvFiles);
+    await expect.poll(counts).toEqual({created:1,released:1});
     const downloaded = page.waitForEvent("download");
     await save.press("Enter");
     const item = await downloaded;
     assert.equal(readFileSync(await item.path(),"utf8"),"\uFEFF"+original.csv);
     assert.equal(files.length,1);
+    await expect.poll(counts).toEqual({created:2,released:2});
 
     // A pending export cannot complete for a different date.
+    const checks = [];
+    const observe = req => { if (req.url().endsWith("/reports/data")) checks.push(req); };
+    page.on("request",observe);
     const held = Promise.withResolvers();
     const release = Promise.withResolvers();
     await page.route(endpoint, async route => {
@@ -114,10 +147,13 @@ async function scenario(engine, width) {
       await expect(status).toContainText("Проверяем доступ");
       await held.promise;
       await expect(save).toHaveAttribute("aria-disabled","true");
+      await save.evaluate(button => button.click());
       await page.locator("select[name=date]").selectOption({index:1});
     } finally { release.resolve(); }
     await expect(save).toBeEnabled();
     await expect(status).toContainText("За этот период нет записей");
+    page.off("request",observe);
+    assert.equal(checks.length,2,"One download check and one read for the new date");
     await button(owner,"Приостановить доступ · Мария Орлова").click();
     await button(owner,"Завершить сеансы").click();
     const restore = button(owner,"Восстановить доступ · Мария Орлова");
