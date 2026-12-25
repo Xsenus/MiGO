@@ -91,6 +91,26 @@ class UpgradeTests(unittest.TestCase):
                 copy.upgrade(self.source, self.dest, login_settings=True, **flags)
         self.assertFalse(self.dest.exists())
 
+    def test_sessions_preserve_format_and_require_separate_copy(self):
+        for flags in ({"login_settings": True}, {"accounts": True}, {"channels": True}):
+            with self.assertRaises(ValueError):
+                copy.route(device_format=3, **dict({"channels": False, "accounts": False}, **flags))
+        with self.assertRaises(ValueError):
+            copy.route(False, False, device_format=4)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                     channels=False, device_format=version)
+                self.assertEqual(extra, {})
+                block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={version} AND id=".encode(), block)
+                self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
+                self.assertIn(b"CREATE FUNCTION club.personal_devices", block)
+                self.assertNotIn(b"-- include ", block)
+                self.assertNotIn(b"CREATE ROLE club_consent", block)
+                self.assertEqual(block.count(b"COMMIT;"), 1)
+
     def test_one_transaction_for_each_route(self):
         result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
         with patch.object(subprocess, "run", return_value=result) as process:

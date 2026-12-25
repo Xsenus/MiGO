@@ -25,6 +25,7 @@ def check_coach_pairs(run, options, clean, repo, root):
     signin = dict(action="login", assignment="coach")
     people = (2, 4)
     previous, profiles, lessons, receipts = {}, {}, {}, {}
+    foreign_reference = []
     locked = dict(allowed=False, revision=2)
 
     def verify(port, key):
@@ -33,6 +34,9 @@ def check_coach_pairs(run, options, clean, repo, root):
         for old in previous.values():
             post(path, status, old, 403)
         sessions = {2: login(1), 4: post("/staff", dict(signin, code=codes[-1]))}
+        inventory = "/staff/devices"
+        listing = dict(actor="coach", action="list")
+        require(post(inventory, listing, sessions[2])["others"] == [], "Expected one active device at startup")
         personal = {2: codes[1], 4: codes[-1]}
         admin = login(2)
 
@@ -158,6 +162,56 @@ def check_coach_pairs(run, options, clean, repo, root):
         post(channel + "/request", method, None, 404)
         check_records(sessions)
         check_records(signed)
+        # The same code opens two assignments. Only the exact same role of
+        # the same employee may see and close a different active device.
+        current = post(inventory, listing, sessions[4])
+        second = post(inventory, listing, signed[4])
+        require(set(current) == {"current", "others", "more"} and not current["more"]
+                and current["others"] == [second["current"]] and second["others"] == [current["current"]],
+                "Expected two personal devices")
+        for entry, source in ((current["current"], "code"), (second["current"], "Max")):
+            require(set(entry) == {"reference", "started", "expires", "method"}
+                    and entry["method"] == source and entry["started"] < entry["expires"]
+                    and entry["reference"].replace("-", "") not in (*sessions[4], *signed[4]),
+                    "Unexpected session summary")
+        reference = second["current"]["reference"]
+        foreign_reference.append(current["current"]["reference"])
+        end = dict(listing, action="end", device=reference, code=codes[-1])
+        check = dict(listing, action="check", device=reference)
+        finance = post("/staff", dict(action="login", assignment="finance", code=codes[-1]))
+        require(not post(inventory, dict(listing, actor="finance"), finance)["others"], "Roles shared devices")
+        post(inventory, dict(end, actor="finance"), finance, 409)
+        post(inventory, dict(end, code=codes[1]), sessions[2], 409)
+        post(inventory, end, signed[4], 409)
+        post(inventory, dict(end, code=codes[1]), sessions[4], 400)
+        post(inventory, dict(end, tenant=1), sessions[4], 400)
+        post(inventory, end, admin, 403)
+        require(post(inventory, check, sessions[4]) == {"active": True}, "Unexpected device closure")
+        ready = Barrier(2, timeout=5)
+
+        def finish(_):
+            ready.wait()
+            return post(inventory, end, sessions[4], (200, 409))
+
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(finish, (0, 1)))
+        require(outcomes.count({"ended": True}) == 1 and outcomes.count({"error": "stale"}) == 1,
+                "Expected a single device closure")
+        require(post(inventory, check, sessions[4]) == {"active": False}, "Device still active")
+        post("/staff", dict(action="current"), signed[4], 403)
+        post("", dict(actor="coach"), signed[4], 403)
+        post(inventory, listing, signed[4], 403)
+        post("/report", dict(actor="finance"), finance)
+        check_records(sessions)
+        check_records({2: signed[2]})
+        extras = [login(1) for _ in range(9)]
+        page = post(inventory, listing, sessions[2])
+        tail = post(inventory, dict(listing, before=page["others"][-1]["reference"]), sessions[2])
+        combined = page["others"] + tail["others"]
+        require(page["more"] and not tail["more"] and len(page["others"]) == 8 and len(tail["others"]) == 2
+                and len({d["reference"] for d in combined}) == len(extras)+1 and page["current"] == tail["current"],
+                "Unexpected device pagination")
+        print("Personal devices: two coaches, linked finance, method, pagination, parallel close and D2 OK.")
         print("Owner login settings: retained on restart, concurrent updates, old approvals and code-only reset OK.")
         print("D2 coach devices: both MAX profiles, removal policy, restart, journal and parallel lessons OK.")
 
@@ -230,6 +284,7 @@ def check_coach_pairs(run, options, clean, repo, root):
     args.staff_channel_login = ["Max/coach/linked", "Telegram/owner/code"]
     with installation(root, None, repo, channels=True) as state:
         run(args, clean, root, state=state, verify=verify_roles)
+    return foreign_reference[0]
 
 
 def check_links(run, options, clean, repo):
@@ -411,6 +466,14 @@ def check_links(run, options, clean, repo):
                 and multiple.get("simulatedChannels") is True and multiple["roles"] == ["coach", "finance"],
                 "Messenger support changed the role selection contract")
         fresh(post(path, status, other))
+        if not same_club:
+            local = post("/staff", dict(action="login", code=codes[-1], assignment="coach"))
+            listing = dict(actor="coach", action="list")
+            before = post("/staff/devices", listing, coach)
+            require(len(before["others"]) == 1, "Expected two devices in second club")
+            post("/staff/devices", dict(listing, action="end", device=foreign_device, code=codes[-1]), coach, 409)
+            require(post("/staff/devices", listing, coach) == before, "Other club changed local inventory")
+            post("/staff", dict(action="logout"), local)
         require(post(channel + "/settings", dict(action="options")) ==
                 dict(revision=1, rules=args.staff_channel_login or [], temporary=bool(args.staff_channel_login)),
                 "Another installation inherited saved login options")
@@ -538,7 +601,7 @@ def check_links(run, options, clean, repo):
         args.staff_roster.write_text(json.dumps({"owner": ["A"], "coach": ["B"],
             "people": [{"name": "D", "roles": ["admin"]},
                        {"name": "C", "roles": ["coach", "finance"]}]}), encoding="utf-8")
-        check_coach_pairs(run, args, clean, repo, base / "coaches")
+        foreign_device = check_coach_pairs(run, args, clean, repo, base / "coaches")
         for club, restart in (("one", False), ("one", True), ("two", False)):
             same_club = club == "one"
             args.staff_channel_login = (["Max/coach/linked", "Telegram/coach/code"] if restart else

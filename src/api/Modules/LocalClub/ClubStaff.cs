@@ -236,6 +236,11 @@ internal sealed partial class ClubStore
                     return Results.Json(new { signedIn=false, roles=choices });
                 }
                 actor = target.Actor;
+                if (proof is not null)
+                {
+                    await using var via = Query(c,"SELECT set_config('club.opened_via',$1,true)",proof.Launch.Identity.Provider.ToString());
+                    await via.ExecuteNonQueryAsync(ct);
+                }
                 (session,view) = await IssueStaff(c,target,ct);
             }
             else
@@ -251,8 +256,17 @@ internal sealed partial class ClubStore
                 await Bind(c,actor,ct);
             }
             var admission = await Admit(tx,session,view,ct);
-            await using var person = Query(c,"SELECT current_setting('club.author')");
-            var name = (string)(await person.ExecuteScalarAsync(ct))!;
+            string name;
+            bool devices;
+            await using (var person = Query(c,"""
+                SELECT current_setting('club.author'),to_regprocedure('club.personal_devices(uuid,uuid)') IS NOT NULL
+                """))
+            await using (var row = await person.ExecuteReaderAsync(ct))
+            {
+                if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
+                name = row.GetString(0);
+                devices = row.GetBoolean(1);
+            }
             string[]? roles = null;
             if (target is not null && admission.Scope.SubjectId != target.Account) throw new ClubFailure("denied");
             group ??= staff.Links.Find(admission.Scope.SubjectId);
@@ -271,17 +285,14 @@ internal sealed partial class ClubStore
             if (channel is not null) await RequireLoginRevision(c,channel.Revision,ct);
             await CommitWeb(tx,admission,ct,proof:proof);
             if (signIn) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
-            // A single assignment has no role picker, including after revocation.
-            // Keep the same optional field contract with and without messengers.
-            if (staff.Channels)
+            var result = new Dictionary<string,object>
             {
-                if (roles is { Length: > 1 })
-                    return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), roles, simulatedChannels=true });
-                return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), simulatedChannels=true });
-            }
-            if (roles is { Length: > 1 })
-                return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N"), roles });
-            return Results.Json(new { signedIn=true, name, actor, view=view.ToString("N") });
+                ["signedIn"]=true, ["name"]=name, ["actor"]=actor, ["view"]=view.ToString("N")
+            };
+            if (staff.Channels) result["simulatedChannels"]=true;
+            if (staff.Linked && devices) result["personalDevices"]=true;
+            if (roles is { Length: > 1 }) result["roles"]=roles;
+            return Results.Json(result);
         }
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
         catch (ClubFailure e)

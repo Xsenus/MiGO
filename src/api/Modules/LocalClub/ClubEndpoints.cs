@@ -86,6 +86,10 @@ internal static class ClubEndpoints
             routes.MapPost("/staff", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.Staff(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
                 .ExcludeFromDescription();
+        if (staff.Enabled && staff.Linked)
+            routes.MapPost("/staff/devices", (HttpContext http, CancellationToken ct) =>
+                ClubStore.StaffDevices(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
+                .ExcludeFromDescription();
         if (staff.Enabled && staff.Channels)
             routes.MapPost("/staff/links", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.MessengerLinks(http,ct)).ExcludeFromDescription();

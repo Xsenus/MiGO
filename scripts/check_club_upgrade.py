@@ -179,7 +179,7 @@ def create(old, clean, root, linked, version):
     return expected, access
 
 
-def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
+def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devices=False):
     expected, codes = original
     channels = reopen(root)["format"] in ("local-club/4", "local-club/5")
     legacy = expected["version"] == 2
@@ -221,7 +221,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             require(login(8) == expected["native"], "Native assignments changed")
             native = profile(post, codes[8])
             require(not post("", dict(actor="coach"), native)["calendar"]["bookings"], "Unrelated coach got lessons")
-            if not rollback:
+            if not rollback and channels:
                 require(not any(row["confirmed"] or row["intent"] for row in post(LINKS, STATUS, native)["channels"]),
                         "Unrelated coach inherited a channel")
         if legacy:
@@ -237,6 +237,19 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             return [post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
 
         require(lessons() == expected["lessons"], "Personal schedule changed")
+        if devices:
+            listing = dict(actor="coach", action="list")
+            endpoint = "/staff/devices"
+            require(post("/staff", dict(action="current"), who).get("personalDevices"), "Feature unavailable")
+            second = profile(post, codes[4])
+            target = post(endpoint, listing, second)["current"]
+            require(post(endpoint, listing, who)["others"] == [target], "Changed inventory after copy")
+            command = dict(listing, action="end", device=target["reference"])
+            if linked:
+                post(endpoint, dict(command, code=codes[6]), who, 400)
+            post(endpoint, dict(command, code=codes[4]), who)
+            post("/staff", dict(action="current"), second, 403)
+            require(lessons() == expected["lessons"], "Closing another session changed a lesson")
         if "pending" in expected:
             post(LINKS, expected["cancelled"], who, 409)
             post(LINKS, expected["pending"], who, 409)
@@ -342,7 +355,8 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
     if not rollback:
         before = snapshot(root)
         try:
-            upgrade(root, root.with_suffix(".again"), login_settings=channels)
+            upgrade(root, root.with_suffix(".again"), login_settings=channels and not devices,
+                    device_format=expected["version"] if devices else None)
         except ValueError:
             require(not root.with_suffix(".again").exists() and snapshot(root) == before, "Repeat changed club")
         else:
@@ -366,8 +380,9 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
                 launcher.run(args, clean, root, state=state, verify=separate)
 
 
-def check(old, version):
-    from_three = version == 3
+def check(old, version, devices=False):
+    from_three = version == 3 and not devices
+    feature = dict(device_format=version) if devices else dict(login_settings=version == 5)
     clean = launcher.clean_environment()
     with TemporaryDirectory(prefix="migo-upgrade-test-") as tmp:
         base = Path(tmp).resolve()
@@ -382,8 +397,7 @@ def check(old, version):
             state[key] = reopen(one)[key]
             (mixed / "state.json").write_text(json.dumps(state), encoding="utf-8")
             try:
-                upgrade(mixed, base / "rejected", channels=from_three, accounts=version == 2,
-                        login_settings=version == 5)
+                upgrade(mixed, base / "rejected", channels=from_three, accounts=version == 2, **feature)
             except (ValueError, subprocess.CalledProcessError):
                 require(not (base / "rejected").exists() and not list(base.glob(".migo-copy-*")),
                         "Partial copy left after refusal")
@@ -392,7 +406,10 @@ def check(old, version):
         for source, own, other in ((one, left, right), (two, right, left)):
             target = base / (source.name + "-upgraded")
             try:
-                upgrade(source, target, channels=not from_three)
+                if devices:
+                    upgrade(source, target, device_format=5 if version == 3 else 3)
+                else:
+                    upgrade(source, target, channels=not from_three)
             except ValueError:
                 require(not target.exists(), "Published copy with wrong opt-in")
             else:
@@ -400,12 +417,11 @@ def check(old, version):
             for channels in ((False, True) if version == 2 else (from_three,)):
                 target = base / (source.name + ("-channels" if channels else "-copy"))
                 start = monotonic()
-                result = upgrade(source, target, channels=channels, accounts=version == 2,
-                                 login_settings=version == 5)
-                wanted = 3 if version == 2 and not channels else 5
+                result = upgrade(source, target, channels=channels, accounts=version == 2, **feature)
+                wanted = 3 if not channels and version in (2, 3) else 5
                 require(result == wanted and reopen(target)["format"] == f"local-club/{wanted}", "Wrong target")
                 print(f"Stopped copy {version} to {result} plus verification: {monotonic()-start:.2f}s")
-                verify_copy(target, clean, own, other, source == one)
+                verify_copy(target, clean, own, other, source == one, devices=devices)
         require(before == [snapshot(one), snapshot(two)], "Source changed")
         backup = base / "rollback"
         shutil.copytree(two if version == 2 else one, backup)
@@ -428,7 +444,12 @@ if __name__ == "__main__":
     builds.add_argument("--v4-repo", type=Path)
     builds.add_argument("--v3-repo", type=Path)
     builds.add_argument("--v2-repo", type=Path)
+    builds.add_argument("--devices-v3-repo", type=Path)
+    builds.add_argument("--devices-v5-repo", type=Path)
     args = parser.parse_args()
+    for version, repo in ((3, args.devices_v3_repo), (5, args.devices_v5_repo)):
+        if repo:
+            check(repo.resolve(strict=True), version, devices=True)
     for version, repo in ((2, args.v2_repo), (3, args.v3_repo), (4, args.v4_repo), (5, args.v5_repo)):
         if repo:
             check(repo.resolve(strict=True), version)

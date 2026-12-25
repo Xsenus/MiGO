@@ -47,6 +47,25 @@
   .policyActions button { width: 100%; }
   .dashboard .loginPolicy { padding: 20px 16px; }
 }
+.dashboard .sessions { width: min(38rem, calc(100% - 24px)); overscroll-behavior: contain; }
+.sessions .sessionTitle { display: flex; align-items: center; gap: 12px; }
+.sessions .sessionTitle button { display: grid; place-items: center; }
+.sessions .sessionTitle h2 { margin: 0; text-wrap: balance; }
+.sessions .identity { margin-block: 4px 16px; }
+.sessions .current { background: var(--selected); padding: 14px; border-radius: 12px; margin-bottom: 20px; }
+.sessions .details { display: grid; gap: 4px; min-width: 0; font-variant-numeric: tabular-nums; }
+.sessions .details span { font-size: .9375rem; color: var(--muted); }
+.sessions .policySummary { margin-block: 8px; }
+.sessions .policySummary li { align-items: center; row-gap: 12px; }
+.sessions .form { gap: 10px; }
+.sessions h3 { font-size: 1.0625rem; }
+.sessions .error { margin-block: 8px; color: var(--danger); }
+.sessions .result { margin-block: 8px; color: var(--ring); font-weight: 650; }
+.sessions .form .policyActions { margin-top: 6px; }
+@media (max-width: 37rem) {
+  .dashboard .sessions { padding: 16px; }
+  .sessions .policySummary button { width: 100%; }
+}
 .intro .change { margin-top: 10px; }
 .messengers .identity { color: var(--muted); margin-block: 4px 16px; }
 .messengers .test { color: var(--ink); background: var(--selected); padding: 12px 14px; border-radius: 12px; }
