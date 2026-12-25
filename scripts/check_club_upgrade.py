@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import run_local_club as launcher
 from check_club_staff import staff_client
@@ -30,6 +30,30 @@ def snapshot(folder):
             with path.open("rb") as stream:
                 result[path.relative_to(folder)] = hashlib.file_digest(stream, "sha256").digest()
     return result
+
+
+def confirmation_time(root, clean, intent, *, removed=False):
+    """Read one timestamp only, in a stopped, temporary format-4 test's upgraded copy."""
+    table = "club.channel_removal" if removed else "migo_channel.binding"
+    removal = "AND isfinite(b.removed_at) AND b.removed_at >= coalesce(b.linked_at,i.starts_at)" if removed else ""
+    sql = f"""
+        SELECT coalesce((extract(epoch FROM b.linked_at)*1000000)::bigint::text,'unknown') AS migo_confirmation
+        FROM {table} b JOIN migo_channel.intent i USING(tenant_id,account_id,intent_id)
+        WHERE b.intent_id='{UUID(intent)}' AND i.provider='Max'
+          AND (b.linked_at IS NULL OR (b.linked_at >= i.starts_at AND b.linked_at < i.expires_at))
+          {removal};
+    """
+    with installation(root, None, launcher.ROOT) as state:
+        db = root / "data"
+        require(state["format"] == "local-club/5" and not (db / "postmaster.pid").exists(),
+                "Expected a stopped test copy")
+        result = subprocess.run(
+            ["postgres", "--single", "-D", db, "-j", "-c", "default_transaction_read_only=on", "postgres"],
+            input=(sql.strip()+"\n\n").encode("ascii"), cwd=root, env=clean,
+            capture_output=True, timeout=30, check=True)
+    values = re.findall(rb'migo_confirmation = "(unknown|[0-9]+)"', result.stdout)
+    require(len(values) == 1, "Missing, duplicate or invalid confirmation time")
+    return values[0]
 
 
 def credentials(file):
@@ -120,6 +144,7 @@ def create(old, clean, root, linked, version):
                 expected["pending"] = proof
             else:
                 require(post(LINKS, proof, who)["channels"][0]["confirmed"], "Initial link unavailable")
+                expected["imported_intent"] = pending
 
     # Always initialize the old schema with its original Release build.
     enroll = legacy_rows if version == 2 else launcher.enrollment
@@ -221,6 +246,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
         if linked:
             post(LINKS, dict(actor="owner", action="policy", revision=1, allowed=False), owner)
         expected["replacement"] = replacement
+        expected["new_intent"] = pending
         require(lessons() == expected["lessons"], "Removal changed lessons")
 
     def after_restart(port, key):
@@ -251,6 +277,10 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
                     "Link crossed assignments after restart")
         require(current["policy"] == target and current["channels"][0] == expected["replacement"],
                 "Rule or link changed on second restart")
+        if expected["version"] == 4 and not linked:
+            remove = dict(actor="coach", action="remove", provider="Max", revision=1,
+                          version=expected["replacement"]["version"], code=codes[4])
+            require(not post(LINKS, remove, who)["channels"][0]["confirmed"], "Cannot archive new link")
 
     def separate(port, key):
         post, login = staff_client(Club(port, key), codes)
@@ -258,9 +288,18 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
         require(post("", dict(actor="coach"), login(4))["calendar"]["bookings"] == expected["lessons"][0],
                 "Splitting old assignments changed schedule")
 
+    history = expected["version"] == 4 and not rollback
+    if history:
+        require(confirmation_time(root, clean, expected["imported_intent"]) == b"unknown",
+                "Import invented a confirmation time")
     args = SimpleNamespace(append_staff=None, staff_codes=None, database_only=False, port=3137)
     with installation(root, None, launcher.ROOT) as state:
         launcher.run(args, clean, root, state=state, verify=verify)
+    if history:
+        require(confirmation_time(root, clean, expected["imported_intent"], removed=True) == b"unknown",
+                "Removal backdated an imported link")
+        actual_time = confirmation_time(root, clean, expected["new_intent"])
+        require(actual_time != b"unknown", "Fresh confirmation has no timestamp")
     if not rollback:
         before = snapshot(root)
         try:
@@ -275,6 +314,12 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             args.append_staff.write_text(json.dumps({"people": [{"name": "New", "roles": ["coach", "finance"]}]}))
         with installation(root, None, launcher.ROOT) as state:
             launcher.run(args, clean, root, state=state, verify=after_restart)
+        if history:
+            require(confirmation_time(root, clean, expected["imported_intent"], removed=True) == b"unknown",
+                    "Historical confirmation time changed")
+            require(confirmation_time(root, clean, expected["new_intent"], removed=not linked) == actual_time,
+                    "Fresh confirmation time changed during restart or removal")
+            print("Format 4: unknown historical time and exact new timestamp preserved.")
         if legacy and linked:
             change_group(root, clean, codes, unlink=True)
             args.append_staff = args.staff_codes = None
