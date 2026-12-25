@@ -50,10 +50,13 @@ class UpgradeTests(unittest.TestCase):
                 self.marker.write_text(json.dumps(dict(self.state, format=f"local-club/{version}")))
                 self.refused()
 
-    def test_opt_in_matches_exactly_format_three(self):
+    def test_require_exact_flags_for_each_source(self):
         with patch.object(copy, "migrate") as migrate:
             with self.assertRaises(ValueError):
                 copy.upgrade(self.source, self.dest, channels=True)
+            for channels in (True, False):
+                with self.assertRaises(ValueError):
+                    copy.upgrade(self.source, self.dest, accounts=True, channels=channels)
             plain = {k: v for k, v in self.state.items() if k not in copy.CHANNEL_PASSWORDS}
             for version in (2, 3):
                 self.marker.write_text(json.dumps(dict(plain, format=f"local-club/{version}")))
@@ -62,20 +65,46 @@ class UpgradeTests(unittest.TestCase):
                 if version == 2:
                     with self.assertRaises(ValueError):
                         copy.upgrade(self.source, self.dest, channels=True)
+                else:
+                    for channels in (True, False):
+                        with self.assertRaises(ValueError):
+                            copy.upgrade(self.source, self.dest, accounts=True, channels=channels)
             migrate.assert_not_called()
         self.assertFalse(self.dest.exists())
 
-    def test_channel_enrollment_only_on_explicit_three_to_five(self):
+    def test_upgrade_v2_never_enables_channels_by_default(self):
+        old = {k: v for k, v in self.state.items() if k not in copy.CHANNEL_PASSWORDS}
+        old["format"] = "local-club/2"
+        self.marker.write_text(json.dumps(old))
+        with patch.object(copy, "migrate", return_value={}), patch.object(subprocess, "run"), \
+                patch.object(copy, "run") as verify:
+            self.assertEqual(copy.upgrade(self.source, self.dest, accounts=True), 3)
+        verify.assert_called_once()
+        expected = dict(old, format="local-club/3")
+        self.assertEqual(verify.call_args.kwargs["state"], expected)
+        self.assertEqual(reopen(self.dest), expected)
+        self.assertEqual(reopen(self.source), old)
+
+    def test_one_transaction_for_each_route(self):
         result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
         with patch.object(subprocess, "run", return_value=result) as process:
-            for opt_in in (False, True):
-                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=opt_in)
+            for start, target in ((2, 3), (2, 5), (3, 5), (4, 5)):
+                opt_in = start < 4 and target == 5
+                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                     channels=opt_in, accounts=start == 2)
                 block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={start} AND id=".encode(), block)
+                self.assertIn(f"UPDATE club.installation SET format={target} ".encode(), block)
+                self.assertEqual(block.count(b"BEGIN;\n"), 1)
+                self.assertEqual(block.count(b"COMMIT;\n"), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.staff_identity "), int(start == 2))
+                self.assertEqual(block.count(b"DROP COLUMN digest;"), int(start == 2))
+                self.assertEqual(block.count(b"CREATE OR REPLACE FUNCTION club.enroll("), int(start == 2))
                 self.assertEqual(block.count(b"CREATE ROLE channel_writer "), int(opt_in))
                 self.assertEqual(block.count(b"INSERT INTO migo_channel.installation"), int(opt_in))
-                self.assertEqual(block.count(b"DROP FUNCTION club.link_status()"), int(not opt_in))
-                self.assertEqual(block.count(b"CREATE FUNCTION club.link_status()"), 1)
-                self.assertEqual(block.count(b"CREATE TABLE club.channel_removal("), 1)
+                self.assertEqual(block.count(b"DROP FUNCTION club.link_status()"), int(start == 4))
+                self.assertEqual(block.count(b"CREATE FUNCTION club.link_status()"), int(target == 5))
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_removal("), int(target == 5))
                 self.assertEqual(block.count(b";\n\n"), 1)
                 self.assertFalse(b"@" in block or b"-- include " in block)
                 self.assertEqual(set(extra), set(copy.CHANNEL_PASSWORDS) if opt_in else set())
