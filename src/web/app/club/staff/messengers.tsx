@@ -16,7 +16,9 @@ const clubTime = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "Asia/Novosibirsk", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
 
-export function Messengers({ user }: { user: Staff }) {
+export function Messengers({ user, onDenied, onOpen }: {
+  user: Staff; onDenied: () => void; onOpen: () => void;
+}) {
   const panel = useRef<HTMLDialogElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -97,7 +99,12 @@ export function Messengers({ user }: { user: Staff }) {
         }),
       });
       if (controller.signal.aborted) return;
-      if (response.status === 403) { window.location.reload(); return; }
+      if (response.status === 403) {
+        if (input.current) input.current.value = "";
+        panel.current?.close();
+        onDenied();
+        return;
+      }
       if (action === "remove" && (response.status === 400 || response.status === 429)) {
         const refused = await response.json();
         if (controller.signal.aborted) return;
@@ -171,6 +178,7 @@ export function Messengers({ user }: { user: Staff }) {
   const message = notice && <p role="status" tabIndex={-1} ref={result} className={s.result}>{notice.text}</p>;
   return <>
     <button className={s.change} ref={trigger} aria-haspopup="dialog" onClick={() => {
+      onOpen();
       setChannels([]);
       panel.current?.showModal();
       title.current?.focus();
