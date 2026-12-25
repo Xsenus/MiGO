@@ -66,7 +66,12 @@
   .dashboard .sessions { padding: 16px; }
   .sessions .policySummary button { width: 100%; }
 }
-.team .reissue { width: min(34rem, calc(100% - 24px)); }
+.team .reissue, .reissue.recovery { width: min(34rem, calc(100% - 24px)); }
+.recovery { overflow-wrap: anywhere; }
+.recovery .result { color: var(--ring); font-weight: 650; }
+@media (max-width: 37rem) {
+  .reissue.recovery { padding: 18px 16px; }
+}
 .reissue .summary { display: grid; gap: 8px; border-block: 1px solid var(--line); padding-block: 12px; }
 .reissue .summary p { margin: 0; }
 .reissue .verify { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 0; cursor: pointer; }

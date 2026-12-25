@@ -100,6 +100,9 @@ internal static class ClubEndpoints
                 store.MessengerLinks(http,ct)).ExcludeFromDescription();
         if (staff.Enabled && staff.SupportsRemoval)
         {
+            routes.MapPost("/staff/recovery", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.StaffRecovery(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
+                .ExcludeFromDescription();
             routes.MapPost("/staff/channel/settings", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.StaffLoginSettings(http,ct)).ExcludeFromDescription();
             routes.MapPost("/staff/channel/request", (HttpContext http, ClubStore store, CancellationToken ct) =>

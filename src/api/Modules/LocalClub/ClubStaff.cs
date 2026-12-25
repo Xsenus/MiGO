@@ -100,15 +100,17 @@ internal sealed partial class ClubStore
         return new(scope,device,stamp,staff);
     }
 
+    private static async Task RequireWebAccess(NpgsqlTransaction tx, VenueAccess access, CancellationToken ct, bool edit)
+    {
+        if (access.Staff) await RequireStaff(tx.Connection!,edit,ct);
+        if (await PostgresVenueAuthority.ObserveVenueAsync(tx,access.Scope,access.Session,ct) != access.Stamp)
+            throw new ClubFailure("denied");
+    }
+
     private static async Task CommitWeb(NpgsqlTransaction tx, VenueAccess? access, CancellationToken ct, bool edit=false,
         ClubChannelSignIn.Proof? proof=null)
     {
-        if (access is not null)
-        {
-            if (access.Staff) await RequireStaff(tx.Connection!,edit,ct);
-            if (await PostgresVenueAuthority.ObserveVenueAsync(tx,access.Scope,access.Session,ct) != access.Stamp)
-                throw new ClubFailure("denied");
-        }
+        if (access is not null) await RequireWebAccess(tx,access,ct,edit);
         if (proof is not null)
         {
             if (access?.Scope!=proof.Profile || access.Stamp!=proof.Stamp) throw new ClubFailure("denied");
@@ -258,10 +260,11 @@ internal sealed partial class ClubStore
             }
             var admission = await Admit(tx,session,view,ct);
             string name;
-            bool devices, reissue;
+            bool devices, reissue, recovery;
             await using (var person = Query(c,"""
                 SELECT current_setting('club.author'),to_regprocedure('club.personal_devices(uuid,uuid)') IS NOT NULL,
-                    to_regprocedure('club.reissue_roles(text,integer)') IS NOT NULL
+                    to_regprocedure('club.reissue_roles(text,integer)') IS NOT NULL,
+                    to_regclass('club.recovery_policy') IS NOT NULL
                 """))
             await using (var row = await person.ExecuteReaderAsync(ct))
             {
@@ -269,6 +272,7 @@ internal sealed partial class ClubStore
                 name = row.GetString(0);
                 devices = row.GetBoolean(1);
                 reissue = row.GetBoolean(2);
+                recovery = row.GetBoolean(3);
             }
             string[]? roles = null;
             if (target is not null && admission.Scope.SubjectId != target.Account) throw new ClubFailure("denied");
@@ -293,6 +297,7 @@ internal sealed partial class ClubStore
                 ["signedIn"]=true, ["name"]=name, ["actor"]=actor, ["view"]=view.ToString("N")
             };
             if (staff.Channels) result["simulatedChannels"]=true;
+            if (staff.SupportsRemoval && recovery) result["staffRecovery"]=true;
             if (staff.Linked && devices) result["personalDevices"]=true;
             if (actor=="owner" && staff.Linked && reissue) result["staffReissue"]=true;
             if (roles is { Length: > 1 }) result["roles"]=roles;

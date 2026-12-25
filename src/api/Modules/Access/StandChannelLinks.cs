@@ -59,6 +59,10 @@ internal sealed class StandChannelLinks(StandIdentityBoundary boundary, IEnumera
 internal sealed record StandVerifiedSignIn(Guid Tenant, Guid Challenge, StandExternalIdentity Identity,
     DateTimeOffset OccurredAt, DateTimeOffset ExpiresAt);
 
+// Only the pending recovery for this identity can consume this proof.
+internal sealed record StandVerifiedRecovery(Guid Tenant, Guid Challenge, StandExternalIdentity Identity,
+    DateTimeOffset OccurredAt, DateTimeOffset ExpiresAt);
+
 internal sealed class StandChannelVerifier
 {
     private sealed record SignedLaunch(Guid EventId, StandExternalIdentity Identity,
@@ -99,6 +103,15 @@ internal sealed class StandChannelVerifier
         var signed = VerifyLaunch(tenant,$"signin_{challenge:N}",provider,installationId,initData);
         return signed is null ? null : new StandVerifiedSignIn(tenant,challenge,signed.Identity,
             signed.OccurredAt,signed.ExpiresAt);
+    }
+
+    internal StandVerifiedRecovery? VerifyRecovery(Guid tenant, Guid challenge, StandExternalIdentity expected,
+        string? initData)
+    {
+        if (challenge == Guid.Empty || !expected.Valid) return null;
+        var signed = VerifyLaunch(tenant,$"recover_{challenge:N}",expected.Provider,expected.InstallationId,initData);
+        return signed is null || signed.Identity!=expected ? null :
+            new StandVerifiedRecovery(tenant,challenge,expected,signed.OccurredAt,signed.ExpiresAt);
     }
 
     private SignedLaunch? VerifyLaunch(Guid tenant, string expected, StandIdentityProvider provider,

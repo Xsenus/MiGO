@@ -73,7 +73,11 @@ def check_settings(db):
         raise ValueError("Expected unmodified launcher configuration")
 
 
-def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None):
+def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False):
+    if recovery:
+        if accounts or channels or login_settings or device_format is not None or reissue_format is not None:
+            raise ValueError("Use --channel-recovery alone for a format 5 club with owner reissue")
+        return 5, 5
     if reissue_format is not None:
         if accounts or channels or login_settings or device_format is not None or reissue_format not in (3, 5):
             raise ValueError("Use --staff-reissue alone for a format 3 or 5 club")
@@ -91,8 +95,9 @@ def route(accounts, channels, login_settings=False, device_format=None, reissue_
     return (3, 5) if channels else (4, 5)
 
 
-def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None, reissue_format=None):
-    start, target = route(accounts, channels, login_settings, device_format, reissue_format)
+def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
+            reissue_format=None, recovery=False):
+    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -102,7 +107,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if reissue_format:
+    if recovery:
+        sql = sql.replace("-- include channels.sql", resource("channel-recovery.sql"))
+    elif reissue_format:
         sql = sql.replace("-- include channels.sql", resource("staff-reissue.sql"))
     elif device_format:
         sql = sql.replace("-- include channels.sql", resource("staff-devices.sql"))
@@ -110,7 +117,7 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
         sql = sql.replace("-- include channels.sql", resource("channel-login.sql"))
     else:
         sql = sql.replace("-- include channels.sql", resource("upgrade-5.sql") if target == 5 else "")
-    if target == 5 and not (login_settings or device_format or reissue_format):
+    if target == 5 and not (login_settings or device_format or reissue_format or recovery):
         sql = sql.replace("-- include source.sql", resource("upgrade-3.sql" if channels else "upgrade-4.sql"))
         for name in ("link-reader.sql", "channel-removal.sql", "channel-login.sql"):
             sql = sql.replace("-- include " + name, resource(name))
@@ -138,13 +145,14 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     return passwords
 
 
-def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None, reissue_format=None):
+def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
+            reissue_format=None, recovery=False):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
-        start, target = route(accounts, channels, login_settings, device_format, reissue_format)
+        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -159,7 +167,8 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             check_cluster(db)
             check_settings(db)
             extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
-                            login_settings=login_settings, device_format=device_format, reissue_format=reissue_format)
+                            login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
+                            recovery=recovery)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -201,7 +210,12 @@ if __name__ == "__main__":
                         help="Add staff session management to a stopped copy of this format. Use alone.")
     parser.add_argument("--staff-reissue", type=int, choices=(3, 5),
                         help="Add owner-assisted code reissue to a stopped copy of this format. Use alone.")
+    parser.add_argument("--channel-recovery", action="store_true",
+                        help="Add optional recovery to a stopped format 5 copy with owner reissue. Disabled by default.")
     options = parser.parse_args()
+    if options.channel_recovery and (options.channel_links or options.upgrade_accounts or options.login_settings
+                                     or options.staff_devices or options.staff_reissue):
+        parser.error("--channel-recovery runs alone")
     if options.staff_reissue and (options.channel_links or options.upgrade_accounts
                                   or options.login_settings or options.staff_devices):
         parser.error("--staff-reissue runs alone")
@@ -212,9 +226,10 @@ if __name__ == "__main__":
     try:
         result = upgrade(options.source, options.destination, channels=options.channel_links,
                          accounts=options.upgrade_accounts, login_settings=options.login_settings,
-                         device_format=options.staff_devices, reissue_format=options.staff_reissue)
+                         device_format=options.staff_devices, reissue_format=options.staff_reissue,
+                         recovery=options.channel_recovery)
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
         version, _ = route(options.upgrade_accounts, options.channel_links, options.login_settings,
-                           options.staff_devices, options.staff_reissue)
+                           options.staff_devices, options.staff_reissue, options.channel_recovery)
         raise SystemExit(f"Copy not published. Check stopped LocalClub {version}, PG18, Release build and private folders.") from None
     print(f"LocalClub {result} copy verified. Use the original separate codes file. Keep the stopped source for rollback.")
