@@ -83,25 +83,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  stand:
-    name: product-stand
+  services:
+    name: services-and-storage
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    env:
+    env: &build-env
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - &dotnet
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.node-version'
           package-manager-cache: false
-      - name: Install signed PostgreSQL binaries on the disposable runner
+      - &postgres
+        name: Install signed PostgreSQL binaries on the disposable runner
         shell: bash
         run: |
           set -euo pipefail
@@ -127,10 +131,13 @@ jobs:
           version=18.7-1.pgdg24.04+5
           sudo apt-get install -y --no-install-recommends "postgresql-18=$version" "postgresql-client-18=$version"
           /usr/lib/postgresql/18/bin/postgres --version
-      - name: Restore, build and test API
+      - &build
+        name: Restore and build API
         run: |
           dotnet restore MiGO.slnx --locked-mode -m:1
           dotnet build MiGO.slnx -c Release --no-restore --warnaserror -m:1
+      - name: Test API and migration contracts
+        run: |
           dotnet test MiGO.slnx -c Release --no-build --no-restore -m:1
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-catalog
@@ -142,8 +149,6 @@ jobs:
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-promotion
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-holder
           python3 scripts/smoke_api_contract.py
-      - name: Verify the disposable local club and concurrent reservations
-        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
       - name: Test, build and typecheck Web
         working-directory: src/web
         run: |
@@ -246,3 +251,33 @@ jobs:
 
       - name: Prove D6B5 atomic enrolled effects and D6B6 isolated recovery
         run: python3 scripts/probe_enrolled_effects.py --pg-bin /usr/lib/postgresql/18/bin
+
+  club:
+    name: local-club
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
+      - name: Verify the disposable local club and concurrent reservations
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
+
+  # Preserve the combined check even when a prerequisite fails or is skipped.
+  stand:
+    name: product-stand
+    needs: [services, club]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 1
+    steps:
+      - name: Require both isolated suites
+        env:
+          SERVICES: ${{ needs.services.result }}
+          CLUB: ${{ needs.club.result }}
+        run: |
+          test "$SERVICES" = success && test "$CLUB" = success
