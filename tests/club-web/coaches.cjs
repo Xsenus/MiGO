@@ -61,7 +61,9 @@ async function scenario(engine, width) {
     const player = await other();
     await player.goto(base);
     const date = player.locator('input[name=date]').nth(dayIndex);
-    const day = weekdays[new Date(await date.inputValue()).getUTCDay()];
+    const dateValue = await date.inputValue();
+    const day = weekdays[new Date(dateValue).getUTCDay()];
+    const nextDay = weekdays[(new Date(dateValue).getUTCDay()+1)%7];
     const edit = button(page,"Рабочий график · " + trainer);
     await login(page,0);
     await edit.press("Enter");
@@ -69,6 +71,8 @@ async function scenario(engine, width) {
     const start = editor.getByLabel(day + " · Начало");
     await start.selectOption("10");
     await editor.getByLabel(day + " · Конец").selectOption("14");
+    await editor.getByLabel(nextDay + " · Начало").selectOption("14");
+    await editor.getByLabel(nextDay + " · Конец").selectOption("18");
     await audit(page,"editor");
     const save = button(page,"Сохранить график");
     await page.route("**/club/staff/data",async route=>{
@@ -83,6 +87,22 @@ async function scenario(engine, width) {
     await expect(page.getByRole("status")).toContainText("График сохранён");
     await expect(page.getByRole("status")).toBeFocused();
 
+    // Set one exact quote on the owner's screen. The next date has a different shift.
+    const rates = linked ? await page.context().newPage() : null;
+    if (rates) {
+      await rates.goto(base+"/staff");
+      await rates.getByRole("link",{name:"Тарифы кортов"}).click();
+      await rates.locator("[data-rates-ready]").waitFor();
+      await rates.locator("[name=court]").selectOption("1");
+      await rates.locator("[name=from]").fill(dateValue);
+      await rates.locator("[name=through]").fill(dateValue);
+      await rates.locator("[name=start]").selectOption("11");
+      await rates.locator("[name=end]").selectOption("12");
+      await rates.locator("[name=amount]").fill("1575");
+      await rates.locator("[name=coach]").fill("625");
+      await button(rates,"Добавить тариф").press("Enter");
+      await expect(rates.getByRole("status")).toContainText("Тариф добавлен");
+    }
     await player.reload();
     await date.check();
     await player.locator('select[name=coach]').selectOption({label:trainer});
@@ -94,8 +114,42 @@ async function scenario(engine, width) {
     await audit(player,"selection");
     await player.getByRole("button",{name:/К проверке/}).click();
     await expect(player.getByRole("dialog")).toContainText(trainer);
-    await button(player,"Забронировать корт").click();
-    await expect(player.getByRole("article").filter({hasText:trainer})).toContainText("11:00–12:00");
+    // The other browser may already have the same player, time and coach
+    // on a different day. Wait for this write and use its own receipt.
+    const [booked] = await Promise.all([
+      player.waitForResponse(r => r.url()===base+"/gateway" && r.request().postDataJSON()?.command?.action==="book"),
+      button(player,"Забронировать корт").click(),
+    ]);
+    assert.equal(booked.status(),200);
+    const {number} = (await booked.json()).result;
+    assert.match(number,/^MG-\d+$/);
+    const record = player.getByRole("article").filter({hasText:number});
+    await expect(record).toHaveCount(1);
+    await expect(record).toContainText(trainer);
+    await expect(record).toContainText("11:00–12:00");
+    const price = /2\s?200\s?₽/;
+    const payments = [];
+    let receipt;
+    if (rates) {
+      await expect(record).toContainText(price);
+      player.on("request", r => {
+        if (r.url()===base+"/gateway" && r.method()==="POST" && r.postDataJSON().command?.action==="pay")
+          payments.push(r.postDataJSON());
+      });
+      await button(record,"Оплатить").click();
+      const [paid] = await Promise.all([
+        player.waitForResponse(r => r.url()===base+"/gateway" && r.request().postDataJSON()?.command?.action==="pay"),
+        button(player,"Подтвердить тестовую оплату").click(),
+      ]);
+      assert.equal(paid.status(),200);
+      receipt = (await paid.json()).result;
+      assert.equal(receipt.number,number);
+      await expect(record).toContainText("Оплачено");
+      await button(rates,"Завершить").click();
+      await button(rates,"Подтвердить завершение").click();
+      await expect(rates.getByRole("status")).toContainText("Тариф завершён");
+      await rates.close();
+    }
     await edit.press("Enter");
     await start.selectOption("0");
     await save.press("Enter");
@@ -112,7 +166,30 @@ async function scenario(engine, width) {
     await week.nth(dayIndex).press("Enter");
     await expect(week.nth(dayIndex)).toHaveAttribute("aria-pressed","true");
     await expect(week.nth(dayIndex)).toContainText("10:00–14:00");
-    await expect(coach.getByRole("article")).toContainText("11:00–12:00");
+    const lesson = coach.getByRole("article");
+    await expect(lesson).toHaveCount(1);
+    await expect(lesson).toContainText(number);
+    await expect(lesson).toContainText("11:00–12:00");
+    const original = await lesson.innerText();
+    async function checkReturn() {
+      const current = week.nth(dayIndex), next = week.nth(dayIndex+1);
+      await next.press("Enter");
+      await expect(next).toBeFocused();
+      await expect(next).toHaveAttribute("aria-pressed","true");
+      await expect(next).toContainText("14:00–18:00");
+      await expect(next).toContainText("Занятий · 0");
+      await expect(current).toHaveAttribute("aria-pressed","false");
+      await expect(lesson).toHaveCount(0);
+      await expect(coach.getByText("На этот день записей нет.")).toBeVisible();
+      await current.press("Enter");
+      await expect(current).toBeFocused();
+      await expect(current).toHaveAttribute("aria-pressed","true");
+      await expect(current).toContainText("10:00–14:00");
+      await expect(current).toContainText("Занятий · 1");
+      await expect(lesson).toHaveCount(1);
+      assert.equal(await lesson.innerText(),original);
+    }
+    await checkReturn();
     await audit(coach,"week");
     if (linked) {
       // Switch in one tab while the other is showing the personal schedule,
@@ -142,8 +219,33 @@ async function scenario(engine, width) {
       await week.nth(dayIndex).press("Enter");
       await expect(week.nth(dayIndex)).toContainText("10:00–14:00");
       await expect(coach.getByRole("article")).toContainText("11:00–12:00");
+      await checkReturn();
       await audit(coach,"restored");
       await dashboard.close();
+    }
+    // Re-read the same day. An empty grid must not count as a busy trainer.
+    await player.reload();
+    await date.check();
+    await player.locator('select[name=coach]').selectOption({label:trainer});
+    await expect(player.getByText(trainer+" · 10:00–14:00",{exact:true})).toBeVisible();
+    await expect(player.locator('input[name=slot][value="12:00-1"]')).toBeEnabled();
+    await expect(player.locator('input[name=slot][value^="11:00-"]')).toHaveCount(0);
+    await expect(record).toContainText(number);
+    if (linked) {
+      await expect(record).toContainText(price);
+      await expect(record).toContainText("Оплачено");
+      await expect(button(record,"Оплатить")).toHaveCount(0);
+      assert.equal(payments.length,1);
+      const {actor,run,command} = payments[0];
+      const check = await player.request.post(base+"/gateway",{
+        headers:{Origin:new URL(base).origin},data:{actor,run,lookup:command},
+      });
+      assert.equal(check.status(),200);
+      const result = await check.json();
+      assert.deepEqual(result.result,receipt);
+      const paid = result.calendar.bookings.find(b => b.number===number);
+      assert.deepEqual([paid.date,paid.start,paid.court,paid.price,paid.payment],[dateValue,"11:00",1,220000,"paid"]);
+      await audit(player,"paid");
     }
     const peer = await other();
     await login(peer,5);
