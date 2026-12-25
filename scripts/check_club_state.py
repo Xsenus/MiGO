@@ -238,6 +238,89 @@ def linked_roles(post, owner, admin, code, namesake, saved):
     saved.extend([fresh, restored, schedule["bookings"]])
 
 
+def check_staff_update(run, args, clean, repo, root, access, team, lessons, check_extra, paid):
+    """Update an isolated copy while the primary coach is suspended. Keep the original for resume."""
+    from uuid import uuid4
+    from upgrade_local_club import upgrade
+
+    stage, target = root.parent / "with-channels", root.parent / "updated"
+    settings = "/staff/channel/settings"
+    rules = dict(revision=2, rules=["Max/admin/code"], temporary=False)
+    links, recovery = "/staff/links", "/staff/recovery"
+    pair = dict(actor="finance", provider="Telegram")
+    saved = {}
+
+    def prepare(port, key):
+        post, login = staff_client(Club(port, key), access)
+        owner = login(0)
+        check_roster(team, post("/staff", dict(action="team"), owner)["members"])
+        require(post(settings, dict(action="save", revision=1, rules=rules["rules"]), owner) == rules,
+                "Failed to save sign-in preference")
+        post(links, dict(actor="owner", action="policy", revision=1, allowed=False), owner)
+        money = post("/staff", dict(action="login", assignment="finance", code=access[4]))
+        require(not post("/staff", dict(action="current"), money).get("staffRecovery"), "Expected partial update")
+        pending = post(links, dict(pair, action="start", request=str(uuid4())), money)["channels"][1]
+        binding = post(links, dict(pair, action="simulate", intent=pending["intent"]), money)
+        require(binding["policy"] == dict(allowed=False, revision=2) and binding["channels"][1]["confirmed"],
+                "Missing initial channel or removal rule")
+        saved.update(binding=binding, old=money)
+
+    def verify(port, key):
+        api = Club(port, key)
+        post, login = staff_client(api, access)
+        owner = login(0)
+        post("/staff", dict(action="current"), saved["old"], 403)
+        require(post(settings, dict(action="options")) == rules, "Update reset existing login choices")
+        before = post("/staff", dict(action="team"), owner)["members"]
+        check_roster(saved.get("restored", team), before)
+        select = dict(action="login", code=saved.get("code", access[4]))
+        money = post("/staff", dict(select, assignment="finance"))
+        require(post(links, dict(action="status", actor="finance"), money) == saved["binding"],
+                "Updated copy lost the binding or removal rule")
+        policy = post(recovery, dict(action="policy", actor="finance"), money)
+        if "code" not in saved:
+            require(policy == dict(allowed=False, revision=1), "Recovery must be off after an update")
+            post("/staff", dict(select, assignment="coach"), expected=403)
+            admin = post("/staff", dict(select, assignment="admin"))
+            preview = dict(pair, action="preview", version=saved["binding"]["channels"][1]["version"])
+            post(recovery, preview, money, 403)
+            post(recovery, dict(actor="owner", action="save", allowed=True, revision=1, code=access[0]), owner)
+            review = post(recovery, preview, money)
+            require([(m["role"], m["enabled"]) for m in review["members"]] ==
+                    [("admin", True), ("coach", False), ("finance", True)], "Wrong recovery scope on copy")
+            confirm = dict(preview, action="simulate", request=review["request"], confirmed=True)
+            saved["code"] = post(recovery, confirm, money)["code"]
+            for prior in (money, admin):
+                post("/staff", dict(action="current"), prior, 403)
+            select["code"] = saved["code"]
+            post("/staff", dict(select, assignment="coach"), expected=403)
+            check_roster(team, post("/staff", dict(action="team"), owner)["members"])
+            primary = next(m for m in team if m["person"] == 5)
+            resume = dict(action="access", person=5, role="coach", enabled=True, revision=primary["revision"])
+            saved["restored"] = post("/staff", resume, owner)["members"]
+            check_roster([dict(m, enabled=True, revision=m["revision"]+1) if m is primary else m for m in team],
+                         saved["restored"])
+        else:
+            require(policy == dict(allowed=True, revision=2), "Owner opt-in lost on restart")
+        for i in (2, 4, 6):
+            login(i, 403)
+        trainer = post("/staff", dict(select, assignment="coach"))
+        require(post("", dict(actor="coach"), trainer)["calendar"]["bookings"] == lessons,
+                "Wrong personal schedule after recovery")
+        check_extra(port, key)
+        customer_login(api, post, "player")
+        verify_tariff(api, post, owner, paid)
+
+    require(upgrade(root, stage, channels=True) == 5, "Channel copy failed")
+    with installation(stage, None, repo) as state:
+        run(args, clean, stage, state=state, verify=prepare)
+    require(upgrade(stage, target, staff_format=5) == 5, "Staff update failed")
+    for _ in range(2):
+        with installation(target, None, repo) as state:
+            run(args, clean, target, state=state, verify=verify)
+    print("D2 3 to 5: prior policy, 3 roles, suspended coach, recovery, both schedules and paid receipt OK.")
+
+
 def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster, extra_codes, lesson, paid_tariff):
     """Use only the synthetic club above. Exercise the real private issuer with no HTTP during maintenance."""
     launcher = sys.modules[run.__module__]
@@ -454,6 +537,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
     change((0, 4, 7), unlink=True, refuse=True)
     change((0, 4, 2))
     serve(joined)
+    check_staff_update(run, args, clean, repo, root, access, separate[4], separate[2], check_extra, paid_tariff)
     change((0, 4, 2), unlink=True, refuse=True)
     serve(resume_primary)
     change((0, 4, 2), unlink=True)

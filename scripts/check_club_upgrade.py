@@ -18,7 +18,7 @@ from check_club_staff import staff_client
 from check_club_state import check_roster
 from check_local_club import Club, choice, command, find, require
 from club_state import installation, reopen
-from upgrade_local_club import upgrade
+from upgrade_local_club import StaffAlreadyCurrent, upgrade
 
 STATUS = dict(actor="coach", action="status")
 LINKS = "/staff/links"
@@ -80,7 +80,7 @@ def change_group(root, clean, access, *, unlink=False):
         launcher.run(args, clean, root, state=state)
 
 
-def create(old, clean, root, linked, version):
+def create(old, clean, root, linked, version, *, paid_lessons=False):
     file = root.with_suffix(".txt")
     roster = launcher.ROOT / "tests/club-web/linked-roster.json" if version == 3 else None
     if version == 2:
@@ -101,7 +101,7 @@ def create(old, clean, root, linked, version):
             expected["team"] = post("/staff", pause, owner)["members"]
             login(7, 403)
         board = post("", dict(actor="admin"), admin)
-        if version == 2:
+        if version == 2 or paid_lessons:
             day = board["calendar"]["days"][4]
             band = {"from": day, "through": day, "days": [date.fromisoformat(day).isoweekday()],
                     "court": 1, "start": 15, "end": 16, "price": 157500 if linked else 141000, "coach": 62500}
@@ -115,7 +115,7 @@ def create(old, clean, root, linked, version):
         for coach, court, customer in ((5, 1, "player"), (6, 2, "guest")):
             lesson = command("book", coachId=coach, customer=customer, **choice(cal, cal["days"][4], "15:00", court, True))
             receipt = post("", dict(actor="admin", run=board["run"], command=lesson), admin)["result"]
-            if version == 2:
+            if version == 2 or paid_lessons:
                 payment = command("pay", find(api.read(customer), receipt))
                 paid = api.post(customer, payment)
                 receipt = paid["result"]
@@ -179,7 +179,7 @@ def create(old, clean, root, linked, version):
     return expected, access
 
 
-def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devices=False, reissue=False):
+def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devices=False, reissue=False, complete=False):
     expected, codes = original
     channels = reopen(root)["format"] in ("local-club/4", "local-club/5")
     legacy = expected["version"] == 2
@@ -224,9 +224,10 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
             if not rollback and channels:
                 require(not any(row["confirmed"] or row["intent"] for row in post(LINKS, STATUS, native)["channels"]),
                         "Unrelated coach inherited a channel")
+        if expected["payments"]:
+            replay(api, post, owner)
         if legacy:
             login(7, 403)
-            replay(api, post, owner)
             if not linked and not rollback:
                 post("/staff", dict(action="login", assignment="finance", code=codes[4]), expected=403)
                 post("/staff", dict(action="login", assignment="coach", code=codes[6]), expected=403)
@@ -237,7 +238,13 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
             return [post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
 
         require(lessons() == expected["lessons"], "Personal schedule changed")
-        if devices:
+        if complete:
+            current = post("/staff", dict(action="current"), who)
+            require(bool(current.get("staffRecovery")) == channels, "Unexpected channel recovery state")
+            if channels:
+                policy = post("/staff/recovery", dict(action="policy", actor="coach"), who)
+                require(policy == dict(revision=1, allowed=False), "Automatic opt-in during upgrade")
+        if devices or complete:
             listing = dict(actor="coach", action="list")
             endpoint = "/staff/devices"
             require(post("/staff", dict(action="current"), who).get("personalDevices"), "Feature unavailable")
@@ -301,8 +308,9 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
         api = Club(port, key)
         post, login = staff_client(api, codes)
         who, peer = profile(post, codes[4]), login(5)
-        if legacy:
+        if expected["payments"]:
             replay(api, post, login(0))
+        if legacy:
             login(7, 403)
             extra, = credentials(args.staff_codes)
             picked = post("/staff", dict(action="login", code=extra))
@@ -313,7 +321,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
             post("/report", dict(actor="finance"), finance)
         require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
                 == expected["lessons"], "Lost lesson on second restart")
-        if reissue:
+        if reissue or complete:
             owner = login(0)
             require(post("/staff", dict(action="current"), owner).get("staffReissue"), "Missing reissue on copy")
             preview = dict(action="preview", person=7 if linked else 5, role="finance" if linked else "coach", revision=1)
@@ -333,6 +341,8 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
             who = profile(post, new)
             require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, peer)]
                     == expected["lessons"], "Reissue changed schedules")
+            if complete:
+                replay(api, post, owner)
             require(post("/staff/devices", dict(actor="coach", action="list"), who)["others"] == [],
                     "Copy lost session management or kept a prior session")
         if not channels:
@@ -377,10 +387,13 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
     if not rollback:
         before = snapshot(root)
         try:
-            upgrade(root, root.with_suffix(".again"), login_settings=channels and not (devices or reissue),
+            upgrade(root, root.with_suffix(".again"), login_settings=channels and not (devices or reissue or complete),
+                    staff_format=expected["version"] if complete else None,
                     device_format=expected["version"] if devices else None,
                     reissue_format=expected["version"] if reissue else None)
-        except ValueError:
+        except ValueError as error:
+            if complete:
+                require(isinstance(error, StaffAlreadyCurrent), "Unexpected reason for refusing a complete club")
             require(not root.with_suffix(".again").exists() and snapshot(root) == before, "Repeat changed club")
         else:
             raise AssertionError("Repeated upgrade accepted")
@@ -468,19 +481,21 @@ def verify_paused_reissue(source, old, clean, original):
     print("Suspended coach, active finance, reissue, restart, explicit resume and personal lessons OK.")
 
 
-def check(old, version, devices=False, reissue=False):
-    from_three = version == 3 and not (devices or reissue)
+def check(old, version, devices=False, reissue=False, complete=False):
+    from_three = version == 3 and not (devices or reissue or complete)
     feature = dict(login_settings=version == 5)
     if devices:
         feature = dict(device_format=version)
     if reissue:
         feature = dict(reissue_format=version)
+    if complete:
+        feature = dict(staff_format=version)
     clean = launcher.clean_environment()
     with TemporaryDirectory(prefix="migo-upgrade-test-") as tmp:
         base = Path(tmp).resolve()
         one, two = base / "one", base / "two"
-        left = create(old, clean, one, True, version)
-        right = create(old, clean, two, False, version)
+        left = create(old, clean, one, True, version, paid_lessons=complete)
+        right = create(old, clean, two, False, version, paid_lessons=complete)
         before = [snapshot(one), snapshot(two)]
         mixed = base / "mixed"
         shutil.copytree(two, mixed)
@@ -498,7 +513,9 @@ def check(old, version, devices=False, reissue=False):
         for source, own, other in ((one, left, right), (two, right, left)):
             target = base / (source.name + "-upgraded")
             try:
-                if reissue:
+                if complete:
+                    upgrade(source, target, staff_format=5 if version == 3 else 3)
+                elif reissue:
                     upgrade(source, target, reissue_format=5 if version == 3 else 3)
                 elif devices:
                     upgrade(source, target, device_format=5 if version == 3 else 3)
@@ -515,7 +532,7 @@ def check(old, version, devices=False, reissue=False):
                 wanted = 3 if not channels and version in (2, 3) else 5
                 require(result == wanted and reopen(target)["format"] == f"local-club/{wanted}", "Wrong target")
                 print(f"Stopped copy {version} to {result} plus verification: {monotonic()-start:.2f}s")
-                verify_copy(target, clean, own, other, source == one, devices=devices, reissue=reissue)
+                verify_copy(target, clean, own, other, source == one, devices=devices, reissue=reissue, complete=complete)
         if reissue:
             verify_paused_reissue(one, old, clean, left)
         require(before == [snapshot(one), snapshot(two)], "Source changed")
@@ -624,7 +641,12 @@ if __name__ == "__main__":
     builds.add_argument("--reissue-v3-repo", type=Path)
     builds.add_argument("--reissue-v5-repo", type=Path)
     builds.add_argument("--recovery-v5-repo", type=Path)
+    builds.add_argument("--complete-v3-repo", type=Path)
+    builds.add_argument("--complete-v5-repo", type=Path)
     args = parser.parse_args()
+    for version, repo in ((3, args.complete_v3_repo), (5, args.complete_v5_repo)):
+        if repo:
+            check(repo.resolve(strict=True), version, complete=True)
     if args.recovery_v5_repo:
         check_channel_recovery(args.recovery_v5_repo.resolve(strict=True))
     for version, repo in ((3, args.reissue_v3_repo), (5, args.reissue_v5_repo)):

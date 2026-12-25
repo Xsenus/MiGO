@@ -132,6 +132,51 @@ class UpgradeTests(unittest.TestCase):
                 self.assertNotIn(b"CREATE FUNCTION club.personal_devices", block)
                 self.assertEqual(block.count(b"COMMIT;"), 1)
 
+    def test_staff_bundle_keeps_format_and_never_implicitly_enables_channels(self):
+        for option in ("login_settings", "accounts", "channels", "device_format", "reissue_format", "recovery"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "staff_format": 5},
+                                  **{option: 5 if option.endswith("_format") else True}))
+        for invalid in (2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, staff_format=invalid)
+        with self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest, staff_format=5)
+        self.assertFalse(self.dest.exists())
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, staff_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, staff_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={version} AND id=".encode(), block)
+                self.assertEqual(block.count(b"COMMIT;"), 1)
+                self.assertEqual(block.count(b";\n\n"), 1)
+                self.assertFalse(b"@" in block or b"-- include " in block)
+                self.assertNotIn(b"CREATE ROLE channel_writer", block)
+                self.assertNotIn(b"CREATE TABLE club.staff_identity ", block)
+                self.assertEqual(block.count(b"CREATE FUNCTION club.personal_devices"), 1)
+                self.assertEqual(block.count(b"CREATE FUNCTION club.reissue_code"), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_login "), int(version == 5))
+                self.assertEqual(block.count(b"CREATE FUNCTION club.recover_code"), int(version == 5))
+                if version == 5:
+                    self.assertLess(block.index(b"CREATE TABLE club.staff_code_change"),
+                                    block.index(b"ALTER TABLE club.staff_code_change ADD COLUMN recovery_provider"))
+
+    def test_staff_update_distinguishes_complete_from_failed_without_publishing(self):
+        self.marker.write_text(json.dumps(dict(self.state, format="local-club/5")))
+        for message, failure in ((b"ERROR: Staff modules already installed", copy.StaffAlreadyCurrent),
+                                 (b"ERROR: Unexpected staff modules", ValueError), (b"", ValueError)):
+            result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=message)
+            with self.subTest(message=message), patch.object(subprocess, "run", return_value=result), \
+                    patch.object(copy, "run") as verify, self.assertRaises(ValueError) as error:
+                copy.upgrade(self.source, self.dest, staff_format=5)
+            self.assertIs(type(error.exception), failure)
+            verify.assert_not_called()
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(list(self.root.glob(".migo-copy-*")))
+
     def test_one_transaction_for_each_route(self):
         result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
         with patch.object(subprocess, "run", return_value=result) as process:

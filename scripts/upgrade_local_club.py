@@ -18,6 +18,10 @@ from run_local_club import ROOT, clean_environment, run
 SQL = ROOT / "infra/local-club"
 
 
+class StaffAlreadyCurrent(ValueError):
+    """The copy needs no additional staff modules."""
+
+
 def plain(path):
     info = path.lstat()
     if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -73,31 +77,22 @@ def check_settings(db):
         raise ValueError("Expected unmodified launcher configuration")
 
 
-def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False):
-    if recovery:
-        if accounts or channels or login_settings or device_format is not None or reissue_format is not None:
-            raise ValueError("Use --channel-recovery alone for a format 5 club with owner reissue")
-        return 5, 5
-    if reissue_format is not None:
-        if accounts or channels or login_settings or device_format is not None or reissue_format not in (3, 5):
-            raise ValueError("Use --staff-reissue alone for a format 3 or 5 club")
-        return reissue_format, reissue_format
-    if device_format is not None:
-        if accounts or channels or login_settings or device_format not in (3, 5):
-            raise ValueError("Use --staff-devices alone for a format 3 or 5 club")
-        return device_format, device_format
-    if login_settings:
-        if accounts or channels:
-            raise ValueError("Use --login-settings alone for an earlier format 5 club")
-        return 5, 5
+def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
+          staff_format=None):
+    additions = [v for v in (device_format, reissue_format, staff_format,
+                             5 if recovery else None, 5 if login_settings else None) if v is not None]
+    if additions:
+        if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
+            raise ValueError("Use one same-format option alone for LocalClub 3 or 5")
+        return additions[0], additions[0]
     if accounts:
         return 2, 5 if channels else 3
     return (3, 5) if channels else (4, 5)
 
 
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False):
-    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery)
+            reissue_format=None, recovery=False, staff_format=None):
+    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -107,7 +102,13 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if recovery:
+    if staff_format:
+        bundle = resource("upgrade-staff.sql")
+        for name in ("staff-devices.sql", "staff-reissue.sql", "channel-login.sql", "channel-recovery.sql"):
+            body = "NULL;" if target == 3 and name.startswith("channel-") else resource(name)
+            bundle = bundle.replace("-- include " + name, body)
+        sql = sql.replace("-- include channels.sql", bundle)
+    elif recovery:
         sql = sql.replace("-- include channels.sql", resource("channel-recovery.sql"))
     elif reissue_format:
         sql = sql.replace("-- include channels.sql", resource("staff-reissue.sql"))
@@ -117,7 +118,7 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
         sql = sql.replace("-- include channels.sql", resource("channel-login.sql"))
     else:
         sql = sql.replace("-- include channels.sql", resource("upgrade-5.sql") if target == 5 else "")
-    if target == 5 and not (login_settings or device_format or reissue_format or recovery):
+    if target == 5 and start != target:
         sql = sql.replace("-- include source.sql", resource("upgrade-3.sql" if channels else "upgrade-4.sql"))
         for name in ("link-reader.sql", "channel-removal.sql", "channel-login.sql"):
             sql = sql.replace("-- include " + name, resource(name))
@@ -141,18 +142,20 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if staff_format and b"Staff modules already installed" in (result.stderr or b""):
+            raise StaffAlreadyCurrent("All staff modules for this format are already installed")
         raise ValueError("PostgreSQL did not confirm the upgrade")
     return passwords
 
 
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False):
+            reissue_format=None, recovery=False, staff_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
-        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery)
+        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -168,7 +171,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             check_settings(db)
             extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
                             login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
-                            recovery=recovery)
+                            recovery=recovery, staff_format=staff_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -212,24 +215,21 @@ if __name__ == "__main__":
                         help="Add owner-assisted code reissue to a stopped copy of this format. Use alone.")
     parser.add_argument("--channel-recovery", action="store_true",
                         help="Add optional recovery to a stopped format 5 copy with owner reissue. Disabled by default.")
+    parser.add_argument("--complete-staff", type=int, choices=(3, 5),
+                        help="Install only missing staff modules on a copy. Keep the same format and policies.")
     options = parser.parse_args()
-    if options.channel_recovery and (options.channel_links or options.upgrade_accounts or options.login_settings
-                                     or options.staff_devices or options.staff_reissue):
-        parser.error("--channel-recovery runs alone")
-    if options.staff_reissue and (options.channel_links or options.upgrade_accounts
-                                  or options.login_settings or options.staff_devices):
-        parser.error("--staff-reissue runs alone")
-    if options.staff_devices and (options.channel_links or options.upgrade_accounts or options.login_settings):
-        parser.error("--staff-devices runs alone")
-    if options.login_settings and (options.channel_links or options.upgrade_accounts):
-        parser.error("--login-settings runs alone for an earlier format 5 club")
+    flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
+                 login_settings=options.login_settings, device_format=options.staff_devices,
+                 reissue_format=options.staff_reissue, recovery=options.channel_recovery,
+                 staff_format=options.complete_staff)
     try:
-        result = upgrade(options.source, options.destination, channels=options.channel_links,
-                         accounts=options.upgrade_accounts, login_settings=options.login_settings,
-                         device_format=options.staff_devices, reissue_format=options.staff_reissue,
-                         recovery=options.channel_recovery)
+        version, _ = route(**flags)
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        result = upgrade(options.source, options.destination, **flags)
+    except StaffAlreadyCurrent:
+        raise SystemExit("Staff modules are up to date for this format. No copy created.") from None
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
-        version, _ = route(options.upgrade_accounts, options.channel_links, options.login_settings,
-                           options.staff_devices, options.staff_reissue, options.channel_recovery)
         raise SystemExit(f"Copy not published. Check stopped LocalClub {version}, PG18, Release build and private folders.") from None
     print(f"LocalClub {result} copy verified. Use the original separate codes file. Keep the stopped source for rollback.")
