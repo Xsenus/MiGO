@@ -4,11 +4,14 @@ from copy import copy
 import json
 from pathlib import Path
 import re
+import sys
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from uuid import uuid4
 
 from check_club_staff import staff_client
-from check_local_club import Club, require
+from check_local_club import Club, choice, command, find, require
 from club_state import installation
 
 
@@ -18,17 +21,115 @@ def check_links(run, options, clean, repo):
     status = dict(actor="coach", action="status")
     start = dict(actor="coach", action="start", provider="Max", request=str(uuid4()))
     first = []
+    lessons = []
+
+    def concurrent(post, *operations):
+        ready = Barrier(len(operations), timeout=5)
+
+        def invoke(operation):
+            ready.wait()
+            return post(path, *operation)
+
+        with ThreadPoolExecutor(len(operations)) as pool:
+            return list(pool.map(invoke, operations))
 
     def max_row(reply):
         rows = reply["channels"]
         require([r["provider"] for r in rows] == ["Max", "Telegram"] and
-                all(set(r) == {"provider", "confirmed", "intent", "expires"} for r in rows), "Unexpected projection")
+                all(set(r) == {"provider", "confirmed", "intent", "expires", "version"} and
+                    bool(r["version"]) == r["confirmed"] for r in rows), "Unexpected projection")
         return rows[0]
 
     def fresh(reply):
         max_row(reply)
         require(not any(r["confirmed"] or r["intent"] or r["expires"] for r in reply["channels"]),
                 "Unexpected pending or inherited binding")
+
+    def disconnect(post, login, codes, coach, observer, pending, finance, financial, telegram):
+        owner = login(0)
+        admin = login(2)
+        board = post("", dict(actor="admin"), admin)
+        day = board["calendar"]["days"][4]
+        for person, court, who in [(4, 1, coach), (2, 2, login(1))]:
+            book = command("book", coachId=person, customer="player" if court == 1 else "guest",
+                           **choice(board["calendar"], day, "15:00", court, True))
+            receipt = post("", dict(actor="admin", run=board["run"], command=book), admin)["result"]
+            personal = post("", dict(actor="coach"), who)["calendar"]
+            require(find(personal, receipt)["coachId"] == person, "Missing lesson before removal")
+            lessons.append(personal["bookings"])
+        current = post(path, status, coach)
+        require(current["policy"] == dict(allowed=True, revision=1), "Wrong default club rule")
+        version = max_row(current)["version"]
+        require(version and version == max_row(post(path, status, observer))["version"], "Different versions")
+        # No change of identity, version, provider, policy, or view is accepted.
+        remove = dict(actor="coach", action="remove", provider="Max", version=version, code=codes[-1], revision=1)
+        policy = dict(actor="owner", action="policy", revision=1, allowed=False)
+        post(path, dict(policy, actor="coach"), coach, 403)
+        post(path, dict(policy, actor="finance"), finance, 403)
+        post(path, dict(remove, code=None), coach, 400)
+        post(path, dict(remove, version=None), coach, 400)
+        post(path, dict(remove, intent=pending["intent"]), coach, 400)
+        post(path, dict(remove, actor="finance"), finance, 409)
+        post(path, dict(remove, provider="Telegram"), coach, 409)
+        post(path, remove, (coach[0], observer[1]), 403)
+        for code in (codes[0], codes[1], "wrong"):
+            require(post(path, dict(remove, code=code), coach, 400)["error"] == "wrong", "Recheck failed")
+        require(post(path, status, coach) == current, "Refusal mutated a binding")
+        require(post(path, policy, owner)["policy"] == dict(allowed=False, revision=2), "Owner policy")
+        post(path, policy, owner, 409)
+        post(path, remove, coach, 409)
+        post(path, dict(remove, revision=2), observer, 409)
+        require(max_row(post(path, status, coach))["version"] == version, "Policy detached a profile")
+        require(post(path, dict(policy, allowed=True, revision=2), owner)["policy"] ==
+                dict(allowed=True, revision=3), "Restore policy")
+        post(path, remove, coach, 409)
+        remove["revision"] = 3
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(lambda device: post(path, remove, device, (200, 409)), (coach, observer)))
+        require(sum("channels" in r for r in outcomes) == 1, "Two concurrent removals succeeded")
+        fresh(post(path, status, observer))
+        require(post("", dict(actor="coach"), observer)["calendar"]["bookings"] == lessons[0],
+                "Removal changed lessons")
+        post(path, pending, observer, 409)
+        require(post(path, status, coach)["channels"][1] == telegram, "Lost other provider")
+        require(max_row(post(path, dict(status, actor="finance"), finance)) == financial, "Lost other role")
+        again = max_row(post(path, dict(start, request=str(uuid4())), coach))
+        relink = dict(actor="coach", action="simulate", provider="Max", intent=again["intent"])
+        result = max_row(post(path, relink, coach))
+        require(result["confirmed"] and result["version"] != version, "Reused old binding")
+        post(path, remove, coach, 409)
+        require(max_row(post(path, status, coach)) == result, "Stale request removed replacement")
+        # A concurrent prohibition cannot undo an already committed removal,
+        # and a refused removal must preserve the exact previous link.
+        latest = dict(remove, version=result["version"])
+        decision, change = concurrent(post, (latest, coach, (200, 409)), (dict(policy, revision=3), owner))
+        closed = post(path, status, coach)
+        require(closed["policy"] == change["policy"] == dict(allowed=False, revision=4), "Lost owner decision")
+        if "channels" in decision:
+            require(decision["policy"] == dict(allowed=True, revision=3) and
+                    max_row(decision) == max_row(closed) == dict(provider="Max", confirmed=False,
+                                                                 intent=None, expires=None, version=None),
+                    "Committed disconnection did not survive the rule change")
+        else:
+            require(decision == {"error": "stale"} and max_row(closed) == result, "Refusal changed link")
+        require(closed["channels"][1] == telegram and
+                max_row(post(path, dict(status, actor="finance"), finance)) == financial and
+                post("", dict(actor="coach"), coach)["calendar"]["bookings"] == lessons[0],
+                "Concurrent decision changed another profile or lesson")
+        require(post(path, dict(policy, allowed=True, revision=4), owner)["policy"] ==
+                dict(allowed=True, revision=5), "Failed to reopen after concurrent decisions")
+        post(path, latest, coach, 409)
+        if "channels" in decision:
+            new = max_row(post(path, dict(start, request=str(uuid4())), coach))
+            replacement = max_row(post(path, dict(relink, intent=new["intent"]), coach))
+            require(replacement["confirmed"] and replacement["version"] not in (version, result["version"]),
+                    "A retired link version was reused")
+            post(path, dict(latest, revision=5), coach, 409)
+            require(max_row(post(path, status, coach)) == replacement, "Old version removed fresh profile")
+        require(post(path, dict(policy, revision=5), owner)["policy"] == dict(allowed=False, revision=6),
+                "Final prohibition missing")
+        print("D2 simultaneous policy and disconnect:", "removal first" if "channels" in decision else "rule first")
+        print("D2 disconnect: code, owner rule, stale policy, competing devices, prior intent, roles and relink OK.")
 
     def verify(port, key):
         codes = re.findall(r"^[0-9a-f]{24}$", file.read_text(encoding="utf-8"), re.MULTILINE)
@@ -42,6 +143,8 @@ def check_links(run, options, clean, repo):
                 "Messenger support changed the role selection contract")
         fresh(post(path, status, other))
         if first:
+            expected = dict(allowed=False, revision=6) if same_club else dict(allowed=True, revision=1)
+            require(post(path, status, coach)["policy"] == expected, "Policy not isolated after restart")
             old, proof, pending = first
             post(path, status, old, 403)
             post(path, proof, coach, 409)
@@ -50,6 +153,8 @@ def check_links(run, options, clean, repo):
             require(row["confirmed"] == same_club and not row["intent"] and not second["intent"]
                     and not second["confirmed"], "Wrong restored profile")
             if same_club:
+                require([post("", dict(actor="coach"), who)["calendar"]["bookings"] for who in (coach, other)]
+                        == lessons, "Trainer schedules changed after relinking and restart")
                 another = dict(start, provider="Telegram", request=str(uuid4()))
                 intent = post(path, another, coach)["channels"][1]["intent"]
                 approved = post(path, dict(pending, intent=intent), coach)
@@ -89,12 +194,18 @@ def check_links(run, options, clean, repo):
         post(path, proof, coach, 403)
         post(path, dict(proof, actor="finance"), switched, 409)
         fresh(post(path, dict(status, actor="finance"), switched))
-        current = max_row(post(path, dict(start, request=str(uuid4())), second_device))
-        proof = dict(confirm, intent=current["intent"])
-        with ThreadPoolExecutor(2) as pool:
-            replies = list(pool.map(lambda _: post(path, proof, second_device, (200, 409)), range(2)))
-        require(sum("channels" in r for r in replies) == 1 and
-                max_row(post(path, status, second_device))["confirmed"], "Expected one confirmed link")
+        observer = post("/staff", dict(action="login", code=codes[-1], assignment="coach"))
+        previous = max_row(post(path, dict(start, request=str(uuid4())), observer))
+        before_approval = post(path, dict(start, request=str(uuid4())), second_device)
+        proof = dict(confirm, intent=max_row(before_approval)["intent"])
+        attempt = proof, second_device, (200, 409)
+        left, right, observed = concurrent(post, attempt, attempt, (status, second_device))
+        final = post(path, status, second_device)
+        confirmed = max_row(final)
+        require([r for r in (left, right) if "channels" in r] == [final] and confirmed["confirmed"]
+                and not confirmed["intent"] and not confirmed["expires"], "Expected one confirmed link")
+        require(observed in (before_approval, final) and final["channels"][1] == before_approval["channels"][1],
+                "Concurrent read showed a partial confirmation")
         post(path, dict(proof, action="withdraw"), second_device, 409)
         fresh(post(path, status, other))
         fresh(post(path, dict(status, actor="finance"), switched))
@@ -102,6 +213,10 @@ def check_links(run, options, clean, repo):
         pending = post(path, telegram, second_device)["channels"][1]
         first.extend([second_device, proof, dict(confirm, provider="Telegram", intent=pending["intent"])])
         require(pending["intent"] and not pending["confirmed"], "Missing second channel")
+        alternate = max_row(post(path, dict(start, actor="finance", request=str(uuid4())), switched))
+        financial = max_row(post(path, dict(proof, actor="finance", intent=alternate["intent"]), switched))
+        disconnect(post, login, codes, second_device, observer, dict(proof, intent=previous["intent"]),
+                   switched, financial, pending)
         owner = login(0)
         edit = dict(action="access", role="coach", person=2, revision=1, enabled=False)
         old = max_row(post(path, start, other))
@@ -116,11 +231,37 @@ def check_links(run, options, clean, repo):
         base = Path(directory).resolve()
         args.staff_roster = base / "team.json"
         args.staff_roster.write_text(json.dumps({"owner": ["A"], "coach": ["B"],
-            "people": [{"name": "C", "roles": ["coach", "finance"]}]}), encoding="utf-8")
+            "people": [{"name": "D", "roles": ["admin"]},
+                       {"name": "C", "roles": ["coach", "finance"]}]}), encoding="utf-8")
         for club, restart in (("one", False), ("one", True), ("two", False)):
             same_club = club == "one"
             file = base / (club+".txt")
             args.staff_codes = None if restart else file
             with installation(base / club, args.staff_codes, repo, channels=True) as state:
                 run(args, clean, base / club, state=state, verify=verify)
+        # Reuse the second club with the former coach code retired. A fresh
+        # credential check must follow the same primary as sign-in.
+        access = re.findall(r"^[0-9a-f]{24}$", file.read_text(encoding="utf-8"), re.MULTILINE)
+        launcher = sys.modules[run.__module__]
+        args.staff_codes = None
+        maintenance = copy(args)
+        maintenance.link_staff, maintenance.unlink_staff = True, False
+        with installation(base / "two", None, repo) as state, \
+                patch.object(launcher, "link_inputs", return_value=[access[0], access[0], access[1]]), \
+                patch.object(launcher, "confirm_links", return_value=True):
+            run(maintenance, clean, base / "two", state=state)
+
+        def joined(port, key):
+            post, _ = staff_client(Club(port, key), access)
+            coach = post("/staff", dict(action="login", code=access[0], assignment="coach"))
+            new = max_row(post(path, dict(start, request=str(uuid4())), coach))
+            proof = dict(actor="coach", action="simulate", provider="Max", intent=new["intent"])
+            row = max_row(post(path, proof, coach))
+            remove = dict(actor="coach", action="remove", provider="Max", revision=1, version=row["version"])
+            require(post(path, dict(remove, code=access[1]), coach, 400)["error"] == "wrong", "Retired code")
+            fresh(post(path, dict(remove, code=access[0]), coach))
+            print("Linked staff: retired personal code refused, primary accepted for the selected role OK.")
+
+        with installation(base / "two", None, repo) as state:
+            run(args, clean, base / "two", state=state, verify=joined)
     print("Synthetic staff messengers: consent, duplicates, withdrawal, switch, suspension, two devices, restart and two clubs OK.")

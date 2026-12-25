@@ -9,7 +9,8 @@ import secrets
 from uuid import uuid4
 
 FORMAT = "local-club/3"
-CHANNEL_FORMAT = "local-club/4"
+CHANNEL_FORMAT = "local-club/5"
+CHANNEL_FORMATS = ("local-club/4", CHANNEL_FORMAT)
 CHANNEL_PASSWORDS = ("CLUB_CONSENT_PASSWORD", "CLUB_WRITER_PASSWORD")
 PASSWORDS = ("CLUB_PASSWORD", "CLUB_PLAY_PASSWORD", "CLUB_WORKER_PASSWORD",
              "CLUB_LOGIN_PASSWORD", "CLUB_RESTART_PASSWORD")
@@ -48,10 +49,10 @@ def reopen(root):
         raise ValueError("Incomplete or unknown LocalClub installation")
     config = json.loads(marker.read_text(encoding="utf-8"))
     required = PASSWORDS
-    if isinstance(config, dict) and config.get("format") == CHANNEL_FORMAT:
+    if isinstance(config, dict) and config.get("format") in CHANNEL_FORMATS:
         required += CHANNEL_PASSWORDS
     if not isinstance(config, dict) or set(config) - {"staff_links"} != {*required, "CLUB_INSTALLATION", "format"} or (
-            config["format"] not in (FORMAT, CHANNEL_FORMAT, "local-club/2") or not re.fullmatch("[0-9a-f]{32}", str(config["CLUB_INSTALLATION"]))
+            config["format"] not in (FORMAT, *CHANNEL_FORMATS, "local-club/2") or not re.fullmatch("[0-9a-f]{32}", str(config["CLUB_INSTALLATION"]))
             or any(not re.fullmatch("[0-9a-f]{64}", str(config[name])) for name in required)):
         raise ValueError("Unsupported LocalClub format")
     if "staff_links" not in config and (root / "staff-links.key").exists():

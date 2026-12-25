@@ -15,8 +15,10 @@ internal sealed class ClubStaff
     internal const string Header = "X-Club-Staff";
     internal const string Page = "X-Club-View";
     internal StaffLinks Links { get; } = new(Environment.GetEnvironmentVariable("CLUB_STAFF_LINKS"));
-    internal bool Channels { get; } = Environment.GetEnvironmentVariable("CLUB_FORMAT") == "local-club/4";
-    internal bool Linked { get; } = Environment.GetEnvironmentVariable("CLUB_FORMAT") is "local-club/3" or "local-club/4";
+    private readonly string? format = Environment.GetEnvironmentVariable("CLUB_FORMAT");
+    internal bool Channels => format is "local-club/4" or "local-club/5";
+    internal bool Linked => format == "local-club/3" || Channels;
+    internal bool SupportsRemoval => format == "local-club/5";
     private readonly Queue<long> attempts = new();
     internal bool Enabled { get; } = Environment.GetEnvironmentVariable("CLUB_MODE") switch
     {

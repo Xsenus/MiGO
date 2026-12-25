@@ -1,3 +1,8 @@
+-- Opaque change token distinct from the original proof and from the account.
+ALTER TABLE migo_channel.binding
+    ADD COLUMN link_version uuid NOT NULL DEFAULT gen_random_uuid(),
+    ADD COLUMN linked_at timestamptz NOT NULL DEFAULT clock_timestamp();
+
 -- Each synthetic assignment gets distinct fictitious messenger profiles.
 -- Enrollment also covers new staff added after reopening an installation.
 INSERT INTO migo_channel.installation
@@ -27,7 +32,7 @@ CREATE INDEX active_channel_requests ON migo_channel.intent(tenant_id,account_id
 
 CREATE FUNCTION club.link_status()
 RETURNS TABLE(provider text,installation uuid,subject uuid,simulated_user bigint,confirmed boolean,
-              pending uuid,request_id uuid,starts_at timestamptz,expires_at timestamptz)
+              pending uuid,request_id uuid,starts_at timestamptz,expires_at timestamptz,link_version uuid)
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
     WITH profile AS (
         SELECT d.*,r.provider,r.installation_id,a.simulated_user,
@@ -37,7 +42,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $
         WHERE a.staff_id>0
     )
     SELECT p.provider,p.installation_id,p.subject_id,p.simulated_user,b.intent_id IS NOT NULL,
-           w.intent_id,w.request_id,w.starts_at,w.expires_at
+           w.intent_id,w.request_id,w.starts_at,w.expires_at,b.link_version
     FROM profile p
     LEFT JOIN migo_channel.binding b USING(tenant_id,account_id,provider,installation_id,subject_id)
     LEFT JOIN LATERAL (
@@ -54,4 +59,4 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $
     ORDER BY p.provider
 $$;
 ALTER FUNCTION club.link_status() OWNER TO club_tariff_guard;
-GRANT EXECUTE ON FUNCTION club.link_status() TO club_runtime;
+GRANT EXECUTE ON FUNCTION club.link_status() TO club_runtime,club_login;

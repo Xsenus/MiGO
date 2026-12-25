@@ -1,4 +1,4 @@
--- LocalClub 4 only. Supply the catalog and gate expected by the unmodified
+-- Synthetic LocalClub channels only. Supply the catalog and gate expected by the unmodified
 -- stand schema. The caller holds club.admit_staff and the D2 row locks until
 -- the channel transaction finishes. Neither channel login can issue a session.
 CREATE SCHEMA migo_catalog;

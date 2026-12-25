@@ -19,7 +19,7 @@ if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff"])
     await using var transaction = await saved.BeginTransactionAsync();
     var format = Required("CLUB_FORMAT") switch
     {
-        "local-club/2" => 2, "local-club/3" => 3, "local-club/4" => 4,
+        "local-club/2" => 2, "local-club/3" => 3, "local-club/4" => 4, "local-club/5" => 5,
         _ => throw new InvalidOperationException("Unknown LocalClub format")
     };
     await using var confirm = new NpgsqlCommand("SELECT id=$1 AND format=$2 FROM club.installation",saved);
@@ -164,7 +164,7 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await d2Sql.ReadToEndAsync());
     if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is { } roster)
     {
-        bool channels = Required("CLUB_FORMAT") == "local-club/4";
+        bool channels = Required("CLUB_FORMAT") == "local-club/5";
         if (channels)
         {
             await using var keys = new NpgsqlCommand("""
@@ -173,7 +173,7 @@ await using (var setup = await init.BeginTransactionAsync())
             keys.Parameters.AddWithValue(Required("CLUB_CONSENT_PASSWORD"));
             keys.Parameters.AddWithValue(Required("CLUB_WRITER_PASSWORD"));
             await keys.ExecuteNonQueryAsync();
-            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql" })
+            foreach (var resource in new[] { "consent.sql", "channel-links.sql", "link-status.sql", "channel-removal.sql" })
             {
                 using var sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)!);
                 await Run(init,await sql.ReadToEndAsync());
@@ -193,7 +193,7 @@ await using (var setup = await init.BeginTransactionAsync())
                 """,init);
             mark.Parameters.AddWithValue(Guid.Parse(installation));
             mark.Parameters.AddWithValue(Required("CLUB_RESTART_PASSWORD"));
-            mark.Parameters.AddWithValue(channels ? 4 : 3);
+            mark.Parameters.AddWithValue(channels ? 5 : 3);
             await mark.ExecuteNonQueryAsync();
             await Run(init, """
                 DO $$ BEGIN
@@ -274,7 +274,7 @@ await Check(init,"""
     FROM logins r CROSS JOIN facts f
     """,true);
 
-if (Required("CLUB_FORMAT")=="local-club/4")
+if (Required("CLUB_FORMAT")=="local-club/5")
 {
     await Check(init,"""
         SELECT count(*)=2 AND bool_and(NOT rolsuper AND NOT rolbypassrls
@@ -295,11 +295,30 @@ if (Required("CLUB_FORMAT")=="local-club/4")
             NOT has_table_privilege('club_runtime',oid,'DELETE,TRUNCATE,TRIGGER'))
         FROM pg_class WHERE relnamespace='migo_channel'::regnamespace AND relkind='r'
         """,true);
+    await Check(init,"""
+        SELECT count(*)=5 AND bool_and(
+            NOT has_table_privilege(oid,'migo_channel.binding','DELETE,TRUNCATE,TRIGGER')
+            AND NOT has_any_column_privilege(oid,'club.channel_removal','SELECT,INSERT,UPDATE,REFERENCES')
+            AND NOT has_table_privilege(oid,'club.channel_removal','DELETE,TRUNCATE,TRIGGER')
+            AND NOT has_any_column_privilege(oid,'club.channel_policy','UPDATE,REFERENCES')
+            AND NOT has_table_privilege(oid,'club.channel_policy','DELETE,TRUNCATE,TRIGGER')
+            AND has_any_column_privilege(oid,'club.channel_policy','INSERT')=(rolname='club_runtime')
+            AND has_function_privilege(oid,'club.remove_channel(text,uuid,int)','EXECUTE')=(rolname='club_login')
+            AND NOT pg_has_role(oid,'club_channel_guard','MEMBER'))
+        FROM pg_roles WHERE rolname IN ('club_login','club_runtime','club_play','channel_consent','channel_writer')
+        """,true);
+    await Check(init,"""
+        SELECT count(*)=2 AND bool_and(relrowsecurity AND relforcerowsecurity
+            AND NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)
+        FROM pg_class CROSS JOIN pg_roles WHERE rolname='club_channel_guard'
+            AND pg_class.oid IN ('club.channel_policy'::regclass,'club.channel_removal'::regclass)
+        """,true);
     await using var missing = await init.BeginTransactionAsync();
     await Run(init,"SET LOCAL ROLE channel_consent");
     await Check(init,"SELECT count(*)::int FROM migo_channel.installation",0);
     await Run(init,"RESET ROLE; SET LOCAL ROLE club_runtime");
     await Check(init,"SELECT count(*)::int FROM club.link_status()",0);
+    await Check(init,"SELECT count(revision)::int FROM club.channel_policy",0);
     await missing.RollbackAsync();
 }
 else await Check(init,"SELECT to_regnamespace('migo_channel') IS NULL",true);
