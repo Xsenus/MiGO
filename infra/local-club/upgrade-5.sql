@@ -1,6 +1,7 @@
 -- include source.sql
 -- include link-reader.sql
 -- include channel-removal.sql
+-- include channel-login.sql
 -- Only format 4 can carry a historical proof without its confirmation time.
 DO $history$
 BEGIN
@@ -19,7 +20,7 @@ BEGIN
             SELECT FROM migo_c1_read.tenant_state t LEFT JOIN club.channel_policy p USING(tenant_id)
             WHERE p.revision IS DISTINCT FROM 1 OR p.allowed IS NOT TRUE)
         OR EXISTS (
-            SELECT FROM pg_class WHERE oid IN ('club.channel_policy'::regclass,'club.channel_removal'::regclass,
+            SELECT FROM pg_class WHERE oid IN ('club.channel_policy'::regclass,'club.channel_removal'::regclass,'club.channel_login'::regclass,
                                                 'migo_channel.binding'::regclass)
             AND NOT (relrowsecurity AND relforcerowsecurity))
         OR EXISTS (
@@ -29,6 +30,7 @@ BEGIN
                  OR has_table_privilege(oid,'migo_channel.binding','DELETE,TRUNCATE')
                  OR has_any_column_privilege(oid,'club.channel_removal','INSERT,UPDATE,SELECT')
                  OR has_any_column_privilege(oid,'club.channel_policy','INSERT')<>(rolname='club_runtime')
+                 OR has_any_column_privilege(oid,'club.channel_login','INSERT')<>(rolname='club_runtime')
                  OR has_function_privilege(oid,'club.remove_channel(text,uuid,int)','EXECUTE')<>(rolname='club_login')
                  OR has_function_privilege(oid,'club.link_status()','EXECUTE')<>(rolname IN ('club_login','club_runtime'))))
     THEN RAISE EXCEPTION 'Invalid channel upgrade'; END IF;

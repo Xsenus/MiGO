@@ -1,4 +1,4 @@
-"""PG18 round trip from a separate trusted Release build of LocalClub 2, 3 or 4."""
+"""PG18 round trip from a separate trusted Release build of LocalClub 2, 3, 4 or 5."""
 import argparse
 from datetime import date
 import hashlib
@@ -159,11 +159,13 @@ def create(old, clean, root, linked, version):
             else:
                 require(post(LINKS, proof, who)["channels"][0]["confirmed"], "Initial link unavailable")
                 expected["imported_intent"] = pending
+                if version == 5:
+                    expected["imported_row"] = post(LINKS, STATUS, who)["channels"][0]
 
     # Always initialize the old schema with its original Release build.
     enroll = legacy_rows if version == 2 else launcher.enrollment
     with patch.object(launcher, "ROOT", old), patch.object(launcher, "enrollment", enroll):
-        with installation(root, file, old, channels=version == 4) as state:
+        with installation(root, file, old, channels=version >= 4) as state:
             state["format"] = f"local-club/{version}"
             launcher.run(args, clean, root, state=state, verify=prepare)
     access = credentials(file)
@@ -181,6 +183,8 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
     expected, codes = original
     channels = reopen(root)["format"] in ("local-club/4", "local-club/5")
     legacy = expected["version"] == 2
+    settings = "/staff/channel/settings"
+    rules = ["Max/coach/code"] if linked else ["Telegram/coach/linked"]
 
     def replay(api, post, owner):
         for customer, payment, receipt, row in expected["payments"]:
@@ -201,6 +205,8 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
         post("/staff", dict(action="current"), expected["old"], 403)
         post("/staff", dict(action="current"), foreign[0]["old"], 403)
         if not rollback and channels:
+            require(post(settings, dict(action="options")) == dict(revision=1, rules=[], temporary=False),
+                    "Upgrade enabled messenger login without owner approval")
             post(LINKS, STATUS, expected["old"], 403)
             post(LINKS, STATUS, foreign[0]["old"], 403)
         post("/staff", dict(action="login", code=foreign[1][4]), expected=403)
@@ -249,9 +255,16 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             current = post(LINKS, dict(actor="coach", action="simulate", provider="Max", intent=pending), who)
         row, other = current["channels"]
         require(row["confirmed"] and not other["confirmed"] and not other["intent"], "Wrong restored links")
+        if "imported_row" in expected:
+            require(row == expected["imported_row"], "Original version 5 link changed")
         if rollback:
-            require(not row.get("version") and not current.get("policy"), "Source changed format")
+            if "imported_row" in expected:
+                require(current["policy"] == dict(allowed=True, revision=1), "Source policy changed")
+            else:
+                require(not row.get("version") and not current.get("policy"), "Source changed format")
             return
+        require(post(settings, dict(action="save", revision=1, rules=rules), owner) ==
+                dict(revision=2, rules=rules, temporary=False), "Missing login settings after upgrade")
         require(current["policy"] == dict(allowed=True, revision=1) and row["version"], "Missing club rule")
         remove = dict(actor="coach", action="remove", provider="Max", revision=1, version=row["version"])
         post(LINKS, dict(remove, code=codes[4], version=None), who, 400)
@@ -291,6 +304,8 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
             require(not post("/staff", dict(action="current"), who).get("simulatedChannels"), "Unexpected channels")
             return
         current = post(LINKS, STATUS, who)
+        require(post(settings, dict(action="options")) == dict(revision=2, rules=rules, temporary=False),
+                "Login settings changed on restart")
         target = dict(allowed=False, revision=2) if linked else dict(allowed=True, revision=1)
         if "native" in expected:
             require(login(8) == expected["native"], "Native assignments changed after restart")
@@ -327,7 +342,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False):
     if not rollback:
         before = snapshot(root)
         try:
-            upgrade(root, root.with_suffix(".again"))
+            upgrade(root, root.with_suffix(".again"), login_settings=channels)
         except ValueError:
             require(not root.with_suffix(".again").exists() and snapshot(root) == before, "Repeat changed club")
         else:
@@ -367,7 +382,8 @@ def check(old, version):
             state[key] = reopen(one)[key]
             (mixed / "state.json").write_text(json.dumps(state), encoding="utf-8")
             try:
-                upgrade(mixed, base / "rejected", channels=from_three, accounts=version == 2)
+                upgrade(mixed, base / "rejected", channels=from_three, accounts=version == 2,
+                        login_settings=version == 5)
             except (ValueError, subprocess.CalledProcessError):
                 require(not (base / "rejected").exists() and not list(base.glob(".migo-copy-*")),
                         "Partial copy left after refusal")
@@ -384,7 +400,8 @@ def check(old, version):
             for channels in ((False, True) if version == 2 else (from_three,)):
                 target = base / (source.name + ("-channels" if channels else "-copy"))
                 start = monotonic()
-                result = upgrade(source, target, channels=channels, accounts=version == 2)
+                result = upgrade(source, target, channels=channels, accounts=version == 2,
+                                 login_settings=version == 5)
                 wanted = 3 if version == 2 and not channels else 5
                 require(result == wanted and reopen(target)["format"] == f"local-club/{wanted}", "Wrong target")
                 print(f"Stopped copy {version} to {result} plus verification: {monotonic()-start:.2f}s")
@@ -407,10 +424,11 @@ def check(old, version):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     builds = parser.add_mutually_exclusive_group(required=True)
+    builds.add_argument("--v5-repo", type=Path)
     builds.add_argument("--v4-repo", type=Path)
     builds.add_argument("--v3-repo", type=Path)
     builds.add_argument("--v2-repo", type=Path)
     args = parser.parse_args()
-    for version, repo in ((2, args.v2_repo), (3, args.v3_repo), (4, args.v4_repo)):
+    for version, repo in ((2, args.v2_repo), (3, args.v3_repo), (4, args.v4_repo), (5, args.v5_repo)):
         if repo:
             check(repo.resolve(strict=True), version)

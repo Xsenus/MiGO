@@ -1,4 +1,4 @@
-"""Copy a trusted, stopped synthetic LocalClub 2, 3 or 4 to a new private folder."""
+"""Copy a trusted, stopped synthetic LocalClub 2, 3, 4 or 5 to a new private folder."""
 import argparse
 import hmac
 import json
@@ -73,14 +73,18 @@ def check_settings(db):
         raise ValueError("Expected unmodified launcher configuration")
 
 
-def route(accounts, channels):
+def route(accounts, channels, login_settings=False):
+    if login_settings:
+        if accounts or channels:
+            raise ValueError("Use --login-settings alone for an earlier format 5 club")
+        return 5, 5
     if accounts:
         return 2, 5 if channels else 3
     return (3, 5) if channels else (4, 5)
 
 
-def migrate(db, identity, clean, *, channels, accounts=False):
-    start, target = route(accounts, channels)
+def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False):
+    start, target = route(accounts, channels, login_settings)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -90,10 +94,13 @@ def migrate(db, identity, clean, *, channels, accounts=False):
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    sql = sql.replace("-- include channels.sql", resource("upgrade-5.sql") if target == 5 else "")
-    if target == 5:
+    if login_settings:
+        sql = sql.replace("-- include channels.sql", resource("channel-login.sql"))
+    else:
+        sql = sql.replace("-- include channels.sql", resource("upgrade-5.sql") if target == 5 else "")
+    if target == 5 and not login_settings:
         sql = sql.replace("-- include source.sql", resource("upgrade-3.sql" if channels else "upgrade-4.sql"))
-        for name in ("link-reader.sql", "channel-removal.sql"):
+        for name in ("link-reader.sql", "channel-removal.sql", "channel-login.sql"):
             sql = sql.replace("-- include " + name, resource(name))
     sql = sql.replace("@from@", str(start)).replace("@to@", str(target))
     passwords = {}
@@ -119,13 +126,13 @@ def migrate(db, identity, clean, *, channels, accounts=False):
     return passwords
 
 
-def upgrade(source, destination, *, channels=False, accounts=False):
+def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
-        start, target = route(accounts, channels)
+        start, target = route(accounts, channels, login_settings)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -139,7 +146,8 @@ def upgrade(source, destination, *, channels=False, accounts=False):
             shutil.copytree(source / "data", db, symlinks=True)
             check_cluster(db)
             check_settings(db)
-            extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts)
+            extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
+                            login_settings=login_settings)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -175,11 +183,15 @@ if __name__ == "__main__":
                         help="Required for format 2 only. Upgrade each assignment to an independent identity.")
     parser.add_argument("--channel-links", action="store_true",
                         help="Create empty synthetic MAX and Telegram channels. Optional for format 2, required for 3.")
+    parser.add_argument("--login-settings", action="store_true",
+                        help="Add owner-managed sign-in to a stopped format 5 copy without changing existing links.")
     options = parser.parse_args()
+    if options.login_settings and (options.channel_links or options.upgrade_accounts):
+        parser.error("--login-settings runs alone for an earlier format 5 club")
     try:
         result = upgrade(options.source, options.destination, channels=options.channel_links,
-                         accounts=options.upgrade_accounts)
+                         accounts=options.upgrade_accounts, login_settings=options.login_settings)
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
-        version, _ = route(options.upgrade_accounts, options.channel_links)
+        version, _ = route(options.upgrade_accounts, options.channel_links, options.login_settings)
         raise SystemExit(f"Copy not published. Check stopped LocalClub {version}, PG18, Release build and private folders.") from None
     print(f"LocalClub {result} copy verified. Use the original separate codes file. Keep the stopped source for rollback.")

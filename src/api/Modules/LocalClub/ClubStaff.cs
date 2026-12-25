@@ -268,6 +268,7 @@ internal sealed partial class ClubStore
                 roles = await choices.ExecuteScalarAsync(ct) as string[];
                 if (roles is null || !roles.Contains(actor)) throw new ClubFailure("denied");
             }
+            if (channel is not null) await RequireLoginRevision(c,channel.Revision,ct);
             await CommitWeb(tx,admission,ct,proof:proof);
             if (signIn) http.Response.Headers[ClubStaff.Header] = session.ToString("N");
             // A single assignment has no role picker, including after revocation.

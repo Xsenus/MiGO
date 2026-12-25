@@ -7,6 +7,7 @@ import { Poster, Wordmark } from "../club-art";
 import { clock } from "../club-schedule";
 import { clubFetch } from "../contract";
 import { Messengers } from "./messengers";
+import { LoginSettings } from "./login-policy";
 import { roles, StaffContext, type Staff } from "./access";
 import c from "../club.module.css";
 import s from "./staff.module.css";
@@ -474,6 +475,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
               <ChangeRole key={user.view} user={user} onChange={signedIn}/>
               {user.simulatedChannels && <Messengers key={"links-"+user.view} user={user} onDenied={recheckAccess}
                 onOpen={() => { if (notice === checkLinks) setNotice(""); }}/>}
+              {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}/>}
             </div>
             {notice && <p role="alert">{notice}</p>}
           </div>
