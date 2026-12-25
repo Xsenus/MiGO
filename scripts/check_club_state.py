@@ -273,12 +273,53 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         post("/report", finance, other, 403)
         fresh = post("/staff", dict(switch, assignment="finance"), admin)
         post("/report", finance, fresh)
-        separate.extend([fresh, restored])
+        # Suspending the primary coach must preserve the linked finance assignment.
+        trainer = post("/staff", dict(select, assignment="coach"))
+        calendar = post("", coach, trainer)["calendar"]
+        require([c["id"] for c in calendar["coaches"]] == [5]
+                and calendar["bookings"] == separate[2], "Primary lessons changed before suspension")
+        primary = next(m for m in restored if m["person"] == 5 and m["role"] == "coach")
+        pause_coach = dict(action="access", person=5, role="coach",
+                           enabled=False, revision=primary["revision"])
+        paused = post("/staff", pause_coach, owner)["members"]
+        check_roster([dict(m, enabled=False, revision=primary["revision"] + 1)
+                      if m is primary else m for m in restored], paused)
+        post("", coach, trainer, 403)
+        require(post("/staff", current, fresh)["roles"] == ["admin", "finance"],
+                "Primary suspension changed other linked assignments")
+        post("/report", finance, fresh)
+        separate.extend([fresh, paused])
+
+    def resume_primary(port, key):
+        post, login = staff_client(Club(port, key), access)
+        owner = login(0)
+        before = post("/staff", dict(action="team"), owner)["members"]
+        check_roster(separate[4], before)
+        primary = next(m for m in before if m["person"] == 5 and m["role"] == "coach")
+        require(not primary["enabled"], "Primary suspension did not survive maintenance")
+        other = post("/staff", dict(select, assignment="finance"))
+        post("/report", finance, other)
+        restore_coach = dict(action="access", person=5, role="coach",
+                             enabled=True, revision=primary["revision"])
+        restored = post("/staff", restore_coach, owner)["members"]
+        check_roster([dict(m, enabled=True, revision=primary["revision"] + 1)
+                      if m is primary else m for m in before], restored)
+        trainer = post("/staff", dict(select, assignment="coach"))
+        calendar = post("", coach, trainer)["calendar"]
+        require([c["id"] for c in calendar["coaches"]] == [5]
+                and calendar["bookings"] == separate[2], "Primary restoration changed assigned lessons")
+        post("/report", finance, other)
+        separate[3:5] = [other, restored]
 
     def partial(port, key):
         post, login = staff_client(Club(port, key), access)
         post("/staff", current, separate[3], 403)
         require(login(4)["roles"] == ["coach", "finance"], "Lost remaining link")
+        check_roster(separate[4], post("/staff", dict(action="team"), login(0))["members"])
+        trainer = post("/staff", dict(select, assignment="coach"))
+        calendar = post("", coach, trainer)["calendar"]
+        require([c["id"] for c in calendar["coaches"]] == [5]
+                and calendar["bookings"] == separate[2], "Partial split changed assigned lessons")
         post("", dict(actor="admin"), login(2))
         login(6, 403)
 
@@ -317,6 +358,8 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
     change((0, 4, 7), unlink=True, refuse=True)
     change((0, 4, 2))
     serve(joined)
+    change((0, 4, 2), unlink=True, refuse=True)
+    serve(resume_primary)
     change((0, 4, 2), unlink=True)
     serve(partial)
     change((0, 4, 6), unlink=True)
