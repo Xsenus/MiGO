@@ -33,6 +33,21 @@ def snapshot(folder):
     return result
 
 
+def check_repeat_refused(root, **options):
+    before = snapshot(root)
+    destination = root.with_suffix(".again")
+    try:
+        upgrade(root, destination, **options)
+    except ValueError as error:
+        if options.get("staff_format"):
+            require(isinstance(error, StaffAlreadyCurrent), "Unexpected reason for refusing a complete club")
+        require(not destination.exists(), "Repeat published another copy")
+        require(not list(root.parent.glob(".migo-copy-*")), "Repeat left a staging directory")
+        require(snapshot(root) == before, "Repeat changed the upgraded club")
+    else:
+        raise AssertionError("Repeated upgrade accepted")
+
+
 def confirmation_time(root, clean, intent, *, removed=False):
     """Read one timestamp only, in a stopped, temporary format-4 test's upgraded copy."""
     table = "club.channel_removal" if removed else "migo_channel.binding"
@@ -179,6 +194,21 @@ def create(old, clean, root, linked, version, *, paid_lessons=False):
     return expected, access
 
 
+def check_paid_lessons(api, post, owner, expected, other, *, replay=False):
+    for customer, payment, receipt, row in expected["payments"]:
+        api.read(customer)
+        # Verify the original receipt before any replay could create a new one.
+        found = api.post(customer, payment, lookup=True)
+        require(found["result"] == receipt and find(found["calendar"], receipt) == row,
+                "Lost original receipt or paid lesson")
+        if replay:
+            require(api.write(customer, payment) == row, "Payment replay changed a paid lesson")
+    for customer, payment, _, _ in other["payments"]:
+        require(api.post(customer, payment, lookup=True)["result"] is None, "Other club's receipt was visible")
+    actual = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
+    require({k: actual[k] for k in expected["tariff"]} == expected["tariff"], "Tariff history changed")
+
+
 def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devices=False, reissue=False, complete=False):
     expected, codes = original
     channels = reopen(root)["format"] in ("local-club/4", "local-club/5")
@@ -187,17 +217,7 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
     rules = ["Max/coach/code"] if linked else ["Telegram/coach/linked"]
 
     def replay(api, post, owner):
-        for customer, payment, receipt, row in expected["payments"]:
-            api.read(customer)
-            # Verify the original receipt before any replay could create a new one.
-            found = api.post(customer, payment, lookup=True)
-            require(found["result"] == receipt and find(found["calendar"], receipt) == row,
-                    "Lost original receipt or paid lesson")
-            require(api.write(customer, payment) == row, "Payment replay changed a paid lesson")
-        for customer, payment, _, _ in foreign[0]["payments"]:
-            require(api.post(customer, payment, lookup=True)["result"] is None, "Other club's receipt was visible")
-        actual = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
-        require({k: actual[k] for k in expected["tariff"]} == expected["tariff"], "Tariff history changed")
+        check_paid_lessons(api, post, owner, expected, foreign[0], replay=True)
 
     def verify(port, key):
         api = Club(port, key)
@@ -385,18 +405,10 @@ def verify_copy(root, clean, original, foreign, linked, *, rollback=False, devic
         actual_time = confirmation_time(root, clean, expected["new_intent"])
         require(actual_time != b"unknown", "Fresh confirmation has no timestamp")
     if not rollback:
-        before = snapshot(root)
-        try:
-            upgrade(root, root.with_suffix(".again"), login_settings=channels and not (devices or reissue or complete),
-                    staff_format=expected["version"] if complete else None,
-                    device_format=expected["version"] if devices else None,
-                    reissue_format=expected["version"] if reissue else None)
-        except ValueError as error:
-            if complete:
-                require(isinstance(error, StaffAlreadyCurrent), "Unexpected reason for refusing a complete club")
-            require(not root.with_suffix(".again").exists() and snapshot(root) == before, "Repeat changed club")
-        else:
-            raise AssertionError("Repeated upgrade accepted")
+        check_repeat_refused(root, login_settings=channels and not (devices or reissue or complete),
+                             staff_format=expected["version"] if complete else None,
+                             device_format=expected["version"] if devices else None,
+                             reissue_format=expected["version"] if reissue else None)
         if legacy:
             args.append_staff = root.with_suffix(".add")
             args.staff_codes = root.with_suffix(".codes")
@@ -560,14 +572,16 @@ def check_channel_recovery(old):
     with TemporaryDirectory(prefix="migo-recovery-upgrade-") as tmp:
         base = Path(tmp).resolve()
         one, two = base / "one", base / "two"
-        left = create(old, clean, one, True, 5)
-        right = create(old, clean, two, False, 5)
+        left = create(old, clean, one, True, 5, paid_lessons=True)
+        right = create(old, clean, two, False, 5, paid_lessons=True)
         before = [snapshot(one), snapshot(two)]
         recovered = {}
 
         def verify(port, key):
-            post, login = staff_client(Club(port, key), codes)
+            api = Club(port, key)
+            post, login = staff_client(api, codes)
             owner = login(0)
+            check_paid_lessons(api, post, owner, expected, foreign[0])
             who = profile(post, codes[4])
             require(post(endpoint, policy, who) == dict(revision=1, allowed=False), "Unexpected opt-in on copy")
             post(endpoint, policy, foreign[0]["old"], 403)
@@ -598,9 +612,12 @@ def check_channel_recovery(old):
                 login(6)
 
         def restart(port, key):
-            post, login = staff_client(Club(port, key), codes)
+            api = Club(port, key)
+            post, login = staff_client(api, codes)
             who = profile(post, recovered["code"])
-            check_roster(expected["team"], post("/staff", dict(action="team"), login(0))["members"])
+            owner = login(0)
+            check_roster(expected["team"], post("/staff", dict(action="team"), owner)["members"])
+            check_paid_lessons(api, post, owner, expected, foreign[0])
             require(post(endpoint, policy, who) == dict(revision=2, allowed=True), "Lost opt-in")
             require(post(LINKS, STATUS, who)["channels"][0] == expected["imported_row"], "Lost earlier binding")
             require([post("", dict(actor="coach"), user)["calendar"]["bookings"] for user in (who, login(5))]
@@ -615,12 +632,7 @@ def check_channel_recovery(old):
             for probe in (verify, restart):
                 with installation(target, None, launcher.ROOT) as state:
                     launcher.run(args, clean, target, state=state, verify=probe)
-            try:
-                upgrade(target, base / "again", recovery=True)
-            except ValueError:
-                require(not (base / "again").exists(), "Left partial copy")
-            else:
-                raise AssertionError("Recovery upgrade applied twice")
+            check_repeat_refused(target, recovery=True)
         require(before == [snapshot(one), snapshot(two)], "Source changed after recovery upgrade")
         backup = base / "rollback"
         shutil.copytree(one, backup)

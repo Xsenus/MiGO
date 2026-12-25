@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from club_state import installation, private_file, publish_links, reopen
+import check_club_upgrade as checks
 import upgrade_local_club as copy
 
 
@@ -37,6 +38,28 @@ class UpgradeTests(unittest.TestCase):
         migrate.assert_not_called()
         self.assertFalse(self.dest.exists())
         self.assertFalse(list(self.root.glob(".migo-copy-*")))
+
+    def test_repeat_refusal_detects_partial_changes(self):
+        for fault, detail in (("modified", "changed the upgraded club"),
+                              ("published", "published another copy"),
+                              ("staged", "left a staging directory")):
+            with self.subTest(fault=fault), TemporaryDirectory(dir=self.root) as temp:
+                club = Path(temp) / "upgraded"
+                club.mkdir()
+                marker = club / "file"
+                marker.write_bytes(b"before")
+
+                def refuse(source, destination, *, recovery):
+                    if fault == "modified":
+                        marker.write_bytes(b"after!")
+                    elif fault == "published":
+                        destination.mkdir()
+                    else:
+                        (source.parent / ".migo-copy-test").mkdir()
+                    raise ValueError("Already installed")
+
+                with patch.object(checks, "upgrade", side_effect=refuse), self.assertRaisesRegex(AssertionError, detail):
+                    checks.check_repeat_refused(club, recovery=True)
 
     def test_locked_or_running(self):
         with installation(self.source, None, copy.ROOT):

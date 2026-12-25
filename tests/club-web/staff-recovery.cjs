@@ -104,6 +104,25 @@ async function scenario(engine,width,provider,lost) {
     await expect(panel).toHaveCount(0);
     await expect(button(coach,action)).toBeFocused();
     assert.equal(issued,0);
+    // A long name and two roles push the actions below the fold on a short phone.
+    // Tab must reveal Cancel without a scripted scroll or issuing a replacement.
+    const viewport=coach.viewportSize();
+    await coach.setViewportSize({width:320,height:568});
+    const large=await coach.addStyleTag({content:"html{font-size:125%!important}"});
+    await preview();
+    await expect(coach.locator("html")).toHaveCSS("font-size","20px");
+    await expect(panel.getByRole("heading")).toBeInViewport();
+    await coach.keyboard.press("Tab");
+    const cancel=button(panel,"Отмена");
+    await expect(cancel).toBeFocused();
+    await expect(cancel).toBeInViewport({ratio:1});
+    await audit(coach,"cancel");
+    await coach.keyboard.press("Enter");
+    await expect(panel).toHaveCount(0);
+    await expect(button(coach,action)).toBeFocused();
+    assert.equal(issued,0);
+    await large.evaluate(el=>el.remove());
+    await coach.setViewportSize(viewport);
     await preview();
     if(lost) await coach.route(endpoint,async route=>{
       const response=await route.fetch();
