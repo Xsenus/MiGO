@@ -286,7 +286,10 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
                            NODE_ENV="production", NEXT_TELEMETRY_DISABLED="1")
             with process(["node", "node_modules/next/dist/bin/next", "start", "-H", HOST, "-p", str(args.port)],
                          WEB, web_env) as web:
-                wait_ready(web, url)
+                # A cold Next.js process on Windows can need more than ten
+                # seconds before the first page responds. Keep one deadline
+                # and the same early exit on an unhealthy or closed process.
+                wait_ready(web, url, timeout=30 if os.name == "nt" else 10)
                 publish()
                 print("MiGO · " + url + " · Ctrl+C to stop" + ("" if state else " and discard synthetic data"), flush=True)
                 while api.poll() is None and web.poll() is None:
