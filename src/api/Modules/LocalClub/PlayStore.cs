@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command);
+internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command, Guid? From = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revision, string? Date, string? Start,
@@ -77,6 +77,8 @@ internal sealed partial class ClubStore
         {
             var input = await http.Request.ReadFromJsonAsync<PlayRequest>(ct);
             if (input?.Actor is not ("admin" or "player" or "guest")) throw new ClubFailure("denied");
+            if (input.From == Guid.Empty) throw new ClubFailure("invalid");
+            if (input.From is not null && input.Run != run) throw new ClubFailure("reset");
             var actor = input.Actor;
             await using var c = await service.OpenConnectionAsync(ct);
             Guid? changed = null;
@@ -93,9 +95,10 @@ internal sealed partial class ClubStore
             await using var read = await c.BeginTransactionAsync(ct);
             var (policy,readAccess) = await BindProfile(read, actor, http, ct);
             var coachAvailable = (await Profiles(c, ct)).Contains("coach");
-            var board = await Board(c, actor, ct);
+            var page = await Board(c, actor, input.From, changed, ct);
             await CommitWeb(read,readAccess,ct);
-            return Results.Json(new { run, coachAvailable, providers = policy.Providers, changed, key = input.Command?.Key, board });
+            return Results.Json(new { run, coachAvailable, providers = policy.Providers, changed, key = input.Command?.Key,
+                board = page.Items, page.Previous, page.Next, page.From });
         }
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
         { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
@@ -120,11 +123,23 @@ internal sealed partial class ClubStore
     private static GameRow ReadGame(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetInt32(1), r.GetInt32(2),
         r.GetBoolean(3), JsonSerializer.Deserialize<PlayEvent>(r.GetString(4)) ?? throw new ClubFailure("invalid"));
 
-    private static async Task<object[]> Board(NpgsqlConnection c, string actor, CancellationToken ct)
+    private const int GamePageSize = 100;
+    private sealed record GameItem(GameRow Game, HashSet<Guid> Settled, int? CoachId);
+    private sealed record GamePage(List<GameItem> Rows, Guid? Previous, Guid? Next);
+
+    // From is inclusive. Resolve the game only inside the same authorized list. Time alone
+    // cannot identify a boundary when several games start at once on different courts.
+    private static async Task<GamePage> GameSlice(NpgsqlConnection c, DateTime first, Guid? from, CancellationToken ct)
     {
-        var now = await Now(c, ct);
-        var rows = new List<(GameRow Game, HashSet<Guid> Settled, int? CoachId)>();
-        await using (var list = Query(c, """
+        var rows = new List<GameItem>();
+        Guid? previous = null, next = null;
+        await using var list = Query(c, """
+            WITH eligible AS NOT MATERIALIZED (
+                SELECT * FROM club.game
+                WHERE tenant=1 AND venue=1 AND (starts >= $1 OR roster->>'Phase' IN ('decision','open'))
+            ), anchor AS (
+                SELECT starts,id FROM eligible WHERE id=$2
+            )
             SELECT id,revision,court,coach,roster,ARRAY(
                 SELECT a.seat_id FROM club.game_refund_ack a
                 WHERE (a.tenant,a.venue,a.game_id)=(g.tenant,g.venue,g.id)
@@ -134,18 +149,49 @@ internal sealed partial class ClubStore
             ), CASE WHEN club.actor()='admin' AND g.coach THEN (
                 SELECT e.coach_id FROM club.entry e
                 WHERE (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
-            ) END FROM club.game g
-            WHERE tenant=1 AND venue=1 AND (starts >= $1 OR roster->>'Phase' IN ('decision','open'))
-            ORDER BY starts,id LIMIT 101
-            """, ClubRules.Midnight(now).UtcDateTime))
-        await using (var r = await list.ExecuteReaderAsync(ct))
-            while (await r.ReadAsync(ct))
-                rows.Add((ReadGame(r), r.GetFieldValue<Guid[]>(5).ToHashSet(), r.IsDBNull(6) ? null : r.GetInt32(6)));
-        if (rows.Count > 100) throw new ClubFailure("limit");
+            ) END, (
+                SELECT id FROM (
+                    SELECT starts,id FROM eligible
+                    WHERE (starts,id) < (SELECT starts,id FROM anchor)
+                    ORDER BY starts DESC,id DESC LIMIT $3
+                ) earlier ORDER BY starts,id LIMIT 1
+            ) AS previous_id FROM eligible g
+            WHERE $2 IS NULL OR (starts,id) >= (SELECT starts,id FROM anchor)
+            ORDER BY g.starts,g.id LIMIT ($3 + 1)
+            """, first);
+        list.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)from ?? DBNull.Value);
+        list.Parameters.AddWithValue(GamePageSize);
+        await using var reader = await list.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (rows.Count == GamePageSize) { next = reader.GetGuid(0); break; }
+            if (rows.Count == 0 && !reader.IsDBNull(7)) previous = reader.GetGuid(7);
+            rows.Add(new(ReadGame(reader), reader.GetFieldValue<Guid[]>(5).ToHashSet(),
+                reader.IsDBNull(6) ? null : reader.GetInt32(6)));
+        }
+        return new(rows, previous, next);
+    }
+
+    private static async Task<(object[] Items, Guid? Previous, Guid? Next, Guid? From)> Board(
+        NpgsqlConnection c, string actor, Guid? from, Guid? changed, CancellationToken ct)
+    {
+        var now = await Now(c, ct);
+        var first = ClubRules.Midnight(now).UtcDateTime;
+        var page = await GameSlice(c, first, from, ct);
+        if (from is not null && page.Rows.Count == 0)
+            page = await GameSlice(c, first, null, ct);
+        // Keep the command fingerprint independent of navigation. A creation or replay
+        // outside the displayed slice must still return its own confirmation.
+        if (changed is not null && (page.Next != null || page.Previous != null)
+            && !page.Rows.Any(item => item.Game.Id == changed))
+        {
+            var target = await GameSlice(c, first, changed, ct);
+            if (target.Rows.Count > 0) page = target;
+        }
         // On refresh, materialize only elapsed deadlines/expirations. Concurrent writers win the CAS.
         // Never expose an invitation that was not actually persisted.
         var board = new List<object>();
-        foreach (var (row, settled, assignedCoach) in rows)
+        foreach (var (row, settled, assignedCoach) in page.Rows)
         {
             var g = row.Game;
             var phase = g.Phase;
@@ -158,7 +204,7 @@ internal sealed partial class ClubStore
             }
             board.Add(current.Show(actor, settled, assignedCoach));
         }
-        return board.ToArray();
+        return (board.ToArray(), page.Previous, page.Next, page.Previous is null ? null : page.Rows[0].Game.Id);
     }
 
     private static async Task<GameRow> SaveGame(NpgsqlConnection c, GameRow row, CancellationToken ct)

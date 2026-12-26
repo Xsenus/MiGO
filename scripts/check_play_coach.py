@@ -68,6 +68,7 @@ def verify_game(api, post, admin, saved, *, other=False):
         local = post("/play", request, admin)
         require(local["changed"] != game and len(local["board"]) == 1 and
                 assigned(local["board"], local["changed"]) == 6, "Shared game key crossed clubs")
+        check_pages(api, post, admin, game, local["changed"])
         print("Open Play: named coach, conflict with ordinary booking, restart, other club and same key OK.")
         return
     board = post("/play", dict(actor="admin"), admin)["board"]
@@ -75,3 +76,62 @@ def verify_game(api, post, admin, saved, *, other=False):
             "Restart or suspension changed assignment or replay")
     # Coach 6 is suspended. Even after enrollment a new trainer cannot replace this choice.
     post("/play", dict(request, command=dict(create, key=str(uuid4()), start="12:00")), admin, 409)
+
+
+def check_pages(api, post, admin, foreign, first):
+    """Keep the original reservation visible across a tie at the old 100-game boundary."""
+    days = api.read("player")["days"]
+
+    def page(cursor=None, cmd=None, *, public=False, expected=200):
+        body = dict(actor="player" if public else "admin", run=api.run, command=cmd)
+        if cursor:
+            body["from"] = cursor
+        return post("/play", body, None if public else admin, expected)
+
+    def create(day, hour, court, coach=None):
+        return command("create", date=day, start=f"{hour:02}:00", court=court, coach=coach is not None,
+                       coachId=coach, terms=dict(minimum=2, capacity=4, cutoffMinutes=60, fee=45000,
+                                                seats=dict(order="fifo", minutes=15, rejoin=True)))
+    require(page(foreign) == page(), "A different installation supplied the cursor")
+    page("00000000-0000-0000-0000-000000000000", expected=400)
+    post("/play", {"actor": "admin", "run": str(uuid4()), "from": first}, admin, 409)
+    free = [(day,h,c) for day in days[1:4] for h in range(9,21) for c in range(1,4)
+            if (day,h,c) != (days[3],10,2)]
+    ids = {first}
+    for fields in free[:98]:
+        ids.add(page(cmd=create(*fields))["changed"])
+    gate = Barrier(2, timeout=8)
+
+    def publish(court):
+        cmd = create(days[6], 17, court, court+4)
+        gate.wait()
+        reply = page(cmd=cmd)
+        require(assigned(reply["board"], reply["changed"]) == court+4, "Missing game confirmation")
+        return reply["changed"], cmd
+
+    with ThreadPoolExecutor(2) as pool:
+        commands = dict(pool.map(publish, [1,2]))
+    ids.update(commands)
+    start = page()
+    require(len(start["board"]) == 100 and not start["previous"] and len(ids) == 101, "Wrong first page")
+    tail = page(start["next"])
+    last, = tail["board"]
+    require(last["id"] == start["next"] and tail["next"] is None and last["id"] in commands,
+            "Missing tail or wrong cursor")
+    require(page(tail["previous"]) == start, "Back navigation changed the first page")
+    require(ids == {r["id"] for r in start["board"] + tail["board"]}, "Missing or duplicate game")
+    require(page(cmd=commands[last["id"]])["board"] == tail["board"], "Command replay lost its page")
+    public = page(start["next"], public=True)["board"]
+    require(len(public) == 1 and public[0]["id"] == last["id"] and public[0]["coachId"] is None
+            and public[0]["participants"] is None, "Invalid player page")
+    join = command("join", id=last["id"], revision=last["revision"], fee=45000)
+    purchase = page(last["id"], join, public=True)
+    require(purchase["board"][0]["registered"] and page(cmd=join, public=True) == purchase,
+            "Paid seat replay changed with cursor")
+    require(page()["board"] == start["board"] and page(last["id"])["board"][0]["count"] == 1,
+            "Other games or seat count changed")
+    guest = post("/play", {"actor": "guest", "run": api.run, "from": last["id"]})["board"]
+    require(len(guest) == 1 and guest[0]["id"] == last["id"] and guest[0]["count"] == 1
+            and not guest[0]["registered"] and guest[0]["coachId"] is None
+            and guest[0]["participants"] is None, "Guest saw the player's place or staff assignment")
+    print("Open Play pages: 101 games, concurrent boundary tie, replay, payment, guest and isolated cursors OK.")
