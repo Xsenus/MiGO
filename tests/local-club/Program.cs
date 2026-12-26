@@ -135,6 +135,11 @@ if (init.PostgreSqlVersion.Major != 18 ||
 
 // Test controller only. A second process can block D2 while the HTTP
 // handlers still see a valid local assignment, device and page nonce.
+if (args is ["--staff-fixture", "pending-attendance"] && Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
+{
+    await CoachPayProof.HoldAttendance(init);
+    return;
+}
 if (args is ["--staff-fixture", "past-lessons"] && Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
 {
     await CoachPayProof.PastLessons(init);

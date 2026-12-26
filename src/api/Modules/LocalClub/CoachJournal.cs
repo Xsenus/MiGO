@@ -31,8 +31,23 @@ internal sealed partial class ClubStore
                 return r.GetInt32(0);
             }
         if (cmd.Revision!=revision) throw new ClubFailure("stale");
+        // A pre-end attendance may still be uncommitted. Take the same slot locks
+        // as Execute before reading time, outcome and version in fresh statements.
+        // A move locks both slots and changes the version. Never accept a moved
+        // row under the old lock, even if the submitted version happens to match.
+        int[] keys;
+        await using (var slot = Query(c,"""
+            SELECT starts,court,version FROM club.coach_lessons($1,$2,$3) WHERE id=$4
+            """,site.Tenant,site.Venue,start.UtcDateTime,id))
+        await using (var row = await slot.ExecuteReaderAsync(ct))
+        {
+            if (!await row.ReadAsync(ct)) throw new ClubFailure("denied");
+            if (row.GetInt32(2)!=cmd.Version) throw new ClubFailure("stale");
+            keys = SlotKeys(new(row.GetDateTime(0)),row.GetInt32(1),true);
+        }
+        await LockKeys(c,site,keys,ct);
         var lessons = await CoachLessons(c,site,start,rules,ct);
-        var lesson = lessons.SingleOrDefault(l=>l.Entry.Id==id) ?? throw new ClubFailure("denied");
+        var lesson = lessons.SingleOrDefault(l=>l.Entry.Id==id) ?? throw new ClubFailure("stale");
         if (lesson.Entry.Version!=cmd.Version || (lesson.Posted?.Sequence ?? 0)!=cmd.Sequence)
             throw new ClubFailure("stale");
         var rule = lesson.Posted?.RuleRevision ?? lesson.Estimate.RuleRevision;
