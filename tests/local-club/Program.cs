@@ -1145,10 +1145,12 @@ await PaymentPairProof.Run(init);
 
 // Feed only synthetic route metadata to the private test controller. The
 // runtime and the browser never receive an account lookup endpoint.
-if (args is ["--recovery-fixture"])
+if (args is ["--recovery-fixture"] or ["--recovery-fixture","--temporary-installation"])
 {
-    if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null || Required("CLUB_FORMAT")!="local-club/5")
-        throw new InvalidOperationException("Expected a disposable channel installation.");
+    // Only at creation. The --resume path has no directory export or new grants.
+    bool restart = Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null;
+    if (restart != (args.Length==2) || !Console.IsOutputRedirected || Required("CLUB_FORMAT")!="local-club/5")
+        throw new InvalidOperationException("Expected an isolated channel check.");
     await using var q=new NpgsqlCommand("""
         SELECT s.tenant_id,i.provider,i.installation_id,a.staff_id,a.simulated_user,
             CASE i.provider WHEN 'Max' THEN a.simulated_max ELSE a.simulated_telegram END,a.actor,a.account_id
