@@ -45,7 +45,8 @@ def check_client_login(run, options, clean, root):
         paid = api.post("player", payment)["result"]
         original = post("", dict(actor="coach"), coach)["calendar"]["bookings"]
         receipt = find(api.read("player"), paid)
-        require(receipt["payment"] == "paid" and find({"bookings": original}, paid)["coachId"] == 9,
+        require(receipt["price"] == lesson["price"] == slot["price"] and receipt["payment"] == "paid"
+                and receipt["court"] == 1 and find({"bookings": original}, paid)["coachId"] == 9,
                 "Missing paid lesson")
         pending = post("/staff/links", dict(request, action="start", request=str(uuid4())), coach)
         signed = client.link(provider, pending["channels"][index]["intent"], 9)

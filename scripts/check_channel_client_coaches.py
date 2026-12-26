@@ -1,4 +1,6 @@
 """Two simultaneous lessons and two approvals from independent staff clients."""
+import csv
+from io import StringIO
 from uuid import uuid4
 
 from check_club_state import check_roster
@@ -28,7 +30,8 @@ def check_coaches(api, post, login, owner, client, provider, channel, approve, p
     payment = command("pay", lesson)
     result = api.post("guest", payment)["result"]
     original[5] = ("guest", payment, result, find(api.read("guest"), result))
-    require(original[5][3]["price"] == offer["price"] and original[5][3]["payment"] == "paid"
+    require(original[5][3]["price"] == lesson["price"] == offer["price"] and original[5][3]["payment"] == "paid"
+            and original[5][3]["court"] == 2
             and original[5][2]["id"] != original[9][2]["id"], "Expected separate paid bookings")
     snapshots = {}
     admin = login(2)
@@ -81,7 +84,31 @@ def check_coaches(api, post, login, owner, client, provider, channel, approve, p
         devices = post("/staff/devices", dict(actor="coach", action="list"), who)
         require(not devices["others"] and not devices["more"] and devices["current"]["method"] == provider,
                 "Unexpected active device")
+    # A shared personal code permits an explicit switch. It must not move
+    # either lesson, change its price or leave the previous view active.
+    finance = dict(actor="finance", date=day)
+    switch = dict(action="switch", code=personal[9])
+    coach = fresh[9]
+    post("/report", finance, coach, 403)
+    money = post("/staff", dict(switch, assignment="finance"), coach)
+    post("", dict(actor="coach"), coach, 403)
+    post("", dict(actor="coach"), money, 403)
+    require(snapshot(5, fresh[5]) == snapshots[5], "Second coach changed during switch")
+    report = post("/report", finance, money)
+    expected = {v[2]["number"]: v[3]["price"] for v in original.values()}
+    require(len(expected) == len(report["rows"]) == 2 and all(r["matched"] for r in report["rows"])
+            and {r["number"]: r["price"] for r in report["rows"]} == expected,
+            "Switched finance view lost a payment")
+    lines = list(csv.reader(StringIO(report["csv"]), delimiter=";"))[1:]
+    require(len(lines) == 2 and {r[0]: int(r[3]) for r in lines} == expected
+            and report["total"]["net"] == sum(expected.values()) and not report["total"]["discrepancies"],
+            "CSV or reconciled total changed")
+    fresh[9] = post("/staff", dict(switch, assignment="coach"), money)
+    post("/report", finance, money, 403)
+    for person in people:
+        require(snapshot(person, fresh[person]) == snapshots[person], "Schedule changed after return")
+        post("/report", finance, fresh[person], 403)
     check_roster(roster, post("/staff", team, owner)["members"])
     for who in (*fresh.values(), admin):
         post("/staff", dict(action="logout"), who)
-    print(provider, "reverse approvals, two personal shifts, journal, paid lessons and roster OK.")
+    print(provider, "reverse approvals, two personal shifts, journal, paid lessons, role switch, CSV and roster OK.")
