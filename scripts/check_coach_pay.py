@@ -122,8 +122,10 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     yesterday = (date.fromisoformat(initial["today"]) - timedelta(days=1)).isoformat()
     report = dict(read, day=yesterday)
     past = pay(report)
-    rows = {r["coachId"]: r for r in past["preview"]["rows"]}
-    require(past["revision"] == 4 and len(rows) == 2 and past["preview"]["total"] == 30000 and
+    pending, = [r for r in past["preview"]["rows"] if r["start"] == "11:00"]
+    rows = {r["coachId"]: r for r in past["preview"]["rows"] if r["start"] == "10:00"}
+    require(past["revision"] == 4 and len(rows) == 2 and len(past["preview"]["rows"]) == 3
+            and past["preview"]["total"] == 30000 and
             past["preview"]["recorded"] == 0, "Inferred absence or missed attendance")
     require(rows[5]["canRecord"] and rows[5]["noShowAmount"] is None and not rows[6]["canRecord"]
             and rows[6]["noShowAmount"] == 3700 and rows[6]["estimate"]["reason"] == "awaiting_attendance",
@@ -139,7 +141,31 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     final = pay(report)["preview"]
     require(final["total"] == final["recorded"] == 33700, "Attendance and no-show do not reconcile")
     print("Coach pay outcomes: 30000 for paid attendance, 3700 only after explicit no-show, 33700 total OK.")
+    require(pending["noShowAmount"] == 3700 and pending["version"] == 2, "Invalid lesson for pending attendance")
+    stale = dict(attempt, day=yesterday, entry=pending["id"], key=str(uuid4()), revision=4,
+                 version=pending["version"], action="record_no_show", amount=pending["noShowAmount"])
+    fixture("pending-attendance", lambda: pay(stale, expected=409))
+    require(not pay(dict(journal, entry=pending["id"]))["journal"], "Stale no-show posted")
+    attended, = [r for r in pay(report)["preview"]["rows"] if r["id"] == pending["id"]]
+    require(attended["status"] == "attended" and attended["version"] == 3 and attended["noShowAmount"] is None
+            and attended["estimate"]["amount"] == 30000, "Attendance not visible after commit")
+    lawful = dict(stale, action="record", version=3, amount=30000, key=str(uuid4()))
+    require(pay(lawful)["saved"] == 1 and pay(report)["preview"]["recorded"] == 63700, "Lost lawful posting")
+    print("Coach pay race: pending attendance blocked owner, stale no-show rejected, version 3 posted once OK.")
     equal_total(post, first, player, days)
+    # A stop is dated. It must not delete an already scheduled later rule.
+    next_day = days[5]
+    future = dict(standard, revision=4, key=str(uuid4()), **{"from": next_day})
+    require(pay(future)["saved"] == 5, "Missing planned restart")
+    stop_all = dict(action="stop", key=str(uuid4()), revision=5, run=player.run, **{"from": day})
+    require(pay(stop_all)["saved"] == 6, "Missing general stop")
+    require(all(r["terms"] is None for r in pay(read)["effective"]), "Rule survived same-day stop")
+    resumed, = [r for r in pay(dict(read, day=next_day))["effective"] if r["coachId"] is None]
+    require(resumed["revision"] == 5 and resumed["terms"]["lesson"] == terms["lesson"], "Planned rule lost")
+    require(pay(dict(future, revision=6, key=str(uuid4()), terms=changed))["saved"] == 7, "Replacement failed")
+    latest, = [r for r in pay(dict(read, day=next_day))["effective"] if r["coachId"] is None]
+    require(latest["revision"] == 7 and latest["terms"] == changed, "Wrong same-day revision")
+    print("Coach pay calendar: general stop, scheduled restart and latest same-day revision OK.")
 
 
 def equal_total(post, owner, player, days):

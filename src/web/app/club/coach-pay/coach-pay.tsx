@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { StaffHeader, useStaff, type Staff } from "../staff/access";
 import { usePendingNavigation } from "../use-calendar";
 import { price } from "../club-schedule";
@@ -102,14 +102,15 @@ function Owner({user}:{user:Staff}) {
     return ()=>{++latest.current;};
   },[view]);
 
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     if (panel) {
       if (!dialog.current?.open) dialog.current?.showModal();
       prompt.current?.focus();
     }
   },[panel,review]);
 
-  useEffect(()=>{
+  // Finish focus restoration before the user can tab to the next action.
+  useLayoutEffect(()=>{
     if (feedback && !busy) message.current?.focus();
   },[feedback,busy]);
 
