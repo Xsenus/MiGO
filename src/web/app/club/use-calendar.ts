@@ -34,7 +34,7 @@ export type Draft = {
   move?: Pick<Command, "id" | "version">;
 };
 export const initial: Draft = { coach: false, repair: false, customer: "player" };
-type Notice = { text: string; error?: boolean; id?: string };
+type Notice = { text: string; error?: boolean; id?: string; shifted?: boolean };
 
 export function available(slot: Slot, draft: Draft, moving?: Booking) {
   const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start &&
@@ -85,7 +85,12 @@ export function usePendingNavigation(unsafe: boolean) {
 
 function restore(actor: Actor): Draft {
   const d = read(actor);
-  if (!d || actor === "coach") return initial;
+  if (!d) return initial;
+  if (actor === "coach") {
+    // Restore only the day of this staff view. Lessons come from a fresh read.
+    return staffView() && typeof d.date === "string" && /^\d{4}-\d\d-\d\d$/.test(d.date)
+      ? { ...initial, date: d.date } : initial;
+  }
   const move = typeof d.move?.id === "string" && Number.isInteger(d.move.version)
     ? { id: d.move.id, version: d.move.version } : undefined;
   const repair = actor === "admin" && !move && d.repair === true;
@@ -143,15 +148,20 @@ export function useCalendar() {
   useEffect(() => {
     if (busy) return;
     if (feedback.current) feedback.current.focus();
-    else if (document.activeElement === document.body && restoreFocus.current?.isConnected) {
-      restoreFocus.current.focus();
+    else if (document.activeElement === document.body && restoreFocus.current) {
+      if (restoreFocus.current.isConnected) restoreFocus.current.focus();
+      // The retry button disappears on success. Resume on the selected shift.
+      else if (actor === "coach") {
+        document.querySelector<HTMLElement>('[data-club-calendar] button[aria-pressed="true"]')?.focus();
+      }
     }
     restoreFocus.current = null;
-  }, [busy, notice, pending]);
+  }, [busy, notice, pending, actor]);
 
   function change(next: Draft, role = actor) {
     setDraft(next);
-    if (!save(role, next)) setVolatile(true);
+    if (notice?.shifted) setNotice(current => current?.shifted ? undefined : current);
+    if (!save(role, role === "coach" ? { date: next.date } : next)) setVolatile(true);
   }
 
   async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false) {
@@ -212,10 +222,16 @@ export function useCalendar() {
         if (error === "reset") next = initial;
       }
       if (updated) {
-        if (!next.date && (role === "admin" || role === "coach")) next = { ...next, date: updated.days[0] };
+        const shifted = role === "coach" && next.date && !updated.days.includes(next.date);
+        if (shifted || (!next.date && (role === "admin" || role === "coach"))) {
+          next = { ...next, date: updated.days[0] };
+        }
         const { draft: checked, warning } = reconcile(updated, next);
         change(checked, role);
         if (warning && !result && !error) setNotice({ text: warning, error: true });
+        else if (shifted && !result && !error) {
+          setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
+        }
       }
     } catch {
       if (token === seq.current && !command) {
