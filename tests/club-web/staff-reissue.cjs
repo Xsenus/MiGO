@@ -113,9 +113,24 @@ async function scenario(engine,width) {
     assert.equal(writes,0);
     await p.keyboard.press("Escape");
     await expect(open).toBeFocused();
+    // Focus the checkbox as soon as the review arrives. A late focus effect
+    // must not redirect Space. Locator.press() would hide that by refocusing it.
+    await p.evaluate(()=>{
+      const observer=new MutationObserver(()=>{
+        const box=document.querySelector('dialog[open] [name="verified"]:enabled');
+        if(!box) return;
+        observer.disconnect();
+        box.focus();
+      });
+      observer.observe(document.body,{subtree:true,childList:true,attributes:true});
+    });
     await open.press("Enter");
-    await verify.press("Space");
+    await verify.waitFor();
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await expect(verify).toBeFocused();
+    await p.keyboard.press("Space");
     await expect(verify).toBeChecked();
+    assert.equal(writes,0);
     await field.fill(codes[4]);
     await submit.press("Enter");
     await dialog.getByText(/Код владельца не подошёл/).waitFor();
