@@ -17,7 +17,7 @@ import s from "./play.module.css";
 
 type Rules = { minimum: number; capacity: number; fee: number; cutoffMinutes: number; seats: Policy };
 type Game = {
-  id: string; revision: number; date: string; start: string; court: number; coach: boolean;
+  id: string; revision: number; date: string; start: string; court: number; coach: boolean; coachId?: number | null;
   terms: Rules; phase: "open" | "decision" | "running" | "cancelled" | "started"; deadline: string;
   count: number; waitingCount: number; registered: boolean; waiting: boolean; canRejoin: boolean;
   reserved: boolean; offer?: { id: string; until: string }; nominees?: Player[]; participants?: Player[]; refunds: number;
@@ -25,7 +25,7 @@ type Game = {
 };
 type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | "wait" | "hold" | "cancel" | "invite";
 type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number; provider?: Provider;
-  terms?: Rules; policy?: Policy; date?: string; start?: string; court?: number; coach?: boolean; shortWindow?: boolean } | Accept;
+  terms?: Rules; policy?: Policy; date?: string; start?: string; court?: number; coach?: boolean; coachId?: number; shortWindow?: boolean } | Accept;
 type Pending = { actor: Actor; run: string; command: Choice & { key: string } };
 type Board = { run: string; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null };
 const phases = { open: "Набор открыт", decision: "Ждём решения", running: "Игра состоится",
@@ -38,31 +38,61 @@ const messages = { busy: "Время или место уже занято. Об
 function NewGame({ calendar, apply }: { calendar: Calendar; apply: (choice: Choice) => void }) {
   const [date, setDate] = useState(calendar.days[1]);
   const [court, setCourt] = useState(1);
-  const [requestedCoach, setCoach] = useState(false);
-  const coach = requestedCoach && calendar.coachAvailable !== false;
-  const slots = calendar.slots.filter(t => t.date === date && t.court === court && (coach ? t.withCoach : t.available));
+  const [trainer, setTrainer] = useState("none");
+  const [time, setTime] = useState("");
+  const coaches = calendar.coaches;
+  const personal = coaches != null;
+  const coach = trainer !== "none" && (personal || calendar.coachAvailable !== false);
+  const coachId = !coach || trainer === "auto" ? undefined : Number(trainer);
+  const selected = coaches?.find(t => t.id === coachId);
+  const unavailable = coach && (calendar.coachAvailable === false || (coachId != null && !selected?.enabled));
+  const slots = unavailable ? [] : calendar.slots.filter(t => t.date === date && t.court === court &&
+    (coach ? t.withCoach && (coachId == null || t.availableCoaches?.includes(coachId)) : t.available));
+  const validTime = slots.some(t => t.start === time);
+  // A refresh can remove a chosen time. Reopening it later must not select it again.
+  if (personal && time && !validTime) setTime("");
+  const hint = unavailable ? "Тренер недоступен. Измените выбор." :
+    !slots.length ? "Нет свободного времени. Выберите другой день, корт или тренера." :
+    selected ? selected.name + " · Только свободные часы в смене" :
+    coach ? "Клуб назначит первого свободного тренера." : "";
+
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     const number = (key: string) => Number(form.get(key));
     const terms: Rules = { minimum: number("minimum"), capacity: number("capacity"), fee: number("rubles") * 100,
       cutoffMinutes: number("cutoff") || 1, seats: readPolicy(form) };
-    apply({ action: "create", date, start: String(form.get("start")), court, coach, terms, shortWindow: !number("cutoff") });
+    const start = String(form.get("start"));
+    if (!slots.some(t => t.start === start)) return;
+    apply({ action: "create", date, start, court, coach, coachId, terms, shortWindow: !number("cutoff") });
   }
-  return <form className={s.form} onSubmit={submit}>
-    <h2>Новая игра</h2>
+  return <form className={s.form} onSubmit={submit} autoComplete="off">
+    <h2 id="new-game" tabIndex={-1}>Новая игра</h2>
     <div className={s.fields}>
-      <label>День<select value={date} onChange={e => setDate(e.target.value)}>
+      <label>День<select name="date" value={date} onChange={e => { setDate(e.target.value); setTime(""); }}>
+        {!calendar.days.includes(date) && <option value={date} disabled>Выберите день</option>}
         {calendar.days.map(d => <option value={d} key={d}>{day(d)}</option>)}
       </select></label>
-      <label>Корт<select value={court} onChange={e => setCourt(Number(e.target.value))}>
+      <label>Корт<select name="court" value={court} onChange={e => { setCourt(Number(e.target.value)); setTime(""); }}>
         {[1,2,3].map(n => <option key={n} value={n}>Корт {n}</option>)}
       </select></label>
-      <label className={s.check}><input type="checkbox" disabled={calendar.coachAvailable === false} checked={coach}
-        onChange={e => setCoach(e.target.checked)}/>С тренером · {calendar.coachName}</label>
-      <label className={s.wide}>Время клуба<select required name="start">
-        {slots.length ? slots.map(t => <option key={t.start} value={t.start}>{period(t.start)}</option>) :
-          <option value="">Нет свободного времени</option>}
+      {personal ? <>
+        <label className={s.wide}>Тренер<select name="coachId" value={trainer} aria-describedby="play-trainer"
+          onChange={e => { setTrainer(e.target.value); setTime(""); }}>
+          <option value="none">Без тренера</option>
+          <option value="auto" disabled={!calendar.coachAvailable}>Любой свободный</option>
+          {coachId != null && !selected && <option value={trainer} disabled>Тренер недоступен</option>}
+          {coaches.map(t => <option key={t.id} value={t.id} disabled={!t.enabled || !calendar.coachAvailable}>
+            {t.name}{!t.enabled ? " · Недоступен" : ""}
+          </option>)}
+        </select></label>
+        <p id="play-trainer" className={s.trainer} aria-live="polite">{hint}</p>
+      </> : <label className={s.check}><input type="checkbox" disabled={calendar.coachAvailable === false}
+        checked={coach} onChange={e => setTrainer(e.target.checked ? "auto" : "none")}/>С тренером · {calendar.coachName}</label>}
+      <label className={s.wide}>Время клуба<select required name="start" disabled={!slots.length}
+        value={personal ? validTime ? time : "" : undefined} onChange={e => setTime(e.target.value)}>
+        {(personal || !slots.length) && <option value="">{slots.length ? "Выберите время" : "Нет свободного времени"}</option>}
+        {slots.map(t => <option key={t.start} value={t.start}>{period(t.start)}</option>)}
       </select></label>
       <label>Минимум<input name="minimum" type="number" min="1" max="100" required defaultValue="2"/></label>
       <label>Всего мест<input name="capacity" type="number" min="1" max="100" required defaultValue="4"/></label>
@@ -75,11 +105,12 @@ function NewGame({ calendar, apply }: { calendar: Calendar; apply: (choice: Choi
     <h3>Очередь на место</h3>
     <QueueFields/>
     <p>При недоборе запись остановится до вашего решения.</p>
-    <button className={s.primary} type="submit" disabled={!slots.length}>Создать игру</button>
+    <button className={s.primary} type="submit" disabled={!slots.length || (personal && !validTime)}>Создать игру</button>
   </form>;
 }
 
-function Match({ game: g, actor, apply, options }: {
+function Match({ game: g, actor, apply, options, trainer }: {
+  trainer?: string;
   game: Game; actor: Actor; apply: (choice: Choice) => void; options: Provider[];
 }) {
   const [method, select] = useState<Provider>();
@@ -93,7 +124,10 @@ function Match({ game: g, actor, apply, options }: {
   const confirm = useRef<HTMLDialogElement>(null);
   return <article className={s.game} data-phase={phase}>
     <div className={c.line}><h2>{day(g.date)} · {period(g.start)}</h2><strong className={s.phase}>{phases[phase]}</strong></div>
-    <p>Корт {g.court} · {g.coach ? "С тренером" : "Без тренера"} · {terms.fee ? price(terms.fee) + " за место" : "Бесплатно"}</p>
+    <div>
+      <p>Корт {g.court} · {terms.fee ? price(terms.fee) + " за место" : "Бесплатно"}</p>
+      <p>{g.coach ? trainer ? "Тренер · " + trainer : "С тренером" : "Без тренера"}</p>
+    </div>
     <div className={s.capacity}>
       <span>Записались <b>{g.count} из {terms.capacity}</b></span>
       <span>Минимум <b>{terms.minimum}</b></span><span>В очереди <b>{g.waitingCount}</b></span>
@@ -141,6 +175,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const [data, setData] = useState<Board>();
   const [calendar, setCalendar] = useState<Calendar>();
   const [busy, setBusy] = useState(true);
+  const [calendarStale, setCalendarStale] = useState(false);
   const [pending, setPending] = useState<Pending>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -223,11 +258,21 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       if (seq.current !== serial) return;
       if (!response.ok) {
         if (!Object.hasOwn(messages, next?.error)) throw new Error();
-        setError(booked || messages[next.error as keyof typeof messages]);
+        const gameConflict = next.error === "busy" && request?.command.action === "create" &&
+          request.command.coachId != null;
+        setError(gameConflict ? "Корт или тренер уже заняты. Обновите список и выберите свободное время." :
+          booked || messages[next.error as keyof typeof messages]);
         if (next.error === "denied" || next.error === "reset") { setData(undefined); setCalendar(undefined); }
       } else {
         if (!Array.isArray(next.board) || !next.run || next.key !== (request?.command.key ?? null) ||
             (request && (next.run !== request.run || !next.changed))) throw new Error();
+        const cmd = request?.command;
+        if (cmd?.action === "create" && cmd.coachId != null) {
+          const created = next.board.filter((g: Game) => g.id === next.changed);
+          if (created.length !== 1 || created[0].coachId !== cmd.coachId || created[0].coach !== true ||
+              created[0].date !== cmd.date || created[0].start !== cmd.start || created[0].court !== cmd.court)
+            throw new Error("Unconfirmed trainer assignment");
+        }
         setData(next);
         if (request) setNotice("Изменения сохранены. Список обновлён.");
       }
@@ -235,12 +280,20 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       if (role === "admin" && response.ok) {
         try {
           const current = await requestClub("admin");
-          if (current.run !== next.run || !current.calendar) throw new Error();
-          if (seq.current === serial) setCalendar(current.calendar);
+          if (seq.current !== serial) return;
+          if (current.run !== next.run || !current.calendar) {
+            setData(undefined);
+            setCalendar(undefined);
+            setError(current.error === "denied" ? messages.denied : messages.reset);
+            return;
+          }
+          setCalendar(current.calendar);
+          setCalendarStale(false);
+          if (!request && !courts && error) setNotice("Список обновлён. Проверьте тренера и время игры.");
         } catch {
           if (seq.current === serial) {
-            setCalendar(undefined);
-            setError("Не удалось обновить свободное время. Обновите список.");
+            setCalendarStale(true);
+            setError((request ? "Изменения сохранены. " : "") + "Не удалось обновить свободное время. Обновите список.");
           }
         }
       }
@@ -314,7 +367,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         <div><h1>{title}</h1><p>Пиклбол · 60 минут · Время Новосибирска</p>
           {courts && <p>Обновите список, чтобы проверить приглашения. Корт закрепится за вами после подтверждения брони.</p>}
         </div>
-        <button disabled={busy || !!pending} onClick={() => void load(actor)}>Обновить</button>
+        <div className={s.actions}>
+          {!courts && actor === "admin" && !!data?.board.length && calendar && !busy && !pending &&
+            <a className={c.jump} href="#new-game">К созданию игры</a>}
+          <button disabled={busy || !!pending} onClick={() => void load(actor)}>Обновить</button>
+        </div>
       </div>
       {volatile && <p className={c.warning}>Хранилище недоступно. Дождитесь ответа перед закрытием вкладки.</p>}
       {busy ? <p role="status" className={c.progress}>Обновляем список…</p> :
@@ -324,7 +381,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
             {verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
           </button>}
         </div>}
-      {data && <fieldset hidden={keepPage} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending}
+      {data && <fieldset hidden={keepPage} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>
         <div className={s.list}>
           {!data.board.length && courts && <div className={s.empty}>
@@ -339,7 +396,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
             {actor !== "admin" && <button onClick={() => void load("admin")}>Перейти к созданию игры</button>}
           </div>}
           {data.board.map(row => "policy" in row ? <LineCard key={row.id} line={row} actor={actor} apply={apply}/> :
-            <Match options={data.providers ?? []} key={row.id} game={row} actor={actor} apply={apply}/>)}
+            <Match trainer={actor === "admin" ? calendar?.coaches?.find(t => t.id === row.coachId)?.name : undefined}
+              options={data.providers ?? []} key={row.id} game={row} actor={actor} apply={apply}/>)}
         </div>
         {actor === "admin" && calendar && (courts ?
           <NewLine calendar={calendar} lines={data.board.filter(l => "policy" in l)} apply={apply}/> :
