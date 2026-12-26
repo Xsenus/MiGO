@@ -10,7 +10,9 @@ internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revision, string? Date, string? Start,
-    int? Court, bool? Coach, PlayTerms? Terms, Guid? Offer, string? Nominee, long? Fee, bool? ShortWindow, string? Provider = null)
+    int? Court, bool? Coach, PlayTerms? Terms, Guid? Offer, string? Nominee, long? Fee, bool? ShortWindow, string? Provider = null,
+    // Preserve the serialized command and replay fingerprint for existing games.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CoachId = null)
 {
     internal void Validate(string actor)
     {
@@ -21,11 +23,12 @@ internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revis
             if (Id is not null || Revision is not null || Terms is null || Date is not { Length: 10 } ||
                 Start is not { Length: 5 } || Court is not (>= 1 and <= 3) || Coach is null ||
                 Offer is not null || Fee is not null || Nominee is not null) throw new ClubFailure("invalid");
+            if (CoachId is not null && (Coach != true || CoachId <= 0)) throw new ClubFailure("invalid");
             Terms.Validate();
             return;
         }
         if (Id is null || Id == Guid.Empty || Revision is not > 0 || Date is not null || Start is not null ||
-            Court is not null || Coach is not null || Terms is not null || ShortWindow is not null ||
+            Court is not null || Coach is not null || CoachId is not null || Terms is not null || ShortWindow is not null ||
             (Action is "accept" or "decline") != Offer.HasValue ||
             (Action is "join" or "accept") != Fee.HasValue ||
             (Action == "invite") != (Nominee is not null)) throw new ClubFailure("invalid");
@@ -41,7 +44,7 @@ internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revis
 
 internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, PlayEvent Game)
 {
-    internal object Show(string actor, HashSet<Guid> settled)
+    internal object Show(string actor, HashSet<Guid> settled, int? assignedCoach)
     {
         var g = Game;
         var local = ClubRules.Local(g.Starts);
@@ -52,7 +55,7 @@ internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, Pla
         var refunded = requests.Where(s => settled.Contains(s.Id)).Sum(s => s.Amount);
         return new
         {
-            Id, Revision, Court, Coach, date = ClubRules.Date(local), start = ClubRules.Time(local),
+            Id, Revision, Court, Coach, coachId = admin ? assignedCoach : null, date = ClubRules.Date(local), start = ClubRules.Time(local),
             g.Terms, g.Count, g.Phase, deadline = ClubRules.Local(g.Cutoff),
             waiting = g.Queue.Waiting.Contains(actor), waitingCount = g.Queue.Waiting.Count,
             registered = seats.Any(s => s.State == "confirmed" && s.Actor == actor),
@@ -120,7 +123,7 @@ internal sealed partial class ClubStore
     private static async Task<object[]> Board(NpgsqlConnection c, string actor, CancellationToken ct)
     {
         var now = await Now(c, ct);
-        var rows = new List<(GameRow Game, HashSet<Guid> Settled)>();
+        var rows = new List<(GameRow Game, HashSet<Guid> Settled, int? CoachId)>();
         await using (var list = Query(c, """
             SELECT id,revision,court,coach,roster,ARRAY(
                 SELECT a.seat_id FROM club.game_refund_ack a
@@ -128,17 +131,21 @@ internal sealed partial class ClubStore
                   AND g.roster->'Terms' @> jsonb_build_object('Fee',a.amount)
                   AND g.roster->'Seats' @> jsonb_build_array(jsonb_build_object(
                     'Id',a.seat_id,'Actor',a.customer,'Amount',a.amount,'State','refund_requested'))
-            ) FROM club.game g
+            ), CASE WHEN club.actor()='admin' AND g.coach THEN (
+                SELECT e.coach_id FROM club.entry e
+                WHERE (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
+            ) END FROM club.game g
             WHERE tenant=1 AND venue=1 AND (starts >= $1 OR roster->>'Phase' IN ('decision','open'))
             ORDER BY starts,id LIMIT 101
             """, ClubRules.Midnight(now).UtcDateTime))
         await using (var r = await list.ExecuteReaderAsync(ct))
-            while (await r.ReadAsync(ct)) rows.Add((ReadGame(r), r.GetFieldValue<Guid[]>(5).ToHashSet()));
+            while (await r.ReadAsync(ct))
+                rows.Add((ReadGame(r), r.GetFieldValue<Guid[]>(5).ToHashSet(), r.IsDBNull(6) ? null : r.GetInt32(6)));
         if (rows.Count > 100) throw new ClubFailure("limit");
         // On refresh, materialize only elapsed deadlines/expirations. Concurrent writers win the CAS.
         // Never expose an invitation that was not actually persisted.
         var board = new List<object>();
-        foreach (var (row, settled) in rows)
+        foreach (var (row, settled, assignedCoach) in rows)
         {
             var g = row.Game;
             var phase = g.Phase;
@@ -149,7 +156,7 @@ internal sealed partial class ClubStore
             {
                 current = await SaveGame(c, row, ct);
             }
-            board.Add(current.Show(actor, settled));
+            board.Add(current.Show(actor, settled, assignedCoach));
         }
         return board.ToArray();
     }
@@ -218,7 +225,9 @@ internal sealed partial class ClubStore
         if (row.Coach)
         {
             await using var profile = Query(c,"SELECT club.staff_id()>0");
-            if (await profile.ExecuteScalarAsync(ct) is true) trainer = await TakeCoach(c,0,start,null,ct);
+            if (await profile.ExecuteScalarAsync(ct) is true)
+                trainer = await TakeCoach(c, cmd.CoachId ?? 0, start, null, ct);
+            else if (cmd.CoachId is not null) throw new ClubFailure("invalid");
         }
         await using var create = Query(c, """
             WITH reserved AS (

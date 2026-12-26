@@ -36,7 +36,7 @@ internal sealed partial class ClubStore
         return busy;
     }
 
-    // Only the generic queue and Open Play ask for the first available trainer.
+    // Zero requests automatic selection for the generic queue or an unassigned Open Play game.
     private static async Task<int> TakeCoach(NpgsqlConnection c, int person, DateTimeOffset time, Guid? moving,
         CancellationToken ct)
     {

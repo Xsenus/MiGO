@@ -36,6 +36,7 @@
 .empty p { max-width: 54ch; }
 .empty button { color: var(--ink); }
 .game, .form { border: 1px solid var(--line); background: var(--surface); }
+.form h2 { scroll-margin-block-start: var(--edge); }
 .form h3 { margin-top: 8px; padding-top: 20px; border-top: 1px solid var(--line); }
 .form p, .game p { color: var(--muted); font-size: .9375rem; }
 .fields { grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -55,7 +56,9 @@
 }
 .fields .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .check input { width: 22px; height: 22px; accent-color: var(--strong); flex-shrink: 0; }
-.wide, .check { grid-column: 1/-1; }
+.wide, .check, .trainer { grid-column: 1/-1; }
+.trainer { margin-top: -6px; }
+.trainer:empty { display: none; }
 .layout[hidden] { display: none; }
 .layout .primary, .layout .empty button {
   background: var(--accent);

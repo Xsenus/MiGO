@@ -43,6 +43,7 @@ def check_play(api):
     send("coach", status=(403,))
     send("player", create, status=(403,))
     send("admin", {**create, "tenant": 2}, status=(400,))
+    send("admin", {**create, "coachId": 5}, status=(400,))  # no personal accounts in this demo
     send("admin", create, run=str(uuid4()), status=(409,))
     first = send("admin", create)
     game = first["board"][0]
