@@ -128,6 +128,28 @@ async function scenario(engine,width,provider,lost) {
     if(!lost) await button(panel,"Закрыть и скрыть").click();
     await expect(coach.locator("#staff-code")).toBeFocused();
     await expect(coach.locator("#login-note")).toHaveAttribute("role",lost?"alert":"status");
+    const helpSize=coach.viewportSize();
+    const zoom=await coach.addStyleTag({content:"html{font-size:125%!important}"});
+    await coach.setViewportSize({width:width===320 ? 320 : 768,height:helpSize.height});
+    await coach.evaluate(()=>document.fonts.ready);
+    // Compare the actual lines with the ball, including its SVG transform.
+    assert(await coach.evaluate(()=>{
+      const title=document.querySelector("main h1");
+      const ball=title.parentElement.parentElement.querySelector('svg circle[fill="url(#rubber)"]');
+      const matrix=ball.getScreenCTM();
+      const radius=ball.r.baseVal.value*Math.hypot(matrix.a,matrix.b);
+      const walker=document.createTreeWalker(title.parentElement,NodeFilter.SHOW_TEXT);
+      const range=document.createRange();
+      while(walker.nextNode()){
+        range.selectNodeContents(walker.currentNode);
+        for(const rect of range.getClientRects()){
+          const dx=Math.max(rect.left-matrix.e,0,matrix.e-rect.right);
+          const dy=Math.max(rect.top-matrix.f,0,matrix.f-rect.bottom);
+          if(Math.hypot(dx,dy)<radius) return false;
+        }
+      }
+      return true;
+    }),"Staff login illustration overlaps text");
     const help=button(coach,"Потеряли код?");
     const hint=coach.locator("#staff-help");
     let requests=0;
@@ -158,6 +180,8 @@ async function scenario(engine,width,provider,lost) {
       await expect(hint).toBeHidden();
     }
     coach.off("request",count);
+    await zoom.evaluate(style=>style.remove());
+    await coach.setViewportSize(helpSize);
     assert.equal(requests,0);
     assert.equal(issued,1);
     await finance.reload();

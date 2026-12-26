@@ -7,6 +7,19 @@
 }
 .login { grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); align-items: center; }
 .login > div:first-child { grid-area: auto; width: 100%; }
+@media (max-width: 58rem) {
+  .login > div:first-child { container: staff-poster / inline-size; }
+}
+/* Leave room for the location and title even when text is enlarged. */
+@container staff-poster (max-width: 22rem) {
+  .login > div:first-child > svg {
+    width: 49%;
+    right: -4%;
+    top: auto;
+    bottom: -12%;
+    transform: none;
+  }
+}
 .form { display: grid; min-width: 0; gap: 16px; }
 .form p, .form small, .team span, .intro p { color: var(--muted); }
 .form small, .team span { font-size: .9375rem; }
