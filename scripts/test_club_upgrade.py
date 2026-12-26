@@ -132,6 +132,29 @@ class UpgradeTests(unittest.TestCase):
                 self.assertNotIn(b"CREATE FUNCTION club.personal_devices", block)
                 self.assertEqual(block.count(b"COMMIT;"), 1)
 
+    def test_coach_pay_stays_off_other_routes(self):
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "pay_format": 5}, **{flag: 5}))
+        for version in (2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, pay_format=version)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, pay_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, pay_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertEqual(block.count(b"BEGIN;\n"), 1)
+                self.assertEqual(block.count(b"COMMIT;\n"), 1)
+                self.assertEqual(block.count(b";\n\n"), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.coach_policy "), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.coach_accrual "), 1)
+                self.assertNotIn(b"CREATE TABLE club.channel_", block)
+                self.assertNotIn(b"-- include ", block)
+                self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
+
     def test_one_transaction_for_each_route(self):
         result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
         with patch.object(subprocess, "run", return_value=result) as process:
@@ -142,6 +165,7 @@ class UpgradeTests(unittest.TestCase):
                 block = process.call_args.kwargs["input"]
                 self.assertIn(f"format={start} AND id=".encode(), block)
                 self.assertIn(f"UPDATE club.installation SET format={target} ".encode(), block)
+                self.assertNotIn(b"club.coach_policy", block)
                 self.assertEqual(block.count(b"BEGIN;\n"), 1)
                 self.assertEqual(block.count(b"COMMIT;\n"), 1)
                 self.assertEqual(block.count(b"CREATE TABLE club.staff_identity "), int(start == 2))

@@ -18,6 +18,10 @@ from run_local_club import ROOT, clean_environment, run
 SQL = ROOT / "infra/local-club"
 
 
+class CoachCopyRefused(ValueError):
+    """A known source or quote mismatch, without exposing SQL or customer details."""
+
+
 def plain(path):
     info = path.lstat()
     if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -73,7 +77,13 @@ def check_settings(db):
         raise ValueError("Expected unmodified launcher configuration")
 
 
-def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False):
+def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
+          pay_format=None):
+    if pay_format is not None:
+        if (accounts or channels or login_settings or device_format is not None or reissue_format is not None
+                or recovery or pay_format not in (3, 5)):
+            raise ValueError("Use --coach-pay alone for a format 3 or 5 club with tariff history")
+        return pay_format, pay_format
     if recovery:
         if accounts or channels or login_settings or device_format is not None or reissue_format is not None:
             raise ValueError("Use --channel-recovery alone for a format 5 club with owner reissue")
@@ -96,8 +106,8 @@ def route(accounts, channels, login_settings=False, device_format=None, reissue_
 
 
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False):
-    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery)
+            reissue_format=None, recovery=False, pay_format=None):
+    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, pay_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -107,7 +117,10 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if recovery:
+    if pay_format:
+        sql = sql.replace("-- include channels.sql", resource("upgrade-coach-pay.sql"))
+        sql = sql.replace("-- include coach-pay.sql", resource("coach-pay.sql"))
+    elif recovery:
         sql = sql.replace("-- include channels.sql", resource("channel-recovery.sql"))
     elif reissue_format:
         sql = sql.replace("-- include channels.sql", resource("staff-reissue.sql"))
@@ -117,7 +130,7 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
         sql = sql.replace("-- include channels.sql", resource("channel-login.sql"))
     else:
         sql = sql.replace("-- include channels.sql", resource("upgrade-5.sql") if target == 5 else "")
-    if target == 5 and not (login_settings or device_format or reissue_format or recovery):
+    if target == 5 and start != target:
         sql = sql.replace("-- include source.sql", resource("upgrade-3.sql" if channels else "upgrade-4.sql"))
         for name in ("link-reader.sql", "channel-removal.sql", "channel-login.sql"):
             sql = sql.replace("-- include " + name, resource(name))
@@ -141,18 +154,22 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if pay_format and b"Missing or inconsistent historical coach quote" in (result.stderr or b""):
+            raise CoachCopyRefused("Missing or inconsistent historical coach quote. No copy created.")
+        if pay_format and b"Expected pre-accrual LocalClub" in (result.stderr or b""):
+            raise CoachCopyRefused("Expected a club with tariff history and without coach pay. No copy created.")
         raise ValueError("PostgreSQL did not confirm the upgrade")
     return passwords
 
 
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False):
+            reissue_format=None, recovery=False, pay_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
-        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery)
+        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, pay_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -168,7 +185,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             check_settings(db)
             extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
                             login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
-                            recovery=recovery)
+                            recovery=recovery, pay_format=pay_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -212,7 +229,12 @@ if __name__ == "__main__":
                         help="Add owner-assisted code reissue to a stopped copy of this format. Use alone.")
     parser.add_argument("--channel-recovery", action="store_true",
                         help="Add optional recovery to a stopped format 5 copy with owner reissue. Disabled by default.")
+    parser.add_argument("--coach-pay", type=int, choices=(3, 5),
+                        help="Add empty coach rules and journal on a stopped copy with tariff history. Use alone.")
     options = parser.parse_args()
+    if options.coach_pay and (options.channel_links or options.upgrade_accounts or options.login_settings
+                              or options.staff_devices or options.staff_reissue or options.channel_recovery):
+        parser.error("--coach-pay runs alone")
     if options.channel_recovery and (options.channel_links or options.upgrade_accounts or options.login_settings
                                      or options.staff_devices or options.staff_reissue):
         parser.error("--channel-recovery runs alone")
@@ -227,9 +249,11 @@ if __name__ == "__main__":
         result = upgrade(options.source, options.destination, channels=options.channel_links,
                          accounts=options.upgrade_accounts, login_settings=options.login_settings,
                          device_format=options.staff_devices, reissue_format=options.staff_reissue,
-                         recovery=options.channel_recovery)
+                         recovery=options.channel_recovery, pay_format=options.coach_pay)
+    except CoachCopyRefused as error:
+        raise SystemExit(str(error)) from None
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
         version, _ = route(options.upgrade_accounts, options.channel_links, options.login_settings,
-                           options.staff_devices, options.staff_reissue, options.channel_recovery)
+                           options.staff_devices, options.staff_reissue, options.channel_recovery, options.coach_pay)
         raise SystemExit(f"Copy not published. Check stopped LocalClub {version}, PG18, Release build and private folders.") from None
     print(f"LocalClub {result} copy verified. Use the original separate codes file. Keep the stopped source for rollback.")
