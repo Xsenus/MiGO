@@ -98,8 +98,12 @@ def check_pages(api, post, admin, foreign, first):
     free = [(day,h,c) for day in days[1:4] for h in range(9,21) for c in range(1,4)
             if (day,h,c) != (days[3],10,2)]
     ids = {first}
+    created = {}
     for fields in free[:98]:
-        ids.add(page(cmd=create(*fields))["changed"])
+        item = create(*fields)
+        game = page(cmd=item)["changed"]
+        ids.add(game)
+        created[game] = item
     gate = Barrier(2, timeout=8)
 
     def publish(court):
@@ -118,9 +122,16 @@ def check_pages(api, post, admin, foreign, first):
     last, = tail["board"]
     require(last["id"] == start["next"] and tail["next"] is None and last["id"] in commands,
             "Missing tail or wrong cursor")
+    require([start["board"][-1]["id"], last["id"]] == sorted(commands), "Wrong tie order across pages")
     require(page(tail["previous"]) == start, "Back navigation changed the first page")
     require(ids == {r["id"] for r in start["board"] + tail["board"]}, "Missing or duplicate game")
     require(page(cmd=commands[last["id"]])["board"] == tail["board"], "Command replay lost its page")
+    middle = start["board"][49]["id"]
+    replay = page(start["next"], created[middle])
+    require(replay["changed"] == middle and replay["board"] == start["board"]
+            and replay["from"] is None and replay["previous"] is None and replay["next"] == start["next"],
+            "Replay opened a sliding window instead of the original page")
+    require(page(replay["next"]) == tail, "Next after replay skipped the original boundary")
     public = page(start["next"], public=True)["board"]
     require(len(public) == 1 and public[0]["id"] == last["id"] and public[0]["coachId"] is None
             and public[0]["participants"] is None, "Invalid player page")
