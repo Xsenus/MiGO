@@ -42,7 +42,7 @@ type Props = {
   change: (next: Draft) => void;
   admin: boolean;
   moving?: Booking;
-  reveal: () => void;
+  reveal: (booking: Booking) => void;
 };
 
 export function Dates({ calendar, draft, change }: Pick<Props, "calendar" | "draft" | "change">) {
@@ -81,7 +81,7 @@ function SlotCell({ slot, booking, draft, change, moving, reveal }: Pick<Props, 
   if (!available(slot, draft, moving)) {
     const reason = slot.elapsed ? "Время прошло" : slot.available ? draft.coachId ? "Недоступно" : "Тренер занят" : "Занято";
     return booking ? (
-      <a className={s.occupied} onClick={reveal} href={"#booking-" + booking.id}>
+      <a className={s.occupied} onClick={() => reveal(booking)} href={"#booking-" + booking.id}>
         {time}<span className={s.desktopLabel}>{label} </span>
         <strong>{booking.status === "maintenance" ? "Ремонт" : booking.player}</strong>
         <span className={s.hiddenLabel}> № {booking.number}</span>
