@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clubFetch } from "../contract";
 import { roles, type Staff } from "./access";
 import c from "../club.module.css";
@@ -71,7 +71,8 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
     void run("policy");
     return ()=>{active.current?.abort();active.current=null;dialog.close();};
   },[]);
-  useEffect(()=>{
+  // Focus the new step before its actions can receive keyboard input.
+  useLayoutEffect(()=>{
     if (busy) return;
     if (feedback.current) {
       feedback.current.focus();

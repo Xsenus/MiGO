@@ -3,7 +3,6 @@ from copy import copy
 import json
 import os
 import re
-from uuid import uuid4
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -28,15 +27,29 @@ def after_signout(api, client, codes_file, root, env):
     require(offer["price"] == lesson["price"] == paid["price"] and paid["payment"] == "paid",
             "Payment does not match the selected tariff")
     print("Selected tariff and paid receipt", paid["price"], "kopecks")
-    coach = post("/staff", dict(action="login", assignment="coach", code=codes[8]))
-    for slot, provider in enumerate(("Max", "Telegram")):
-        link = dict(actor="coach", provider=provider)
-        pending = post("/staff/links", dict(link, action="start", request=str(uuid4())), coach)["channels"][slot]
-        signed = client.link(provider, pending["intent"], 9)
-        require(post("/staff/links/approve", signed) == {"accepted": True}, "Missing signed confirmation")
-        bound = post("/staff/links", dict(action="status", actor="coach"), coach)
-        require(bound["channels"][slot]["confirmed"], "Expected an existing binding")
-    post("/staff", dict(action="logout"), coach)
+    browser = {k: v for k, v in env.items() if k != "CLUB_TEST_CODES"}
+    with subprocess.Popen(["node", "tests/club-web/link-approval.cjs", "--disposable"], cwd=root,
+                          env=browser, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8") as child:
+        remaining = ["Max", "Telegram"]
+        try:
+            child.stdin.write(codes[8] + "\n")
+            child.stdin.flush()
+            for line in child.stdout:
+                if not line.startswith("LINK "):
+                    print(line, end="")
+                    continue
+                request = json.loads(line.removeprefix("LINK "))
+                require(remaining and set(request) == {"provider", "intent"} and request["provider"] == remaining.pop(0),
+                        "Unexpected binding request")
+                signed = client.link(request["provider"], request["intent"], 9)
+                require(post("/staff/links/approve", signed) == {"accepted": True}, "Missing signed confirmation")
+                child.stdin.write("accepted\n")
+                child.stdin.flush()
+            require(child.wait() == 0 and not remaining, "Incomplete link confirmation")
+        finally:
+            if child.poll() is None:
+                child.terminate()
 
     route = "/staff/recovery/client"
     previous = codes[8]
@@ -53,7 +66,6 @@ def after_signout(api, client, codes_file, root, env):
         previous = issued["code"]
         # The test employee enters the newly issued code in a fresh browser.
         # Neither the code nor the client's private continuation is written to a file.
-        browser = {k: v for k, v in env.items() if k != "CLUB_TEST_CODES"}
         subprocess.run(["node", "tests/club-web/client-recovery.cjs"], cwd=root, env=browser,
                        input=json.dumps(dict(provider=provider, code=previous, number=paid["number"], price=paid["price"])),
                        text=True, encoding="utf-8", check=True)
