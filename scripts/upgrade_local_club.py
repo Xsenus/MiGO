@@ -18,6 +18,10 @@ from run_local_club import ROOT, clean_environment, run
 SQL = ROOT / "infra/local-club"
 
 
+class CoachCopyRefused(ValueError):
+    """A known source or quote mismatch, without exposing SQL or customer details."""
+
+
 class StaffAlreadyCurrent(ValueError):
     """The copy needs no additional staff modules."""
 
@@ -78,8 +82,8 @@ def check_settings(db):
 
 
 def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
-          staff_format=None):
-    additions = [v for v in (device_format, reissue_format, staff_format,
+          staff_format=None, pay_format=None):
+    additions = [v for v in (device_format, reissue_format, staff_format, pay_format,
                              5 if recovery else None, 5 if login_settings else None) if v is not None]
     if additions:
         if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
@@ -91,8 +95,8 @@ def route(accounts, channels, login_settings=False, device_format=None, reissue_
 
 
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False, staff_format=None):
-    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format)
+            reissue_format=None, recovery=False, staff_format=None, pay_format=None):
+    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format, pay_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -102,7 +106,10 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if staff_format:
+    if pay_format:
+        sql = sql.replace("-- include channels.sql", resource("upgrade-coach-pay.sql"))
+        sql = sql.replace("-- include coach-pay.sql", resource("coach-pay.sql"))
+    elif staff_format:
         bundle = resource("upgrade-staff.sql")
         for name in ("staff-devices.sql", "staff-reissue.sql", "channel-login.sql", "channel-recovery.sql"):
             body = "NULL;" if target == 3 and name.startswith("channel-") else resource(name)
@@ -142,6 +149,10 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if pay_format and b"Missing or inconsistent historical coach quote" in (result.stderr or b""):
+            raise CoachCopyRefused("Missing or inconsistent historical coach quote. No copy created.")
+        if pay_format and b"Expected pre-accrual LocalClub" in (result.stderr or b""):
+            raise CoachCopyRefused("Expected a club with tariff history and without coach pay. No copy created.")
         if staff_format and b"Staff modules already installed" in (result.stderr or b""):
             raise StaffAlreadyCurrent("All staff modules for this format are already installed")
         raise ValueError("PostgreSQL did not confirm the upgrade")
@@ -149,13 +160,13 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
 
 
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False, staff_format=None):
+            reissue_format=None, recovery=False, staff_format=None, pay_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
-        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format)
+        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format, pay_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -171,7 +182,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             check_settings(db)
             extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
                             login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
-                            recovery=recovery, staff_format=staff_format)
+                            recovery=recovery, staff_format=staff_format, pay_format=pay_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -217,17 +228,21 @@ if __name__ == "__main__":
                         help="Add optional recovery to a stopped format 5 copy with owner reissue. Disabled by default.")
     parser.add_argument("--complete-staff", type=int, choices=(3, 5),
                         help="Install only missing staff modules on a copy. Keep the same format and policies.")
+    parser.add_argument("--coach-pay", type=int, choices=(3, 5),
+                        help="Add empty coach rules and journal on a stopped copy with tariff history. Use alone.")
     options = parser.parse_args()
     flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
                  login_settings=options.login_settings, device_format=options.staff_devices,
                  reissue_format=options.staff_reissue, recovery=options.channel_recovery,
-                 staff_format=options.complete_staff)
+                 staff_format=options.complete_staff, pay_format=options.coach_pay)
     try:
         version, _ = route(**flags)
     except ValueError as error:
         parser.error(str(error))
     try:
         result = upgrade(options.source, options.destination, **flags)
+    except CoachCopyRefused as error:
+        raise SystemExit(str(error)) from None
     except StaffAlreadyCurrent:
         raise SystemExit("Staff modules are up to date for this format. No copy created.") from None
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
