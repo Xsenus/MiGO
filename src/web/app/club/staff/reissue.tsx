@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clubFetch } from "../contract";
 import { roles, type Staff } from "./access";
 import c from "../club.module.css";
@@ -51,7 +51,8 @@ export function Reissue({member,close,onDenied}:{
     };
   },[]);
 
-  useEffect(()=>{
+  // Set initial focus before the controls are available for keyboard input.
+  useLayoutEffect(()=>{
     if (busy) return;
     if (wrong && own.current) own.current.focus();
     else {
