@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.LocalClub;
 using Xunit;
 
 namespace MiGO.Api.Tests;
@@ -94,6 +96,52 @@ public sealed class StandChannelLinkTests
         Assert.Equal(Start,proof.OccurredAt);
         Assert.Equal(Start+Age,proof.ExpiresAt);
         Assert.False(f.Boundary.HasConfirmedLink(A,f.Identity));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SeparateApprovalRequiresARegisteredRouteAndTheIntersectionOfBothWindows(bool telegram)
+    {
+        var provider = telegram ? StandIdentityProvider.Telegram : StandIdentityProvider.Max;
+        var f = new Fixture(provider);
+        var tenant = A.Scope.TenantId;
+        var routes = new ClubRecoveryApprovals(JsonSerializer.Serialize(new[] { new {
+            Provider=provider.ToString(), Tenant=tenant, Installation, Key=Convert.ToHexString(f.Key),
+            Subjects=new Dictionary<long,Guid> { [User]=Subject }
+        } }));
+        Assert.True(routes.Registered(tenant,f.Identity));
+        Assert.False(routes.Registered(B.Scope.TenantId,f.Identity));
+        Assert.False(routes.Registered(tenant,f.Identity with { InstallationId=f.OtherInstallation }));
+        var launch = Launch(f.Key,recovery:true);
+        var end = Start.AddSeconds(35);
+        StandVerifiedRecovery? Check(DateTimeOffset created,DateTimeOffset expires,DateTimeOffset now) =>
+            routes.Verify(tenant,Intent,f.Identity,launch,created,expires,now);
+        Assert.NotNull(Check(Start,end,Start));
+        Assert.NotNull(Check(Start.AddTicks(-1),end,end.AddTicks(-1)));
+        Assert.Null(Check(Start,end,end));
+        Assert.Null(Check(Start.AddTicks(1),end,Start.AddSeconds(1)));
+        Assert.Null(Check(Start.AddSeconds(-2),end,Start.AddTicks(-1)));
+        Assert.Null(Check(Start,Start.AddMinutes(2),Start.AddMinutes(1)));
+        Assert.Null(routes.Verify(tenant,Guid.NewGuid(),f.Identity,launch,Start,end,Start));
+        Assert.Null(routes.Verify(tenant,Intent,f.Identity,Launch(f.Key,signIn:true),Start,end,Start));
+    }
+
+    [Fact]
+    public void IndependentModeNeverFallsBackToSimulationForAnInvalidRegistry()
+    {
+        var key=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var row=new { Provider="Max", Tenant=A.Scope.TenantId, Installation, Key=key,
+            Subjects=new Dictionary<long,Guid> { [User]=Subject } };
+        static ClubRecoveryApprovals Load(params object[] entries) => new(JsonSerializer.Serialize(entries));
+        Assert.Throws<JsonException>(()=>Load());
+        Assert.Throws<JsonException>(()=>Load(row,row));
+        Assert.Throws<JsonException>(()=>Load(row with { Provider="Other" }));
+        Assert.Throws<JsonException>(()=>Load(row with { Key="invalid" }));
+        Assert.Throws<JsonException>(()=>Load(row with { Subjects=new() }));
+        Assert.Throws<JsonException>(()=>Load(row,row with { Provider="Telegram", Tenant=B.Scope.TenantId }));
+        Assert.Throws<ArgumentException>(()=>Load(row,row with { Provider="Telegram" }));
+        Assert.Throws<ArgumentException>(()=>Load(row with { Installation=Guid.Empty }));
     }
 
     [Fact]

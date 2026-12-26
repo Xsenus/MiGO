@@ -162,8 +162,21 @@ def change_links(setup, private, root, state, unlink):
     print("Вход разделён." if unlink else "Вход объединён.")
 
 
+@contextlib.contextmanager
+def web_server(base, mode, settings, key, api_port, web_port, url):
+    web_env = dict(base, CLUB_MODE=mode, CLUB_KEY=key, CLUB_API_PORT=str(api_port), CLUB_WEB_PORT=str(web_port),
+                   NODE_ENV="production", NEXT_TELEMETRY_DISABLED="1")
+    if settings:
+        web_env["CLUB_CHANNEL_SETTINGS"] = "1"
+    with process(["node", "node_modules/next/dist/bin/next", "start", "-H", HOST, "-p", str(web_port)],
+                 WEB, web_env) as web:
+        # Keep one deadline and the same early exit for a cold Next.js process on Windows.
+        wait_ready(web, url, timeout=30 if os.name == "nt" else 10)
+        yield web
+
+
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
-        cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False):
+        cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False, recovery_fixture=None):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -229,9 +242,12 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
             setup.append("--tariff-sites")
         if report_limit:
             setup.append("--report-limit")
-        subprocess.run(setup,
-                       cwd=ROOT, env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()),
-                       capture_output=verify_upgrade, check=True)
+        if recovery_fixture is not None:
+            if state is not None or not verify or not staff or private["CLUB_FORMAT"] != CHANNEL_FORMAT or len(setup) != 2:
+                raise ValueError("Independent approvals require an isolated channel check")
+            setup.append("--recovery-fixture")
+        prepared = subprocess.run(setup, cwd=ROOT, env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()),
+                                  capture_output=verify_upgrade or recovery_fixture is not None, check=True)
         if args.database_only or tariff_sites:
             return
         key = secrets.token_hex(32)
@@ -239,6 +255,10 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         api_url = f"http://{HOST}:{api_port}"
         api_env = dict(private, DOTNET_ENVIRONMENT="LocalClub", ASPNETCORE_ENVIRONMENT="LocalClub",
                        ASPNETCORE_URLS=api_url, CLUB_KEY=key, Logging__LogLevel__Default="Warning")
+        if recovery_fixture is not None:
+            prefix = b"Recovery fixture "
+            registration, = [line[len(prefix):] for line in prepared.stdout.splitlines() if line.startswith(prefix)]
+            api_env["CLUB_RECOVERY_CHANNELS"] = recovery_fixture(json.loads(registration))
         if sign_in:
             api_env["CLUB_CHANNEL_SIGNIN"] = json.dumps(sign_in)
         for name in ("CLUB_ROSTER", "CLUB_RESTART_PASSWORD", "CLUB_INSTALLATION"):
@@ -293,16 +313,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
                 from check_club_options import check_options
                 check_options(api_port, key)
                 return
-            web_env = dict(base, CLUB_MODE=private["CLUB_MODE"], CLUB_KEY=key, CLUB_API_PORT=str(api_port), CLUB_WEB_PORT=str(args.port),
-                           NODE_ENV="production", NEXT_TELEMETRY_DISABLED="1")
-            if staff and private["CLUB_FORMAT"] == CHANNEL_FORMAT:
-                web_env["CLUB_CHANNEL_SETTINGS"] = "1"
-            with process(["node", "node_modules/next/dist/bin/next", "start", "-H", HOST, "-p", str(args.port)],
-                         WEB, web_env) as web:
-                # A cold Next.js process on Windows can need more than ten
-                # seconds before the first page responds. Keep one deadline
-                # and the same early exit on an unhealthy or closed process.
-                wait_ready(web, url, timeout=30 if os.name == "nt" else 10)
+            with web_server(base, private["CLUB_MODE"], staff and private["CLUB_FORMAT"] == CHANNEL_FORMAT,
+                            key, api_port, args.port, url) as web:
                 publish()
                 print("MiGO · " + url + " · Ctrl+C to stop" + ("" if state else " and discard synthetic data"), flush=True)
                 while api.poll() is None and web.poll() is None:
@@ -343,7 +355,13 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=3137)
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--channel-check", action="store_true", help="Run the synthetic staff messenger check alone")
+    parser.add_argument("--recovery-check", action="store_true", help="Check separate synthetic channel approvals")
+    parser.add_argument("--recovery-web-check", action="store_true", help="Exercise two browsers and a separate test client")
     options = parser.parse_args()
+    if options.recovery_web_check and len(sys.argv) != 2:
+        parser.error("--recovery-web-check runs separately")
+    if options.recovery_check and len(sys.argv) != 2:
+        parser.error("--recovery-check runs separately")
     if options.staff_channel_login and (not (options.state_dir or options.channel_links)
             or options.link_staff or options.unlink_staff or options.append_staff):
         parser.error("Use --staff-channel-login only with a version 5 club or --channel-links")
@@ -383,7 +401,15 @@ if __name__ == "__main__":
     if not subprocess.check_output(["initdb", "--version"], env=clean).startswith(b"initdb (PostgreSQL) 18."):
         raise RuntimeError("PostgreSQL 18 required")
     try:
-        if options.channel_check or options.check and not options.database_only:
+        if options.recovery_web_check:
+            from check_recovery_web import check_web
+            check_web(run, options, clean, ROOT, web_server, port())
+            raise SystemExit(0)
+        if options.recovery_check or options.channel_check or options.check and not options.database_only:
+            from check_recovery_approvals import check_approvals
+            check_approvals(run, options, clean)
+            if options.recovery_check:
+                raise SystemExit(0)
             from check_club_links import check_links
             from check_club_recovery import check_recovery
             check_recovery(run, options, clean, ROOT)
