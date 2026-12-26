@@ -106,6 +106,8 @@ async function check(engine,width,index) {
     await expect(dialog.getByRole("alert")).toContainText("100 %");
     await expect(field("lessonValue")).toHaveAccessibleDescription(/100 %/);
     await expect(field("lessonValue")).toHaveAttribute("aria-invalid","true");
+    await expect(dialog.getByRole("alert")).toBeInViewport();
+    await expect(field("lessonValue")).toBeInViewport();
     await audit("invalid");
     await p.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -127,6 +129,10 @@ async function check(engine,width,index) {
     await expect(field("cancellationValue")).toHaveAccessibleDescription(/1 000 000/);
     await expect(field("cancellationValue")).toHaveAttribute("aria-invalid","true");
     await expect(dialog.getByRole("alert")).toBeInViewport();
+    await expect(field("cancellationValue")).toBeInViewport();
+    await press("Проверить правило");
+    await expect(field("cancellationValue")).toBeFocused();
+    await expect(dialog.getByRole("alert")).toBeInViewport();
     await field("cancellationValue").fill("153");
     await field("noShow").selectOption("fixed");
     await field("noShowValue").fill("0");
@@ -135,6 +141,7 @@ async function check(engine,width,index) {
     await expect(field("noShowValue")).toHaveAccessibleDescription(/1 000 000/);
     await expect(field("cancellationValue")).toHaveAttribute("aria-invalid","false");
     await expect(dialog.getByRole("alert")).toBeInViewport();
+    await expect(field("noShowValue")).toBeInViewport();
     await field("noShowValue").fill("37,50");
     await press("Проверить правило");
     await expect(dialog).toContainText("50 % от работы тренера");
@@ -347,6 +354,7 @@ async function check(engine,width,index) {
         await p.setViewportSize({width:w,height:820});
         await audit("fallback-"+w);
       }
+      await p.setViewportSize({width,height:860});
       await press("Добавить правило");
       const effective=new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
       await field("from").fill(effective);
@@ -369,6 +377,55 @@ async function check(engine,width,index) {
       await press("История");
       await expect(dialog.getByRole("article")).toHaveCount(4);
       await press("Закрыть");
+      // Commit a future rule, lose the reply, then model a new server run on retry.
+      // No automatic resend and no reconciliation against the previously visible day.
+      const future=new Date(Date.parse(effective)+86400000).toISOString().slice(0,10);
+      await press("Добавить правило");
+      await field("from").fill(future);
+      await field("lessonValue").fill("527");
+      await press("Проверить правило");
+      const writes=[],dates=[];
+      const monitor=req=>{
+        if(req.url()!==api) return;
+        const body=req.postDataJSON();
+        if(body.action==="set") writes.push(body);
+        if(body.action==="read") dates.push(body.day);
+      };
+      p.on("request",monitor);
+      await p.route(api,async route=>{
+        const reply=await route.fetch();
+        assert.equal(reply.status(),200);
+        assert.equal((await reply.json()).saved,5);
+        return route.abort("failed");
+      },{times:1});
+      await press("Сохранить правило");
+      await expect(dialog.getByRole("alert")).toBeFocused();
+      await p.route(api,route=>route.fulfill({status:409,json:{error:"reset"}}),{times:1});
+      await press("Повторить тот же запрос");
+      await expect(warning).toBeFocused();
+      await expect(dateField).toHaveValue(future);
+      await expect(dateField).toBeDisabled();
+      await expect(button("Добавить правило")).toBeDisabled();
+      await expect(warning).toContainText("сверьте историю");
+      await expect(warning).toContainText("527");
+      await audit("retry-reset");
+      await p.setViewportSize({width:1440,height:860});
+      await audit("retry-reset-wide");
+      await p.setViewportSize({width,height:860});
+      await press("Повторить загрузку");
+      await expect(status).toBeFocused();
+      await expect(dateField).toBeEnabled();
+      await expect(dateField).toHaveValue(future);
+      await expect(p.getByRole("region",{name:"Правила на день"})).toContainText("527");
+      await press("История");
+      await expect(dialog.getByRole("article")).toHaveCount(5);
+      await press("Закрыть");
+      p.off("request",monitor);
+      assert.equal(writes.length,2);
+      assert.deepEqual(writes[0],writes[1]);
+      assert.equal(writes[0].from,future);
+      assert.deepEqual(dates,[future]);
+      console.log("Coach pay reset: lost save, one explicit retry, original day read once, one new rule OK.");
     }
     assert.deepEqual(errors,[]);
     console.log("Coach pay recovery: busy Escape, lost commit, same-day retry, competing correction and one journal OK",engine.name(),width);

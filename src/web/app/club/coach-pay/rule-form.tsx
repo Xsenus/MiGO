@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { minor, plus, rateLabel, triggers, when, type Rate, type Terms, type Trainer, type Policy } from "./contract";
 import c from "../club.module.css";
 import s from "./pay.module.css";
@@ -13,12 +13,22 @@ export function TermsSummary({terms}:{terms:Terms}) {
 }
 
 function RateFields({title,field,rate,optional=false,problem}:{
-  title:string;field:string;rate?:Rate|null;optional?:boolean;problem:string;
+  title:string;field:string;rate?:Rate|null;optional?:boolean;problem?:{field:string};
 }) {
   const [kind,select] = useState(rate?.kind ?? (optional ? "off" : "fixed"));
   const label = useId();
-  const invalid = problem===field;
-  return <div className={s.rate} role="group" aria-labelledby={label}>
+  const invalid = problem?.field===field;
+  const group = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  // Wait for the description to take up space in the dialog before positioning
+  // the field. Repeating the same invalid submission must also restore focus.
+  useLayoutEffect(()=>{
+    if (invalid) {
+      input.current?.focus({preventScroll:true});
+      group.current?.scrollIntoView({block:"center",behavior:"instant"});
+    }
+  },[invalid,problem]);
+  return <div ref={group} className={s.rate} role="group" aria-labelledby={label}>
     <label><span id={label}>{title}</span>
       <select value={kind} name={field} onChange={event=>select(event.target.value)}>
         {optional && <option value="off">Без начисления</option>}
@@ -27,7 +37,7 @@ function RateFields({title,field,rate,optional=false,problem}:{
       </select>
     </label>
     {kind!=="off" && <label key={kind}>{kind==="percent" ? "Ставка, %" : "Сумма, ₽"}
-      <input inputMode="decimal" name={field+"Value"} required
+      <input ref={input} inputMode="decimal" name={field+"Value"} required
         aria-invalid={invalid} aria-describedby={invalid ? label+"-error" : undefined}
         aria-label={(kind==="percent" ? "Ставка, %" : "Сумма, ₽")+" · "+title}
         defaultValue={rate?.kind===kind ? String(rate.value/100).replace(".",",") : ""}/>
@@ -45,7 +55,7 @@ type RuleProps = {
 };
 
 export function RuleForm({day,today,trainers,current,busy,review,name}:RuleProps) {
-  const [problem,setProblem] = useState("");
+  const [problem,setProblem] = useState<{field:string}>();
   const old = current?.terms;
   const [target,setTarget] = useState(current?.coachId ?? null);
   const [from,setFrom] = useState(day < today ? today : day);
@@ -65,17 +75,15 @@ export function RuleForm({day,today,trainers,current,busy,review,name}:RuleProps
       const lesson = parse("lesson");
       if (!lesson) throw new Error("lesson");
       const terms = {lesson,trigger:data.get("trigger") as Terms["trigger"],cancellation:parse("cancellation"),noShow:parse("noShow")};
-      setProblem("");
+      setProblem(undefined);
       review((e.nativeEvent as SubmitEvent).submitter,"set",{coachId,from,terms},"Сохранить правило",name(coachId)+" · с "+when(from),terms);
     } catch (error) {
       const field = error instanceof Error ? error.message : "lesson";
-      setProblem(field);
-      const input = e.currentTarget.elements.namedItem(field+"Value");
-      if (input instanceof HTMLInputElement) input.focus();
+      setProblem({field});
     }
   }
 
-  return <form onSubmit={submit} className={s.editor} onChange={()=>setProblem("")}>
+  return <form onSubmit={submit} className={s.editor} onChange={()=>setProblem(undefined)}>
     <fieldset disabled={busy}>
       <legend>{old ? "Изменить правило" : "Новое правило"}</legend>
       <label>Для кого
