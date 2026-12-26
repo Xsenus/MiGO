@@ -1,0 +1,240 @@
+// Run on a fresh synthetic staff club with two people per role.
+const {AxeBuilder}=require("@axe-core/playwright");
+const {chromium,webkit,expect}=require("@playwright/test");
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
+const port=process.env.CLUB_TEST_PORT;
+assert.match(port,/^[1-9]\d{0,4}$/);
+const base="http://127.0.0.1:"+port+"/club";
+const source=fs.readFileSync(process.env.CLUB_TEST_CODES,"utf8").replaceAll("\r\n","\n");
+assert(source.startsWith("MiGO · "+base+"/staff\n"));
+const codes=source.match(/^[a-f0-9]{24}$/gm);
+assert.equal(codes.length,8);
+
+async function login(page,i) {
+  page.setDefaultTimeout(7500);
+  await page.goto(base+"/staff");
+  await page.getByLabel("Личный код").fill(codes[i]);
+  await page.getByLabel("Личный код").press("Enter");
+  await page.locator("#staff-sections").waitFor();
+}
+const buttons=page=>name=>page.getByRole("button",{name,exact:true});
+
+async function cancelledLesson(browser,index) {
+  const page=await browser.newPage({locale:"ru-RU"});
+  const button=buttons(page);
+  await login(page,2);
+  await expect(page.getByRole("link",{name:/Начисления тренерам/})).toHaveCount(0);
+  await page.getByRole("link",{name:/Расписание/}).click();
+  const day=page.locator("input[name=date]").nth(index);
+  await day.check();
+  const date=await day.getAttribute("value");
+  await page.locator("select[name=coach]").selectOption("5");
+  await page.locator('input[name=slot][value="11:00-1"]').press("Space");
+  await button("К проверке").press("Enter");
+  await button("Забронировать корт").press("Enter");
+  const rows=page.getByRole("region",{name:"Записи на день"}).getByRole("article");
+  await expect(rows).toHaveCount(1);
+  const number=(await rows.innerText()).match(/MG-\d+/)[0];
+  await rows.getByRole("button",{name:"Отменить"}).click();
+  await button("Отменить бронь").click();
+  await expect(rows.filter({hasText:number})).toContainText("Отменена");
+  await page.close();
+  return {date,number};
+}
+
+async function check(engine,width,index) {
+  const b=await engine.launch(engine===chromium?{channel:"chrome"}:{});
+  try {
+    const {date,number}=await cancelledLesson(b,index);
+    const context=await b.newContext({locale:"ru-RU", viewport:{width,height:860},
+      reducedMotion:width===320?"reduce":"no-preference"});
+    const p=await context.newPage();
+    const errors=[];
+    p.on("pageerror",error=>errors.push(error.message.slice(0,120)));
+    const button=buttons(p);
+    const press=async label=>{
+      await expect(button(label)).toBeEnabled();
+      await button(label).press("Enter");
+    };
+    const dialog=p.getByRole("dialog");
+    const field=name=>dialog.locator('[name="'+name+'"]');
+    const status=p.getByRole("status");
+    const row=p.locator("[data-coach-pay] article").first();
+    const api=base+"/coach-pay/data";
+    const seen=[];
+    const records=[];
+    async function audit(id) {
+      await p.evaluate(()=>document.fonts.ready);
+      assert.equal(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll("dialog[open]")]
+        .every(el=>el.scrollWidth<=el.clientWidth+1)),true,id+" overflow");
+      if(process.env.CLUB_SCREENSHOTS)await p.screenshot({
+        path:path.join(process.env.CLUB_SCREENSHOTS,id+"-"+width+".png"),fullPage:true});
+      const audit=await new AxeBuilder({page:p}).analyze();
+      assert.deepEqual(audit.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[],id+" axe");
+    }
+    await login(p,0);
+    await p.getByRole("link",{name:/Начисления тренерам/}).click();
+    const dateField=p.getByLabel("День занятий");
+    await dateField.fill(date);
+    await expect(button("Добавить правило")).toBeDisabled();
+    await press("Показать");
+    await expect(row).toContainText(number);
+    await expect(row).toContainText("Нет правила");
+    await press("Добавить правило");
+    await expect(dialog.getByRole("heading",{level:2})).toBeFocused();
+    await expect(field("trigger")).toHaveValue("paid_attended");
+    await expect(field("from")).toHaveValue(date);
+    await field("coach").selectOption("5");
+    await field("lesson").selectOption("percent");
+    await field("lessonValue").fill("100,01");
+    await press("Проверить правило");
+    await expect(field("lessonValue")).toBeFocused();
+    await expect(dialog.getByRole("alert")).toContainText("100 %");
+    await audit("invalid");
+    await field("lessonValue").fill("50");
+    await field("cancellation").selectOption("fixed");
+    await field("cancellationValue").fill("153");
+    await field("noShow").selectOption("fixed");
+    await field("noShowValue").fill("37,50");
+    await press("Проверить правило");
+    await expect(dialog).toContainText("50 % от работы тренера");
+    await p.keyboard.press("Escape");
+    await expect(field("noShowValue")).toHaveValue("37,50");
+    await audit("form");
+    await press("Проверить правило");
+    await audit("review");
+    await p.route(api,async route=>{
+      const body=route.request().postDataJSON();
+      if(body.action==="record") {
+        records.push(body);
+        if(records.length===1) {
+          const result=await route.fetch();
+          assert.equal(result.status(),200);
+          return route.abort("failed");
+        }
+      }
+      if(body.action==="set") {
+        seen.push(body);
+        if(seen.length===1) {
+          const result=await route.fetch();
+          assert.equal(result.status(),200);
+          return route.abort("failed");
+        }
+      }
+      return route.continue();
+    });
+    await press("Сохранить правило");
+    await expect(dialog.getByRole("alert")).toBeFocused();
+    await press("Повторить тот же запрос");
+    await expect(status).toContainText("Правило сохранено");
+    await expect(status).toBeFocused();
+    assert.equal(seen.length,2);
+    assert.deepEqual(seen[0],seen[1]);
+    await expect(row).toContainText("153");
+    await audit("day");
+    await press("Расчёт "+number);
+    await dialog.getByRole("button",{name:/Начислить 153/}).click();
+    await press("Подтвердить начисление");
+    await expect(dialog.getByRole("alert")).toBeFocused();
+    await press("Повторить тот же запрос");
+    await expect(status).toContainText("Версия 1.");
+    await expect(status).toBeFocused();
+    assert.equal(records.length,2);
+    assert.deepEqual(records[0],records[1]);
+    await press("Расчёт "+number);
+    await dialog.getByLabel("Новая сумма").fill("125");
+    await press("Проверить исправление");
+    await expect(dialog).toContainText("Было 153");
+    await press("Сохранить исправление");
+    await expect(status).toContainText("Версия 2.");
+    await expect(status).toBeFocused();
+    await expect(row).toContainText("125");
+    await press("Расчёт "+number);
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Журнал начислений");
+    await expect(dialog.getByRole("article")).toHaveCount(2);
+    await expect(dialog.getByRole("article").first()).toContainText(/28/);
+    await audit("journal");
+    await dialog.getByLabel("Причина исправления").selectOption("void");
+    await press("Проверить исправление");
+    await press("Сохранить исправление");
+    await expect(status).toContainText("Версия 3.");
+    await expect(status).toBeFocused();
+    await press("Расчёт "+number);
+    await expect(dialog.getByRole("article")).toHaveCount(3);
+    await expect(dialog.getByRole("article").first()).toContainText("Аннулирование");
+    await p.keyboard.press("Escape");
+    await expect(button("Расчёт "+number)).toBeFocused();
+    await p.route(api,route=>route.fulfill({status:503,body:""}),{times:1});
+    await press("Обновить");
+    const warning=p.locator("[data-coach-pay]").getByRole("alert");
+    await expect(warning).toBeFocused();
+    await expect(warning).not.toContainText("Показаны данные");
+    await press("Повторить загрузку");
+    await expect(status).toContainText("Данные обновлены.");
+    await expect(dateField).toHaveValue(date);
+    await press("История");
+    await expect(dialog.getByRole("article")).toHaveCount(index===4?1:2);
+    await press("Закрыть");
+    await expect(button("История")).toBeFocused();
+    if(width===320) {
+      // Another owner adds a shared fixed rate while the first is reviewing a stop.
+      await p.getByRole("button",{name:/Изменить правило/}).click();
+      await expect(field("coach")).toBeDisabled();
+      await press("Остановить правило");
+      const peer=await b.newPage({locale:"ru-RU",viewport:{width:820,height:900}});
+      await login(peer,1);
+      await peer.getByRole("link",{name:/Начисления тренерам/}).click();
+      await buttons(peer)("Добавить правило").press("Enter");
+      await peer.locator("[name=lessonValue]").fill("400");
+      await peer.locator("[name=trigger]").selectOption("attended");
+      await buttons(peer)("Проверить правило").click();
+      await buttons(peer)("Сохранить правило").click();
+      await expect(peer.getByRole("status")).toContainText("Редакция 3.");
+      await peer.close();
+      await press("Остановить правило");
+      await expect(warning).toContainText("Данные изменились");
+      await expect(warning).toBeFocused();
+      await expect(button("Добавить правило")).toBeDisabled();
+      await press("Повторить загрузку");
+      await expect(status).toContainText("Данные обновлены.");
+      await expect(row).toContainText("Аннулировано");
+      await p.getByRole("button",{name:/Изменить правило · Светлана/}).click();
+      await press("Остановить правило");
+      await press("Остановить правило");
+      await expect(status).toContainText("Редакция 4.");
+      await expect(status).toBeFocused();
+      await expect(p.getByRole("region",{name:"Правила на день"})).toContainText("Только посещение");
+      await expect(p.getByRole("button",{name:/Изменить правило/})).toHaveCount(1);
+      await press("Расчёт "+number);
+      await expect(dialog.getByRole("article")).toHaveCount(3);
+      await expect(dialog.getByRole("article").last()).toContainText("50 %");
+      await expect(dialog.getByRole("article").first()).toContainText("Тренер · Правило № 2");
+      await expect(dialog.getByRole("article").first()).toContainText("Цена из версии брони 1");
+      await press("Закрыть");
+      for (const w of [390,768,930]) {
+        await p.setViewportSize({width:w,height:820});
+        await audit("fallback-"+w);
+      }
+      await press("Добавить правило");
+      await field("lessonValue").fill("500");
+      await press("Проверить правило");
+      await p.route(api,route=>route.fulfill({status:503,body:""}),{times:1});
+      await press("Сохранить правило");
+      await expect(dialog.getByRole("alert")).toBeFocused();
+      await p.keyboard.press("Escape");
+      await expect(warning).toContainText("сверьте историю");
+      await expect(button("Добавить правило")).toBeDisabled();
+      await press("Повторить загрузку");
+      await expect(status).toContainText("Данные обновлены.");
+      await press("История");
+      await expect(dialog.getByRole("article")).toHaveCount(4);
+      await press("Закрыть");
+    }
+    assert.deepEqual(errors,[]);
+    console.log("Coach pay: keyboard, rate validation, lost reply, journal, correction, void, reload and axe OK",engine.name(),width);
+  } finally {await b.close();}
+}
+
+(async()=>{await check(chromium,1440,4);await check(webkit,320,1);})()
+  .catch(error=>{console.error(error);process.exitCode=1;});

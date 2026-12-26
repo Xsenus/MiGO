@@ -25,6 +25,7 @@ const checkLinks = "Проверьте статус привязки. Откро
 const publicPaths = ["/club", "/club/play", "/club/wait", "/club/login", "/club/channels"];
 const sections = {
   owner: [["Тарифы кортов", "/club/tariffs"], ["Загрузка кортов", "/club/reports"],
+    ["Начисления тренерам", "/club/coach-pay"],
     ["Люди клуба", "/club/people"], ["Настройки клуба", "/club/settings"], ["Уведомления", "/club/channels"]],
   admin: [["Расписание", "/club"], ["Люди клуба", "/club/people"], ["Тарифы кортов", "/club/tariffs"],
     ["Открытые игры", "/club/play"], ["Очередь на корт", "/club/wait"], ["Уведомления", "/club/channels"]],
