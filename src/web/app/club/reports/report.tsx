@@ -16,11 +16,11 @@ type View = {
   query: Query;
   days: string[];
   report?: ReportData;
-  error?: "limit" | "denied" | "unavailable";
+  error?: "limit" | "denied" | "unavailable" | "inconsistent";
 };
 
 function failure(reason: unknown): View["error"] {
-  return reason instanceof Error && (reason.message === "limit" || reason.message === "denied")
+  return reason instanceof Error && (reason.message === "limit" || reason.message === "denied" || reason.message === "inconsistent")
     ? reason.message : "unavailable";
 }
 
@@ -249,12 +249,14 @@ export default function Report() {
           {loading && <p className={club.progress}>Загружаем отчёт…</p>}
           {error && <p className={club.warning}>{error === "denied"
             ? "Доступ к отчёту закрыт. Войдите в кабинет и проверьте роль."
+            : error === "inconsistent"
+            ? "Данные отчёта неполны или итоги не сходятся. Нажмите «Повторить», чтобы запросить их заново."
             : error === "limit"
             ? query.date
               ? "За этот день больше 500 строк. Отчёт и выгрузка недоступны. Выберите другую дату."
               : "Больше 500 строк. Чтобы увидеть полные итоги и скачать CSV, выберите один день."
             : "Не удалось получить отчёт. Проверьте соединение и нажмите «Повторить»."}</p>}
-          {report && !downloadable && <p className={club.warning}>CSV недоступен. Таблица сохранена. Нажмите «Обновить», чтобы запросить файл заново.</p>}
+          {report && !downloadable && <p className={club.warning}>CSV недоступен. Файл отсутствует или не совпадает с таблицей. Нажмите «Обновить», чтобы запросить его заново.</p>}
           {file === "checking" && <p className={club.progress}>Проверяем доступ и данные отчёта…</p>}
           {file === "changed" && <p className={club.warning}>Отчёт изменился. Проверьте обновлённые данные и нажмите «Скачать CSV» ещё раз.</p>}
           {file === "failed" && <p className={club.warning}>Не удалось скачать CSV. Проверьте настройки браузера и попробуйте ещё раз.</p>}
