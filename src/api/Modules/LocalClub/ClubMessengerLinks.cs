@@ -78,29 +78,46 @@ internal sealed partial class ClubStore
         return $"auth_date={issued}&start_param={start}&user={Uri.EscapeDataString(user)}&hash={hash}";
     }
 
-    // LocalClub simulates a separate launch. No bot keys, external IDs or
-    // raw launches enter or leave HTTP. A test link cannot authorize sign-in.
-    private static async Task<bool> ApplyLink(IServiceProvider services, NpgsqlConnection c,
+    // A configured client supplies its own proof on a separate route.
+    // The portal never receives launch data or a channel key.
+    private async Task<bool> ApplyLink(IServiceProvider services, NpgsqlConnection c,
         VenueAccess access, MessengerProfile profile, MessengerRequest command, CancellationToken ct)
     {
         var session = new StandSessionSelection(access.Session,new(access.Scope.Scope.TenantId,access.Scope.SubjectId));
         var venue = access.Scope.Scope.VenueId!.Value;
         var id = profile.Identity;
-        var token = RandomNumberGenerator.GetBytes(32);
-        var route = new StandChannelInstallation(id.Provider,id.InstallationId,session.Scope.TenantId,
-            TimeSpan.FromMinutes(1),token,new Dictionary<long,Guid> { [profile.User]=id.SubjectId });
-        var verifier = new StandChannelVerifier([route]);
+        var approvals = services.GetRequiredService<ClubStaff>().Approvals;
+        StandChannelVerifier verifier;
+        byte[]? token = null;
+        if (approvals is { HasClients:true })
+        {
+            if (command.Action=="simulate") throw new ClubFailure("denied");
+            verifier = approvals.LinkVerifier(session.Scope,command.Actor,id) ?? throw new ClubFailure("denied");
+        }
+        else
+        {
+            token = RandomNumberGenerator.GetBytes(32);
+            var route = new StandChannelInstallation(id.Provider,id.InstallationId,session.Scope.TenantId,
+                TimeSpan.FromMinutes(1),token,new Dictionary<long,Guid> { [profile.User]=id.SubjectId });
+            verifier = new StandChannelVerifier([route]);
+        }
         var consent = new PostgresChannelConsent(services.GetRequiredKeyedService<NpgsqlDataSource>("channel_consent"),
             verifier,TimeSpan.FromMinutes(5));
         if (profile.Confirmed) return false;
         if (command.Action=="start")
         {
             if (profile.Pending.HasValue && profile.Request!=command.Request) return false;
+            if (token is null) return await StartClientLink(c,consent,session,venue,profile,command,ct);
             return await consent.BeginAsync(session,venue,command.Request!.Value,id,ct) is not null;
         }
         if (profile.Pending is not Guid intent || command.Intent!=intent) return false;
-        if (command.Action=="withdraw") return await consent.WithdrawAsync(session,venue,intent,ct);
-        if (command.Action!="simulate" || profile.Start is not { } start) return false;
+        if (command.Action=="withdraw")
+        {
+            if (!await consent.WithdrawAsync(session,venue,intent,ct)) return false;
+            if (token is null) ForgetLink(intent);
+            return true;
+        }
+        if (command.Action!="simulate" || token is null || profile.Start is not { } start) return false;
 
         // Launch timestamps have second precision. Wait only for the first
         // representable instant after consent. Never round the proof into the future.

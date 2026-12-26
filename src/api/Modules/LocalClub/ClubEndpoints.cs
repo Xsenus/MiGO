@@ -105,10 +105,14 @@ internal static class ClubEndpoints
                 routes.MapPost("/staff/recovery/approve", (HttpContext http,ClubStore store,CancellationToken ct) =>
                     store.ApproveRecovery(http,approvals,ct)).ExcludeFromDescription();
                 if (approvals.HasClients)
+                {
+                    routes.MapPost("/staff/links/approve", (HttpContext http,ClubStore store,CancellationToken ct) =>
+                        store.ApproveLinkIntent(http,approvals,ct)).ExcludeFromDescription();
                     routes.MapPost("/staff/recovery/client", (HttpContext http,ClubStore store,CancellationToken ct) =>
                         store.ClientRecovery(http,staff,approvals,
                             http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
                         .ExcludeFromDescription();
+                }
             }
             routes.MapPost("/staff/recovery", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.StaffRecovery(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
