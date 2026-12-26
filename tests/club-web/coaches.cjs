@@ -13,6 +13,106 @@ const codes = source.match(/^[a-f0-9]{24}$/gm);
 const linked = process.argv.includes("--linked");
 assert.equal(codes?.length, linked ? 9 : 8);
 
+// The selected lesson and login come from the disposable club. Only the dates in
+// successful coach reads are projected across New Year. Never replay a command.
+async function checkCoachDay(page, week, index, audit) {
+  const lesson = page.getByRole("article");
+  const original = await lesson.innerText();
+  const number = original.match(/MG-\d+/)[0];
+  await page.reload();
+  await expect(week.nth(index)).toHaveAttribute("aria-pressed","true");
+  await expect(lesson).toHaveText(original, { useInnerText:true });
+
+  const other = await page.context().newPage();
+  await other.goto(base);
+  await expect(other.getByRole("region",{name:"Мои смены"}).getByRole("button").first())
+    .toHaveAttribute("aria-pressed","true");
+  await other.close();
+  await page.bringToFront();
+
+  const refresh = page.getByRole("button",{name:"Обновить",exact:true});
+  const selected = page.getByRole("region",{name:"Мои смены"}).getByRole("button",{pressed:true});
+  const status = page.getByRole("status");
+  const url = base+"/gateway";
+  let offset = 0, fail = false, writes = 0;
+  const project = async route => {
+    const request = route.request().postDataJSON();
+    if (request.actor !== "coach" || request.command || request.lookup) {
+      writes++;
+      return route.abort();
+    }
+    if (fail) return route.fulfill({status:503});
+    const response = await route.fetch();
+    assert.equal(response.status(),200);
+    const json = await response.json();
+    const c = json.calendar;
+    assert.equal(c.days.length,7);
+    const target = c.bookings.find(b => b.number === number);
+    assert.equal(target?.date,c.days[index]);
+    c.days = c.days.map((_,i) => new Date(Date.UTC(2026,11,26+offset+i)).toISOString().slice(0,10));
+    assert.deepEqual(c.slots,[]);
+    c.coaches[0].hours = Array(7).fill([10,14]).flat();
+    target.date = "2027-01-01";
+    c.bookings = c.days.includes(target.date) ? [target] : [];
+    await route.fulfill({response,json});
+  };
+  await page.route(url,project);
+  try {
+    await refresh.press("Enter");
+    await expect(week.last()).toContainText("Занятий · 1");
+    await expect(week.last()).toContainText("1 января");
+    await week.last().press("Enter");
+    await expect(lesson).toContainText("1 января · 11:00–12:00");
+    offset = 1;
+    await refresh.press("Enter");
+    await expect(week.nth(5)).toHaveAttribute("aria-pressed","true");
+    await expect(refresh).toBeFocused();
+    await expect(selected).toContainText("1 января");
+    await expect(lesson).toContainText("1 января · 11:00–12:00");
+    fail = true;
+    await refresh.press("Enter");
+    await expect(status).toContainText("Не удалось обновить");
+    await expect(status).toBeFocused();
+    await expect(selected).toContainText("1 января");
+    await expect(lesson).toHaveCount(1);
+    fail = false;
+    offset = 6;
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button",{name:"Обновить расписание"})).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(week.first()).toHaveAttribute("aria-pressed","true");
+    await expect(selected).toBeFocused();
+    await expect(selected).toContainText("1 января");
+    await expect(lesson).toContainText("1 января · 11:00–12:00");
+    await expect(lesson).toContainText(number);
+    if (page.viewportSize().width === 320) {
+      await page.addStyleTag({content:"html { font-size: 125% !important; }"});
+    }
+    await audit(page,"january");
+    offset = 7;
+    await refresh.press("Enter");
+    await expect(status).toContainText("2 января");
+    await expect(status).toBeFocused();
+    await expect(selected).toContainText("2 января");
+    await expect(selected).toContainText("Занятий · 0");
+    await expect(lesson).toHaveCount(0);
+    await expect(page.getByText("На этот день записей нет.")).toBeVisible();
+    await audit(page,"new-week");
+    await page.keyboard.press("Tab");
+    await expect(selected).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(week.nth(1)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(week.nth(1)).toBeFocused();
+    await expect(selected).toContainText("3 января");
+    await expect(status).toHaveCount(0);
+    assert.equal(writes,0);
+  } finally { await page.unroute(url,project); }
+  await page.reload();
+  await week.nth(index).press("Enter");
+  await expect(lesson).toHaveText(original, { useInnerText:true });
+}
+
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
   try {
@@ -191,6 +291,7 @@ async function scenario(engine, width) {
     }
     await checkReturn();
     await audit(coach,"week");
+    await checkCoachDay(coach,week,dayIndex,audit);
     if (linked) {
       // Switch in one tab while the other is showing the personal schedule,
       // then return with the financial report open in the second tab.
