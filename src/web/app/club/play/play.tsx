@@ -27,7 +27,8 @@ type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | 
 type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number; provider?: Provider;
   terms?: Rules; policy?: Policy; date?: string; start?: string; court?: number; coach?: boolean; coachId?: number; shortWindow?: boolean } | Accept;
 type Pending = { actor: Actor; run: string; command: Choice & { key: string } };
-type Board = { run: string; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null };
+type Board = { run: string; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null;
+  previous?: string | null; next?: string | null; from?: string | null };
 const phases = { open: "Набор открыт", decision: "Ждём решения", running: "Игра состоится",
   cancelled: "Отменена", started: "Набор завершён" };
 const messages = { busy: "Время или место уже занято. Обновите список.", denied: "Доступ ограничен. Подтвердите профиль в разделе «Вход» или смените роль.",
@@ -168,6 +169,24 @@ function Match({ game: g, actor, apply, options, trainer }: {
   </article>;
 }
 
+function GamePages({ data, move, bottom = false }: { data: Board; move: (from: string) => void; bottom?: boolean }) {
+  const count = data.board.length;
+  if ((!data.previous && !data.next) || (bottom && count < 3)) return null;
+  const first = data.board[0];
+  const last = data.board[count - 1];
+  if (!("terms" in first) || !("terms" in last)) return null;
+  const form = new Intl.PluralRules("ru-RU").select(count);
+  const noun = form === "one" ? "игра" : form === "few" ? "игры" : "игр";
+  const span = first.date === last.date ? day(first.date) : day(first.date) + " – " + day(last.date);
+  return <nav className={s.pages} aria-label={bottom ? "Страницы после списка игр" : "Страницы открытых игр"}>
+    <p>{span} · {count} {noun}</p>
+    <div className={s.actions}>
+      {data.previous && <button type="button" onClick={() => move(data.previous!)}>Предыдущие игры</button>}
+      {data.next && <button type="button" onClick={() => move(data.next!)}>Следующие игры</button>}
+    </div>
+  </nav>;
+}
+
 export default function Play({ courts = false }: { courts?: boolean }) {
   const staff = useStaff();
   const pendingName = (courts ? "migo.wait.pending" : "migo.play.pending") + (staff?.view ?? "");
@@ -185,6 +204,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const writing = useRef(false);
   const restore = useRef<HTMLElement | null>(null);
   const [missing, setMissing] = useState(false);
+  const [failedMove, setFailedMove] = useState<string>();
   const keepPage = volatile && !!pending;
   usePendingNavigation(keepPage);
 
@@ -194,6 +214,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     writing.current = false;
     setBusy(false);
     setMissing(false);
+    setFailedMove(undefined);
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
@@ -205,11 +226,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     try { sessionStorage.removeItem(pendingName); } catch { setVolatile(true); }
   }
 
-  async function load(role: Actor, attempt?: Pending, lookup = false) {
+  async function load(role: Actor, attempt?: Pending, lookup = false, move?: string) {
     if (writing.current) return;
     const serial = ++seq.current;
     restore.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setMissing(false);
+    setFailedMove(undefined);
     setActor(role);
     setBusy(true);
     setError("");
@@ -249,9 +271,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         setNotice(booked);
       }
       const request = booked ? undefined : attempt;
+      // The page is view state. A pending command survives navigation and reload without a cursor.
+      const from = !courts && role === actor && data ? move ?? data.from : null;
+      const body = request ?? { actor: role };
       const response = await clubFetch(courts ? "/club/wait/data" : "/club/play/data", {
         method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request ?? { actor: role }), signal: AbortSignal.timeout(10000),
+        body: JSON.stringify(from ? { ...body, from, run: request?.run ?? data?.run } : body), signal: AbortSignal.timeout(10000),
       });
       if (response.status >= 500) throw new Error();
       const next = await response.json();
@@ -265,6 +290,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         if (next.error === "denied" || next.error === "reset") { setData(undefined); setCalendar(undefined); }
       } else {
         if (!Array.isArray(next.board) || !next.run || next.key !== (request?.command.key ?? null) ||
+            (from && next.run !== data?.run) ||
+            ((next.previous || next.next) && !next.board.length) ||
             (request && (next.run !== request.run || !next.changed))) throw new Error();
         const cmd = request?.command;
         if (cmd?.action === "create" && cmd.coachId != null) {
@@ -275,6 +302,9 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         }
         setData(next);
         if (request) setNotice("Изменения сохранены. Список обновлён.");
+        else if (move) setNotice(next.board[0]?.id === move
+          ? "Игры с " + day(next.board[0].date) + ", " + next.board[0].start + "."
+          : "Список изменился. Показано начало списка.");
       }
       if (request && next.error !== "denied") clearPending();
       if (role === "admin" && response.ok) {
@@ -289,7 +319,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           }
           setCalendar(current.calendar);
           setCalendarStale(false);
-          if (!request && !courts && error) setNotice("Список обновлён. Проверьте тренера и время игры.");
+          if (!request && !move && !courts && error) setNotice("Список обновлён. Проверьте тренера и время игры.");
         } catch {
           if (seq.current === serial) {
             setCalendarStale(true);
@@ -298,7 +328,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         }
       }
     } catch {
-      if (seq.current === serial) setError(booked ? booked + " Список очередей не обновился." :
+      if (seq.current === serial && move) {
+        setFailedMove(move);
+        setError("Не удалось открыть страницу игр. Текущий список сохранён.");
+      } else if (seq.current === serial) setError(booked ? booked + " Список очередей не обновился." :
         attempt?.command.action === "book" ? "Ответ не получен. Проверьте статус брони перед повтором." :
         attempt ? "Ответ не получен. Повтор выполнит действие, если оно ещё не прошло." :
         "Не удалось получить список. Проверьте соединение и повторите запрос.");
@@ -341,6 +374,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   function apply(choice: Choice) {
     if (!busy && data && !pending) void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() } });
   }
+  const movePage = (from: string) => void load(actor, undefined, false, from);
   const verify = pending?.command.action === "book" && !missing;
   const title = courts ? "Очередь на корт" : "Открытые игры";
   return <div className={c.club}>
@@ -377,13 +411,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       {busy ? <p role="status" className={c.progress}>Обновляем список…</p> :
         (error || notice) && <div ref={focus} role="status" tabIndex={-1} className={error ? c.warning : c.success}>
           <p>{error || notice}</p>
-          {error && <button onClick={() => void load(actor, pending, verify)}>
-            {verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
+          {error && <button onClick={() => void load(actor, pending, verify, failedMove)}>
+            {failedMove ? "Повторить переход" : verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
           </button>}
         </div>}
       {data && <fieldset hidden={keepPage} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>
         <div className={s.list}>
+          {!courts && <GamePages data={data} move={movePage}/>}
           {!data.board.length && courts && <div className={s.empty}>
             <h2>Очередей пока нет</h2>
             <p>Клуб может открыть очередь на занятый час. Вы сможете выбрать корт отдельно или вместе с тренером.</p>
@@ -398,6 +433,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {data.board.map(row => "policy" in row ? <LineCard key={row.id} line={row} actor={actor} apply={apply}/> :
             <Match trainer={actor === "admin" ? calendar?.coaches?.find(t => t.id === row.coachId)?.name : undefined}
               options={data.providers ?? []} key={row.id} game={row} actor={actor} apply={apply}/>)}
+          {!courts && <GamePages data={data} move={movePage} bottom/>}
         </div>
         {actor === "admin" && calendar && (courts ?
           <NewLine calendar={calendar} lines={data.board.filter(l => "policy" in l)} apply={apply}/> :
