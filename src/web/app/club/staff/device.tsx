@@ -103,6 +103,7 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
         setPair(undefined);
         setError(reason==="limit" ? "Слишком много запросов. Повторите через минуту."
           : reason==="not_found" ? "Правила входа изменились. Вернитесь к личному коду."
+          : !pair && independent ? `Вход через ${service(provider)} сейчас недоступен. Выберите другой способ или вернитесь к личному коду.`
           : !pair ? "Откройте второе окно в другом браузере или приватном режиме без активного входа."
           : reason==="denied" && code ? "Проверьте личный код и запросите новый номер."
           : "Запрос недействителен. Получите новый номер и подтвердите вход заново.");
@@ -143,7 +144,7 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
         <span>До {time.format(new Date(pair.expires))} (НСК)</span>
       </div>
       {independent
-        ? <p>В учебном клиенте <span translate="no">{service(provider)}</span> укажите этот номер и подтвердите вход. Вернитесь сюда и войдите в течение минуты.</p>
+        ? <p>В учебном клиенте <span translate="no">{service(provider)}</span> укажите этот номер и подтвердите вход. Войдите в течение минуты после подтверждения, пока действует номер.</p>
         : <p>В другом браузере откройте «Мессенджеры» в кабинете для этой роли. Нажмите «Вход через {service(provider)}» и введите номер. Затем вернитесь сюда и войдите в течение минуты.</p>}
       {pair.code && !uncertain && <>
         <label htmlFor="device-code">Личный код</label>
