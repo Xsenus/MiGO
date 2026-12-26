@@ -34,6 +34,9 @@ internal sealed record MessengerRequest(string Actor, string Action, string? Pro
 
 internal sealed partial class ClubStore
 {
+    private sealed record ChannelStatus(string Provider,bool Confirmed,Guid? Intent,DateTimeOffset? Expires,
+        Guid? Version,[property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] bool Independent);
+
     private sealed record MessengerProfile(StandExternalIdentity Identity, long User, bool Confirmed,
         Guid? Pending, Guid? Request, DateTimeOffset? Start, DateTimeOffset? Expiry, Guid? Version);
 
@@ -159,10 +162,9 @@ internal sealed partial class ClubStore
             var profiles = await MessengerProfiles(c,ct);
             await CommitWeb(tx,access,ct,cmd.Action=="policy");
             if (rule is not null)
-                return Results.Json(new { policy=rule, channels=profiles.Select(p => new {
-                    provider=p.Identity.Provider.ToString(), confirmed=p.Confirmed, intent=p.Pending, expires=p.Expiry,
-                    version=p.Version
-                }) });
+                return Results.Json(new { policy=rule, channels=profiles.Select(p => new ChannelStatus(
+                    p.Identity.Provider.ToString(),p.Confirmed,p.Pending,p.Expiry,p.Version,
+                    p.Pending.HasValue && staff.Approvals is { HasClients:true })) });
             return Results.Json(new { channels=profiles.Select(p => new {
                 provider=p.Identity.Provider.ToString(), confirmed=p.Confirmed, intent=p.Pending, expires=p.Expiry
             }) });

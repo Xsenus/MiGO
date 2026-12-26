@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clubFetch } from "../contract";
 import { ApproveDevice } from "./device";
 import { roles, type Staff } from "./access";
@@ -9,13 +9,17 @@ import s from "./staff.module.css";
 
 const services = { Max: "MAX", Telegram: "Telegram" };
 type Channel = { provider: keyof typeof services; confirmed: boolean; intent: string | null;
-  expires: string | null; version?: string | null };
+  expires: string | null; version?: string | null; independent?: true };
 type Policy = { allowed: boolean; revision: number };
 type Action = "status" | "start" | "simulate" | "withdraw" | "remove" | "policy";
 type Review = { action: "remove"; channel: Channel } | { action: "policy" };
 const clubTime = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "Asia/Novosibirsk", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
+
+function instructions(label: string) {
+  return `Подтвердите привязку в тестовом клиенте ${label}. Затем проверьте её здесь.`;
+}
 
 export function Messengers({ user, onDenied, onOpen }: {
   user: Staff; onDenied: () => void; onOpen: () => void;
@@ -34,7 +38,7 @@ export function Messengers({ user, onDenied, onOpen }: {
   const reviewTitle = useRef<HTMLHeadingElement>(null);
   const restore = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ text: string; retryChannel?: Channel }>();
   const [notice, setNotice] = useState<{ text: string; provider?: Channel["provider"] }>();
   useEffect(() => {
     const revealFocus = () => {
@@ -48,7 +52,7 @@ export function Messengers({ user, onDenied, onOpen }: {
       window.removeEventListener("resize", revealFocus);
     };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (busy || !panel.current?.open) return;
     if (error) retry.current?.focus();
     else if (notice) result.current?.focus();
@@ -86,14 +90,15 @@ export function Messengers({ user, onDenied, onOpen }: {
     request.current = controller;
     setBusy(true);
     setCodeError("");
-    setError("");
+    setError(undefined);
     setNotice(undefined);
     try {
       const response = await clubFetch("/club/staff/links", {
         method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-        body: JSON.stringify({ actor: user.actor, action, provider: channel?.provider,
-          request: action === "start" ? crypto.randomUUID() : undefined, intent: channel?.intent ?? undefined,
+        body: JSON.stringify({ actor: user.actor, action,
+          ...(action !== "status" && { provider: channel?.provider, intent: channel?.intent ?? undefined }),
+          request: action === "start" ? crypto.randomUUID() : undefined,
           ...(action === "policy" && policy && { revision: policy.revision, allowed: !policy.allowed }),
           ...(action === "remove" && policy && { revision: policy.revision, version: channel?.version,
             code: input.current?.value.trim() }),
@@ -123,6 +128,7 @@ export function Messengers({ user, onDenied, onOpen }: {
       if ((policy && !rule) || (rule && (!Number.isSafeInteger(rule.revision) || rule.revision < 1 ||
           typeof rule.allowed !== "boolean")) || !Array.isArray(rows) || rows.length !== 2 ||
           rows.some((r, i) => r.provider !== (i === 0 ? "Max" : "Telegram") || typeof r.confirmed !== "boolean" ||
+            (r.independent !== undefined && (r.independent !== true || !r.intent)) ||
             (rule && (r.confirmed ? !r.version || typeof r.version !== "string" : r.version !== null)) ||
             (r.intent !== null && (r.confirmed || typeof r.intent !== "string" ||
               !r.expires || !Number.isFinite(Date.parse(r.expires)))))) throw new Error("status");
@@ -143,7 +149,12 @@ export function Messengers({ user, onDenied, onOpen }: {
           setNotice({ text: `${name} отключён для этой роли.`, provider });
         } else if (latest.confirmed) setNotice({ text: `Тестовый профиль ${name} привязан.`, provider });
         else if (action === "withdraw" && !latest.intent) setNotice({ text: `Запрос для ${name} отменён.`, provider });
-        else if (action === "start" && latest.intent) setNotice({ text: `Подтвердите привязку ${name} или отмените запрос.`, provider });
+        else if (action === "status" && !latest.intent)
+          setNotice({ text: `Запрос для ${name} истёк или отменён. Создайте новый запрос.`, provider });
+        else if (action === "status" && latest.independent)
+          setNotice({ text: `Подтверждения пока нет. ${instructions(name)}`, provider });
+        else if (action === "start" && latest.intent)
+          setNotice({ text: latest.independent ? instructions(name) : `Подтвердите привязку ${name} или отмените запрос.`, provider });
         else throw new Error("409");
       } else if (refresh) setNotice({ text: "Статус обновлён." });
     } catch (e) {
@@ -152,10 +163,11 @@ export function Messengers({ user, onDenied, onOpen }: {
       setReview(undefined);
       setChannels([]);
       setPolicy(undefined);
-      setError(e instanceof Error && e.message === "409"
+      setError({ retryChannel: action === "status" && channel?.independent ? channel : undefined,
+        text: e instanceof Error && e.message === "409"
         ? action === "remove" || action === "policy" ? "Привязка или правило клуба изменились. Проверьте статус."
           : "Запрос уже изменился или истёк. Проверьте текущий статус."
-        : "Нет ответа от клуба. Проверьте статус перед следующим действием.");
+        : "Нет ответа от клуба. Проверьте статус перед следующим действием." });
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -232,12 +244,16 @@ export function Messengers({ user, onDenied, onOpen }: {
               {channel.confirmed && channel.version && <ApproveDevice key={channel.version} actor={user.actor}
                 provider={channel.provider} version={channel.version} blocked={busy} opened={() => setNotice(undefined)}
                 refresh={() => void send("status")}/>}
-              {notice?.provider === channel.provider && message}
+              {notice?.provider === channel.provider ? message : channel.independent &&
+                <p className={s.result}>{instructions(label)}</p>}
               {!channel.confirmed && (channel.intent ?
                 <div className={s.rowActions}>
-                  <button disabled={busy} className={c.primary} onClick={() => void send("simulate", channel)}>
-                    Подтвердить {label}
-                  </button>
+                  {channel.independent ?
+                    <button disabled={busy} className={c.primary} aria-label={"Проверить привязку "+label}
+                      onClick={() => void send("status", channel)}>Проверить привязку</button> :
+                    <button disabled={busy} className={c.primary} onClick={() => void send("simulate", channel)}>
+                      Подтвердить {label}
+                    </button>}
                   <button disabled={busy} aria-label={"Отменить запрос для "+label}
                     onClick={() => void send("withdraw", channel)}>Отменить</button>
                 </div> :
@@ -256,9 +272,10 @@ export function Messengers({ user, onDenied, onOpen }: {
         </div> : policy && !policy.allowed && <p>Клуб запретил сотрудникам самостоятельно отключать мессенджеры.</p>}
         {busy && <p role="status">Проверяем статус…</p>}
         {!notice?.provider && message}
-        {error && <p role="alert" className={s.error}>{error}</p>}
+        {error && <p role="alert" className={s.error}>{error.text}</p>}
         <div className={s.footer}>
-          <button ref={retry} disabled={busy} onClick={() => void send("status")}>Проверить статус</button>
+          {!channels.some(channel => channel.independent) &&
+            <button ref={retry} disabled={busy} onClick={() => void send("status", error?.retryChannel)}>Проверить статус</button>}
           <button onClick={close}>Закрыть</button>
         </div>
       </>}
