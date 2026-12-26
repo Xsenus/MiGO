@@ -153,6 +153,8 @@ export function useCalendar() {
       // The retry button disappears on success. Resume on the selected shift.
       else if (actor === "coach") {
         document.querySelector<HTMLElement>('[data-club-calendar] button[aria-pressed="true"]')?.focus();
+      } else if (actor === "admin") {
+        document.querySelector<HTMLElement>('[data-club-calendar] input[name="date"]:checked')?.focus();
       }
     }
     restoreFocus.current = null;
