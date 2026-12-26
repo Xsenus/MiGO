@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from check_club_staff import staff_client
+from check_club_state import check_roster
 from check_club_upgrade import change_group, credentials
 from check_local_club import Club, choice, command, find, require
 from check_recovery_approvals import TestChannels
@@ -97,9 +98,14 @@ class TemporaryClub(TestChannels):
         self.abandoned = signed
         post(CLIENT, self.review(post, 7), expected=403)
         post(POLICY, dict(action="save", actor="owner", revision=1, allowed=True, code=self.codes[0]), owner)
+        self.initial = post("/staff", dict(action="team"), owner)["members"]
         for person, actor, court, who in ((5, "guest", 1, login(4)), (9, "player", 2, coach)):
-            shift = [10, 17 if self.provider == "Max" else 18] * 7
-            post("/staff", dict(action="hours", role="coach", person=person, revision=1, hours=shift), owner)
+            shift = [10 if person == 5 else 11, 17 if self.provider == "Max" else 18] * 7
+            original, = [r for r in self.initial if (r["person"], r["role"]) == (person, "coach")]
+            require(original["scheduleVersion"] == 1 and original["hours"] != shift, "Expected original hours")
+            original.update(hours=shift, scheduleVersion=2)
+            result = post("/staff", dict(action="hours", role="coach", person=person, revision=1, hours=shift), owner)
+            check_roster(self.initial, result["members"])
             cal = api.read(actor)
             offer = choice(cal, cal["days"][4], "15:00", court, True)
             book = api.write(actor, command("book", coachId=person, **offer))
@@ -112,6 +118,17 @@ class TemporaryClub(TestChannels):
             self.paid[person] = actor, pay, receipt, row, personal
         self.pending = self.consent(post, 7, [("finance", True)])
         self.closed = [coach, finance]
+
+    def check_team(self, post, owner, changes):
+        # Only the specified pauses and resumptions advance access revisions.
+        expected = []
+        for member in self.initial:
+            toggles = changes.get(member["person"], 0)
+            if toggles:
+                require(member["enabled"], "Expected active initial assignment")
+                member = dict(member, revision=member["revision"] + toggles, enabled=toggles % 2 == 0)
+            expected.append(member)
+        check_roster(expected, post("/staff", dict(action="team"), owner)["members"])
 
     def lessons(self, api, post, sessions, other):
         for person, who in sessions.items():
@@ -135,6 +152,7 @@ class TemporaryClub(TestChannels):
         post(CLIENT, cmd, recovery=ticket, expected=403)
         post(CLIENT, self.review(post, 7, source=other), expected=403)
         owner, peer = login(0), login(5)
+        self.check_team(post, owner, {})
         # One original identity with two roles. Both are paused, then only the coach returns.
         previous = self.codes[8]
         devices = [post("/staff", signin(previous, role)) for role in ("coach", "finance")]
@@ -155,18 +173,20 @@ class TemporaryClub(TestChannels):
         login(8, 403)
         post("/staff", signin(self.native, "finance"), expected=403)
         coach = post("/staff", signin(self.native, "coach"))
+        self.check_team(post, owner, {9: 2, 10: 1})
 
         # Two separate identities joined offline. The confirmed profile belongs to
         # finance, while the primary code belongs to a temporarily suspended coach.
         login(6, 403)
         money = post("/staff", signin(self.codes[4], "finance"))
-        self.team = access(post, owner, 5, "coach", False)
+        access(post, owner, 5, "coach", False)
         self.primary = self.replace(post, 7, [("coach", False), ("finance", True)])
         post("/staff", CURRENT, money, 403)
         post("/staff", signin(self.codes[4], "finance"), expected=403)
         post("/staff", signin(self.primary, "coach"), expected=403)
         reporting = post("/staff", signin(self.primary, "finance"))
         post("/report", dict(actor="finance"), reporting)
+        self.check_team(post, owner, {5: 1, 9: 2, 10: 1})
         self.closed = [coach, reporting]
         self.lessons(api, post, {9: coach}, other)
         post("/staff", CURRENT, peer)
@@ -179,7 +199,7 @@ class TemporaryClub(TestChannels):
         for old in self.closed:
             post("/staff", CURRENT, old, 403)
         owner = login(0)
-        require(post("/staff", dict(action="team"), owner)["members"] == self.team, "Roster or shifts changed")
+        self.check_team(post, owner, {5: 1, 9: 2, 10: 1})
         for index in (4, 6, 8):
             login(index, 403)
         post("/staff", signin(other.primary, "finance"), expected=403)
@@ -201,6 +221,7 @@ class TemporaryClub(TestChannels):
         self.lessons(api, post, sessions, other)
         for index in (4, 6, 8):
             login(index, 403)
+        self.check_team(post, owner, {5: 2, 9: 2, 10: 2})
         self.closed = list(sessions.values())
         print(f"{self.provider}: restart, paused roles, recovery via secondary role and two paid schedules OK.")
 
@@ -221,7 +242,8 @@ class TemporaryClub(TestChannels):
         require(not any(row["confirmed"] for row in post("/staff/links", dict(action="status", actor="coach"),
                                                          coach)["channels"]), "Secondary binding changed owner")
         self.lessons(api, post, {5: coach, 9: post("/staff", signin(self.native, "coach"))}, other)
-        print(f"{self.provider}: owner-approved separation preserved the replacement and distinct bindings.")
+        self.check_team(post, login(0), {5: 2, 9: 2, 10: 2})
+        print(f"{self.provider}: separation preserved codes, distinct bindings, full roster and original shifts.")
 
 
 def check_restart(run, options, clean, repo):
