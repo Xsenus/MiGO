@@ -54,6 +54,18 @@ async function scenario(engine,width,provider,code,lesson,lines){
       await expect(page.getByText(/отдельном учебном клиенте/)).toBeVisible();
     }
     await choose();
+    await page.route(base+"/channel",r=>r.fulfill({status:403,json:{error:"denied"}}),{times:1});
+    await issue.press("Enter");
+    await expect(notice).toBeFocused();
+    await audit("denied");
+    await expect(notice).toContainText("Вход через "+label+" сейчас недоступен");
+    await page.keyboard.press("Tab");
+    await expect(issue).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(button("Вернуться к личному коду")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#staff-code")).toBeFocused();
+    await choose();
     await page.route(base+"/channel",r=>r.fulfill({status:503,json:{error:"unavailable"}}),{times:1});
     await issue.press("Enter");
     await expect(notice).toContainText("Нет ответа");
@@ -118,7 +130,7 @@ async function scenario(engine,width,provider,code,lesson,lines){
     assert.deepEqual(errors,[]);
     await context.close();
     console.log(engine.name(),width,provider,"standalone login, code required",needsCode,
-      "cancel, retry, keyboard, axe and paid schedule after reload OK");
+      "denial, return to code, cancel, retry, keyboard, axe and paid schedule after reload OK");
   } finally {await browser.close();}
 }
 
