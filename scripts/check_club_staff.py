@@ -30,6 +30,10 @@ def staff_client(api, codes):
                 return
             result = json.loads(r.read())
             require(r.status in (expected if isinstance(expected, tuple) else (expected,)), f"{path} {body.get('action')}: {r.status} expected {expected}")
+            if path == "/staff/links/approve":
+                require(not any(r.getheader("X-Club-" + name) for name in
+                                ("Staff", "View", "Session", "Recovery", "Pair", "Channel"))
+                        and r.getheader("Cache-Control") == "no-store", "Link approval granted access")
             if path == "/staff/recovery/client":
                 continuation = r.getheader("X-Club-Recovery")
                 require(not any(r.getheader("X-Club-" + name) for name in ("Staff", "View", "Session", "Channel"))

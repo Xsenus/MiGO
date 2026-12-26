@@ -25,7 +25,7 @@ class TestChannels:
         self.keys = {name: secrets.token_bytes(32) for name in ("Max", "Telegram")}
         self.users = {}
 
-    def configure(self, profiles):
+    def configure(self, profiles, *, clients=True):
         registrations = []
         for provider, key in self.keys.items():
             items = [p for p in profiles if p["provider"] == provider]
@@ -38,7 +38,17 @@ class TestChannels:
                                       Key=key.hex(), Subjects={p["user"]: p["subject"] for p in items},
                                       Accounts={p["subject"]: dict(Actor=p["actor"], Person=p["person"],
                                                                   Account=p["account"]) for p in items}))
+            if not clients:
+                del registrations[-1]["Accounts"]
         return json.dumps(registrations)
+
+    def link(self, provider, intent, person, *, purpose="", issued=None):
+        if issued is None:
+            # Await the first full second after the caller received the consent.
+            tick = int(time.time()) + 1
+            time.sleep(max(0, tick - time.time()))
+            issued = int(time.time())
+        return self.launch(provider, dict(request=intent), person, purpose, issued)
 
     def launch(self, provider, review, person=4, purpose="recover_", issued=None):
         # Sign a test application launch in the other process, not in the issuing API.
@@ -61,15 +71,15 @@ class TestChannels:
         return dict(request=review["request"], initData=urlencode(fields))
 
 
-def compete(call):
+def compete(call, other=None):
     ready = Barrier(2, timeout=5)
 
-    def attempt(_):
+    def attempt(operation):
         ready.wait()
-        return call()
+        return operation()
 
     with ThreadPoolExecutor(2) as pool:
-        return list(pool.map(attempt, (0, 1)))
+        return list(pool.map(attempt, (call, other if other is not None else call)))
 
 
 def check_approvals(run, options, clean):
@@ -97,10 +107,60 @@ def check_approvals(run, options, clean):
         link = dict(actor="coach", provider=provider)
         slot = ("Max", "Telegram").index(provider)
 
-        def bind():
-            pending = post("/staff/links", dict(link, action="start", request=str(uuid4())), coach)["channels"][slot]
-            bound = post("/staff/links", dict(link, action="simulate", intent=pending["intent"]), coach)
-            require(bound["channels"][slot]["confirmed"], "Expected a preconfirmed profile")
+        links = "/staff/links"
+        confirm = links + "/approve"
+
+        def request(who):
+            start = dict(link, action="start", request=str(uuid4()))
+            pending = post(links, start, who)["channels"][slot]
+            require(pending == post(links, start, who)["channels"][slot], "Changed intent on retry")
+            return pending["intent"]
+
+        cancelled = request(other)
+        post(links, dict(link, action="withdraw", intent=cancelled), other)
+        post(confirm, client.link(provider, cancelled, 2), expected=403)
+        abandoned = request(second)
+        post("/staff", dict(action="logout"), second)
+        post(confirm, client.link(provider, abandoned, 4), expected=403)
+        second = post("/staff", dict(signin, code=codes[3]))
+
+        def bind(*, both=False):
+            if both:
+                intent, parallel = compete(lambda: request(coach), lambda: request(second))
+            else:
+                intent, parallel = request(coach), request(second)
+            require(parallel != intent, "Two devices shared a link intent")
+            status = dict(action="status", actor="coach")
+            require([post(links, status, who)["channels"][slot]["intent"] for who in (coach, second)]
+                    == [intent, parallel], "Concurrent starts changed the pending requests")
+            if not both:
+                post(links, dict(link, action="withdraw", intent=parallel), second)
+                post(confirm, client.link(provider, parallel, 4), expected=403)
+            post(links, dict(link, action="simulate", intent=intent), coach, 403)
+            signed = client.link(provider, intent, 4)
+            post(confirm, dict(signed, actor="coach"), expected=400)
+            post(confirm, signed, coach, 403)
+            post(confirm, signed, recovery=uuid4().hex, expected=403)
+            now = int(time.time())
+            for source, channel, person, purpose, issued in (
+                    (client, provider, 2, "", now), (client, alternate, 4, "", now),
+                    (client, provider, 4, "recover_", now), (client, provider, 4, "", now-360),
+                    (client, provider, 4, "", now+360)):
+                post(confirm, source.link(channel, intent, person, purpose=purpose, issued=issued), expected=403)
+            if index:
+                post(confirm, channels[0].link(provider, intent, 4, issued=now), expected=403)
+            require(post(links, status, coach)["channels"][slot]["intent"] == intent, "Lost original intent")
+            # Exercise both duplicate delivery and two separate confirmations for one profile.
+            peer = client.link(provider, parallel, 4) if both else signed
+            outcomes = compete(lambda: post(confirm, signed, expected=(200, 403)),
+                               lambda: post(confirm, peer, expected=(200, 403)))
+            require(outcomes.count({"accepted": True}) == 1, "Expected exactly one accepted binding")
+            post(confirm, signed, expected=403)
+            if both:
+                post(confirm, peer, expected=403)
+            bound = post(links, status, coach)
+            require(bound["channels"][slot]["confirmed"] and bound["channels"][slot]["intent"] is None
+                    and post(links, status, second) == bound, "The devices disagree about the confirmed profile")
             return bound["channels"][slot]["version"]
 
         preview = dict(link, action="preview", version=bind())
@@ -171,7 +231,7 @@ def check_approvals(run, options, clean):
         review, finish = start()
         accepted(client.launch(provider, review))
         post("/staff/links", dict(link, action="remove", code=codes[3], version=preview["version"], revision=1), coach)
-        preview["version"] = bind()
+        preview["version"] = bind(both=True)
         post(path, dict(finish, version=preview["version"]), coach, 409)
 
         review, finish = start()
