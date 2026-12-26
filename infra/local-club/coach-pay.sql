@@ -114,10 +114,24 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id) AND r.action IN ('book','move')
             AND r.version<=e.version ORDER BY r.version DESC LIMIT 1
     ) q ON true
-    LEFT JOIN club.receipt last_event ON (last_event.tenant,last_event.venue,last_event.entry_id,last_event.version)
-        =(e.tenant,e.venue,e.id,e.version)
-    LEFT JOIN club.payment_evidence p ON (p.tenant,p.venue,p.entry_id,p.item_id)=(t,v,e.id,e.id) AND p.kind='booking'
-    LEFT JOIN club.receipt paid ON (paid.tenant,paid.venue,paid.entry_id,paid.version)=(t,v,e.id,p.revision)
+    -- Each key is unique. Keep the lookups correlated even when the planner
+    -- has no statistics yet, instead of scanning the entire club for each lesson.
+    LEFT JOIN LATERAL (
+        SELECT r.snapshot,r.action FROM club.receipt r
+        WHERE (r.tenant,r.venue,r.entry_id,r.version)=(e.tenant,e.venue,e.id,e.version)
+        LIMIT 1
+    ) last_event ON true
+    LEFT JOIN LATERAL (
+        SELECT evidence.* FROM club.payment_evidence evidence
+        WHERE (evidence.tenant,evidence.venue,evidence.entry_id,evidence.item_id)=(t,v,e.id,e.id)
+            AND evidence.kind='booking'
+        LIMIT 1
+    ) p ON true
+    LEFT JOIN LATERAL (
+        SELECT r.action,r.actor,r.request_id,r.snapshot FROM club.receipt r
+        WHERE (r.tenant,r.venue,r.entry_id,r.version)=(e.tenant,e.venue,e.id,p.revision)
+        LIMIT 1
+    ) paid ON true
     WHERE e.tenant=t AND e.venue=v AND e.customer IN ('player','guest') AND e.coach AND e.coach_id>0
         AND e.starts>=day_start AND e.starts<day_start+interval '24 hours'
     ORDER BY e.starts,e.id LIMIT 501
