@@ -181,9 +181,11 @@ export default function Club() {
   const club = useCalendar();
   const { actor, calendar, draft, change, pending, busy, offline, notice } = club;
   const [review, setReview] = useState<Review>();
+  const courtFilter = useRef<HTMLSelectElement>(null);
+  const [court, filterCourt] = useState("");
   const [person, filterPerson] = useState("");
   const [status, filterStatus] = useState("");
-  function resetFilters() { filterPerson(""); filterStatus(""); }
+  function resetFilters() { filterCourt(""); filterPerson(""); filterStatus(""); }
   const admin = actor === "admin";
   const trainer = actor === "coach";
   const player = !admin && !trainer;
@@ -198,11 +200,21 @@ export default function Club() {
   const wrongPrice = slot && moving?.payment === "paid" && total !== moving.price;
   const coachName = (id?: number | null) => calendar?.coaches?.find(t => t.id === id)?.name;
   const dayRecords = calendar?.bookings.filter(b => player || b.date === draft.date) ?? [];
-  const filtering = admin && calendar?.coaches && (person || status);
-  const records = filtering ? dayRecords.filter(b => (!person || b.coachId === Number(person)) &&
-    (!status || b.status === status)) : dayRecords;
+  const courts = admin && calendar ? [...new Set(calendar.slots.map(slot => slot.court))].sort((a, b) => a - b) : [];
+  const selectedCourt = courts.includes(Number(court)) ? Number(court) : undefined;
+  const selectedCoach = admin ? calendar?.coaches?.find(t => t.id === Number(person)) : undefined;
+  const filtering = admin && !!(selectedCourt || selectedCoach || status);
+  const records = filtering ? dayRecords.filter(b => (!selectedCourt || b.court === selectedCourt) &&
+    (!selectedCoach || b.coachId === selectedCoach.id) && (!status || b.status === status)) : dayRecords;
   const heading = player ? "Мои брони" : trainer ? "Мои тренировки" : "Записи на день";
-  const target = notice?.id && records.some(b => b.id === notice.id) ? "#booking-" + notice.id : "#records";
+  const target = notice?.id && dayRecords.find(b => b.id === notice.id);
+
+  function reveal(booking: Booking) {
+    if (!filtering) return;
+    if (selectedCourt && booking.court !== selectedCourt) filterCourt("");
+    if (selectedCoach && booking.coachId !== selectedCoach.id) filterPerson("");
+    if (status && booking.status !== status) filterStatus("");
+  }
 
   function check() {
     if (!slot || locked || wrongPrice) return;
@@ -225,6 +237,7 @@ export default function Club() {
           <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || (club.volatile && !!pending)}
             onChange={event => {
               setReview(undefined);
+              resetFilters();
               club.switchRole(event.target.value as Actor);
             }}>
             {Object.entries(roles).filter(([id]) => staff !== null || id === "player" || id === "guest").map(([id, name]) => <option key={id} value={id}>{name}</option>)}
@@ -266,7 +279,8 @@ export default function Club() {
                 <p>{notice?.text}</p>
                 {notice?.error
                   ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>
-                  : <a href={target}>К записи&nbsp;↓</a>}
+                  : <a href={target ? "#booking-" + target.id : "#records"}
+                      onClick={() => { if (target) reveal(target); }}>К записи&nbsp;↓</a>}
               </>}
             </div>
           ) : null}
@@ -289,7 +303,7 @@ export default function Club() {
                   </svg>Обновить
                 </button>
               </div>
-              {!trainer && <Schedule reveal={resetFilters} calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
+              {!trainer && <Schedule reveal={reveal} calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
             </fieldset>
 
             {!trainer && <div className={s.summary} aria-label="Выбор" role="group">
@@ -309,26 +323,37 @@ export default function Club() {
                 <h2 id="record-heading">{heading}{trainer && draft.date && calendar.coaches && " · " + day(draft.date)}</h2>
                 <a href="#days">К датам&nbsp;↑</a>
               </div>
-              {admin && calendar.coaches && <div className={s.filters} role="group" aria-label="Фильтры записей">
+              {admin && <div className={s.filters} role="group" aria-label="Фильтры записей">
+                <label>Корт
+                  <select ref={courtFilter} name="record-court" value={selectedCourt ?? ""}
+                    onChange={event => filterCourt(event.target.value)}>
+                    <option value="">Все корты</option>
+                    {courts.map(id => <option key={id} value={id}>Корт {id}</option>)}
+                  </select>
+                </label>
                 <label>Статус
                   <select name="record-status" value={status} onChange={event => filterStatus(event.target.value)}>
                     <option value="">Все статусы</option>
                     {Object.entries(statuses).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
                   </select>
                 </label>
-                <label>Тренер
-                  <select name="record-coach" value={person} onChange={event => filterPerson(event.target.value)}>
+                {calendar.coaches && <label>Тренер
+                  <select name="record-coach" value={selectedCoach?.id ?? ""} onChange={event => filterPerson(event.target.value)}>
                     <option value="">Все записи</option>
                     {calendar.coaches.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                   </select>
-                </label>
+                </label>}
               </div>}
-              {filtering && <div className={s.line}>
-                <span role="status">Найдено {records.length} из {dayRecords.length}</span>
-                <button onClick={resetFilters}>Сбросить фильтры</button>
+              {admin && <div className={s.line}>
+                <span role="status">{draft.date && day(draft.date)} · Найдено {records.length} из {dayRecords.length}
+                  {selectedCoach && " · " + selectedCoach.name}</span>
+                {filtering && <button type="button" onClick={() => {
+                  resetFilters();
+                  courtFilter.current?.focus();
+                }}>Сбросить фильтры</button>}
               </div>}
               {records.length === 0 ?
-                <p className={s.empty}>{player ? "У вас пока нет броней. Выберите корт и время." : filtering ? "Нет записей по выбранным условиям." : "На этот день записей нет."}</p> :
+                <p className={s.empty}>{player ? "У вас пока нет броней. Выберите корт и время." : filtering && dayRecords.length ? "Нет записей по выбранным условиям." : "На этот день записей нет."}</p> :
                 <div className={s.list}>
                   {records.map(booking => (
                     <Reservation key={booking.id} booking={booking} coachName={coachName(booking.coachId)} actor={actor} blocked={locked} review={setReview}
@@ -348,7 +373,6 @@ export default function Club() {
         coachName={coachName(review.command.coachId ?? review.booking?.coachId) ?? calendar.coachName}
         close={() => setReview(undefined)} submit={command => {
           setReview(undefined);
-          resetFilters();
           void club.submit(command);
         }}/>}
     </div>

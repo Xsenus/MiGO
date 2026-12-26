@@ -356,6 +356,15 @@
 .transfer p { margin-block: 4px; }
 .transfer button { margin-top: 8px; }
 .records { grid-area: records; }
+.records .filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 8px 16px;
+  margin-block: 8px;
+}
+.records .filters label { grid-template-columns: 3.75rem minmax(0, 1fr); }
+.records .filters label:nth-child(3) { grid-column: 1 / -1; }
+.records .filters select { text-overflow: ellipsis; }
 .records > .line a { font-size: .875rem; }
 .list {
   margin-top: 8px;
