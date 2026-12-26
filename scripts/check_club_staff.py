@@ -127,10 +127,11 @@ def check_staff(port, key, codes, roster, change_access):
             ("/lines", alice, "admin", first), ("/play", bob, "admin", coach),
             ("/options", first, "owner", alice), ("/people", second, "owner", alice),
             ("/channels", bob, "admin", second), ("/tariffs", first, "owner", alice),
+            ("/coach-pay", first, "owner", finance),
             ("/report", finance, "finance", first), ("/report", first, "owner", finance))
     probes = []
     for path, who, role, wrong in routes:
-        request = dict(actor=role, **(read if path in ("/people", "/options", "/channels", "/tariffs") else {}))
+        request = dict(actor=role, **(read if path in ("/people", "/options", "/channels", "/tariffs", "/coach-pay") else {}))
         probes.append((path, request, who))
         post(path, request, who)
         post(path, request, None, 403)
@@ -237,3 +238,6 @@ def check_staff(port, key, codes, roster, change_access):
     post("/tariffs", other, (rotated[0], fresh[1]), 403)
     require(post("/tariffs", other, rotated)["saved"] == 5, "Rotated login failed")
     print("Staff: eight identities, four roles, all routes, stale tabs, two devices, suspension, audit and replay OK.")
+    from check_coach_pay import check_coach_pay
+    customer_login(clients[0][1], clients[0][2], "player")
+    check_coach_pay(post, first, second, clients[0][1], days, roster, change_access)
