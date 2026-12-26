@@ -93,6 +93,28 @@ public sealed class StandChannelLinkTests
             Assert.Throws<JsonException>(()=>new ClubRecoveryApprovals(JsonSerializer.Serialize(new[] {malformed})));
     }
 
+    [Theory]
+    [InlineData("Max")]
+    [InlineData("Telegram")]
+    public void LinkClientRequiresTheExactRegisteredAssignment(string name)
+    {
+        var provider = Enum.Parse<StandIdentityProvider>(name);
+        var f = new Fixture(provider);
+        var config = new { Provider=provider.ToString(), Tenant=A.Scope.TenantId, Installation,
+            Key=Convert.ToHexString(f.Key), Subjects=new Dictionary<long,Guid> { [User]=Subject },
+            Accounts=new Dictionary<Guid,StaffSubject> { [Subject]=new("coach",4,A.Scope.AccountId) } };
+        var routes = new ClubRecoveryApprovals(JsonSerializer.Serialize(new[] {config}));
+        var verifier = routes.LinkVerifier(A.Scope,"coach",f.Identity);
+        Assert.NotNull(verifier);
+        Assert.NotNull(verifier.Verify(A,Intent,provider,Installation,Launch(f.Key)));
+        Assert.Null(verifier.Verify(A,Intent,provider,Installation,Launch(f.Key,purpose:"recover_view_")));
+        Assert.Null(routes.LinkVerifier(A.Scope,"finance",f.Identity));
+        Assert.Null(routes.LinkVerifier(A.Scope with { AccountId=Guid.NewGuid() },"coach",f.Identity));
+        Assert.Null(routes.LinkVerifier(A.Scope with { TenantId=B.Scope.TenantId },"coach",f.Identity));
+        Assert.Null(routes.LinkVerifier(A.Scope,"coach",f.Identity with { InstallationId=f.OtherInstallation }));
+        Assert.Null(routes.LinkVerifier(A.Scope,"coach",f.Identity with { SubjectId=Guid.NewGuid() }));
+    }
+
     // Independent issuer for a fixed synthetic example. Compose the canonical text explicitly.
     private static string Launch(byte[] key, string? date = null, string? user = Profile, Guid? nonce = null,
         bool signIn = false, bool recovery = false, string? purpose = null)

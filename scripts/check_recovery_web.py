@@ -32,7 +32,9 @@ def after_signout(api, client, codes_file, root, env):
     for slot, provider in enumerate(("Max", "Telegram")):
         link = dict(actor="coach", provider=provider)
         pending = post("/staff/links", dict(link, action="start", request=str(uuid4())), coach)["channels"][slot]
-        bound = post("/staff/links", dict(link, action="simulate", intent=pending["intent"]), coach)
+        signed = client.link(provider, pending["intent"], 9)
+        require(post("/staff/links/approve", signed) == {"accepted": True}, "Missing signed confirmation")
+        bound = post("/staff/links", dict(action="status", actor="coach"), coach)
         require(bound["channels"][slot]["confirmed"], "Expected an existing binding")
     post("/staff", dict(action="logout"), coach)
 
@@ -77,6 +79,8 @@ def check_web(run, options, clean, root, web_server, port):
         with web_server(clean, "staff", True, key, api_port, port, url):
             if options.recovery_client_web_check:
                 return after_signout(api, client, args.staff_codes, root, env)
+            post("/staff/links/approve", {}, expected=404)
+            post("/staff/recovery/client", {}, expected=404)
             command = ["node", "tests/club-web/staff-recovery.cjs", "--disposable", "--lost", "--independent"]
             with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, encoding="utf-8") as child:
@@ -104,4 +108,9 @@ def check_web(run, options, clean, root, web_server, port):
 
     with TemporaryDirectory(prefix="migo-recovery-web-") as directory:
         args.staff_codes = Path(directory) / "staff.txt"
-        run(args, clean, directory, recovery_fixture=client.configure, verify=verify)
+        # The legacy open-portal exercise simulates linking in the original browser.
+        # Only the signed-out client gets a directory of D2 assignments.
+        def configure(profiles):
+            return client.configure(profiles, clients=options.recovery_client_web_check)
+
+        run(args, clean, directory, recovery_fixture=configure, verify=verify)

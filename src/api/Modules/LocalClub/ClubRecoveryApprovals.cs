@@ -21,6 +21,13 @@ internal sealed class ClubRecoveryApprovals
     private readonly Dictionary<string,ClientRoute> clients = new();
 
     internal bool HasClients => clients.Count!=0;
+
+    // Only the pre-registered D2 assignment can ask this installation for a link.
+    internal StandChannelVerifier? LinkVerifier(StandAccountScope account,string actor,StandExternalIdentity identity) =>
+        clients.TryGetValue(identity.Provider.ToString(),out var route) && route.Tenant==account.TenantId &&
+        route.Installation==identity.InstallationId && route.Accounts.TryGetValue(identity.SubjectId,out var target) &&
+        target.Actor==actor && target.Account==account.AccountId ? verifier : null;
+
     internal bool CanStart(string provider) => clients.ContainsKey(provider);
 
     internal (StandRecoveryReview Proof,StaffSubject Target)? Review(string provider,Guid request,string launch,

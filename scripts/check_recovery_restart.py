@@ -78,13 +78,23 @@ class TemporaryClub(TestChannels):
         owner = login(0)
         coach = post("/staff", signin(self.codes[8], "coach"))
         finance = login(6)
+        slot = ("Max", "Telegram").index(self.provider)
         for role, who in (("coach", coach), ("finance", finance)):
             link = dict(actor=role, provider=self.provider)
-            slot = ("Max", "Telegram").index(self.provider)
             request = post("/staff/links", dict(link, action="start", request=str(uuid4())), who)
-            confirm = dict(link, action="simulate", intent=request["channels"][slot]["intent"])
-            self.profiles[role] = post("/staff/links", confirm, who)
+            signed = self.link(self.provider, request["channels"][slot]["intent"], 9 if role == "coach" else 7)
+            require(post("/staff/links/approve", signed) == {"accepted": True}, "Expected signed binding")
+            self.profiles[role] = post("/staff/links", dict(actor=role, action="status"), who)
             require(self.profiles[role]["channels"][slot]["confirmed"], "Expected prior confirmation")
+        peer = login(5)
+        start = dict(actor="coach", action="start", provider=self.provider, request=str(uuid4()))
+        pending = post("/staff/links", start, peer)["channels"][slot]["intent"]
+        access(post, owner, 6, "coach", False)
+        signed = self.link(self.provider, pending, 6)
+        post("/staff/links/approve", signed, expected=403)
+        access(post, owner, 6, "coach", True)
+        post("/staff/links/approve", signed, expected=403)
+        self.abandoned = signed
         post(CLIENT, self.review(post, 7), expected=403)
         post(POLICY, dict(action="save", actor="owner", revision=1, allowed=True, code=self.codes[0]), owner)
         for person, actor, court, who in ((5, "guest", 1, login(4)), (9, "player", 2, coach)):
@@ -120,6 +130,7 @@ class TemporaryClub(TestChannels):
         post, login = staff_client(api, self.codes)
         for old in self.closed:
             post("/staff", CURRENT, old, 403)
+        post("/staff/links/approve", self.abandoned, expected=403)
         cmd, ticket = self.pending
         post(CLIENT, cmd, recovery=ticket, expected=403)
         post(CLIENT, self.review(post, 7, source=other), expected=403)
@@ -164,6 +175,7 @@ class TemporaryClub(TestChannels):
         api = Club(port, key)
         post, login = staff_client(api, self.codes)
         post(CLIENT, dict(action="start", provider=self.provider), expected=404)
+        post("/staff/links/approve", self.abandoned, expected=404)
         for old in self.closed:
             post("/staff", CURRENT, old, 403)
         owner = login(0)
