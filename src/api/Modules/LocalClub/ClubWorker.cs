@@ -10,13 +10,20 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
         var queue = new NoticeQueue(delivery, 1, 1);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         var tick = 0;
+        Guid? nextGame = null;
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try { await queue.SettleTestRefunds(stoppingToken); }
             catch (NpgsqlException) { log.LogWarning("Local test refund confirmation deferred."); }
             if (tick++ % 5 == 0)
             {
-                try { await ClubStore.ProcessDeadlines(games, stoppingToken); }
+                // Resume one bounded batch per tick. The last batch wraps back to the first.
+                try { nextGame = await ClubStore.ProcessGameDeadlines(games, nextGame, stoppingToken); }
+                catch (Exception ex) when (ex is NpgsqlException or ClubFailure or System.Text.Json.JsonException)
+                {
+                    log.LogWarning("Local game deadlines deferred. Reads still evaluate current time.");
+                }
+                try { await ClubStore.ProcessCourtDeadlines(games, stoppingToken); }
                 catch (Exception ex) when (ex is NpgsqlException or ClubFailure or System.Text.Json.JsonException)
                 {
                     log.LogWarning("Local club deadlines deferred. Reads still evaluate current time.");
@@ -50,16 +57,19 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
 
 internal sealed partial class ClubStore
 {
-    internal static async Task ProcessDeadlines(NpgsqlDataSource games, CancellationToken ct)
+    internal static async Task<Guid?> ProcessGameDeadlines(NpgsqlDataSource games, Guid? from, CancellationToken ct)
     {
         await using var c = await games.OpenConnectionAsync(ct);
-        // Keep the game and court lock sets disjoint, just as on separate foreground refreshes.
-        await using (var tx = await c.BeginTransactionAsync(ct))
-        {
-            await Bind(c, "admin", ct);
-            await Board(c, "admin", ct);
-            await tx.CommitAsync(ct);
-        }
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await Bind(c, "admin", ct);
+        var page = await Board(c, "admin", from, null, ct);
+        await tx.CommitAsync(ct);
+        return page.Next;
+    }
+
+    internal static async Task ProcessCourtDeadlines(NpgsqlDataSource games, CancellationToken ct)
+    {
+        await using var c = await games.OpenConnectionAsync(ct);
         await using (var tx = await c.BeginTransactionAsync(ct))
         {
             await Bind(c, "admin", ct);

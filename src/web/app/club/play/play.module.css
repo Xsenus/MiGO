@@ -73,6 +73,8 @@
 .game[data-phase=cancelled] .phase { background: var(--paper); color: var(--muted); }
 .capacity { padding-block: 14px; border-block: 1px solid var(--line); gap: 10px 24px; }
 .capacity b { margin-left: 4px; }
+.pages { display: grid; gap: 6px; }
+.pages p { color: var(--muted); font-size: .9375rem; }
 .actions { margin-top: 4px; }
 .actions button { white-space: normal; }
 .actions dialog p { color: var(--ink); margin-block: 18px; }
