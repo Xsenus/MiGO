@@ -1,6 +1,7 @@
 // Replaces a generated employee code. Only run against a fresh linked-roster.json with --channel-links.
 const {chromium,webkit,expect}=require("@playwright/test");
 const {AxeBuilder}=require("@axe-core/playwright");
+const {readRequest}=require("./read-request.cjs");
 const {readFileSync}=require("node:fs");
 const path=require("node:path");
 const assert=require("node:assert/strict");
@@ -213,12 +214,13 @@ async function scenario(engine,width,provider,lost) {
       await expect(status).toBeInViewport();
       await expect(replace).toHaveCount(0);
       await audit(coach,"waiting");
+      const request=await readRequest(coach,panel,provider,review.request,()=>audit(coach,"request"));
       // Anonymous pipes to the test client. No registration, launch data,
       // API key, account details or employee code travels through this pipe.
       const reply=require("node:readline").createInterface({input:process.stdin,terminal:false});
       try {
         const accepted=new Promise(resolve=>reply.once("line",resolve));
-        process.stdout.write("REVIEW "+JSON.stringify({provider,request:review.request,expires:review.expires})+"\n");
+        process.stdout.write("REVIEW "+JSON.stringify({provider,request,expires:review.expires})+"\n");
         assert.equal(await accepted,"accepted");
       } finally { reply.close(); }
       await check.press("Enter");
@@ -227,6 +229,7 @@ async function scenario(engine,width,provider,lost) {
       await expect(status).toBeInViewport();
       await expect(check).toHaveCount(0);
       await expect(replace).toBeEnabled();
+      await expect(panel.locator("textarea")).toHaveCount(0);
       await audit(coach,"approved");
       await coach.keyboard.press("Tab");
       await expect(button(panel,"Отмена")).toBeFocused();

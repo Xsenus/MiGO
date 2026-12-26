@@ -169,6 +169,21 @@
 }
 .approval summary:hover { background: var(--line); }
 .approval summary:focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
+.recovery .approval { margin-top: 12px; }
+.approval .request {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  resize: vertical;
+  font: 1rem/1.5 monospace;
+  word-break: break-all;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--frame);
+  border-radius: 12px;
+}
+.approval .request:focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
 .approval .form { padding-top: 12px; gap: 10px; }
 .approval .form p { margin: 0; font-size: .9375rem; }
 .error { color: var(--danger); }

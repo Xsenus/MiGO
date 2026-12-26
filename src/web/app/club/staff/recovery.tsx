@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clubFetch } from "../contract";
+import { ClientRequest } from "./client-request";
 import { roles, type Staff } from "./access";
 import c from "../club.module.css";
 import s from "./staff.module.css";
@@ -207,6 +208,8 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
           <button disabled={busy} className={c.danger} onClick={()=>void run("confirm",review)}>Заменить код</button> :
           <button disabled={busy} className={c.primary} onClick={()=>void run("check",review)}>Проверить подтверждение</button>}
       </div>
+      {review.independent && approval!=="approved" &&
+        <ClientRequest key={review.request} request={review.request} service={services[review.provider]}/>}
     </> : !rule ? !busy && <div className={s.policyActions}>
       <button onClick={exit}>Закрыть</button><button onClick={()=>void run("policy")}>Проверить правило</button>
     </div> : owner && editing ? <form className={s.form} onSubmit={e=>{e.preventDefault();void run("save");}}>

@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clubFetch } from "../contract";
+import { ClientRequest } from "./client-request";
 import { ApproveDevice } from "./device";
 import { roles, type Staff } from "./access";
 import c from "../club.module.css";
@@ -259,6 +260,8 @@ export function Messengers({ user, onDenied, onOpen }: {
                 </div> :
                 <button disabled={busy} aria-label={"Привязать "+label}
                   onClick={() => void send("start", channel)}>Привязать</button>)}
+              {channel.independent && channel.intent &&
+                <ClientRequest key={channel.intent} request={channel.intent} service={label}/>}
             </section>;
           })}
         </div>
