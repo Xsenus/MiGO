@@ -13,7 +13,42 @@
 }
 .title h1 { font-size: clamp(1.7rem, 3.6vw, 2.6rem); margin-block-end: 8px; }
 .actions { align-items: flex-end; justify-content: flex-start; }
-.title .actions { flex: 0 1 19rem; }
+.title .actions { flex: 0 1 31rem; }
+.period {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(10rem, 1fr)) minmax(14rem, 2fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+.pay .period :is(input, select) { min-height: 52px; }
+.statement h2 { border-radius: 6px; }
+.statement h2 span {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font: 500 1rem/1.4 system-ui, sans-serif;
+  letter-spacing: normal;
+}
+@media (min-width: 52.01rem) {
+  .statement table thead th:first-child { width: 10%; }
+  .statement table thead th:nth-child(3) { width: 20%; }
+  .statement table :is(th,td) { padding-inline: clamp(8px, 1vw, 14px); }
+}
+.statement table td > span:first-child { flex-shrink: 0; }
+.statement table td > span + span { min-width: 0; }
+.period .selection { grid-column: 1 / -1; }
+.period input[aria-invalid="true"] { border-color: var(--danger); }
+.statement { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.statement small { font-size: .8125rem; color: var(--muted); }
+.statement table td { overflow-wrap: anywhere; }
+@media (max-width: 56rem) {
+  .period { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 30rem) {
+  .period { grid-template-columns: minmax(0, 1fr); }
+  .statement .line > h2 { flex-basis: 100%; }
+  .statement .line > button { width: 100%; }
+}
 .pay > :is([role="alert"], [role="status"]) { margin-block-end: 0; }
 .pay label { display: grid; gap: 6px; min-width: 0; font-weight: 630; font-size: .94rem; }
 .pay :is(input, select) {
@@ -105,6 +140,7 @@
   .row > :first-child { grid-column: 1 / -1; }
   .money { text-align: start; }
   .title .actions { width: 100%; }
+  .title .actions button:last-child { flex-basis: 100%; }
 }
 @media (max-width: 30rem) {
   .rate { grid-template-columns: minmax(0, 1fr); }

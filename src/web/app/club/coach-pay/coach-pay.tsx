@@ -7,12 +7,13 @@ import { price } from "../club-schedule";
 import { amountLabel, Denial, minor, plus, readDay, reasons, request, stamp, when,
   type Entry, type History, type Log, type Policy, type Snapshot, type Terms, type Trainer, type Write } from "./contract";
 import { RuleForm, TermsSummary } from "./rule-form";
+import { CoachStatement } from "./statement";
 import c from "../club.module.css";
 import s from "./pay.module.css";
 
 type Review = {body: Write; title: string; detail: string; terms?: Terms};
 type Panel = {kind:"rule"; current?:Policy} | {kind:"lesson"; row:Entry} | {kind:"history"};
-type Feedback = {text:string; error?:boolean; reload?:boolean};
+type Feedback = {text:string; error?:boolean; reload?:boolean; terms?:Terms};
 
 export default function CoachPay() {
   const user = useStaff();
@@ -28,13 +29,14 @@ function Owner({user}:{user:Staff}) {
   const [review,check] = useState<Review>();
   const [uncertain,setUncertain] = useState(false);
   const [lost,setLost] = useState(false);
-  const [reconcile,setReconcile] = useState<{day:string; detail:string}>();
+  const [reconcile,setReconcile] = useState<{day:string; detail:string; terms?:Terms}>();
   const [logs,setLogs] = useState<Log[]>([]);
   const [history,setHistory] = useState<History[]>([]);
   const [more,setMore] = useState(false);
   const [correction,setCorrection] = useState("");
   const [reason,setReason] = useState("rate_error");
   const [day,pick] = useState("");
+  const [statement,setStatement] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const message = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLHeadingElement>(null);
@@ -66,8 +68,11 @@ function Owner({user}:{user:Staff}) {
     setTrainers([]);
     setHistory([]);
     setReconcile(undefined);
+    setStatement(false);
     setLost(true);
-    say({text:"Доступ изменился. Вернитесь в кабинет и проверьте роль.",error:true});
+    const lostReply = reconcile || uncertain;
+    say({text:"Доступ изменился. Вернитесь в кабинет и проверьте роль."+
+      (lostReply ? " После входа сверьте историю перед повторной записью." : ""),error:true});
   }
 
   async function load(date?:string, note?:string, saved=false) {
@@ -89,7 +94,7 @@ function Owner({user}:{user:Staff}) {
       pick(next.day);
       if (reconcile) {
         setReconcile(undefined);
-        say({text:"Данные обновлены. Сверьте историю с запросом. "+reconcile.detail});
+        say({text:"Данные обновлены. Сверьте историю с запросом. "+reconcile.detail,terms:reconcile.terms});
       } else if (note) say({text:note});
     } catch (e) {
       if (latest.current!==index) return;
@@ -208,6 +213,8 @@ function Owner({user}:{user:Staff}) {
       if (index!==latest.current) return;
       if (e instanceof Denial) {
         if (e.message==="denied") return denied();
+        // A reset or conflict on a retry cannot disprove the first commit.
+        if (uncertain) return reconcileReply(review,data.day);
         if (e.message==="invalid") {
           check(undefined);
           setUncertain(false);
@@ -239,23 +246,35 @@ function Owner({user}:{user:Staff}) {
     className={feedback.error ? c.warning : c.success}>
     <p>{feedback.text}</p>
     {reconcile && <p>{reconcile.detail}</p>}
+    {reconcile?.terms && <TermsSummary terms={reconcile.terms}/>}
+    {feedback.terms && <TermsSummary terms={feedback.terms}/>}
     {feedback.reload && <button disabled={busy} onClick={()=>void load(day || undefined,"Данные обновлены.")}>
       Повторить загрузку</button>}
     {lost && <a href="/club/staff">В кабинет</a>}
   </div>;
   const active = data?.effective.filter(r=>r.terms) ?? [];
   const locked = busy || !!reconcile || !!feedback?.reload || day!==data?.day;
+  function reconcileReply(change:Review, lessonDay:string) {
+    const target = typeof change.body.from==="string" ? change.body.from : lessonDay;
+    setReconcile({day:target,detail:change.title+" · "+change.detail,terms:change.terms});
+    pick(target);
+    close(false);
+    say({text:"Результат сохранения неизвестен. Ниже показаны прежние данные. Нажмите «Повторить загрузку» и сверьте историю.",error:true,reload:true});
+  }
   function dismiss() {
     if (busy) return;
-    if (uncertain && review && data) {
-      const target = typeof review.body.from==="string" ? review.body.from : data.day;
-      setReconcile({day:target,detail:review.title+" · "+review.detail});
-      pick(target);
-      close(false);
-      say({text:"Ответ не получен. Ниже показаны прежние данные. Нажмите «Повторить загрузку» и сверьте историю.",error:true,reload:true});
-    } else if (review) check(undefined);
+    if (uncertain && review && data) reconcileReply(review,data.day);
+    else if (review) check(undefined);
     else close();
   }
+  if (statement && data) return <div className={c.club}>
+    <a className={c.skip} href="#pay">К ведомости</a>
+    <StaffHeader user={user}/>
+    <main className={c.main+" "+s.pay} id="pay" tabIndex={-1} data-coach-pay="">
+      <CoachStatement view={view} snapshot={data} trainers={trainers} name={name} denied={denied}
+        back={()=>{setStatement(false);void load(data.day,"Данные обновлены.");}}/>
+    </main>
+  </div>;
   return <div className={c.club}>
     <a className={c.skip} href="#pay">К начислениям</a>
     <StaffHeader user={user}/>
@@ -268,6 +287,7 @@ function Owner({user}:{user:Staff}) {
           <button disabled={busy || !!reconcile || !day || day<plus(data.today,-365) || day>plus(data.today,365)}
             onClick={()=>void load(day, "Показаны данные за "+when(day)+".")}>
             {day===data.day ? "Обновить" : "Показать"}</button>
+          <button disabled={locked} onClick={()=>{say(undefined);setStatement(true);}}>Ведомость за период</button>
         </div>}
       </div>
       {!panel && notice}

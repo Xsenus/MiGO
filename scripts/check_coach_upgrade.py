@@ -88,11 +88,15 @@ def verify(folder, clean, expected, other, *, ready, request_id):
         require(api.post("player", other["move"], lookup=True)["result"] is None, "Other club receipt")
         tariff = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
         require(tariff["history"] == expected["history"], "Tariff history changed")
+        statement = dict(query, action="statement", **{"from": expected["day"]})
         if not ready:
+            require(post("/coach-pay", statement, owner, 409)["error"] == "upgrade_required", "Unexpected report")
             require(post("/coach-pay", query, owner, 409)["error"] == "upgrade_required", "Unexpected schema")
             return
         post("/coach-pay", query, coach, 403)
         post("/coach-pay", query, other["owner"], 403)
+        for foreign in (other["owner"], coach, login(2), login(7)):
+            require(post("/coach-pay", statement, foreign, 403) == {"error": "denied"}, "Statement leaked")
         data = post("/coach-pay", query, owner)
         require(data["revision"] == 0 and not data["history"] and data["preview"]["recorded"] == 0,
                 "Pre-existing rules or postings")
@@ -120,6 +124,17 @@ def verify(folder, clean, expected, other, *, ready, request_id):
         require(actual["amount"] == 15300 and actual["fee"] == expected["fee"] and actual["quoteVersion"] == 3,
                 "Journal lost original split")
         require(not post("/coach-pay", journal, owner)["journal"], "Foreign journal after posting")
+        report = post("/coach-pay", statement, owner)["report"]
+        first, second = report["rows"]
+        require(first["fee"] == 80000 and first["recorded"] is None and second["fee"] == expected["fee"]
+                and second["recorded"] == 15300 and second["number"] == moved["number"]
+                and report["total"]["posted"] == report["total"]["unposted"] == 1
+                and report["total"]["recorded"] == 15300, "Statement mixed two clubs or ignored a transfer")
+        selected = post("/coach-pay", dict(statement, coachId=6), owner)["report"]
+        require(selected["rows"] == [second] and len(selected["csv"].splitlines()) == 2
+                and f';{expected["fee"]};' in selected["csv"] and f';{other["fee"]};' not in selected["csv"],
+                "Unexpected coach fee in filtered CSV")
+        print(f"Coach statement {expected['version']}: owner only, two clubs and historical CSV OK.")
 
     run(folder, clean, check)
 

@@ -18,10 +18,14 @@ internal sealed partial class ClubStore
         {
             var cmd = await http.Request.ReadFromJsonAsync<CoachPayRequest>(ct);
             if (cmd?.Actor != "owner") throw new ClubFailure("denied");
-            bool write = cmd.Action is not ("read" or "journal");
+            bool statement = cmd.Action=="statement";
+            bool write = !statement && cmd.Action is not ("read" or "journal");
             if ((write || cmd.Run.HasValue) && cmd.Run != run) throw new ClubFailure("reset");
             await using var c = await data.OpenConnectionAsync(ct);
-            await using var tx = await c.BeginTransactionAsync(ct);
+            // A multi-day statement must see a single snapshot even when a lesson
+            // moves between two days while the projection is being read.
+            await using var tx = await c.BeginTransactionAsync(statement
+                ? System.Data.IsolationLevel.RepeatableRead : System.Data.IsolationLevel.ReadCommitted,ct);
             var access = await BindWeb(tx,cmd.Actor,http,ct) ?? throw new ClubFailure("denied");
             var site = ClubSite.Home;
             // Keep rule changes ordered, including stale-write detection and replay.
@@ -36,6 +40,12 @@ internal sealed partial class ClubStore
             var day = cmd.Day ?? today;
             if (day < today.AddDays(-365) || day > today.AddDays(365) || cmd.Before is <= 0)
                 throw new ClubFailure("invalid");
+            if (statement)
+            {
+                var report = await CoachStatement(c,site,cmd,midnight,today,ct);
+                await CommitWeb(tx,access,ct);
+                return Results.Json(new {run,report});
+            }
             int revision;
             await using (var latest = Query(c,"""
                 SELECT coalesce(max(revision),0) FROM club.coach_policy WHERE tenant=$1 AND venue=$2
@@ -152,20 +162,27 @@ internal sealed partial class ClubStore
 
     private sealed record PostedPay(int Sequence,int RuleRevision,long Fee,long Amount,string Reason,string Outcome);
     private sealed record PayLesson(ClubEntry Entry,int QuoteVersion,int TariffRevision,CoachEstimate Estimate,
-        PostedPay? Posted,bool CanRecord,long? NoShowAmount);
+        PostedPay? Posted,bool CanRecord,long? NoShowAmount,long? OriginalAmount);
 
     private static async Task<List<PayLesson>> CoachLessons(NpgsqlConnection c,ClubSite site,DateTimeOffset start,
-        List<CoachPolicy> rules,CancellationToken ct)
+        List<CoachPolicy> rules,CancellationToken ct,int dayCount=1)
     {
+        if (dayCount is < 1 or > 31) throw new ClubFailure("invalid");
         var rows = new List<PayLesson>();
         var now = await Now(c,ct);
         await using var q = Query(c,"""
+            WITH lessons AS MATERIALIZED (
+                SELECT day_rows.* FROM generate_series(0,$4::int-1) AS d(n)
+                CROSS JOIN LATERAL club.coach_lessons($1,$2,$3::timestamptz+d.n*interval '24 hours') day_rows
+                LIMIT 501
+            )
             SELECT l.id,l.number,l.starts,l.court,l.coach_id,l.price,l.status,l.payment,l.version,
                 l.quote_version,l.tariff_revision,l.consistent,t.rules,l.profile,
                 recent.sequence,recent.rule_revision,recent.fee,recent.amount,recent.reason,
                 original.reason,recent.entry_version,recent.quote_version,
-                t.base_day,t.base_evening,t.evening_from,t.base_coach
-            FROM club.coach_lessons($1,$2,$3) l
+                t.base_day,t.base_evening,t.evening_from,t.base_coach,
+                original.amount,original.rule_revision,original.fee,original.entry_version,original.quote_version
+            FROM lessons l
             LEFT JOIN club.tariff_log t ON t.tenant=$1 AND t.venue=$2 AND t.revision=l.tariff_revision
             LEFT JOIN LATERAL (
                 SELECT * FROM club.coach_accrual a WHERE (a.tenant,a.venue,a.entry_id)=($1,$2,l.id)
@@ -174,7 +191,7 @@ internal sealed partial class ClubStore
             LEFT JOIN club.coach_accrual original ON (original.tenant,original.venue,original.entry_id,original.sequence)
                 =($1,$2,l.id,1)
             ORDER BY l.starts,l.id
-            """,site.Tenant,site.Venue,start.UtcDateTime);
+            """,site.Tenant,site.Venue,start.UtcDateTime,dayCount);
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
@@ -190,13 +207,16 @@ internal sealed partial class ClubStore
                 r.GetInt64(17),r.GetString(18),r.GetString(19));
             var estimate = CoachCompensation.Estimate(site,entry,r.GetInt32(10),sheet,rules,now,posted?.Outcome=="no_show");
             if (posted != null && (posted.Fee!=estimate.Fee || r.GetInt32(20)!=entry.Version ||
-                r.GetInt32(21)!=r.GetInt32(9))) throw new ClubFailure("inconsistent");
+                r.GetInt32(21)!=r.GetInt32(9) || r.IsDBNull(26) || r.GetInt32(27)!=posted.RuleRevision ||
+                r.GetInt64(28)!=posted.Fee || r.GetInt32(29)!=entry.Version || r.GetInt32(30)!=r.GetInt32(9)))
+                throw new ClubFailure("inconsistent");
             // Confirmed lessons are still movable or attendable until the end of the hour.
             var ended = now >= entry.Starts.AddHours(1);
             var canRecord = posted is null && (entry.Status!="confirmed" || ended) && estimate.Amount.HasValue;
             long? noShow = posted is null && entry.Status=="confirmed" && ended
                 ? CoachCompensation.Estimate(site,entry,sheet.Revision,sheet,rules,now,true).Amount : null;
-            rows.Add(new(entry,r.GetInt32(9),sheet.Revision,estimate,posted,canRecord,noShow));
+            rows.Add(new(entry,r.GetInt32(9),sheet.Revision,estimate,posted,canRecord,noShow,
+                posted is null ? null : r.GetInt64(26)));
         }
         return rows;
     }
