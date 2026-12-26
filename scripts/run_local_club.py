@@ -357,7 +357,10 @@ if __name__ == "__main__":
     parser.add_argument("--channel-check", action="store_true", help="Run the synthetic staff messenger check alone")
     parser.add_argument("--recovery-check", action="store_true", help="Check separate synthetic channel approvals")
     parser.add_argument("--recovery-web-check", action="store_true", help="Exercise two browsers and a separate test client")
+    parser.add_argument("--recovery-client-web-check", action="store_true", help="Verify recovery after signing out")
     options = parser.parse_args()
+    if options.recovery_client_web_check and len(sys.argv) != 2:
+        parser.error("--recovery-client-web-check runs separately")
     if options.recovery_web_check and len(sys.argv) != 2:
         parser.error("--recovery-web-check runs separately")
     if options.recovery_check and len(sys.argv) != 2:
@@ -401,7 +404,7 @@ if __name__ == "__main__":
     if not subprocess.check_output(["initdb", "--version"], env=clean).startswith(b"initdb (PostgreSQL) 18."):
         raise RuntimeError("PostgreSQL 18 required")
     try:
-        if options.recovery_web_check:
+        if options.recovery_web_check or options.recovery_client_web_check:
             from check_recovery_web import check_web
             check_web(run, options, clean, ROOT, web_server, port())
             raise SystemExit(0)
