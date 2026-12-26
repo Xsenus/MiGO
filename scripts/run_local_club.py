@@ -176,7 +176,8 @@ def web_server(base, mode, settings, key, api_port, web_port, url):
 
 
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
-        cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False, recovery_fixture=None):
+        cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False, recovery_fixture=None,
+        recovery_restart=None):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -194,6 +195,14 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
     if not state and getattr(args, "channel_links", False):
         private.update({name: secrets.token_hex(32) for name in CHANNEL_PASSWORDS})
         private["CLUB_FORMAT"] = CHANNEL_FORMAT
+    if recovery_restart is not None:
+        if (state is None or recovery_fixture is not None or not verify or verify_upgrade or adding
+                or private["CLUB_FORMAT"] != CHANNEL_FORMAT or getattr(args, "state_dir", None)
+                or args.database_only or not (args.recovery_check or args.channel_check or args.check)):
+            raise ValueError("Recovery restart requires an isolated test installation")
+        recovery_restart.check(db.parent, state["CLUB_INSTALLATION"], resume)
+        if not resume:
+            recovery_fixture = recovery_restart.configure
     sign_in = getattr(args, "staff_channel_login", None)
     if sign_in:
         if not staff or private["CLUB_FORMAT"] != CHANNEL_FORMAT or adding:
@@ -243,9 +252,12 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         if report_limit:
             setup.append("--report-limit")
         if recovery_fixture is not None:
-            if state is not None or not verify or not staff or private["CLUB_FORMAT"] != CHANNEL_FORMAT or len(setup) != 2:
+            if ((state is not None and recovery_restart is None) or not verify or not staff
+                    or private["CLUB_FORMAT"] != CHANNEL_FORMAT or len(setup) != 2):
                 raise ValueError("Independent approvals require an isolated channel check")
             setup.append("--recovery-fixture")
+            if recovery_restart is not None:
+                setup.append("--temporary-installation")
         prepared = subprocess.run(setup, cwd=ROOT, env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()),
                                   capture_output=verify_upgrade or recovery_fixture is not None, check=True)
         if args.database_only or tariff_sites:
@@ -259,6 +271,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
             prefix = b"Recovery fixture "
             registration, = [line[len(prefix):] for line in prepared.stdout.splitlines() if line.startswith(prefix)]
             api_env["CLUB_RECOVERY_CHANNELS"] = recovery_fixture(json.loads(registration))
+        elif recovery_restart is not None:
+            api_env["CLUB_RECOVERY_CHANNELS"] = recovery_restart.registration
         if sign_in:
             api_env["CLUB_CHANNEL_SIGNIN"] = json.dumps(sign_in)
         for name in ("CLUB_ROSTER", "CLUB_RESTART_PASSWORD", "CLUB_INSTALLATION"):
@@ -410,7 +424,9 @@ if __name__ == "__main__":
             raise SystemExit(0)
         if options.recovery_check or options.channel_check or options.check and not options.database_only:
             from check_recovery_approvals import check_approvals
+            from check_recovery_restart import check_restart
             check_approvals(run, options, clean)
+            check_restart(run, options, clean, ROOT)
             if options.recovery_check:
                 raise SystemExit(0)
             from check_club_links import check_links
