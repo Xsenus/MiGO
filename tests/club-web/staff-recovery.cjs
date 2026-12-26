@@ -17,6 +17,25 @@ const endpoint=base+"/recovery";
 const policy="Восстановление кода";
 const action="Восстановить код";
 
+// Exercise a quick first action without letting locator.press refocus its target.
+// A later effect must not steal Enter after a control becomes available.
+async function focusWhenShown(page,name) {
+  await page.evaluate(label=>{
+    const observer=new MutationObserver(()=>{
+      const trigger=Array.from(document.querySelectorAll("button")).find(b=>b.textContent===label && !b.disabled);
+      if(!trigger) return;
+      observer.disconnect();
+      trigger.focus();
+    });
+    observer.observe(document.body,{childList:true,subtree:true,attributes:true});
+  },name);
+}
+
+async function checkFocus(page,control) {
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await expect(control).toBeFocused();
+}
+
 async function scenario(engine,width,provider,lost) {
   const browser=await engine.launch(engine===chromium?{channel:"chrome"}:{});
   const errors=[];
@@ -29,6 +48,7 @@ async function scenario(engine,width,provider,lost) {
       page.on("pageerror",error=>errors.push(error.name));
       await page.goto(base);
       await page.locator("#staff-code").fill(codes[index]);
+      if(index===0) await focusWhenShown(page,policy);
       await button(page,"Войти").click();
       if(role) {
         const assignment=page.locator("#login-assignment");
@@ -40,6 +60,11 @@ async function scenario(engine,width,provider,lost) {
       return page;
     }
     const owner=await signIn(0);
+    await checkFocus(owner,button(owner,policy));
+    await owner.keyboard.press("Enter");
+    await expect(owner.getByRole("dialog")).toContainText("Сейчас код выдаёт только владелец.");
+    await owner.keyboard.press("Escape");
+    await expect(button(owner,policy)).toBeFocused();
     const coach=await signIn(8,"coach");
     const finance=await signIn(8,"finance");
     const settings=owner.getByRole("dialog"),panel=coach.getByRole("dialog");
@@ -89,16 +114,22 @@ async function scenario(engine,width,provider,lost) {
     await settings.getByText("Правило клуба сохранено.").waitFor();
     await button(settings,"Закрыть").press("Enter");
     await expect(button(owner,policy)).toBeFocused();
-    async function preview() {
+    async function preview(fast=false) {
       await expect(panel).toHaveCount(0);
+      if(fast) await focusWhenShown(coach,"Через "+provider);
       await button(coach,action).press("Enter");
-      await expect(panel.getByRole("heading",{name:policy})).toBeFocused();
-      await button(panel,"Через "+provider).press("Enter");
+      if(!fast) await expect(panel.getByRole("heading",{name:policy})).toBeFocused();
+      const channel=button(panel,"Через "+provider);
+      if(fast) {
+        await expect(channel).toBeVisible();
+        await checkFocus(coach,channel);
+        await coach.keyboard.press("Enter");
+      } else await channel.press("Enter");
       await expect(panel.getByRole("heading",{name:"Заменить личный код?"})).toBeFocused();
       await expect(panel.locator("b")).toHaveText(["Тренер","Финансы"]);
       await expect(panel.getByText(/по Новосибирску/)).toBeVisible();
     }
-    await preview();
+    await preview(true);
     await audit(coach,"confirm");
     await coach.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);

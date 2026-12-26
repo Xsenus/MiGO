@@ -438,7 +438,8 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
     };
   }, [user]);
 
-  useEffect(() => {
+  // Set initial focus before paint so a quick first action keeps its target.
+  useLayoutEffect(() => {
     if (user && focusDashboard.current) {
       heading.current?.focus();
       focusDashboard.current = false;
