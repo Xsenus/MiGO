@@ -1,0 +1,117 @@
+using System.Text.Json;
+using MiGO.Api.Modules.LocalClub;
+using Xunit;
+
+namespace MiGO.Api.Tests;
+
+public sealed class PlayRulesTests
+{
+    private static readonly DateTimeOffset Start = new(2027, 1, 1, 16, 0, 0, TimeSpan.FromHours(7));
+    private static readonly PlayTerms Rules = new(2, 3, 50000, 60, new("fifo", 15, true));
+
+    [Fact]
+    public void CoachSelectionKeepsOriginalPlayCommandFingerprintWhenOmitted()
+    {
+        var original = new PlayCommand(Guid.NewGuid(), "create", null, null, "2027-01-01", "16:00",
+            2, true, Rules, null, null, null, false);
+        original.Validate("admin");
+        var legacy = new
+        {
+            original.Key, original.Action, original.Id, original.Revision, original.Date, original.Start,
+            original.Court, original.Coach, original.Terms, original.Offer, original.Nominee, original.Fee,
+            original.ShortWindow, original.Provider
+        };
+        Assert.Equal(JsonSerializer.Serialize(legacy), JsonSerializer.Serialize(original));
+        var named = original with { CoachId = 6 };
+        named.Validate("admin");
+        Assert.NotEqual(JsonSerializer.Serialize(original), JsonSerializer.Serialize(named));
+        Assert.NotEqual(JsonSerializer.Serialize(named), JsonSerializer.Serialize(named with { CoachId = 5 }));
+        Assert.Throws<ClubFailure>(() => named.Validate("player"));
+        Assert.Throws<ClubFailure>(() => (named with { Coach = false }).Validate("admin"));
+        Assert.Throws<ClubFailure>(() => (named with { CoachId = 0 }).Validate("admin"));
+        Assert.Throws<ClubFailure>(() => (named with { CoachId = -1 }).Validate("admin"));
+        var join = new PlayCommand(Guid.NewGuid(), "join", Guid.NewGuid(), 1, null, null,
+            null, null, null, null, null, Rules.Fee, null);
+        join.Validate("player");
+        Assert.Throws<ClubFailure>(() => (join with { CoachId = 6 }).Validate("player"));
+    }
+
+    [Theory]
+    [InlineData(1, "decision")]
+    [InlineData(2, "running")]
+    [InlineData(3, "running")]
+    public void UnderfillUsesOnlyConfirmedSeatsAtTheDeadline(int count, string phase)
+    {
+        var g = new PlayEvent(Rules, Start);
+        for (int i = 0; i < count; i++) g.Seats.Add(new($"player{i}", Guid.NewGuid(), Rules.Fee, "confirmed"));
+        g.Seats.Add(new("guest", Guid.NewGuid(), Rules.Fee, "refund_requested"));
+        g.Evaluate(g.Cutoff.AddTicks(-1));
+        Assert.Equal("open",g.Phase);
+        g.Evaluate(g.Cutoff);
+        Assert.Equal(phase,g.Phase);
+        Assert.Equal(count,g.Count);
+        if (count < Rules.Minimum)
+        {
+            Assert.Throws<ClubFailure>(() => g.Participate("guest","join",null,Rules.Fee,g.Cutoff));
+            Assert.Equal(1,g.Count);
+            g.Decide(false,g.Cutoff);
+            Assert.Equal("cancelled",g.Phase);
+            Assert.All(g.Seats,s => Assert.Equal("refund_requested",s.State));
+            Assert.Throws<ClubFailure>(() => g.Decide(false,g.Cutoff));
+            Assert.Throws<ClubFailure>(() => g.Participate("guest","join",null,Rules.Fee,g.Cutoff));
+        }
+        else Assert.Throws<ClubFailure>(() => g.Decide(false,g.Cutoff));
+    }
+
+    [Fact]
+    public void AnExplicitDecisionReopensRegistrationAndDoesNotTriggerAnotherUnderfill()
+    {
+        var g = new PlayEvent(Rules,Start);
+        g.Decide(true,g.Cutoff);
+        g.Participate("player","join",null,Rules.Fee,g.Cutoff.AddMinutes(1));
+        Assert.Equal("running",g.Phase);
+        Assert.Equal(1,g.Count);
+        Assert.Throws<ClubFailure>(() => g.Participate("guest","join",null,Rules.Fee,Start));
+        Assert.Equal("started",g.Phase);
+    }
+
+    [Fact]
+    public void ManualSelectionAndFifoAreIndependent()
+    {
+        var first = new WaitingList();
+        var second = new WaitingList();
+        var manual = new OfferPolicy("manual",30,false);
+        var now = Start.AddHours(-2);
+        foreach (var actor in new[] { "guest","player" })
+        {
+            first.Enqueue(Rules.Seats,actor);
+            second.Enqueue(manual,actor);
+        }
+        Assert.Throws<ClubFailure>(() => first.Issue(Rules.Seats,now,Start,"player"));
+        Assert.Throws<ClubFailure>(() => second.Issue(manual,now,Start));
+        first.Issue(Rules.Seats,now,Start);
+        second.Issue(manual,now,Start,"player");
+        Assert.Equal("guest",first.Offer!.Actor);
+        Assert.Equal("player",second.Offer!.Actor);
+        Assert.Equal(now.AddMinutes(15),first.Offer.Until);
+        Assert.Equal(now.AddMinutes(30),second.Offer.Until);
+        Assert.Throws<ClubFailure>(() => first.Answer("player",first.Offer.Id,now,true));
+        Assert.Throws<ClubFailure>(() => first.Answer("guest",first.Offer.Id,first.Offer.Until,true));
+        Assert.NotNull(first.Offer);
+        first.Expire(first.Offer.Until);
+        first.Enqueue(Rules.Seats,"guest");
+        Assert.Equal(new[]{"player","guest"}, first.Waiting);
+        second.Answer("player",second.Offer.Id,now,false);
+        Assert.Throws<ClubFailure>(() => second.Enqueue(manual,"player"));
+    }
+
+    [Fact]
+    public void AnIncompletePolicyIsNotAProcessingDefault()
+    {
+        Assert.Throws<ClubFailure>(() => (Rules with { Minimum=4 }).Validate());
+        Assert.Throws<ClubFailure>(() => (Rules with { Seats=null! }).Validate());
+        Assert.Throws<ClubFailure>(() => new OfferPolicy("fifo",0,true).Validate());
+        Assert.Throws<ClubFailure>(() => new OfferPolicy("fifo",15,null).Validate());
+        Assert.Throws<ClubFailure>(() => new OfferPolicy("random",15,true).Validate());
+    }
+}

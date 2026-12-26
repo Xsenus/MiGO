@@ -13,6 +13,24 @@ on:
       - 'tests/catalog-pool/**'
       - 'tests/schedule-read/**'
       - 'tests/booking-race/**'
+      - 'tests/local-club/**'
+      - 'infra/local-club/**'
+      - 'scripts/run_local_club.py'
+      - 'scripts/check_local_club.py'
+      - 'scripts/check_club_people.py'
+      - 'scripts/check_club_channels.py'
+      - 'scripts/check_club_reports.py'
+      - 'scripts/check_club_play.py'
+      - 'scripts/check_club_options.py'
+      - 'scripts/check_club_wait.py'
+      - 'scripts/check_club_tariffs.py'
+      - 'scripts/check_club_staff.py'
+      - 'scripts/check_club_links.py'
+      - 'scripts/check_club_reissue.py'
+      - 'scripts/check_club_recovery.py'
+      - 'scripts/upgrade_local_club.py'
+      - 'scripts/club_state.py'
+      - 'scripts/check_club_state.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
@@ -23,7 +41,12 @@ on:
       - 'scripts/persistent_move_restore_proof.py'
       - 'scripts/probe_resolver_acl.py'
       - 'scripts/probe_session_store.py'
+      - 'scripts/probe_channel_d2.py'
       - 'scripts/probe_joined_session.py'
+      - 'scripts/joined_access_contract.py'
+      - 'scripts/test_joined_access_contract.py'
+      - 'scripts/joined_restore.py'
+      - 'scripts/test_joined_restore.py'
       - 'scripts/probe_booking_ledger.py'
       - 'scripts/probe_booking_confirm.py'
       - 'scripts/probe_effective_availability.py'
@@ -60,25 +83,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  stand:
-    name: product-stand
+  services:
+    name: services-and-storage
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    env:
+    env: &build-env
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - &dotnet
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.node-version'
           package-manager-cache: false
-      - name: Install signed PostgreSQL binaries on the disposable runner
+      - &postgres
+        name: Install signed PostgreSQL binaries on the disposable runner
         shell: bash
         run: |
           set -euo pipefail
@@ -104,10 +131,13 @@ jobs:
           version=18.7-1.pgdg24.04+5
           sudo apt-get install -y --no-install-recommends "postgresql-18=$version" "postgresql-client-18=$version"
           /usr/lib/postgresql/18/bin/postgres --version
-      - name: Restore, build and test API
+      - &build
+        name: Restore and build API
         run: |
           dotnet restore MiGO.slnx --locked-mode -m:1
           dotnet build MiGO.slnx -c Release --no-restore --warnaserror -m:1
+      - name: Test API and migration contracts
+        run: |
           dotnet test MiGO.slnx -c Release --no-build --no-restore -m:1
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-catalog
@@ -143,6 +173,9 @@ jobs:
 
       - name: Prove disposable joined durable-session authority
         run: python3 scripts/probe_joined_session.py --pg-bin /usr/lib/postgresql/18/bin
+
+      - name: Prove signed channel links under D2 and reopen the same private PG18
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/probe_channel_d2.py
 
       - name: Prove disposable opt-in booking ledger D3
         run: python3 scripts/probe_booking_ledger.py --pg-bin /usr/lib/postgresql/18/bin
@@ -218,3 +251,33 @@ jobs:
 
       - name: Prove D6B5 atomic enrolled effects and D6B6 isolated recovery
         run: python3 scripts/probe_enrolled_effects.py --pg-bin /usr/lib/postgresql/18/bin
+
+  club:
+    name: local-club
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
+      - name: Verify the disposable local club and concurrent reservations
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
+
+  # Preserve the combined check even when a prerequisite fails or is skipped.
+  stand:
+    name: product-stand
+    needs: [services, club]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 1
+    steps:
+      - name: Require both isolated suites
+        env:
+          SERVICES: ${{ needs.services.result }}
+          CLUB: ${{ needs.club.result }}
+        run: |
+          test "$SERVICES" = success && test "$CLUB" = success

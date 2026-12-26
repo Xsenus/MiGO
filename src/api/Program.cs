@@ -3,19 +3,24 @@ using System.Text.Json.Serialization;
 using MiGO.Api.Contracts;
 using MiGO.Api.Hosting;
 using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.LocalClub;
 using MiGO.Api.Modules.StandHealth;
 using MiGO.Api.Modules.SyntheticStand;
 
 var builder = WebApplication.CreateBuilder(args);
 var syntheticStand = builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("InternalStand");
-if (syntheticStand)
+var localClub = builder.Environment.IsEnvironment("LocalClub");
+if (syntheticStand || localClub)
 {
     builder.WebHost.UseUrls(StandAccess.ValidateBinding(builder.Configuration));
-    builder.Services.AddSingleton(service => new StandPostgres(service.GetRequiredService<IConfiguration>()));
     // Не разрешаем дозагрузить Kestrel Endpoints после проверки (включая reload appsettings).
     builder.WebHost.ConfigureKestrel(options =>
         options.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false));
 }
+if (syntheticStand)
+    builder.Services.AddSingleton(service => new StandPostgres(service.GetRequiredService<IConfiguration>()));
+if (localClub)
+    builder.Services.AddLocalClub();
 if (builder.Environment.IsEnvironment("InternalStand"))
 {
     // Только серверный синтетический ввод. HTTP-маршрут записи намеренно не регистрируется.
@@ -49,11 +54,16 @@ app.UseStatusCodePages(status =>
     ApiProblems.ForStatus(status.HttpContext, status.HttpContext.Response.StatusCode).ExecuteAsync(status.HttpContext));
 
 // Проверяем транспорт, а не предоставленные прокси значения. Отказ одинаков с отсутствием маршрута.
-if (syntheticStand)
+if (syntheticStand || localClub)
 {
     app.Use((context, next) => StandAccess.IsDirectLoopback(context)
         ? next(context)
         : ApiProblems.ForStatus(context, StatusCodes.Status404NotFound).ExecuteAsync(context));
+}
+if (localClub)
+    app.MapLocalClub();
+if (syntheticStand)
+{
     app.MapStandHealth();
     app.MapOpenApi();
     app.MapGroup("/api/v1/stand").WithGroupName("v1").MapSyntheticScenarios();

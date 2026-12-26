@@ -1,0 +1,6 @@
+{
+  "owner": ["Анна Белова"],
+  "people": [
+    { "name": "Анна Белова", "roles": ["admin", "coach", "finance"] }
+  ]
+}

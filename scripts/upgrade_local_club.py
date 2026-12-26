@@ -1,0 +1,250 @@
+"""Copy a trusted, stopped synthetic LocalClub 2, 3, 4 or 5 to a new private folder."""
+import argparse
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import stat
+import subprocess
+import tempfile
+from types import SimpleNamespace
+from uuid import UUID
+
+from club_state import CHANNEL_FORMAT, CHANNEL_PASSWORDS, FORMAT, installation, link_tag, private_file, reopen
+from run_local_club import ROOT, clean_environment, run
+
+SQL = ROOT / "infra/local-club"
+
+
+class CoachCopyRefused(ValueError):
+    """A known source or quote mismatch, without exposing SQL or customer details."""
+
+
+class StaffAlreadyCurrent(ValueError):
+    """The copy needs no additional staff modules."""
+
+
+def plain(path):
+    info = path.lstat()
+    if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+        raise ValueError("Expected private files and folders without links")
+
+
+def check_paths(source, destination):
+    for path in (source, destination):
+        if not path.is_absolute() or ".." in path.parts or path.resolve().is_relative_to(ROOT):
+            raise ValueError("Use private absolute paths outside this repository")
+        for parent in reversed(path.parents):
+            plain(parent)
+            if (parent / ".git").exists():
+                raise ValueError("Keep the club outside version control")
+    plain(source)
+    if os.path.lexists(destination) or destination.resolve().is_relative_to(source.resolve()):
+        raise ValueError("Choose a new folder outside the source")
+
+
+def check_cluster(db):
+    plain(db)
+    plain(db / "pg_tblspc")
+    if any(os.path.lexists(db / name) for name in (
+            "postmaster.pid", "standby.signal", "recovery.signal", "backup_label", "tablespace_map"
+    )) or any((db / "pg_tblspc").iterdir()):
+        raise ValueError("Only a stopped, standalone PostgreSQL cluster is supported")
+    for folder, dirs, files in os.walk(db, onerror=raise_walk_error):
+        for name in dirs + files:
+            plain(Path(folder) / name)
+
+
+def raise_walk_error(error):
+    raise error
+
+
+def check_settings(db):
+    # Only use a trusted installation with stock initdb files. In particular
+    # never follow a data_directory setting back to the original installation.
+    def settings(name):
+        return [s.strip() for s in (db / name).read_text(encoding="utf-8").splitlines()
+                if s.strip() and not s.lstrip().startswith("#")]
+
+    defaults = {"max_connections", "shared_buffers", "dynamic_shared_memory_type", "max_wal_size",
+                "min_wal_size", "log_file_mode", "log_timezone", "autovacuum_worker_slots",
+                "datestyle", "timezone", "lc_messages", "lc_monetary", "lc_numeric", "lc_time",
+                "default_text_search_config", "unix_socket_directories", "port"}
+    rules = [line.split() for line in settings("pg_hba.conf")]
+    if (settings("postgresql.auto.conf") or not rules
+            or any(line.split("=")[0].strip() not in defaults for line in settings("postgresql.conf"))
+            or any(parts[0] not in ("host", "local") or parts[-1] != "scram-sha-256"
+                   or len(parts) != (5 if parts[0] == "host" else 4) for parts in rules)):
+        raise ValueError("Expected unmodified launcher configuration")
+
+
+def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
+          staff_format=None, pay_format=None):
+    additions = [v for v in (device_format, reissue_format, staff_format, pay_format,
+                             5 if recovery else None, 5 if login_settings else None) if v is not None]
+    if additions:
+        if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
+            raise ValueError("Use one same-format option alone for LocalClub 3 or 5")
+        return additions[0], additions[0]
+    if accounts:
+        return 2, 5 if channels else 3
+    return (3, 5) if channels else (4, 5)
+
+
+def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
+            reissue_format=None, recovery=False, staff_format=None, pay_format=None):
+    start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format, pay_format)
+
+    def resource(name):
+        return (SQL / name).read_text(encoding="utf-8")
+
+    sql = resource("upgrade.sql").replace("@installation@", str(UUID(identity)))
+    sql = sql.replace("-- include accounts.sql", resource("upgrade-2.sql") if accounts else "")
+    if accounts:
+        for name in ("identity.sql", "staff-roles.sql"):
+            sql = sql.replace("-- include " + name, resource(name))
+    if pay_format:
+        sql = sql.replace("-- include channels.sql", resource("upgrade-coach-pay.sql"))
+        sql = sql.replace("-- include coach-pay.sql", resource("coach-pay.sql"))
+    elif staff_format:
+        bundle = resource("upgrade-staff.sql")
+        for name in ("staff-devices.sql", "staff-reissue.sql", "channel-login.sql", "channel-recovery.sql"):
+            body = "NULL;" if target == 3 and name.startswith("channel-") else resource(name)
+            bundle = bundle.replace("-- include " + name, body)
+        sql = sql.replace("-- include channels.sql", bundle)
+    elif recovery:
+        sql = sql.replace("-- include channels.sql", resource("channel-recovery.sql"))
+    elif reissue_format:
+        sql = sql.replace("-- include channels.sql", resource("staff-reissue.sql"))
+    elif device_format:
+        sql = sql.replace("-- include channels.sql", resource("staff-devices.sql"))
+    elif login_settings:
+        sql = sql.replace("-- include channels.sql", resource("channel-login.sql"))
+    else:
+        sql = sql.replace("-- include channels.sql", resource("upgrade-5.sql") if target == 5 else "")
+    if target == 5 and start != target:
+        sql = sql.replace("-- include source.sql", resource("upgrade-3.sql" if channels else "upgrade-4.sql"))
+        for name in ("link-reader.sql", "channel-removal.sql", "channel-login.sql"):
+            sql = sql.replace("-- include " + name, resource(name))
+    sql = sql.replace("@from@", str(start)).replace("@to@", str(target))
+    passwords = {}
+    if channels:
+        # Only the two new roles get generated credentials. Use the same grants
+        # and fixtures as a fresh installation. None of the staff codes change.
+        passwords = {name: secrets.token_hex(32) for name in CHANNEL_PASSWORDS}
+        sql = sql.replace("@consent@", passwords["CLUB_CONSENT_PASSWORD"])
+        sql = sql.replace("@writer@", passwords["CLUB_WRITER_PASSWORD"])
+        for path in (SQL / "consent.sql", ROOT / "infra/stand/channel-links.sql", SQL / "link-status.sql"):
+            sql = sql.replace("-- include " + path.name, path.read_text(encoding="utf-8"))
+    if "-- include " in sql:
+        raise ValueError("Missing upgrade resource")
+    # In single-user -j mode a semicolon followed by a blank line ends input.
+    # Submit one block: an error must prevent the post-COMMIT result row.
+    block = "\n".join(line for line in sql.splitlines() if line.strip()) + "\n\n"
+    result = subprocess.run(
+        ["postgres", "--single", "-D", db, "-j", "-c", "log_statement=none",
+         "-c", "log_min_error_statement=panic", "postgres"],
+        input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
+    if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if pay_format and b"Missing or inconsistent historical coach quote" in (result.stderr or b""):
+            raise CoachCopyRefused("Missing or inconsistent historical coach quote. No copy created.")
+        if pay_format and b"Expected pre-accrual LocalClub" in (result.stderr or b""):
+            raise CoachCopyRefused("Expected a club with tariff history and without coach pay. No copy created.")
+        if staff_format and b"Staff modules already installed" in (result.stderr or b""):
+            raise StaffAlreadyCurrent("All staff modules for this format are already installed")
+        raise ValueError("PostgreSQL did not confirm the upgrade")
+    return passwords
+
+
+def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
+            reissue_format=None, recovery=False, staff_format=None, pay_format=None):
+    check_paths(source, destination)
+    for name in ("state.json", "launcher.lock", "staff-links.key"):
+        if os.path.lexists(source / name):
+            plain(source / name)
+    with installation(source, None, ROOT) as state:
+        start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery, staff_format, pay_format)
+        if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
+                or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
+            raise ValueError("Choose the upgrade flags for this installation format")
+        check_cluster(source / "data")
+        clean = clean_environment()
+        if not subprocess.check_output(["postgres", "--version"], env=clean).startswith(b"postgres (PostgreSQL) 18."):
+            raise ValueError("PostgreSQL 18 required")
+        stage = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".migo-copy-"))
+        db = stage / "data"
+        try:
+            shutil.copytree(source / "data", db, symlinks=True)
+            check_cluster(db)
+            check_settings(db)
+            extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
+                            login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
+                            recovery=recovery, staff_format=staff_format, pay_format=pay_format)
+            updated = dict(state, format=f"local-club/{target}", **extra)
+            if "staff_links" in state:
+                groups = state["staff_links"]["groups"]
+                private_file(stage / "staff-links.key", (source / "staff-links.key").read_text(encoding="ascii"))
+                if not hmac.compare_digest(link_tag(stage, state, groups), state["staff_links"]["tag"]):
+                    raise ValueError("Staff links changed during copy")
+                updated["staff_links"] = dict(groups=groups, tag=link_tag(stage, updated, groups))
+            # Normal restricted restart, including prior device revocation. No HTTP.
+            args = SimpleNamespace(append_staff=None, staff_codes=None, database_only=True)
+            run(args, clean, stage, state=updated, verify_upgrade=True)
+            check_cluster(db)
+            subprocess.run(["initdb", "--sync-only", "-D", db], env=clean, capture_output=True, check=True)
+            (stage / "postgres.log").unlink(missing_ok=True)
+            private_file(stage / "launcher.lock", "1")
+            private_file(stage / "state.json", json.dumps(updated))
+            if reopen(stage) != updated or reopen(source) != state:
+                raise ValueError("Installation changed during copy")
+            check_paths(source, destination)
+            stage.rename(destination)
+            return target
+        except BaseException:
+            # Never remove the files of a possibly still running server.
+            if stage.exists() and not (db / "postmaster.pid").exists():
+                shutil.rmtree(stage)
+            raise
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--destination", type=Path, required=True)
+    parser.add_argument("--upgrade-accounts", action="store_true",
+                        help="Required for format 2 only. Upgrade each assignment to an independent identity.")
+    parser.add_argument("--channel-links", action="store_true",
+                        help="Create empty synthetic MAX and Telegram channels. Optional for format 2, required for 3.")
+    parser.add_argument("--login-settings", action="store_true",
+                        help="Add owner-managed sign-in to a stopped format 5 copy without changing existing links.")
+    parser.add_argument("--staff-devices", type=int, choices=(3, 5),
+                        help="Add staff session management to a stopped copy of this format. Use alone.")
+    parser.add_argument("--staff-reissue", type=int, choices=(3, 5),
+                        help="Add owner-assisted code reissue to a stopped copy of this format. Use alone.")
+    parser.add_argument("--channel-recovery", action="store_true",
+                        help="Add optional recovery to a stopped format 5 copy with owner reissue. Disabled by default.")
+    parser.add_argument("--complete-staff", type=int, choices=(3, 5),
+                        help="Install only missing staff modules on a copy. Keep the same format and policies.")
+    parser.add_argument("--coach-pay", type=int, choices=(3, 5),
+                        help="Add empty coach rules and journal on a stopped copy with tariff history. Use alone.")
+    options = parser.parse_args()
+    flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
+                 login_settings=options.login_settings, device_format=options.staff_devices,
+                 reissue_format=options.staff_reissue, recovery=options.channel_recovery,
+                 staff_format=options.complete_staff, pay_format=options.coach_pay)
+    try:
+        version, _ = route(**flags)
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        result = upgrade(options.source, options.destination, **flags)
+    except CoachCopyRefused as error:
+        raise SystemExit(str(error)) from None
+    except StaffAlreadyCurrent:
+        raise SystemExit("Staff modules are up to date for this format. No copy created.") from None
+    except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
+        raise SystemExit(f"Copy not published. Check stopped LocalClub {version}, PG18, Release build and private folders.") from None
+    print(f"LocalClub {result} copy verified. Use the original separate codes file. Keep the stopped source for rollback.")

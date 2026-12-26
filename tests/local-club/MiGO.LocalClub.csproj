@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../infra/local-club/identity.sql" LogicalName="identity.sql" />
+    <EmbeddedResource Include="../../infra/local-club/staff-roles.sql" LogicalName="staff-roles.sql" />
+    <EmbeddedResource Include="../../infra/local-club/staff-devices.sql" LogicalName="staff-devices.sql" />
+    <EmbeddedResource Include="../../infra/local-club/staff-reissue.sql" LogicalName="staff-reissue.sql" />
+    <EmbeddedResource Include="../../infra/local-club/staff.sql" LogicalName="staff.sql" />
+    <EmbeddedResource Include="../../infra/local-club/channel-removal.sql" LogicalName="channel-removal.sql" />
+    <EmbeddedResource Include="../../infra/local-club/channel-recovery.sql" LogicalName="channel-recovery.sql" />
+    <EmbeddedResource Include="../../infra/local-club/channel-login.sql" LogicalName="channel-login.sql" />
+    <EmbeddedResource Include="../../infra/local-club/consent.sql" LogicalName="consent.sql" />
+    <EmbeddedResource Include="../../infra/stand/channel-links.sql" LogicalName="channel-links.sql" />
+    <EmbeddedResource Include="../../infra/local-club/link-reader.sql" LogicalName="link-reader.sql" />
+    <EmbeddedResource Include="../../infra/local-club/link-status.sql" LogicalName="link-status.sql" />
+    <EmbeddedResource Include="../../infra/local-club/d2.sql" LogicalName="d2.sql" />
+    <EmbeddedResource Include="../../infra/local-club/tariffs.sql" LogicalName="tariffs.sql" />
+    <EmbeddedResource Include="../../infra/local-club/coach-pay.sql" LogicalName="coach-pay.sql" />
+    <EmbeddedResource Include="report-limit.sql" LogicalName="report-limit.sql" />
+    <EmbeddedResource Include="../../infra/local-club/fixture.sql" LogicalName="fixture.sql" />
+    <EmbeddedResource Include="../../infra/local-club/refunds.sql" LogicalName="refunds.sql" />
+    <EmbeddedResource Include="../../infra/local-club/payments.sql" LogicalName="payments.sql" />
+    <EmbeddedResource Include="../../infra/local-club/reports.sql" LogicalName="reports.sql" />
+    <EmbeddedResource Include="../../infra/local-club/play.sql" LogicalName="play.sql" />
+    <EmbeddedResource Include="../../infra/local-club/directory.sql" LogicalName="directory.sql" />
+    <EmbeddedResource Include="../../infra/local-club/notices.sql" LogicalName="notices.sql" />
+    <EmbeddedResource Include="../../infra/local-club/channels.sql" LogicalName="channels.sql" />
+    <ProjectReference Include="../../src/api/MiGO.Api.csproj" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
+  </ItemGroup>
+</Project>

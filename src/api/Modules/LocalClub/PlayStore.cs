@@ -1,0 +1,357 @@
+using Npgsql;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace MiGO.Api.Modules.LocalClub;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command, Guid? From = null);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revision, string? Date, string? Start,
+    int? Court, bool? Coach, PlayTerms? Terms, Guid? Offer, string? Nominee, long? Fee, bool? ShortWindow, string? Provider = null,
+    // Preserve the serialized command and replay fingerprint for existing games.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CoachId = null)
+{
+    internal void Validate(string actor)
+    {
+        if (Key == Guid.Empty || Provider != null && Fee is not > 0) throw new ClubFailure("invalid");
+        if (Action == "create")
+        {
+            if (actor != "admin") throw new ClubFailure("denied");
+            if (Id is not null || Revision is not null || Terms is null || Date is not { Length: 10 } ||
+                Start is not { Length: 5 } || Court is not (>= 1 and <= 3) || Coach is null ||
+                Offer is not null || Fee is not null || Nominee is not null) throw new ClubFailure("invalid");
+            if (CoachId is not null && (Coach != true || CoachId <= 0)) throw new ClubFailure("invalid");
+            Terms.Validate();
+            return;
+        }
+        if (Id is null || Id == Guid.Empty || Revision is not > 0 || Date is not null || Start is not null ||
+            Court is not null || Coach is not null || CoachId is not null || Terms is not null || ShortWindow is not null ||
+            (Action is "accept" or "decline") != Offer.HasValue ||
+            (Action is "join" or "accept") != Fee.HasValue ||
+            (Action == "invite") != (Nominee is not null)) throw new ClubFailure("invalid");
+        if (Action is "hold" or "cancel" or "invite")
+        {
+            if (actor != "admin") throw new ClubFailure("denied");
+        }
+        else if (actor == "admin") throw new ClubFailure("denied");
+        else if (Action is not ("join" or "leave" or "wait" or "withdraw" or "accept" or "decline"))
+            throw new ClubFailure("invalid");
+    }
+}
+
+internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, PlayEvent Game)
+{
+    internal object Show(string actor, HashSet<Guid> settled, int? assignedCoach)
+    {
+        var g = Game;
+        var local = ClubRules.Local(g.Starts);
+        var offer = g.Queue.Offer;
+        var admin = actor == "admin";
+        var seats = g.Seats.Where(s => admin || s.Actor == actor).ToArray();
+        var requests = seats.Where(s => s.State == "refund_requested").ToArray();
+        var refunded = requests.Where(s => settled.Contains(s.Id)).Sum(s => s.Amount);
+        return new
+        {
+            Id, Revision, Court, Coach, coachId = admin ? assignedCoach : null, date = ClubRules.Date(local), start = ClubRules.Time(local),
+            g.Terms, g.Count, g.Phase, deadline = ClubRules.Local(g.Cutoff),
+            waiting = g.Queue.Waiting.Contains(actor), waitingCount = g.Queue.Waiting.Count,
+            registered = seats.Any(s => s.State == "confirmed" && s.Actor == actor),
+            canRejoin = g.Terms.Seats.Rejoin == true || !g.Queue.Closed.Contains(actor),
+            reserved = offer is not null, nominees = admin ? g.Queue.Waiting : null,
+            offer = offer?.Actor == actor ? new { offer.Id, until = ClubRules.Local(offer.Until) } : null,
+            refunds = requests.Sum(s => s.Amount) - refunded, refunded,
+            participants = admin ? seats.Where(s => s.State == "confirmed").Select(s => s.Actor).ToArray() : null
+        };
+    }
+}
+
+internal sealed partial class ClubStore
+{
+    internal static async Task<IResult> Play(HttpContext http, NpgsqlDataSource service, Guid run, CancellationToken ct)
+    {
+        bool committed = false;
+        try
+        {
+            var input = await http.Request.ReadFromJsonAsync<PlayRequest>(ct);
+            if (input?.Actor is not ("admin" or "player" or "guest")) throw new ClubFailure("denied");
+            if (input.From == Guid.Empty) throw new ClubFailure("invalid");
+            if (input.From is not null && input.Run != run) throw new ClubFailure("reset");
+            var actor = input.Actor;
+            await using var c = await service.OpenConnectionAsync(ct);
+            Guid? changed = null;
+            if (input.Command is { } cmd)
+            {
+                if (input.Run != run) throw new ClubFailure("reset");
+                cmd.Validate(actor);
+                await using var tx = await c.BeginTransactionAsync(ct);
+                var (options,admission) = await BindProfile(tx, actor, http, ct);
+                changed = await ChangeGame(c, actor, cmd, options, ct);
+                await CommitWeb(tx,admission,ct);
+                committed = true;
+            }
+            await using var read = await c.BeginTransactionAsync(ct);
+            var (policy,readAccess) = await BindProfile(read, actor, http, ct);
+            var coachAvailable = (await Profiles(c, ct)).Contains("coach");
+            var page = await Board(c, actor, input.From, changed, ct);
+            await CommitWeb(read,readAccess,ct);
+            return Results.Json(new { run, coachAvailable, providers = policy.Providers, changed, key = input.Command?.Key,
+                board = page.Items, page.Previous, page.Next, page.From });
+        }
+        catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
+        { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
+        catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
+        catch (ClubFailure error)
+        {
+            int code = error.Code switch { "denied" => 403, "invalid" => 400, "limit" => 413, _ => 409 };
+            return Results.Json(new { error = error.Code }, statusCode: code);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ExclusionViolation)
+        { return Results.Json(new { error = "busy" }, statusCode: 409); }
+        catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
+    }
+
+    private static NpgsqlCommand Query(NpgsqlConnection c, string sql, params object[] parameters)
+    {
+        var command = new NpgsqlCommand(sql, c);
+        foreach (object value in parameters) command.Parameters.AddWithValue(value);
+        return command;
+    }
+
+    private static GameRow ReadGame(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetInt32(1), r.GetInt32(2),
+        r.GetBoolean(3), JsonSerializer.Deserialize<PlayEvent>(r.GetString(4)) ?? throw new ClubFailure("invalid"));
+
+    private const int GamePageSize = 100;
+    private sealed record GameItem(GameRow Game, HashSet<Guid> Settled, int? CoachId);
+    private sealed record GamePage(List<GameItem> Rows, Guid? Previous, Guid? Next);
+
+    // From is inclusive. Resolve the game only inside the same authorized list. Time alone
+    // cannot identify a boundary when several games start at once on different courts.
+    private static async Task<GamePage> GameSlice(NpgsqlConnection c, DateTime first, Guid? from, CancellationToken ct,
+        bool locateChange = false)
+    {
+        var rows = new List<GameItem>();
+        Guid? previous = null, next = null;
+        // A replay from another page must land on the same boundary as forward
+        // navigation. Only this fallback counts earlier keys. Normal requests and
+        // worker passes keep the inclusive cursor and never need a total.
+        const string cursor = "SELECT starts,id FROM eligible WHERE id=$2";
+        const string containingPage = """
+            WITH target AS (SELECT starts,id FROM eligible WHERE id=$2)
+            SELECT starts,id FROM (
+                SELECT starts,id FROM eligible
+                WHERE (starts,id) <= (SELECT starts,id FROM target)
+                ORDER BY starts DESC,id DESC
+                LIMIT (SELECT 1+count(*) % $3 FROM eligible
+                       WHERE (starts,id) < (SELECT starts,id FROM target))
+            ) prefix ORDER BY starts,id LIMIT 1
+            """;
+        await using var list = Query(c, $"""
+            WITH eligible AS NOT MATERIALIZED (
+                SELECT * FROM club.game
+                WHERE tenant=1 AND venue=1 AND (starts >= $1 OR roster->>'Phase' IN ('decision','open'))
+            ), anchor AS (
+                {(locateChange ? containingPage : cursor)}
+            )
+            SELECT id,revision,court,coach,roster,ARRAY(
+                SELECT a.seat_id FROM club.game_refund_ack a
+                WHERE (a.tenant,a.venue,a.game_id)=(g.tenant,g.venue,g.id)
+                  AND g.roster->'Terms' @> jsonb_build_object('Fee',a.amount)
+                  AND g.roster->'Seats' @> jsonb_build_array(jsonb_build_object(
+                    'Id',a.seat_id,'Actor',a.customer,'Amount',a.amount,'State','refund_requested'))
+            ), CASE WHEN club.actor()='admin' AND g.coach THEN (
+                SELECT e.coach_id FROM club.entry e
+                WHERE (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
+            ) END, (
+                SELECT id FROM (
+                    SELECT starts,id FROM eligible
+                    WHERE (starts,id) < (SELECT starts,id FROM anchor)
+                    ORDER BY starts DESC,id DESC LIMIT $3
+                ) earlier ORDER BY starts,id LIMIT 1
+            ) AS previous_id FROM eligible g
+            WHERE $2 IS NULL OR (starts,id) >= (SELECT starts,id FROM anchor)
+            ORDER BY g.starts,g.id LIMIT ($3 + 1)
+            """, first);
+        list.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)from ?? DBNull.Value);
+        list.Parameters.AddWithValue(GamePageSize);
+        await using var reader = await list.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (rows.Count == GamePageSize) { next = reader.GetGuid(0); break; }
+            if (rows.Count == 0 && !reader.IsDBNull(7)) previous = reader.GetGuid(7);
+            rows.Add(new(ReadGame(reader), reader.GetFieldValue<Guid[]>(5).ToHashSet(),
+                reader.IsDBNull(6) ? null : reader.GetInt32(6)));
+        }
+        return new(rows, previous, next);
+    }
+
+    private static async Task<(object[] Items, Guid? Previous, Guid? Next, Guid? From)> Board(
+        NpgsqlConnection c, string actor, Guid? from, Guid? changed, CancellationToken ct)
+    {
+        var now = await Now(c, ct);
+        var first = ClubRules.Midnight(now).UtcDateTime;
+        var page = await GameSlice(c, first, from, ct);
+        if (from is not null && page.Rows.Count == 0)
+            page = await GameSlice(c, first, null, ct);
+        // Keep the command fingerprint independent of navigation. A creation or replay
+        // outside the displayed slice must still return its own confirmation.
+        if (changed is not null && (page.Next != null || page.Previous != null)
+            && !page.Rows.Any(item => item.Game.Id == changed))
+        {
+            var target = await GameSlice(c, first, changed, ct, locateChange: true);
+            if (target.Rows.Count > 0) page = target;
+        }
+        // On refresh, materialize only elapsed deadlines/expirations. Concurrent writers win the CAS.
+        // Never expose an invitation that was not actually persisted.
+        var board = new List<object>();
+        foreach (var (row, settled, assignedCoach) in page.Rows)
+        {
+            var g = row.Game;
+            var phase = g.Phase;
+            var offer = g.Queue.Offer;
+            g.Evaluate(now);
+            var current = row;
+            if (phase != g.Phase || offer != g.Queue.Offer)
+            {
+                current = await SaveGame(c, row, ct);
+            }
+            board.Add(current.Show(actor, settled, assignedCoach));
+        }
+        return (board.ToArray(), page.Previous, page.Next, page.Previous is null ? null : page.Rows[0].Game.Id);
+    }
+
+    private static async Task<GameRow> SaveGame(NpgsqlConnection c, GameRow row, CancellationToken ct)
+    {
+        await using var write = Query(c, """
+            UPDATE club.game SET roster=$1::jsonb,revision=revision+1
+            WHERE tenant=1 AND venue=1 AND id=$2 AND revision=$3
+            """, JsonSerializer.Serialize(row.Game), row.Id, row.Revision);
+        if (await write.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("stale");
+        return row with { Revision = row.Revision + 1 };
+    }
+
+    private static async Task<Guid> ChangeGame(NpgsqlConnection c, string actor, PlayCommand cmd,
+        ClubChoices options, CancellationToken ct)
+    {
+        await using (var gate = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+            "play:" + actor + cmd.Key))
+            await gate.ExecuteNonQueryAsync(ct);
+        var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
+        await using (var replay = Query(c, """
+            SELECT fingerprint,game_id FROM club.play_log
+            WHERE tenant=1 AND venue=1 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$1
+            """, cmd.Key))
+        await using (var r = await replay.ExecuteReaderAsync(ct))
+        {
+            if (await r.ReadAsync(ct))
+            {
+                if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
+                return r.GetGuid(1);
+            }
+        }
+        var provider = cmd.Fee is > 0 ? options.Payment(cmd.Provider) : null;
+        var released = new List<Guid>();
+        var result = cmd.Action == "create" ? await CreateGame(c, cmd, ct) : await UpdateGame(c, actor, cmd, released, ct);
+        Seat? purchased = cmd.Action is "join" or "accept" ? result.Game.Seats[^1] : null;
+        await using var log = Query(c, """
+            INSERT INTO club.play_log(tenant,venue,actor,request_id,fingerprint,game_id,revision,action,seat_id,amount,released,provider)
+            VALUES(1,1,club.actor(),$1,$2,$3,$4,$5,$6,$7,$8,$9)
+            """, cmd.Key, fingerprint, result.Id, result.Revision, cmd.Action);
+        log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)purchased?.Id ?? DBNull.Value);
+        log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bigint, (object?)purchased?.Amount ?? DBNull.Value);
+        log.Parameters.AddWithValue(released.ToArray());
+        log.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)provider ?? DBNull.Value);
+        await log.ExecuteNonQueryAsync(ct);
+        return result.Id;
+    }
+
+    private static async Task<GameRow> CreateGame(NpgsqlConnection c, PlayCommand cmd, CancellationToken ct)
+    {
+        if (cmd.Coach == true) await RequireActive(c, "coach", ct);
+        var slot = new ClubCommand(cmd.Key, "book", null, null, cmd.Date, cmd.Start, cmd.Court, cmd.Coach, 0, null);
+        await LockResources(c, null, slot, ct);
+        var now = await Now(c, ct);
+        var start = ClubRules.SlotTime(slot).ToUniversalTime();
+        var game = new PlayEvent(cmd.Terms!, start)
+        {
+            RegistrationLimit = cmd.ShortWindow == true ? now.AddMinutes(1) : null
+        };
+        if (start >= ClubRules.Midnight(now).AddDays(7) || game.Cutoff <= now || game.Cutoff >= start)
+            throw new ClubFailure("stale");
+        var row = new GameRow(Guid.NewGuid(), 1, cmd.Court!.Value, cmd.Coach!.Value, game);
+        await ClaimOffer(c, start, row.Court, row.Coach, null, ct);
+        int? trainer = null;
+        if (row.Coach)
+        {
+            await using var profile = Query(c,"SELECT club.staff_id()>0");
+            if (await profile.ExecuteScalarAsync(ct) is true)
+                trainer = await TakeCoach(c, cmd.CoachId ?? 0, start, null, ct);
+            else if (cmd.CoachId is not null) throw new ClubFailure("invalid");
+        }
+        await using var create = Query(c, """
+            WITH reserved AS (
+                INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version,coach_id)
+                VALUES(1,1,$1,'openplay',$2,$3,$4,$5,0,'confirmed','unpaid',1,$7) RETURNING id
+            )
+            INSERT INTO club.game(tenant,venue,id,starts,court,coach,revision,roster)
+            SELECT 1,1,id,$4,$2,$3,1,$6::jsonb FROM reserved
+            """, row.Id, row.Court, row.Coach, start.UtcDateTime, start.AddHours(1).UtcDateTime,
+            JsonSerializer.Serialize(game));
+        create.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer,(object?)trainer ?? DBNull.Value);
+        await create.ExecuteNonQueryAsync(ct);
+        return row;
+    }
+
+    private static async Task<GameRow> UpdateGame(NpgsqlConnection c, string actor, PlayCommand cmd,
+        List<Guid> released, CancellationToken ct)
+    {
+        GameRow row;
+        await using (var select = Query(c, """
+            SELECT id,revision,court,coach,roster FROM club.game
+            WHERE tenant=1 AND venue=1 AND id=$1 FOR UPDATE
+            """, cmd.Id!.Value))
+        await using (var r = await select.ExecuteReaderAsync(ct))
+        {
+            if (!await r.ReadAsync(ct)) throw new ClubFailure("denied");
+            row = ReadGame(r);
+        }
+        if (row.Revision != cmd.Revision) throw new ClubFailure("stale");
+        var g = row.Game;
+        var active = g.Seats.Where(s => s.State == "confirmed").Select(s => s.Id).ToHashSet();
+        var now = await Now(c, ct);
+        if (cmd.Action is "hold" or "cancel")
+        {
+            g.Decide(cmd.Action == "hold", now);
+            if (g.Phase == "cancelled")
+            {
+                var old = new ClubEntry(row.Id, 0, "openplay", g.Starts, row.Court, row.Coach, 0, "confirmed", "unpaid", 1);
+                await LockResources(c, old, new(cmd.Key, "cancel", row.Id, 1, null, null, null, null, null, null), ct);
+                await using var cancel = Query(c, """
+                    UPDATE club.entry SET status='cancelled',version=version+1
+                    WHERE tenant=1 AND venue=1 AND id=$1 AND status='confirmed' AND customer='openplay'
+                    """, row.Id);
+                if (await cancel.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("stale");
+            }
+        }
+        else if (cmd.Action == "invite")
+        {
+            g.Evaluate(now);
+            if (!g.Available || g.Phase is not ("open" or "running")) throw new ClubFailure("stale");
+            g.Queue.Issue(g.Terms.Seats, now, g.Phase == "open" ? g.Cutoff : g.Starts, cmd.Nominee);
+        }
+        else g.Participate(actor, cmd.Action, cmd.Offer, cmd.Fee, now);
+        foreach (var seat in g.Seats.Where(s => active.Contains(s.Id) && s.State != "confirmed"))
+        {
+            released.Add(seat.Id);
+            if (seat.State != "refund_requested") continue;
+            await using var request = Query(c, """
+                INSERT INTO club.game_refund(tenant,venue,game_id,seat_id,customer,amount,release_revision)
+                VALUES(1,1,$1,$2,$3,$4,$5)
+                """, row.Id, seat.Id, seat.Actor, seat.Amount, checked(row.Revision + 1));
+            await request.ExecuteNonQueryAsync(ct);
+        }
+        return await SaveGame(c, row, ct);
+    }
+}

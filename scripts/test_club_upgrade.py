@@ -1,0 +1,345 @@
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from club_state import installation, private_file, publish_links, reopen
+import check_club_upgrade as checks
+import upgrade_local_club as copy
+
+
+class UpgradeTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        version = patch.object(subprocess, "check_output", return_value=b"postgres (PostgreSQL) 18.0")
+        version.start()
+        self.addCleanup(version.stop)
+        self.source = self.root / "source"
+        self.dest = self.root / "destination"
+        self.db = self.source / "data"
+        with installation(self.source, self.root / "codes", copy.ROOT, channels=True) as state:
+            self.db.mkdir()
+            (self.db / "pg_tblspc").mkdir()
+            (self.db / "PG_VERSION").write_text("18")
+            (self.db / "postgresql.conf").write_text("max_connections = 100\n")
+            (self.db / "postgresql.auto.conf").write_text("# initdb\n")
+            (self.db / "pg_hba.conf").write_text("host all all 127.0.0.1/32 scram-sha-256\n")
+            self.state = dict(state, format="local-club/4")
+            self.marker = self.source / "state.json"
+            private_file(self.marker, json.dumps(self.state))
+
+    def refused(self):
+        with patch.object(copy, "migrate") as migrate, self.assertRaises((ValueError, OSError)):
+            copy.upgrade(self.source, self.dest)
+        migrate.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(list(self.root.glob(".migo-copy-*")))
+
+    def test_repeat_refusal_detects_partial_changes(self):
+        for fault, detail in (("modified", "changed the upgraded club"),
+                              ("published", "published another copy"),
+                              ("staged", "left a staging directory")):
+            with self.subTest(fault=fault), TemporaryDirectory(dir=self.root) as temp:
+                club = Path(temp) / "upgraded"
+                club.mkdir()
+                marker = club / "file"
+                marker.write_bytes(b"before")
+
+                def refuse(source, destination, *, recovery):
+                    if fault == "modified":
+                        marker.write_bytes(b"after!")
+                    elif fault == "published":
+                        destination.mkdir()
+                    else:
+                        (source.parent / ".migo-copy-test").mkdir()
+                    raise ValueError("Already installed")
+
+                with patch.object(checks, "upgrade", side_effect=refuse), self.assertRaisesRegex(AssertionError, detail):
+                    checks.check_repeat_refused(club, recovery=True)
+
+    def test_locked_or_running(self):
+        with installation(self.source, None, copy.ROOT):
+            self.refused()
+        (self.db / "postmaster.pid").touch()
+        self.refused()
+
+    def test_unsupported_format(self):
+        for version in (2, 3, 5, 6):
+            with self.subTest(version=version):
+                self.marker.write_text(json.dumps(dict(self.state, format=f"local-club/{version}")))
+                self.refused()
+
+    def test_require_exact_flags_for_each_source(self):
+        with patch.object(copy, "migrate") as migrate:
+            with self.assertRaises(ValueError):
+                copy.upgrade(self.source, self.dest, channels=True)
+            for channels in (True, False):
+                with self.assertRaises(ValueError):
+                    copy.upgrade(self.source, self.dest, accounts=True, channels=channels)
+            plain = {k: v for k, v in self.state.items() if k not in copy.CHANNEL_PASSWORDS}
+            for version in (2, 3):
+                self.marker.write_text(json.dumps(dict(plain, format=f"local-club/{version}")))
+                with self.assertRaises(ValueError):
+                    copy.upgrade(self.source, self.dest)
+                if version == 2:
+                    with self.assertRaises(ValueError):
+                        copy.upgrade(self.source, self.dest, channels=True)
+                else:
+                    for channels in (True, False):
+                        with self.assertRaises(ValueError):
+                            copy.upgrade(self.source, self.dest, accounts=True, channels=channels)
+            migrate.assert_not_called()
+        self.assertFalse(self.dest.exists())
+
+    def test_upgrade_v2_never_enables_channels_by_default(self):
+        old = {k: v for k, v in self.state.items() if k not in copy.CHANNEL_PASSWORDS}
+        old["format"] = "local-club/2"
+        self.marker.write_text(json.dumps(old))
+        with patch.object(copy, "migrate", return_value={}), patch.object(subprocess, "run"), \
+                patch.object(copy, "run") as verify:
+            self.assertEqual(copy.upgrade(self.source, self.dest, accounts=True), 3)
+        verify.assert_called_once()
+        expected = dict(old, format="local-club/3")
+        self.assertEqual(verify.call_args.kwargs["state"], expected)
+        self.assertEqual(reopen(self.dest), expected)
+        self.assertEqual(reopen(self.source), old)
+
+    def test_login_settings_require_existing_channels(self):
+        for flags in ({}, {"channels": True}, {"accounts": True}):
+            with self.assertRaises(ValueError):
+                copy.upgrade(self.source, self.dest, login_settings=True, **flags)
+        self.assertFalse(self.dest.exists())
+
+    def test_sessions_preserve_format_and_require_separate_copy(self):
+        for flags in ({"login_settings": True}, {"accounts": True}, {"channels": True}):
+            with self.assertRaises(ValueError):
+                copy.route(device_format=3, **dict({"channels": False, "accounts": False}, **flags))
+        with self.assertRaises(ValueError):
+            copy.route(False, False, device_format=4)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                     channels=False, device_format=version)
+                self.assertEqual(extra, {})
+                block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={version} AND id=".encode(), block)
+                self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
+                self.assertIn(b"CREATE FUNCTION club.personal_devices", block)
+                self.assertNotIn(b"-- include ", block)
+                self.assertNotIn(b"CREATE ROLE club_consent", block)
+                self.assertEqual(block.count(b"COMMIT;"), 1)
+
+    def test_reissue_separate_format_and_dedicated_grants(self):
+        for opt in ({"login_settings": True}, {"accounts": True}, {"channels": True}, {"device_format": 5}):
+            with self.assertRaises(ValueError):
+                copy.route(reissue_format=3, **dict({"channels": False, "accounts": False}, **opt))
+        with self.assertRaises(ValueError):
+            copy.route(False, False, reissue_format=2)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                     channels=False, reissue_format=version)
+                self.assertEqual(extra, {})
+                block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={version} AND id=".encode(), block)
+                self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
+                self.assertIn(b"CREATE ROLE club_reissue_guard NOLOGIN NOSUPERUSER NOBYPASSRLS", block)
+                self.assertIn(b"CREATE FUNCTION club.reissue_code", block)
+                self.assertNotIn(b"-- include ", block)
+                self.assertNotIn(b"CREATE FUNCTION club.personal_devices", block)
+                self.assertEqual(block.count(b"COMMIT;"), 1)
+
+    def test_staff_bundle_keeps_format_and_never_implicitly_enables_channels(self):
+        for option in ("login_settings", "accounts", "channels", "device_format", "reissue_format", "recovery"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "staff_format": 5},
+                                  **{option: 5 if option.endswith("_format") else True}))
+        for invalid in (2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, staff_format=invalid)
+        with self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest, staff_format=5)
+        self.assertFalse(self.dest.exists())
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, staff_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, staff_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={version} AND id=".encode(), block)
+                self.assertEqual(block.count(b"COMMIT;"), 1)
+                self.assertEqual(block.count(b";\n\n"), 1)
+                self.assertFalse(b"@" in block or b"-- include " in block)
+                self.assertNotIn(b"CREATE ROLE channel_writer", block)
+                self.assertNotIn(b"CREATE TABLE club.staff_identity ", block)
+                self.assertEqual(block.count(b"CREATE FUNCTION club.personal_devices"), 1)
+                self.assertEqual(block.count(b"CREATE FUNCTION club.reissue_code"), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_login "), int(version == 5))
+                self.assertEqual(block.count(b"CREATE FUNCTION club.recover_code"), int(version == 5))
+                if version == 5:
+                    self.assertLess(block.index(b"CREATE TABLE club.staff_code_change"),
+                                    block.index(b"ALTER TABLE club.staff_code_change ADD COLUMN recovery_provider"))
+
+    def test_staff_update_distinguishes_complete_from_failed_without_publishing(self):
+        self.marker.write_text(json.dumps(dict(self.state, format="local-club/5")))
+        for message, failure in ((b"ERROR: Staff modules already installed", copy.StaffAlreadyCurrent),
+                                 (b"ERROR: Unexpected staff modules", ValueError), (b"", ValueError)):
+            result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=message)
+            with self.subTest(message=message), patch.object(subprocess, "run", return_value=result), \
+                    patch.object(copy, "run") as verify, self.assertRaises(ValueError) as error:
+                copy.upgrade(self.source, self.dest, staff_format=5)
+            self.assertIs(type(error.exception), failure)
+            verify.assert_not_called()
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(list(self.root.glob(".migo-copy-*")))
+
+    def test_coach_pay_stays_off_other_routes(self):
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery", "staff_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "pay_format": 5}, **{flag: 5}))
+        for version in (2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, pay_format=version)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, pay_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, pay_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertEqual(block.count(b"BEGIN;\n"), 1)
+                self.assertEqual(block.count(b"COMMIT;\n"), 1)
+                self.assertEqual(block.count(b";\n\n"), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.coach_policy "), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.coach_accrual "), 1)
+                self.assertNotIn(b"CREATE TABLE club.channel_", block)
+                self.assertNotIn(b"-- include ", block)
+                self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
+
+    def test_one_transaction_for_each_route(self):
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for start, target in ((2, 3), (2, 5), (3, 5), (4, 5), (5, 5)):
+                opt_in = start < 4 and target == 5
+                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                     channels=opt_in, accounts=start == 2, login_settings=start == 5)
+                block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={start} AND id=".encode(), block)
+                self.assertIn(f"UPDATE club.installation SET format={target} ".encode(), block)
+                self.assertNotIn(b"club.coach_policy", block)
+                self.assertEqual(block.count(b"BEGIN;\n"), 1)
+                self.assertEqual(block.count(b"COMMIT;\n"), 1)
+                self.assertEqual(block.count(b"CREATE TABLE club.staff_identity "), int(start == 2))
+                self.assertEqual(block.count(b"DROP COLUMN digest;"), int(start == 2))
+                self.assertEqual(block.count(b"CREATE OR REPLACE FUNCTION club.enroll("), int(start == 2))
+                self.assertEqual(block.count(b"CREATE ROLE channel_writer "), int(opt_in))
+                self.assertEqual(block.count(b"INSERT INTO migo_channel.installation"), int(opt_in))
+                self.assertEqual(block.count(b"DROP FUNCTION club.link_status()"), int(start == 4))
+                self.assertEqual(block.count(b"CREATE FUNCTION club.link_status()"), int(target == 5 and start < 5))
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_removal("), int(target == 5 and start < 5))
+                self.assertEqual(block.count(b"CREATE TABLE club.channel_login ("), int(target == 5))
+                self.assertEqual(block.count(b";\n\n"), 1)
+                self.assertFalse(b"@" in block or b"-- include " in block)
+                self.assertEqual(set(extra), set(copy.CHANNEL_PASSWORDS) if opt_in else set())
+                self.assertEqual(len(set(extra.values())), len(extra))
+                for password in extra.values():
+                    self.assertTrue(len(password) == 64 and block.count(password.encode()) == 1)
+                    self.assertFalse(password in str(process.call_args.args) or password in str(process.call_args.kwargs["env"]))
+                self.assertFalse(any(value.encode() in block for name, value in self.state.items()
+                                     if name.endswith("_PASSWORD")))
+
+    def test_refuse_nested_existing_or_relative_destination(self):
+        for dest in (self.source, self.db / "nested", Path("relative"), self.db / ".." / "new"):
+            with self.subTest(dest=dest), self.assertRaises(ValueError):
+                copy.upgrade(self.source, dest)
+        self.dest.mkdir()
+        (self.dest / "keep").touch()
+        with self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest)
+        self.assertTrue((self.dest / "keep").exists())
+
+    def test_external_files_and_config(self):
+        (self.db / "pg_tblspc" / "external").mkdir()
+        self.refused()
+        (self.db / "pg_tblspc" / "external").rmdir()
+        outside = self.root / "external"
+        outside.touch()
+        linked = self.db / "linked"
+        linked.hardlink_to(outside)
+        self.refused()
+        linked.unlink()
+        for name, line in (("postgresql.conf", "data_directory = 'elsewhere'"),
+                           ("postgresql.auto.conf", "include = 'elsewhere'"),
+                           ("pg_hba.conf", "host all all 127.0.0.1/32 trust")):
+            file = self.db / name
+            before = file.read_bytes()
+            file.write_text(line)
+            self.refused()
+            file.write_bytes(before)
+
+    def test_reject_broken_group_before_retag(self):
+        with installation(self.source, None, copy.ROOT) as old:
+            publish_links(self.source, old, [])
+        state = reopen(self.source)
+        state["staff_links"]["groups"].append({})
+        self.marker.write_text(json.dumps(state))
+        self.refused()
+
+    def test_single_user_exit_zero_without_result_is_not_success(self):
+        for out in (b"", b"migo_upgrade_complete (typeid = 25)", b'migo_upgrade_complete = "ok"'*2):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=out)), \
+                    self.assertRaises(ValueError):
+                copy.upgrade(self.source, self.dest)
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(list(self.root.glob(".migo-copy-*")))
+
+    def test_restart_failure_or_new_destination_does_not_replace_anything(self):
+        def competing_writer(*args, **kwargs):
+            self.dest.mkdir()
+            (self.dest / "original").touch()
+
+        with patch.object(copy, "migrate", return_value={}), patch.object(copy, "run", side_effect=ValueError), \
+                self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest)
+        self.assertFalse(self.dest.exists())
+        with patch.object(copy, "migrate", return_value={}), patch.object(subprocess, "run"), \
+                patch.object(copy, "run", side_effect=competing_writer), \
+                self.assertRaises(ValueError):
+            copy.upgrade(self.source, self.dest)
+        self.assertTrue((self.dest / "original").exists())
+        self.assertFalse(list(self.root.glob(".migo-copy-*")))
+        self.assertEqual(self.state, reopen(self.source))
+
+    def test_failed_flush_after_database_commit_refuses_publication(self):
+        with patch.object(copy, "migrate", return_value={}), patch.object(copy, "run"), \
+                patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["initdb"])), \
+                self.assertRaises(subprocess.CalledProcessError):
+            copy.upgrade(self.source, self.dest)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(list(self.root.glob(".migo-copy-*")))
+        self.assertEqual(self.state, reopen(self.source))
+
+    def test_only_publish_verified_copy_with_retagged_groups(self):
+        with installation(self.source, None, copy.ROOT) as old:
+            publish_links(self.source, old, [])
+        original = self.marker.read_bytes()
+        (self.source / "old.log").touch()
+        with patch.object(copy, "migrate", return_value={}), patch.object(subprocess, "run") as sync, \
+                patch.object(copy, "run") as verify:
+            copy.upgrade(self.source, self.dest)
+        sync.assert_called_once()
+        verify.assert_called_once()
+        self.assertTrue(verify.call_args.kwargs["verify_upgrade"])
+        self.assertEqual(self.marker.read_bytes(), original)
+        result = reopen(self.dest)
+        self.assertEqual(result["format"], "local-club/5")
+        self.assertEqual(result["staff_links"]["groups"], [])
+        self.assertNotEqual(result["staff_links"]["tag"], reopen(self.source)["staff_links"]["tag"])
+        self.assertFalse((self.dest / "old.log").exists())

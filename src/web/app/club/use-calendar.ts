@@ -1,0 +1,301 @@
+import { useEffect, useRef, useState } from "react";
+import { useAccessChange } from "./access-change";
+import { useStaff } from "./staff/access";
+import { staffView, requestClub } from "./contract";
+import type { Actor, Booking, Calendar, Command, Pending, Slot } from "./contract";
+
+export const roles = {
+  player: "Игрок · Саша", guest: "Второй игрок · Женя", admin: "Администратор", coach: "Тренер",
+};
+export const actions = {
+  book: "Забронировать корт", move: "Подтвердить перенос", cancel: "Отменить бронь",
+  repair: "Закрыть на ремонт", attend: "Отметить посещение", pay: "Подтвердить тестовую оплату",
+};
+const outcomes = {
+  book: "Бронь подтверждена", move: "Бронь перенесена", cancel: "Запись отменена",
+  repair: "Корт закрыт на ремонт", attend: "Посещение отмечено", pay: "Тестовая оплата прошла",
+};
+const problems = {
+  busy: "Это время уже заняли. Выберите другой корт или время.",
+  stale: "Данные изменились. Проверьте расписание и сумму перед подтверждением.",
+  invalid: "Не удалось выполнить действие. Проверьте время, стоимость и состояние записи.",
+  denied: "Доступ ограничен. Откройте «Вход» и подтвердите профиль или смените роль.",
+  reset: "Тестовый клуб перезапущен. Предыдущий запрос не перенесён. Выберите время заново.",
+};
+
+export type Draft = {
+  date?: string;
+  court?: number;
+  start?: string;
+  coach: boolean;
+  coachId?: number;
+  repair: boolean;
+  customer: "player" | "guest";
+  move?: Pick<Command, "id" | "version">;
+};
+export const initial: Draft = { coach: false, repair: false, customer: "player" };
+type Notice = { text: string; error?: boolean; id?: string; shifted?: boolean };
+
+export function available(slot: Slot, draft: Draft, moving?: Booking) {
+  const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start &&
+    (moving.coachId ?? undefined) === draft.coachId;
+  const free = slot.availableCoaches == null ? slot.withCoach :
+    draft.coachId != null && slot.availableCoaches.includes(draft.coachId);
+  return slot.available && (!draft.coach || free || !!sameLesson);
+}
+
+export function selected(calendar: Calendar, draft: Draft) {
+  const moving = draft.move && calendar.bookings.find(b => b.id === draft.move?.id);
+  return calendar.slots.find(slot => slot.date === draft.date &&
+    slot.start === draft.start && slot.court === draft.court && available(slot, draft, moving));
+}
+
+// Вкладки независимы. В хранилище только выбор и неподтверждённая команда
+// синтетического клуба. Результат и права каждый раз приходят с сервера.
+const prefix = () => "migo.local-club.v1." + (staffView() ?? "");
+function read(name: string) {
+  try { return JSON.parse(sessionStorage.getItem(prefix() + name) ?? "null"); }
+  catch { return null; }
+}
+
+function save(name: string, value: unknown) {
+  try {
+    if (value) sessionStorage.setItem(prefix() + name, JSON.stringify(value));
+    else sessionStorage.removeItem(prefix() + name);
+    return true;
+  } catch { return false; }
+}
+
+export function rememberCalendarRole(actor: Actor) {
+  return save("role", actor);
+}
+
+// Only request browser protection while this tab is the sole copy of a pending write.
+export function usePendingNavigation(unsafe: boolean) {
+  useEffect(() => {
+    if (!unsafe) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsafe]);
+}
+
+function restore(actor: Actor): Draft {
+  const d = read(actor);
+  if (!d) return initial;
+  if (actor === "coach") {
+    // Restore only the day of this staff view. Lessons come from a fresh read.
+    return staffView() && typeof d.date === "string" && /^\d{4}-\d\d-\d\d$/.test(d.date)
+      ? { ...initial, date: d.date } : initial;
+  }
+  const move = typeof d.move?.id === "string" && Number.isInteger(d.move.version)
+    ? { id: d.move.id, version: d.move.version } : undefined;
+  const repair = actor === "admin" && !move && d.repair === true;
+  return {
+    date: typeof d.date === "string" ? d.date : undefined,
+    court: Number.isInteger(d.court) ? d.court : undefined,
+    start: typeof d.start === "string" ? d.start : undefined,
+    customer: actor === "admin" && d.customer === "guest" ? "guest" : "player",
+    coach: !repair && d.coach === true, move, repair,
+    coachId: !repair && d.coach && Number.isInteger(d.coachId) ? d.coachId : undefined,
+  };
+}
+
+function reconcile(calendar: Calendar, draft: Draft) {
+  const date = draft.date && calendar.days.includes(draft.date) ? draft.date :
+    calendar.slots.find(slot => available(slot, draft))?.date ?? calendar.days[0];
+  if (!draft.move && !draft.repair && calendar.players?.length && !calendar.players.includes(draft.customer)) {
+    return { draft: { ...draft, date, customer: calendar.players[0], start: undefined, coach: false, coachId: undefined },
+      warning: "Игрок больше недоступен. Проверьте профиль и выберите время заново." };
+  }
+  if (draft.coach && (calendar.coachAvailable === false || (calendar.coaches
+    ? !calendar.coaches.some(t => t.enabled && t.id === draft.coachId) : draft.coachId != null))) {
+    return { draft: { ...draft, date, coach: false, coachId: undefined, start: undefined },
+      warning: "Тренер больше недоступен. Выберите время заново." };
+  }
+  const move = draft.move;
+  if (move && !calendar.bookings.some(b => b.id === move.id && b.version === move.version && b.canChange)) {
+    return { draft: { ...initial, date }, warning: "Исходная запись изменилась. Выберите её заново для переноса." };
+  }
+  if (draft.start && !selected(calendar, draft)) {
+    return { draft: { ...draft, date, start: undefined }, warning: problems.busy };
+  }
+  return { draft: { ...draft, date } };
+}
+
+export function useCalendar() {
+  const staff = useStaff();
+  const [actor, setActor] = useState<Actor>("player");
+  const [calendar, setCalendar] = useState<Calendar>();
+  const [draft, setDraft] = useState<Draft>(initial);
+  const [pending, setPending] = useState<Pending>();
+  const [checking, setChecking] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const session = useRef<string | undefined>(undefined);
+  const [busy, setBusy] = useState(true);
+  const [notice, setNotice] = useState<Notice>();
+  const [volatile, setVolatile] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const seq = useRef(0);
+  const writing = useRef(false);
+  const feedback = useRef<HTMLDivElement>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
+
+  // React may commit the response after the next animation frame. Wait for the actual status node.
+  useEffect(() => {
+    if (busy) return;
+    if (feedback.current) feedback.current.focus();
+    else if (document.activeElement === document.body && restoreFocus.current) {
+      if (restoreFocus.current.isConnected) restoreFocus.current.focus();
+      // The retry button disappears on success. Resume on the selected shift.
+      else if (actor === "coach") {
+        document.querySelector<HTMLElement>('[data-club-calendar] button[aria-pressed="true"]')?.focus();
+      } else if (actor === "admin") {
+        document.querySelector<HTMLElement>('[data-club-calendar] input[name="date"]:checked')?.focus();
+      }
+    }
+    restoreFocus.current = null;
+  }, [busy, notice, pending, actor]);
+
+  function change(next: Draft, role = actor) {
+    setDraft(next);
+    if (notice?.shifted) setNotice(current => current?.shifted ? undefined : current);
+    if (!save(role, role === "coach" ? { date: next.date } : next)) setVolatile(true);
+  }
+
+  async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false) {
+    if (writing.current) return;
+    const token = ++seq.current;
+    const command = attempt?.command;
+    restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement : null;
+    const key = role + ".pending";
+    setChecking(lookup);
+    setMissing(false);
+    if (attempt && !lookup) {
+      writing.current = true;
+      if (!save(key, attempt)) setVolatile(true);
+      setPending(attempt);
+    }
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const { calendar: updated, error, result, run: current, unresolved } = await requestClub(role, attempt, lookup);
+      if (token !== seq.current) return;
+      if (unresolved) {
+        setCalendar(undefined);
+        session.current = undefined;
+        setNotice({ error: true, text: error === "denied"
+          ? "Доступ ограничен. После восстановления доступа проверьте результат исходного запроса."
+          : "Статус запроса не подтверждён. Проверьте результат без повторной отправки." });
+        return;
+      }
+      if (error === "denied") setCalendar(undefined);
+      else if (updated) {
+        session.current = current;
+        setCalendar(updated);
+      }
+      if (lookup && !error && !result) {
+        setMissing(true);
+        change(reconcile(updated!, choice).draft, role);
+        return;
+      }
+      if (command) {
+        if (!save(key, null)) setVolatile(true);
+        setPending(undefined);
+      }
+      let next = choice;
+      if (command && result) {
+        const row = updated?.bookings.find(b => b.id === result.id);
+        const outcome = row?.version !== result.version ? "Запрос уже обработан. Статус записи изменился" :
+          command.action === "cancel" && row.payment === "review" ? "Запись отменена. Возврат на проверке" :
+          command.action === "cancel" && row.payment === "requested" ?
+            "Запись отменена. Возврат запрошен. Обновите расписание через несколько секунд" :
+          command.action === "cancel" && row.payment === "refunded" ? "Запись отменена. Тестовая сумма возвращена" :
+          outcomes[command.action];
+        setNotice({ text: outcome + " · № " + result.number, id: result.id });
+        if (command.date) next = { ...initial, date: command.date };
+      } else if (error) {
+        setNotice({ text: problems[error], error: true });
+        if (error === "busy") next = { ...choice, start: undefined };
+        if (error === "reset") next = initial;
+      }
+      if (updated) {
+        const shifted = role === "coach" && next.date && !updated.days.includes(next.date);
+        if (shifted || (!next.date && (role === "admin" || role === "coach"))) {
+          next = { ...next, date: updated.days[0] };
+        }
+        const { draft: checked, warning } = reconcile(updated, next);
+        change(checked, role);
+        if (warning && !result && !error) setNotice({ text: warning, error: true });
+        else if (shifted && !result && !error) {
+          setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
+        }
+      }
+    } catch {
+      if (token === seq.current && !command) {
+        setNotice({ text: "Не удалось обновить расписание. Проверьте соединение и повторите запрос.", error: true });
+      }
+    } finally {
+      if (token === seq.current) {
+        setBusy(false);
+        writing.current = false;
+      }
+    }
+  }
+
+  useAccessChange(kind => {
+    if (kind === "access" && actor !== "player" && actor !== "guest") return;
+    seq.current++;
+    writing.current = false;
+    session.current = undefined;
+    setBusy(false);
+    setMissing(false);
+    setCalendar(undefined);
+    setNotice({ error: true, text: kind === "directory" ?
+      "Состав клуба изменился. Обновите расписание." : "Условия входа изменились. Проверьте профиль и обновите расписание." });
+  });
+
+  function switchRole(role: Actor) {
+    if (writing.current || !Object.hasOwn(roles, role)) return;
+    setActor(role);
+    rememberCalendarRole(role);
+    setCalendar(undefined);
+    session.current = undefined;
+    const previous = read(role + ".pending");
+    // Older builds stored a bare command. It has no valid run and can only be checked, never resubmitted.
+    const command = previous?.command ?? previous;
+    const saved = command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
+      ? { command, run: previous?.run ?? "00000000-0000-0000-0000-000000000000" } : undefined;
+    setPending(saved);
+    const choice = restore(role);
+    setDraft(choice);
+    void run(role, choice, saved, !!saved);
+  }
+
+  useEffect(() => {
+    const saved = staff?.actor ?? read("role");
+    switchRole(staff === null ? (saved === "guest" ? "guest" : "player") :
+        typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
+    const network = () => setOffline(!navigator.onLine);
+    network();
+    window.addEventListener("offline", network);
+    window.addEventListener("online", network);
+    return () => {
+      seq.current++;
+      window.removeEventListener("offline", network);
+      window.removeEventListener("online", network);
+    };
+  }, []);
+
+  return {
+    actor, calendar, draft, change, pending, checking, missing, busy, offline, volatile, feedback, notice, switchRole,
+    refresh: () => run(actor, draft),
+    checkPending: () => pending && run(actor, draft, pending, true),
+    retry: () => pending && missing && run(actor, draft, pending),
+    submit: (command: Command) => session.current && run(actor, draft, { command, run: session.current }),
+  };
+}

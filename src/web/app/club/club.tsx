@@ -1,0 +1,382 @@
+"use client";
+
+import { StaffHeader, useStaff } from "./staff/access";
+
+import { useEffect, useRef, useState } from "react";
+import type { Actor, Booking, ClubNotice, Command, Provider } from "./contract";
+import { actions, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
+import { useAccessChange } from "./access-change";
+import { Payment, providers } from "./payment";
+import { Poster, Wordmark } from "./club-art";
+import { amount, CoachWeek, day, Dates, period, price, Schedule } from "./club-schedule";
+import s from "./club.module.css";
+
+type Review = { command: Omit<Command, "key">; booking?: Booking };
+const messages: Record<ClubNotice["kind"], string> = {
+  book: "Бронь подтверждена", move: "Бронь перенесена", cancel: "Бронь отменена",
+  pay: "Тестовая оплата прошла", decision: "Недобор участников", hold: "Игра состоится",
+  seat_offer: "Вам предложили место в игре", court_offer: "Вам предложили корт",
+  game_cancelled: "Игра отменена", refund_requested: "Запрошен полный возврат за место",
+};
+
+const delivery = { delivered: "доставлено", failed: "отказ", unknown: "результат неизвестен" };
+
+function Inbox({ notices, actor }: { notices: ClubNotice[]; actor: Actor }) {
+  return <details className={s.inbox}>
+    <summary>Уведомления клуба · {notices.length}</summary>
+    <a href={"/club/channels?role=" + actor}>Настроить каналы уведомлений</a>
+    <p>Последние события по времени Новосибирска. Актуальный статус доступен в карточке записи или игры.</p>
+    <ol>
+      {notices.map((n, i) => {
+        const path = n.kind === "court_offer" ? "wait" :
+          ["decision","hold","seat_offer","game_cancelled","refund_requested"].includes(n.kind) ? "play" : null;
+        return <li key={n.created + i}>
+          <div>
+            <time dateTime={n.created}>{day(n.created.slice(0,10))} · {n.created.slice(11,16)}</time>
+            <strong>{messages[n.kind]}</strong>
+            {!!n.deliveries?.length && <span>Имитация · {n.deliveries.map(d =>
+              (d.channel === "telegram" ? "Telegram" : "MAX") + " · " + delivery[d.outcome]).join(" → ")}</span>}
+            <span>Корт {n.court} · {day(n.date)} · {period(n.start)}</span>
+          </div>
+          {path ? <a href={"/club/" + path} onClick={() => {
+            try { sessionStorage.setItem("migo." + path + ".recipient", actor); } catch { /* use role selector */ }
+          }}>{path === "wait" ? "К очереди" : "К играм"}</a> : <a href="#records">К записям</a>}
+        </li>;
+      })}
+    </ol>
+  </details>;
+}
+const statuses = {
+  confirmed: "Подтверждена", cancelled: "Отменена", attended: "Посещение отмечено", maintenance: "Ремонт",
+};
+const payments = {
+  unpaid: "Без оплаты", paid: "Оплачено", requested: "Запрошен полный возврат",
+  refunded: "Полный возврат подтверждён", review: "Возврат на проверке",
+};
+const requests = {
+  book: "Бронирование", move: "Перенос", cancel: "Отмена", repair: "Ремонт",
+  attend: "Отметка о посещении", pay: "Тестовая оплата",
+};
+
+function RequestSummary({ command, booking }: { command: Command; booking?: Booking }) {
+  const original = booking && booking.id === command.id && booking.version === command.version ? booking : undefined;
+  const date = command.date ?? original?.date;
+  const start = command.start ?? original?.start;
+  const court = command.court ?? original?.court;
+  const cost = command.price ?? original?.price;
+  return <strong>
+    {requests[command.action]}{original && <> № {original.number}</>}
+    {booking && !original && !command.date && " · исходная версия записи изменилась"}
+    {typeof date === "string" && typeof start === "string" && typeof court === "number" &&
+      Number.isFinite(Date.parse(date)) && <> · {day(date)}, {start} · Корт {court}</>}
+    {typeof cost === "number" && cost > 0 && <> · {price(cost)}</>}
+  </strong>;
+}
+
+function ReviewDialog({ review, coachName, options, close, submit }: {
+  review: Review; coachName: string; options: Provider[]; close: () => void; submit: (command: Command) => void;
+}) {
+  const [method, select] = useState<Provider>();
+  const provider = method && options.includes(method) ? method : options[0];
+  const ref = useRef<HTMLDialogElement>(null);
+  function dismiss() {
+    // Close while mounted so the browser can restore focus to the triggering control.
+    ref.current?.close();
+    close();
+  }
+  const { command, booking } = review;
+  const { action } = command;
+  const date = command.date ?? booking?.date;
+  const start = command.start ?? booking?.start;
+  const total = command.price ?? booking?.price;
+  const repair = action === "repair" || booking?.status === "maintenance";
+  const label = action === "cancel" && repair ? "Снять ремонт" : actions[action];
+  const customer = command.customer ? (command.customer === "player" ? "Саша" : "Женя") : booking?.player;
+
+  useEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+
+  return (
+    <dialog ref={ref} aria-labelledby="review-title" className={s.review}
+      onCancel={event => { event.preventDefault(); dismiss(); }}>
+      <div className={s.line}>
+        <h2 id="review-title">{action === "book" ? "Проверьте запись" : label}</h2>
+        <button type="button" className={s.close} aria-label="Закрыть" onClick={dismiss}>×</button>
+      </div>
+      {booking && <p>Запись № {booking.number}
+        {action === "move" && <> · Сейчас {day(booking.date)}, {period(booking.start)}, корт {booking.court}</>}
+      </p>}
+      <dl className={s.details}>
+        <div><dt>Дата</dt><dd>{date && day(date)}</dd></div>
+        <div><dt>Время клуба</dt><dd>{start && period(start)}</dd></div>
+        <div><dt>Корт</dt><dd>Корт {command.court ?? booking?.court}</dd></div>
+        <div><dt>Длительность</dt><dd>60 минут</dd></div>
+        {customer && !repair && <div><dt>Игрок</dt><dd>{customer}</dd></div>}
+        {!repair && <div><dt>Тренер</dt><dd>{(command.coach ?? booking?.coach) ? coachName : "Без тренера"}</dd></div>}
+      </dl>
+      {!repair && total != null &&
+        <div className={s.total}><span>Итого</span><strong>{price(total)}</strong></div>}
+      {action === "cancel" && <p>
+        {repair ? "Корт снова появится в расписании." : "Время освободится для других игроков."}
+        {booking?.payment === "paid" && (booking.fullRefund
+          ? " Если до начала останется не менее 24 часов, клуб запросит полный тестовый возврат. Позже — ручная проверка."
+          : " До начала менее 24 часов. Возврат потребует ручной проверки.")}
+      </p>}
+      {action === "repair" && <p>Это время станет недоступно для бронирования.</p>}
+      {action === "attend" && <p>После отметки перенести или отменить запись не получится.</p>}
+      <p className={s.note}>Тестовый клуб. Деньги не списываются.</p>
+      {action === "pay" && <Payment options={options} value={provider} choose={select}/>}
+      <button type="button" disabled={action === "pay" && !provider} className={action === "cancel" ? s.danger : s.primary}
+        onClick={() => submit({ ...command, ...(action === "pay" && { provider }), key: crypto.randomUUID() })}>{label}</button>
+      <button type="button" onClick={dismiss}>Вернуться к выбору</button>
+    </dialog>
+  );
+}
+
+function Reservation({ booking, actor, blocked, move, review, coachName }: {
+  coachName?: string;
+  booking: Booking; actor: Actor; blocked: boolean; move: () => void; review: (item: Review) => void;
+}) {
+  const { status, id, version, payment } = booking;
+  const repair = status === "maintenance";
+  const locked = actor === "coach";
+  const admin = actor === "admin";
+  const open = (action: "cancel" | "attend" | "pay") => review({ booking, command: { action, id, version } });
+  return (
+    <article id={"booking-" + id} tabIndex={-1} className={s.record}>
+      <div className={s.line}>
+        <span>№ {booking.number}</span>
+        <strong className={s.badge} data-status={status}>{statuses[status]}</strong>
+      </div>
+      <h3>{day(booking.date)} · {period(booking.start)}</h3>
+      <p>Корт {booking.court}{!repair && <>
+        {booking.player && " · " + booking.player}{booking.coach && !locked && " · " + (coachName ?? "С тренером")}
+      </>}</p>
+      {booking.game && admin && !blocked && <a href="/club/play">К открытым играм</a>}
+      {!locked && !repair && !booking.game && <div className={s.line}>
+        <span>{payments[payment]}{booking.provider && " · " + providers[booking.provider]}</span><strong>{price(booking.price)}</strong>
+      </div>}
+      {!locked && (booking.canChange || booking.canAttend) &&
+        <div role="group" aria-label={"Действия с записью № " + booking.number} className={s.operations}>
+          {booking.canChange && <>
+            {!admin && status === "confirmed" && payment === "unpaid" &&
+              <button type="button" disabled={blocked} onClick={() => open("pay")}>Оплатить</button>}
+            {!repair && <button type="button" disabled={blocked} onClick={move}>Перенести</button>}
+            <button type="button" disabled={blocked} className={s.cancel} onClick={() => open("cancel")}>
+              {repair ? "Снять ремонт" : "Отменить"}
+            </button>
+          </>}
+          {admin && booking.canAttend &&
+            <button type="button" disabled={blocked} onClick={() => open("attend")}>Отметить посещение</button>}
+        </div>}
+    </article>
+  );
+}
+
+export default function Club() {
+  const staff = useStaff();
+  const club = useCalendar();
+  const { actor, calendar, draft, change, pending, busy, offline, notice } = club;
+  const [review, setReview] = useState<Review>();
+  const courtFilter = useRef<HTMLSelectElement>(null);
+  const [court, filterCourt] = useState("");
+  const [person, filterPerson] = useState("");
+  const [status, filterStatus] = useState("");
+  function resetFilters() { filterCourt(""); filterPerson(""); filterStatus(""); }
+  const admin = actor === "admin";
+  const trainer = actor === "coach";
+  const player = !admin && !trainer;
+  useAccessChange(kind => { if (player || kind === "directory") setReview(undefined); });
+  const locked = busy || !!pending || offline;
+  const keepPage = club.volatile && !!pending;
+  usePendingNavigation(keepPage);
+  const missingPlayer = admin && !draft.repair && !draft.move && calendar?.players?.length === 0;
+  const slot = !missingPlayer && calendar ? selected(calendar, draft) : undefined;
+  const moving = draft.move && calendar?.bookings.find(b => b.id === draft.move?.id);
+  const total = slot && !draft.repair ? amount(slot, draft) : undefined;
+  const wrongPrice = slot && moving?.payment === "paid" && total !== moving.price;
+  const coachName = (id?: number | null) => calendar?.coaches?.find(t => t.id === id)?.name;
+  const dayRecords = calendar?.bookings.filter(b => player || b.date === draft.date) ?? [];
+  const courts = admin && calendar ? [...new Set(calendar.slots.map(slot => slot.court))].sort((a, b) => a - b) : [];
+  const selectedCourt = courts.includes(Number(court)) ? Number(court) : undefined;
+  const selectedCoach = admin ? calendar?.coaches?.find(t => t.id === Number(person)) : undefined;
+  const filtering = admin && !!(selectedCourt || selectedCoach || status);
+  const records = filtering ? dayRecords.filter(b => (!selectedCourt || b.court === selectedCourt) &&
+    (!selectedCoach || b.coachId === selectedCoach.id) && (!status || b.status === status)) : dayRecords;
+  const heading = player ? "Мои брони" : trainer ? "Мои тренировки" : "Записи на день";
+  const target = notice?.id && calendar?.bookings.find(b => b.id === notice.id);
+
+  function reveal(booking: Booking) {
+    // The receipt can predate another administrator's move or a manual change of day.
+    if (admin && booking.date !== draft.date) change({ ...draft, date: booking.date, start: undefined });
+    if (!filtering) return;
+    if (selectedCourt && booking.court !== selectedCourt) filterCourt("");
+    if (selectedCoach && booking.coachId !== selectedCoach.id) filterPerson("");
+    if (status && booking.status !== status) filterStatus("");
+  }
+
+  function check() {
+    if (!slot || locked || wrongPrice) return;
+    const time = { date: slot.date, start: slot.start, court: slot.court };
+    const quote = { ...time, coach: draft.coach, coachId: draft.coachId, price: total };
+    if (draft.repair && admin) setReview({ command: { ...time, action: "repair" } });
+    else if (draft.move && moving) {
+      setReview({ booking: moving, command: { ...quote, action: "move", id: moving.id, version: moving.version } });
+    } else if (!draft.move) {
+      setReview({ command: { ...quote, action: "book", customer: admin ? draft.customer : undefined } });
+    }
+  }
+
+  return (
+    <div className={s.club}>
+      <a href="#club" className={s.skip}>К расписанию</a>
+      {staff ? <StaffHeader user={staff}/> : <header className={s.top}>
+        <div className={s.brand}><Wordmark/><span>Тестовый клуб</span></div>
+        <label className={s.role}><span>Сменить роль</span>
+          <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || (club.volatile && !!pending)}
+            onChange={event => {
+              setReview(undefined);
+              resetFilters();
+              club.switchRole(event.target.value as Actor);
+            }}>
+            {Object.entries(roles).filter(([id]) => staff !== null || id === "player" || id === "guest").map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+        {keepPage && player && !calendar &&
+          <a className={s.jump} href="/club/login" target="_blank" rel="noopener">Вход в новой вкладке</a>}
+        {calendar && <a className={s.jump} href="#records">{heading}</a>}
+        {!keepPage && <>
+          <a className={s.jump} href="/club/play">Открытые игры</a>
+          <a className={s.jump} href="/club/wait">Очередь на корт</a>
+          {admin && calendar && <a className={s.jump} href="/club/people">Люди клуба</a>}
+          {staff === null ? <a className={s.jump} href="/club/staff">Вход для сотрудников</a> : <a className={s.jump} href="/club/reports">Отчёты</a>}
+          <a className={s.jump} href="/club/login">Вход</a>
+          {staff !== null && <a className={s.jump} href="/club/settings">Настройки</a>}
+        </>}
+      </header>}
+
+      <main className={s.main} id="club" tabIndex={-1}>
+        {club.volatile && <p className={s.warning} role="status">Браузер запретил сохранение. Не закрывайте вкладку до получения результата.</p>}
+        {offline && <p className={s.warning} role="status">Нет сети. Данные могут устареть. После подключения обновите расписание.</p>}
+        {busy ? <p className={s.progress} role="status">{club.checking ? "Проверяем результат…" :
+          pending ? "Сохраняем изменения…" : "Обновляем расписание…"}</p> :
+          pending || notice ? (
+            <div className={pending || notice?.error ? s.warning : s.success} ref={club.feedback} tabIndex={-1} role="status">
+              {pending ? <>
+                <div className={s.request}>
+                  {calendar && <RequestSummary command={pending.command}
+                    booking={calendar.bookings.find(b => b.id === pending.command.id)}/>}
+                  <p>{notice?.text ?? (club.missing
+                    ? "Подтверждения пока нет. Можно проверить ещё раз или повторить тот же запрос."
+                    : "Ответ не получен. Проверьте результат без повторной отправки.")}</p>
+                </div>
+                <button type="button" disabled={offline} onClick={club.checkPending}>Проверить результат</button>
+                {club.missing && <button type="button" disabled={offline} onClick={club.retry}>Повторить запрос</button>}
+              </> : notice?.shifted && draft.date ? (
+                <p>{notice.text} Показываем {day(draft.date)}.</p>
+              ) : <>
+                <p>{notice?.text}</p>
+                {notice?.error
+                  ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>
+                  : target ? <a href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>
+                  : <p>Запись недоступна в текущем расписании.</p>}
+              </>}
+            </div>
+          ) : null}
+        {!keepPage && !!calendar?.notices?.length && <Inbox key={actor} notices={calendar.notices} actor={actor}/>}
+        <div className={s.layout} data-view={player ? "player" : actor}>
+          {player ? <Poster/> : <h1 className={s.staffTitle}>{trainer ? "Тренировки" : "Расписание"}</h1>}
+          {calendar && <>
+            <fieldset className={s.schedule} disabled={busy || !!pending} data-club-calendar=""
+              aria-label="Расписание" aria-busy={busy}>
+              {trainer && calendar.coaches?.length ? <>
+                <h2 id="days" tabIndex={-1}>Мои смены</h2>
+                <CoachWeek calendar={calendar} draft={draft} change={change}/>
+              </> : <Dates calendar={calendar} draft={draft} change={change}/>}
+              <div className={s.meta}>
+                <span>Время клуба · {calendar.zone === "Asia/Novosibirsk" ? "Новосибирск" : calendar.zone}</span>
+                <button type="button" disabled={offline} onClick={club.refresh}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-15-3M4 13a8 8 0 0 0 15 3"/>
+                  </svg>Обновить
+                </button>
+              </div>
+              {!trainer && <Schedule reveal={reveal} calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
+            </fieldset>
+
+            {!trainer && <div className={s.summary} aria-label="Выбор" role="group">
+              <div aria-live="polite">
+                <span>{draft.date && day(draft.date)}{slot && " · Корт " + slot.court}</span>
+                <strong>{slot ? period(slot.start) : moving ? "Выберите новое время" : "Выберите время"}</strong>
+                {slot && <span>{draft.repair ? "Ремонт" : draft.coach ? coachName(draft.coachId) ?? "С тренером" : "Без тренера"}</span>}
+                {total != null && <b>{price(total)}</b>}
+                {wrongPrice && <span>Выберите время за {price(moving.price)}</span>}
+              </div>
+              <button type="button" className={s.primary} disabled={locked || !slot || wrongPrice}
+                aria-haspopup="dialog" onClick={check}>К проверке <span aria-hidden="true">→</span></button>
+            </div>}
+
+            <div className={s.records} id="records" tabIndex={-1} role="region" aria-labelledby="record-heading">
+              <div className={s.line}>
+                <h2 id="record-heading">{heading}{trainer && draft.date && calendar.coaches && " · " + day(draft.date)}</h2>
+                <a href="#days">К датам&nbsp;↑</a>
+              </div>
+              {admin && <div className={s.filters} role="group" aria-label="Фильтры записей">
+                <label>Корт
+                  <select ref={courtFilter} name="record-court" value={selectedCourt ?? ""}
+                    onChange={event => filterCourt(event.target.value)}>
+                    <option value="">Все корты</option>
+                    {courts.map(id => <option key={id} value={id}>Корт {id}</option>)}
+                  </select>
+                </label>
+                <label>Статус
+                  <select name="record-status" value={status} onChange={event => filterStatus(event.target.value)}>
+                    <option value="">Все статусы</option>
+                    {Object.entries(statuses).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+                  </select>
+                </label>
+                {calendar.coaches && <label>Тренер
+                  <select name="record-coach" value={selectedCoach?.id ?? ""} onChange={event => filterPerson(event.target.value)}>
+                    <option value="">Все записи</option>
+                    {calendar.coaches.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                </label>}
+              </div>}
+              {admin && <div className={s.line}>
+                <span role="status">{draft.date && day(draft.date)} · Найдено {records.length} из {dayRecords.length}
+                  {selectedCoach && " · " + selectedCoach.name}</span>
+                {filtering && <button type="button" onClick={() => {
+                  resetFilters();
+                  courtFilter.current?.focus();
+                }}>Сбросить фильтры</button>}
+              </div>}
+              {records.length === 0 ?
+                <p className={s.empty}>{player ? "У вас пока нет броней. Выберите корт и время." : filtering && dayRecords.length ? "Нет записей по выбранным условиям." : "На этот день записей нет."}</p> :
+                <div className={s.list}>
+                  {records.map(booking => (
+                    <Reservation key={booking.id} booking={booking} coachName={coachName(booking.coachId)} actor={actor} blocked={locked} review={setReview}
+                      move={() => {
+                        change({ ...initial, date: booking.date, coach: booking.coach, coachId: booking.coachId ?? undefined,
+                          move: { id: booking.id, version: booking.version } });
+                        document.getElementById("days")?.focus();
+                      }}/>
+                  ))}
+                </div>}
+            </div>
+          </>}
+        </div>
+      </main>
+      <footer className={s.footer}>Тестовые данные · Без реальных бронирований и списаний</footer>
+      {review && calendar && <ReviewDialog review={review} options={calendar.providers ?? []}
+        coachName={coachName(review.command.coachId ?? review.booking?.coachId) ?? calendar.coachName}
+        close={() => setReview(undefined)} submit={command => {
+          setReview(undefined);
+          void club.submit(command);
+        }}/>}
+    </div>
+  );
+}
