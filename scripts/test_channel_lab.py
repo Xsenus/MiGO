@@ -35,3 +35,32 @@ class ChannelLabTest(unittest.TestCase):
                 post.assert_not_called()
                 self.assertFalse(client.mock_calls)
                 self.assertTrue(messages)
+
+    def test_bad_reply_never_confirms_or_discloses(self):
+        def step():
+            return dict(request=str(uuid4()), expires="2026-01-01T10:01:00Z")
+
+        member = dict(role="coach", enabled=True)
+        review = dict(step(), notBefore="2026-01-01T10:00:00Z", members=[member])
+        ticket = uuid4().hex
+        for invalid in ({}, {"cancelled": False}, {"cancelled": 1}, {"accepted": True},
+                        {"cancelled": True, "extra": True}, None, []):
+            self.check_failure([step(), (review, ticket), invalid], "нет")
+        for invalid in ({}, {"code": 1}, {"code": None}, {"code": "x"}, {"code": "a" * 24, "extra": True}):
+            self.check_failure([step(), (review, ticket), invalid], "заменить")
+        for members in ([], [member, member], [None], [dict(member, enabled=1)],
+                        [dict(member, role="other")], [dict(role="coach")], None):
+            self.check_failure([step(), (dict(review, members=members), ticket)], "заменить")
+        for invalid in ({}, [], None, dict(step(), request=123), dict(step(), expires="bad")):
+            self.check_failure([invalid], "заменить")
+
+    def check_failure(self, replies, decision):
+        client, show, reveal = Mock(), Mock(), Mock()
+        client.launch.return_value = {"request": str(uuid4())}
+        post = Mock(side_effect=replies)
+        answers = iter(["4", "1", "1", "да", decision])
+        with self.assertRaises(ValueError):
+            operate(post, client, [("coach", "Тренер")], lambda _: next(answers), show, reveal)
+        self.assertEqual(post.call_count, len(replies))
+        reveal.assert_not_called()
+        self.assertNotIn("Отменено", str(show.call_args_list))
