@@ -52,10 +52,10 @@ public sealed class StandChannelLinkTests
 
     // Independent issuer for a fixed synthetic example. Compose the canonical text explicitly.
     private static string Launch(byte[] key, string? date = null, string? user = Profile, Guid? nonce = null,
-        bool signIn = false)
+        bool signIn = false, bool recovery = false)
     {
         date ??= Start.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        var start = (signIn ? "signin_" : "") + (nonce ?? Intent).ToString("N");
+        var start = (recovery ? "recover_" : signIn ? "signin_" : "") + (nonce ?? Intent).ToString("N");
         string text = $"auth_date={date}\nquery_id=Test=2\nsignature=extra\nstart_param={start}";
         if (user is not null) text += $"\nuser={user}";
         using var derive = new HMACSHA256("WebAppData"u8.ToArray());
@@ -63,6 +63,37 @@ public sealed class StandChannelLinkTests
         var tag = Convert.ToHexStringLower(sign.ComputeHash(Encoding.UTF8.GetBytes(text)));
         string profile = user is null ? "" : "&user=" + Uri.EscapeDataString(user).Replace("%20", "+");
         return $"signature=extra&hash={tag}{profile}&start_param={start}&query_id=Test%3D2&auth_date={date}";
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecoveryRequiresItsOwnPurposeAndExactPreconfirmedChannel(bool telegram)
+    {
+        var provider = telegram ? StandIdentityProvider.Telegram : StandIdentityProvider.Max;
+        var f = new Fixture(provider);
+        var tenant = A.Scope.TenantId;
+        var verifier = new StandChannelVerifier([Registration(provider,Installation,tenant,f.Key),
+            Registration(provider,f.OtherInstallation,B.Scope.TenantId,f.OtherKey)]);
+        var launch = Launch(f.Key,recovery:true);
+        Assert.False(f.Confirm(launch));
+        Assert.Null(verifier.VerifySignIn(tenant,Intent,provider,Installation,launch));
+        Assert.Null(verifier.VerifyRecovery(tenant,Intent,f.Identity,Launch(f.Key)));
+        Assert.Null(verifier.VerifyRecovery(tenant,Intent,f.Identity,Launch(f.Key,signIn:true)));
+        Assert.Null(verifier.VerifyRecovery(tenant,Guid.Empty,f.Identity,Launch(f.Key,nonce:Guid.Empty,recovery:true)));
+        Assert.Null(verifier.VerifyRecovery(tenant,Guid.NewGuid(),f.Identity,launch));
+        Assert.Null(verifier.VerifyRecovery(B.Scope.TenantId,Intent,f.Identity,launch));
+        Assert.Null(verifier.VerifyRecovery(tenant,Intent,f.Identity with { SubjectId=Guid.NewGuid() },launch));
+        Assert.Null(verifier.VerifyRecovery(tenant,Intent,f.Identity with { InstallationId=f.OtherInstallation },launch));
+        Assert.Null(verifier.VerifyRecovery(tenant,Intent,f.Identity,Launch(f.OtherKey,recovery:true)));
+        var proof = verifier.VerifyRecovery(tenant,Intent,f.Identity,launch);
+        Assert.NotNull(proof);
+        Assert.Equal(tenant,proof.Tenant);
+        Assert.Equal(Intent,proof.Challenge);
+        Assert.Equal(f.Identity,proof.Identity);
+        Assert.Equal(Start,proof.OccurredAt);
+        Assert.Equal(Start+Age,proof.ExpiresAt);
+        Assert.False(f.Boundary.HasConfirmedLink(A,f.Identity));
     }
 
     [Fact]
