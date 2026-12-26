@@ -207,9 +207,11 @@ export default function Club() {
   const records = filtering ? dayRecords.filter(b => (!selectedCourt || b.court === selectedCourt) &&
     (!selectedCoach || b.coachId === selectedCoach.id) && (!status || b.status === status)) : dayRecords;
   const heading = player ? "Мои брони" : trainer ? "Мои тренировки" : "Записи на день";
-  const target = notice?.id && dayRecords.find(b => b.id === notice.id);
+  const target = notice?.id && calendar?.bookings.find(b => b.id === notice.id);
 
   function reveal(booking: Booking) {
+    // The receipt can predate another administrator's move or a manual change of day.
+    if (admin && booking.date !== draft.date) change({ ...draft, date: booking.date, start: undefined });
     if (!filtering) return;
     if (selectedCourt && booking.court !== selectedCourt) filterCourt("");
     if (selectedCoach && booking.coachId !== selectedCoach.id) filterPerson("");
@@ -279,8 +281,8 @@ export default function Club() {
                 <p>{notice?.text}</p>
                 {notice?.error
                   ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>
-                  : <a href={target ? "#booking-" + target.id : "#records"}
-                      onClick={() => { if (target) reveal(target); }}>К записи&nbsp;↓</a>}
+                  : target ? <a href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>
+                  : <p>Запись недоступна в текущем расписании.</p>}
               </>}
             </div>
           ) : null}
