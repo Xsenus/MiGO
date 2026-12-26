@@ -64,3 +64,63 @@ class ChannelLabTest(unittest.TestCase):
         self.assertEqual(post.call_count, len(replies))
         reveal.assert_not_called()
         self.assertNotIn("Отменено", str(show.call_args_list))
+
+    def test_service_stops_with_keyboard_still_open(self):
+        # The second poll happens during an input wait. Keep the parent end of
+        # the pipe open until the child exits, so EOF cannot hide a stuck menu.
+        for service, label in (("web", "веб-сервер"), ("api", "API")):
+            with self.subTest(service=service):
+                script = """
+import sys
+from channel_lab import monitored_input
+statuses = iter([None, 0])
+def stopped():
+    return next(statuses, 0)
+def live():
+    return None
+polls = (live, stopped) if sys.argv[1] == "web" else (stopped, live)
+with monitored_input(*polls) as ask:
+    ask("menu > ")
+"""
+                with subprocess.Popen([sys.executable, "-B", "-X", "utf8", "-c", script, service],
+                                      cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, encoding="utf-8") as child:
+                    try:
+                        self.assertEqual(child.wait(timeout=10), 1)
+                    finally:
+                        child.stdin.close()
+                    self.assertEqual(child.stdout.read(), "menu > ")
+                    self.assertEqual(child.stderr.read().strip(), "Учебный клуб остановлен. Завершился процесс "+label+".")
+
+    def test_buffered_answers_eof_and_no_confirmation_on_service_exit(self):
+        script = """
+from channel_lab import monitored_input
+def live():
+    return None
+with monitored_input(live, live) as ask:
+    assert ask("one") == "да"
+    assert ask("two") == "0"
+    try:
+        ask("end")
+    except EOFError:
+        pass
+    else:
+        raise AssertionError("Missing EOF")
+"""
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-X", "dev", "-c", script],
+                                cwd=Path(__file__).parent, input="да\n0\n", encoding="utf-8",
+                                capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "onetwoend", ""))
+        late = """
+from channel_lab import monitored_input
+statuses = iter([None, 1])
+with monitored_input(lambda: next(statuses, 1), lambda: None) as ask:
+    ask("decision")
+    raise AssertionError("A late response reached the application")
+"""
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", late],
+                                cwd=Path(__file__).parent, input="да\n", encoding="utf-8",
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "decision")
+        self.assertEqual(result.stderr.strip(), "Учебный клуб остановлен. Завершился процесс API.")
