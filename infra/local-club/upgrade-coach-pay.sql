@@ -10,10 +10,12 @@ BEGIN
     IF EXISTS (
         SELECT FROM club.entry e
         LEFT JOIN LATERAL (
-            SELECT r.snapshot,r.tariff_revision FROM club.receipt r
+            SELECT r.version,r.snapshot,r.tariff_revision FROM club.receipt r
             WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id) AND r.action IN ('book','move')
                 AND r.version<=e.version ORDER BY r.version DESC LIMIT 1
         ) q ON true
+        LEFT JOIN club.receipt last_event ON (last_event.tenant,last_event.venue,last_event.entry_id,last_event.version)
+            =(e.tenant,e.venue,e.id,e.version)
         LEFT JOIN club.tariff_log t ON (t.tenant,t.venue,t.revision)=(e.tenant,e.venue,q.tariff_revision)
         CROSS JOIN LATERAL (SELECT e.starts AT TIME ZONE 'Asia/Novosibirsk' AS local_time) clock
         LEFT JOIN LATERAL (
@@ -28,10 +30,18 @@ BEGIN
                 AND b->'Days' @> to_jsonb(extract(isodow FROM local_time)::int)
         ) rate ON true
         WHERE e.customer IN ('player','guest') AND e.coach AND (
-            e.coach_id IS NULL OR t.revision IS NULL OR rate.matches>1
-            OR (q.snapshot @> jsonb_build_object('id',e.id,'price',e.price,
+            e.coach_id IS NULL OR e.coach_id<=0 OR t.revision IS NULL OR rate.matches>1
+            -- The accepted quote may predate payment or attendance. Match each
+            -- snapshot to its own receipt, as club.coach_lessons does at runtime.
+            OR (q.snapshot @> jsonb_build_object('id',e.id,'version',q.version,'price',e.price,
                 'court',e.court,'coach',true,'coach_id',e.coach_id)) IS NOT TRUE
             OR (q.snapshot->>'starts')::timestamptz IS DISTINCT FROM e.starts
+            OR (last_event.snapshot @> jsonb_build_object('id',e.id,'version',e.version,
+                'payment',e.payment,'status',e.status,'tenant',e.tenant,'venue',e.venue,
+                'number',e.number,'customer',e.customer,'price',e.price,'provider',e.provider)) IS NOT TRUE
+            OR (CASE e.status WHEN 'attended' THEN last_event.action='attend'
+                WHEN 'cancelled' THEN last_event.action='cancel'
+                ELSE last_event.action IN ('book','move','pay') END) IS NOT TRUE
             OR e.price IS DISTINCT FROM CASE WHEN rate.matches=1 THEN rate.total
                 WHEN extract(hour FROM local_time)<17 THEN 120000+80000 ELSE 180000+80000 END)
     ) THEN RAISE EXCEPTION 'Missing or inconsistent historical coach quote'; END IF;

@@ -54,7 +54,9 @@ def original(old, clean, source, version):
         receipt = player.post("player", move)["result"]
         history = price(3, 120000, rule)["history"]
         fallback = command("book", coachId=5, **choice(player.read("player"), day, "12:00", 1, True))
-        player.write("player", fallback)
+        # The price belongs to version 1 while the latest receipt proves payment at version 2.
+        second = player.write("player", fallback)
+        player.write("player", command("pay", second, provider="local"))
         calendars = [post("", dict(actor="coach"), login(i))["calendar"]["bookings"] for i in (4, 5)]
         require(all(len(items) == 1 for items in calendars), "Expected one lesson for each coach")
         result.update(codes=codes, move=move, receipt=receipt, owner=owner, team=team, fee=fee, day=day,
@@ -97,14 +99,15 @@ def verify(folder, clean, expected, other, *, ready, request_id):
         base, moved = data["preview"]["rows"]
         require(moved["id"] == expected["receipt"]["id"] and moved["payment"] == "paid"
                 and moved["coachId"] == 6 and moved["tariffRevision"] == 3 and moved["quoteVersion"] == 3
-                and moved["estimate"]["fee"] == expected["fee"] and base["estimate"]["fee"] == 80000,
+                and moved["estimate"]["fee"] == expected["fee"] and base["estimate"]["fee"] == 80000
+                and base["payment"] == "paid" and base["quoteVersion"] == 1 and base["version"] == 2,
                 "Wrong historical split")
         change = {"actor": "owner", "action": "set", "revision": 0, "from": data["day"], "run": data["run"],
                   "key": request_id, "terms": dict(lesson=dict(kind="percent", value=5000), trigger="paid",
                                                     cancellation=dict(kind="fixed", value=15300))}
         require(post("/coach-pay", change, owner)["saved"] == 1, "Rule on updated copy")
         after = post("/coach-pay", query, owner)["preview"]
-        require(after["total"] == expected["fee"] // 2 and after["recorded"] == 0, "Wrong upgraded preview")
+        require(after["total"] == 40000 + expected["fee"] // 2 and after["recorded"] == 0, "Wrong upgraded preview")
         # A journal is a scoped list. An unrelated ID must return an empty list.
         journal = dict(actor="owner", action="journal", entry=other["receipt"]["id"])
         require(post("/coach-pay", journal, owner) == dict(run=data["run"], journal=[]), "Foreign journal")
@@ -134,18 +137,25 @@ def refused_copy(root, version, detail):
         raise AssertionError("Unexpected upgrade")
 
 
-def incomplete_quote(source, clean):
-    # Construct an incomplete legacy fixture only on a new, disposable duplicate.
-    broken = source.parent / "incomplete"
-    shutil.copytree(source, broken)
-    sql = b"""WITH omitted AS (
-        UPDATE club.receipt SET tariff_revision=NULL WHERE action='move' RETURNING entry_id)
-        SELECT count(*) AS missing_quote FROM omitted;\n\n"""
-    result = subprocess.run(["postgres", "--single", "-D", broken / "data", "-j", "postgres"],
-                            input=sql, cwd=broken, env=clean, capture_output=True, timeout=30, check=True)
-    require(b'missing_quote = "1"' in result.stdout, "Missing incomplete fixture")
-    refused_copy(broken, 3, "historical coach quote")
-    print("Missing historical quote: stopped before publication, no partial copy.")
+def incomplete_quotes(source, clean, version):
+    # Damage a new disposable duplicate for each case. The real source remains stopped.
+    for cause, change, row in (
+        ("tariff", b"tariff_revision=NULL", b"action='move'"),
+        ("version", b"snapshot=snapshot-'version'", b"action='move'"),
+        ("wrong_version", b"snapshot=snapshot || jsonb_build_object('version',version-1)", b"action='move'"),
+        ("status", b"snapshot=snapshot-'status'", b"action='move'"),
+        ("earlier_quote", b"snapshot=snapshot-'version'", b"action='book' AND snapshot->>'court'='1'"),
+    ):
+        with TemporaryDirectory(prefix="incomplete-", dir=source.parent) as temp:
+            broken = Path(temp) / "legacy"
+            shutil.copytree(source, broken)
+            sql = (b"WITH omitted AS (UPDATE club.receipt SET " + change +
+                   b" WHERE " + row + b" RETURNING entry_id) SELECT count(*) AS missing_quote FROM omitted;\n\n")
+            result = subprocess.run(["postgres", "--single", "-D", broken / "data", "-j", "postgres"],
+                                    input=sql, cwd=broken, env=clean, capture_output=True, timeout=30, check=True)
+            require(b'missing_quote = "1"' in result.stdout, "Missing incomplete fixture")
+            refused_copy(broken, version, "historical coach quote")
+            print(f"Incomplete quote {version} {cause}: stopped before publication, no partial copy.")
 
 
 def check(old):
@@ -156,11 +166,11 @@ def check(old):
         left = original(old, clean, one, 3)
         right = original(old, clean, two, 5)
         before = [snapshot(one), snapshot(two)]
-        incomplete_quote(one, clean)
         request_id = str(uuid4())
         for source, own, other in ((one, left, right), (two, right, left)):
             target = base / (source.name + "-updated")
             version = own["version"]
+            incomplete_quotes(source, clean, version)
             require(upgrade(source, target, pay_format=version) == version, "Format changed")
             require(reopen(source) == reopen(target), "Saved configuration changed")
             verify(target, clean, own, other, ready=True, request_id=request_id)
