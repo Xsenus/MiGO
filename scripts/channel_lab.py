@@ -1,12 +1,16 @@
 """Interactive test client for one disposable LocalClub. No external channels."""
+from contextlib import contextmanager
 from copy import copy
 from datetime import datetime
 from http.client import HTTPException
 import json
+import os
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import re
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from uuid import UUID
 
 from check_club_staff import staff_client
@@ -143,7 +147,56 @@ def recover(post, client, provider, person, ask, show, reveal):
     reveal(issued["code"])
 
 
-def console(api_port, key, client, people):
+@contextmanager
+def monitored_input(api_poll, web_poll):
+    requests, replies = SimpleQueue(), SimpleQueue()
+
+    def read():
+        # One reader keeps prefetched lines across prompts. It owns a duplicate
+        # so a blocked read cannot hold sys.stdin's lock at interpreter shutdown.
+        try:
+            with os.fdopen(os.dup(sys.stdin.fileno()), encoding=sys.stdin.encoding, errors=sys.stdin.errors) as stream:
+                while requests.get():
+                    line = stream.readline()
+                    replies.put(line)
+                    if not line:
+                        return
+        except (OSError, ValueError):
+            replies.put(None)
+
+    def check():
+        for label, poll in (("API", api_poll), ("веб-сервер", web_poll)):
+            if poll() is not None:
+                raise SystemExit(f"Учебный клуб остановлен. Завершился процесс {label}.")
+
+    def ask(prompt):
+        check()
+        print(prompt, end="", flush=True)
+        requests.put(True)
+        while True:
+            try:
+                line = replies.get(timeout=0.25)
+            except Empty:
+                check()
+                continue
+            check()
+            if line is None:
+                raise SystemExit("Учебный клуб остановлен. Ошибка чтения из терминала.")
+            if not line:
+                raise EOFError
+            return line.rstrip("\r\n")
+
+    reader = Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        yield ask
+    finally:
+        requests.put(False)
+        # A dead service must not leave the main thread waiting for Enter.
+        reader.join(timeout=0.25)
+
+
+def console(api_port, key, client, people, ask):
     post, _ = staff_client(Club(api_port, key), [])
     reveal = None
     if sys.stdin.isatty() and sys.stdout.isatty():
@@ -151,7 +204,7 @@ def console(api_port, key, client, people):
             print("Новый учебный код (не передавайте его в чат или журнал)\n" + code)
     while True:
         try:
-            if not operate(post, client, people, input, print, reveal):
+            if not operate(post, client, people, ask, print, reveal):
                 return
         except EOFError:
             return
@@ -169,12 +222,13 @@ def run_lab(run, options, clean, root, web_server, port, staff_roster):
     people = directory(staff_roster(json.loads(args.staff_roster.read_text(encoding="utf-8"))))
     client = TestChannels()
 
-    def verify(api_port, key):
+    def verify(api_port, key, api_poll):
         url = f"http://127.0.0.1:{port}/club/staff"
-        with web_server(clean, "staff", True, key, api_port, port, url):
+        with web_server(clean, "staff", True, key, api_port, port, url) as web:
             print(f"Учебный клуб · {url}\nФайл начальных кодов · {args.staff_codes}")
             print("Только вымышленные профили. Для входа и восстановления через канал нужно разрешение владельца.")
-            console(api_port, key, client, people)
+            with monitored_input(api_poll, web.poll) as ask:
+                console(api_port, key, client, people, ask)
 
     with TemporaryDirectory(prefix="migo-channel-lab-") as temp:
         if Path(temp).resolve().is_relative_to(root):

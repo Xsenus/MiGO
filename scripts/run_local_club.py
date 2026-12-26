@@ -292,7 +292,10 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
 
             if verify:
                 publish()
-                verify(api_port, key)
+                if getattr(args, "channel_lab", False):
+                    verify(api_port, key, api.poll)
+                else:
+                    verify(api_port, key)
                 return
             if staff_check:
                 from check_club_staff import check_staff
