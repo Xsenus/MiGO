@@ -1,4 +1,5 @@
 import { clubFetch } from "../contract";
+import { checkedReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -57,17 +58,12 @@ export async function loadReport(actor: Role, date: string | null, signal: Abort
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
   if (!res.ok) throw new Error(res.status === 413 ? "limit" : res.status === 403 ? "denied" : "unavailable");
-  const report: ReportData = await res.json();
-  if (report.actor !== actor || report.date !== date) throw new Error("unavailable");
-  return report;
+  return checkedReport(await res.json(), actor, date);
 }
 
-// Both LocalClub exports contain a header followed by one line per row.
+// checkedReport removes the CSV if any field differs from the verified rows.
 export function hasCsv(report: ReportData): report is ReportData & { csv: string } {
-  if (typeof report.csv !== "string" || !report.csv.trim()) return false;
-  const lines = report.csv.trimEnd().split(/\r?\n/);
-  const columns = report.actor === "owner" ? 7 : 9;
-  return lines.length === report.rows.length + 1 && lines.every(line => line.split(";").length === columns);
+  return typeof report.csv === "string" && report.csv.length > 0;
 }
 
 export function downloadReport(report: ReportData) {

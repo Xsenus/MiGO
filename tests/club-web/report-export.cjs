@@ -16,7 +16,8 @@ const button = (page, name) => page.getByRole("button",{name,exact:true});
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
   try {
-    const owner = await browser.newPage();
+    const owner = await (await browser.newContext({viewport:{width,height:900},
+      reducedMotion:width < 400 ? "reduce" : "no-preference"})).newPage();
     const page = await (await browser.newContext({viewport:{width,height:900},
       reducedMotion:width < 400 ? "reduce" : "no-preference"})).newPage();
     const errors = [];
@@ -86,13 +87,38 @@ async function scenario(engine, width) {
       await expect(reload).toBeFocused();
     }
 
+    // A header with a different meaning still has the same number of columns.
+    const wrongHeader = {...original, csv:original.csv.replace("Номер;", "Номер записи;")};
+    await page.route(endpoint, route => route.fulfill({json:wrongHeader}), {times:1});
+    await save.press("Enter");
+    await expect(status).toContainText("CSV недоступен");
+    await expect(reload).toBeFocused();
+    await expect(save).toBeDisabled();
+    await reload.press("Enter");
+    await expect(save).toBeEnabled();
+
     // A changed but complete report requires another explicit confirmation.
-    const changed = {...original, csv:original.csv.replace("Номер;", "Номер записи;")};
+    const date = original.days[0];
+    const changed = {...original,
+      rows:[{number:"MG-0001",date,start:"10:00",price:120000,status:"confirmed",
+        payment:"paid",seat:false,matched:true,provider:"local"}],
+      total:{...original.total,collected:120000,net:120000},
+      csv:original.csv+"MG-0001;"+date+";10:00;120000;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
     await page.route(endpoint, route => route.fulfill({json:changed}), {times:1});
     await save.press("Enter");
     await expect(status).toContainText("Отчёт изменился");
     await expect(save).toBeFocused();
+    await expect(data).toContainText("MG-0001");
     assert.equal(files.length,0);
+    const wrongPrice = {...changed,csv:changed.csv.replace(";120000;", ";220000;")};
+    await page.route(endpoint, route => route.fulfill({json:wrongPrice}), {times:1});
+    await save.press("Enter");
+    await expect(status).toContainText("CSV недоступен");
+    await expect(data).toContainText("MG-0001");
+    await expect(save).toBeDisabled();
+    await expect(reload).toBeFocused();
+    assert.equal(files.length,0);
+    await audit("price");
     await reload.press("Enter");
     await expect(status).toContainText("За этот период нет записей");
     // Simulate the browser declining the local save after a Blob URL exists.
@@ -171,19 +197,21 @@ async function scenario(engine, width) {
     await button(owner,"Вернуть доступ").click();
     await button(owner,"Приостановить доступ · Мария Орлова").waitFor();
     // A changed nonempty owner report requires review before any file is created.
-    const usage = (booked, capacity, attended, maintenance) => {
-      const days = ["2030-01-02","2030-01-03"];
-      const rows = [
-        {date:days[0],court:1,booked,capacity,attended,maintenance,cancelled:0},
-        {date:days[1],court:2,booked:1,capacity:8,attended:0,maintenance:0,cancelled:1},
-      ];
+    // Same dimensions, field order and capacity rule as ClubReports.Usage.
+    const usage = (booked, attended, maintenance) => {
+      const days = Array.from({length:7},(_,i) => "2030-01-0"+(i+2));
+      const rows = days.flatMap(date => [1,2,3].map(court =>
+        ({date,court,booked:0,capacity:12,attended:0,maintenance:0,cancelled:0})));
+      Object.assign(rows[0],{booked,capacity:12-maintenance,attended,maintenance});
+      Object.assign(rows[1],{booked:1,capacity:8,maintenance:4,cancelled:1});
       return {actor:"owner",date:null,days,rows,
-        total:{booked:booked+1,capacity:capacity+8,attended,maintenance,cancelled:1},
-        csv:["Дата;Корт;Занято;Доступно;Посещения;Ремонт;Отмены",
-          ...rows.map(r => [r.date,r.court,r.booked,r.capacity,r.attended,r.maintenance,r.cancelled].join(";"))].join("\n")};
+        total:{booked:booked+1,capacity:248-maintenance,attended,maintenance:maintenance+4,cancelled:1},
+        csv:["Дата игры;Корт;Часы брони;Посещения;Часы ремонта;Отмены;Часы без ремонта",
+          ...rows.map(r => [r.date,r.court,r.booked,r.attended,r.maintenance,r.cancelled,r.capacity].join(";"))]
+          .join("\r\n")+"\r\n"};
     };
-    const viewedUsage = usage(2,8,1,0);
-    const changedUsage = usage(4,7,2,1);
+    const viewedUsage = usage(2,1,4);
+    const changedUsage = usage(4,2,5);
     let ownerReply = viewedUsage, ownerReads = 0;
     const ownerFiles = [];
     owner.on("pageerror", e => errors.push(e.name));
@@ -200,21 +228,55 @@ async function scenario(engine, width) {
       const usageTable = owner.getByRole("table",{name:"Загрузка по дням и кортам"});
       const court = number => usageTable.getByRole("row").filter({
         has:owner.getByRole("cell",{name:"Корт "+number,exact:true}),
-      });
+      }).first();
       const total = label => owner.locator("dl > div").filter({
         has:owner.locator("dt").filter({hasText:new RegExp("^"+label+"$")}),
       }).locator("dd");
       await expect(ownerSave).toBeEnabled();
-      await expect(usageTable.locator("tbody tr")).toHaveCount(2);
+      await expect(usageTable.locator("tbody tr")).toHaveCount(21);
       await expect(court(1)).toContainText("2 из 8");
       await expect(court(1).locator("meter")).toHaveAttribute("value","2");
       await expect(court(1).locator("meter")).toHaveAttribute("max","8");
       await expect(court(1).locator("td").nth(2)).toHaveText(/Посещения\s*1$/);
-      await expect(court(1).locator("td").nth(3)).toHaveText(/Ремонт, ч\s*0$/);
+      await expect(court(1).locator("td").nth(3)).toHaveText(/Ремонт, ч\s*4$/);
       await expect(court(2)).toContainText("1 из 8");
-      await expect(total("Занято часов")).toHaveText("3 из 16");
+      await expect(total("Занято часов")).toHaveText("3 из 244");
       await expect(total("Посещения")).toHaveText("1");
-      await expect(total("Ремонт")).toHaveText("0 ч");
+      await expect(total("Ремонт")).toHaveText("8 ч");
+      const refresh = button(owner,"Обновить");
+      for (const bad of [
+        {...viewedUsage,rows:viewedUsage.rows.slice(1)},
+        {...viewedUsage,total:{...viewedUsage.total,booked:20}},
+        {...viewedUsage,days:viewedUsage.days.slice(0,2)},
+      ]) {
+        ownerReply = bad;
+        await ownerSave.press("Enter");
+        await expect(ownerStatus).toContainText("Данные отчёта неполны");
+        await expect(usageTable).toHaveCount(0);
+        await expect(ownerSave).toBeDisabled();
+        const retry = button(owner,"Повторить");
+        await expect(retry).toBeFocused();
+        assert.equal(ownerFiles.length,0);
+        ownerReply = viewedUsage;
+        await retry.press("Enter");
+        await expect(ownerSave).toBeEnabled();
+        await expect(refresh).toBeFocused();
+      }
+      ownerReply = {...viewedUsage,csv:viewedUsage.csv.replace(";1;2;1;4;0;8", ";1;7;1;4;0;8")};
+      assert.notEqual(ownerReply.csv,viewedUsage.csv);
+      await ownerSave.press("Enter");
+      await expect(ownerStatus).toContainText("CSV недоступен");
+      await expect(ownerSave).toBeDisabled();
+      await expect(refresh).toBeFocused();
+      await expect(court(1)).toContainText("2 из 8");
+      assert.equal(ownerFiles.length,0);
+      assert(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (process.env.CLUB_SCREENSHOTS)
+        await owner.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"report-hours-"+width+".png")});
+      assert.deepEqual((await new AxeBuilder({page:owner}).analyze()).violations.map(v=>v.id),[]);
+      ownerReply = viewedUsage;
+      await refresh.press("Enter");
+      await expect(ownerSave).toBeEnabled();
       const initialReads = ownerReads;
       await owner.evaluate(() => {
         const create = URL.createObjectURL;
@@ -229,16 +291,16 @@ async function scenario(engine, width) {
       await ownerSave.press("Enter");
       await expect(ownerStatus).toContainText("Отчёт изменился");
       await expect(ownerSave).toBeFocused();
-      await expect(usageTable.locator("tbody tr")).toHaveCount(2);
+      await expect(usageTable.locator("tbody tr")).toHaveCount(21);
       await expect(court(1)).toContainText("4 из 7");
       await expect(court(1).locator("meter")).toHaveAttribute("value","4");
       await expect(court(1).locator("meter")).toHaveAttribute("max","7");
       await expect(court(1).locator("td").nth(2)).toHaveText(/Посещения\s*2$/);
-      await expect(court(1).locator("td").nth(3)).toHaveText(/Ремонт, ч\s*1$/);
+      await expect(court(1).locator("td").nth(3)).toHaveText(/Ремонт, ч\s*5$/);
       await expect(court(2)).toContainText("1 из 8");
-      await expect(total("Занято часов")).toHaveText("5 из 15");
+      await expect(total("Занято часов")).toHaveText("5 из 243");
       await expect(total("Посещения")).toHaveText("2");
-      await expect(total("Ремонт")).toHaveText("1 ч");
+      await expect(total("Ремонт")).toHaveText("9 ч");
       assert.equal(ownerReads,initialReads+1);
       assert.equal(await owner.evaluate(() => window.ownerCsvCount),0);
       assert.equal(ownerFiles.length,0,"Changed utilization must be reviewed before download");
