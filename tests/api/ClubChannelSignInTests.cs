@@ -94,6 +94,35 @@ public sealed class ClubChannelSignInTests
     }
 
     [Fact]
+    public void IndependentSignInNeedsAnActiveNumberAndFreshApprovalByTheSameClient()
+    {
+        var clock = new Clock();
+        var pairs = new ClubChannelPairs(clock);
+        var pair = pairs.Open("coach","Max",Guid.Empty);
+        var preview = pairs.Preview(pair.Number,"coach","Max");
+        Assert.Equal(Start,preview.NotBefore);
+        Assert.Equal(pair.Expires,preview.Expires);
+        var p = Approval(Start.AddSeconds(3));
+        var signed = p.Launch with { Challenge=preview.Request };
+        var accepted = Start.AddSeconds(8);
+        var proof = new ClubChannelSignIn.ClientProof(p.Profile,p.Stamp,p.Target,p.Version,signed,accepted,
+            preview.NotBefore,Guid.NewGuid());
+        Assert.Equal("ClientProof",proof.ToString());
+        Assert.False(proof.Current(accepted.AddTicks(-1)));
+        Assert.True(proof.Current(accepted));
+        Assert.False(proof.Current(signed.ExpiresAt));
+        Assert.False((proof with { NotBefore=signed.OccurredAt.AddTicks(1) }).Current(accepted));
+        clock.Now=accepted;
+        Assert.Throws<ClubFailure>(()=>pairs.Approve(pair.Number,proof with { NotBefore=Start.AddSeconds(-1) }));
+        Assert.Throws<ClubFailure>(()=>pairs.Approve(pair.Number,proof with { Launch=signed with { Challenge=Guid.NewGuid() } }));
+        pairs.Approve(pair.Number,proof);
+        Assert.Throws<ClubFailure>(()=>pairs.Preview(pair.Number,"coach","Max"));
+        Assert.Throws<ClubFailure>(()=>pairs.Take(pair.Number,Guid.NewGuid()));
+        Assert.Equal(proof,Assert.IsType<ClubChannelSignIn.ClientProof>(pairs.Take(pair.Number,pair.Device)));
+        Assert.Throws<ClubFailure>(()=>pairs.Take(pair.Number,pair.Device));
+    }
+
+    [Fact]
     public void PairReplacementAndDeadlinesAreFinal()
     {
         var clock = new Clock();

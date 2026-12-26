@@ -30,6 +30,18 @@ internal sealed class ClubRecoveryApprovals
 
     internal bool CanStart(string provider) => clients.ContainsKey(provider);
 
+    internal (StandVerifiedSignIn Proof,StaffSubject Target)? SignIn(string provider,string actor,
+        Guid request,string launch,DateTimeOffset created,DateTimeOffset expires,DateTimeOffset now)
+    {
+        if (!clients.TryGetValue(provider,out var row) || now<created || now>=expires) return null;
+        var proof=verifier.VerifySignIn(row.Tenant,request,Enum.Parse<StandIdentityProvider>(provider),
+            row.Installation,launch);
+        if (proof is null || proof.OccurredAt<created || proof.OccurredAt>now || now>=proof.ExpiresAt ||
+            !row.Accounts.TryGetValue(proof.Identity.SubjectId,out var target) || target.Actor!=actor)
+            return null;
+        return (proof,target);
+    }
+
     internal (StandRecoveryReview Proof,StaffSubject Target)? Review(string provider,Guid request,string launch,
         DateTimeOffset created,DateTimeOffset expires,DateTimeOffset now)
     {

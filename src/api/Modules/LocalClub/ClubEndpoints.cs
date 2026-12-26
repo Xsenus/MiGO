@@ -106,6 +106,10 @@ internal static class ClubEndpoints
                     store.ApproveRecovery(http,approvals,ct)).ExcludeFromDescription();
                 if (approvals.HasClients)
                 {
+                    routes.MapPost("/staff/channel/client", (HttpContext http,ClubStore store,CancellationToken ct) =>
+                        store.WithLogin(channel=>store.ClientSignIn(http,approvals,channel,
+                            http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct),ct))
+                        .ExcludeFromDescription();
                     routes.MapPost("/staff/links/approve", (HttpContext http,ClubStore store,CancellationToken ct) =>
                         store.ApproveLinkIntent(http,approvals,ct)).ExcludeFromDescription();
                     routes.MapPost("/staff/recovery/client", (HttpContext http,ClubStore store,CancellationToken ct) =>
@@ -121,8 +125,9 @@ internal static class ClubEndpoints
                 store.StaffLoginSettings(http,ct)).ExcludeFromDescription();
             routes.MapPost("/staff/channel/request", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.WithLogin(channel=>ClubStore.PairChannel(http,channel,ct),ct)).ExcludeFromDescription();
-            routes.MapPost("/staff/channel/start", (HttpContext http, ClubStore store, CancellationToken ct) =>
-                store.WithLogin(channel=>store.StartChannelSignIn(http,channel,ct),ct)).ExcludeFromDescription();
+            if (staff.Approvals is not { HasClients:true })
+                routes.MapPost("/staff/channel/start", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                    store.WithLogin(channel=>store.StartChannelSignIn(http,channel,ct),ct)).ExcludeFromDescription();
             routes.MapPost("/staff/channel", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.WithLogin(channel=>store.Staff(http,staff,
                     http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct,channel),ct))

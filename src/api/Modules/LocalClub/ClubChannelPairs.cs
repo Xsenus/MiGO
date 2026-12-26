@@ -10,7 +10,7 @@ internal sealed class ClubChannelPairs(TimeProvider time)
 {
     internal const string Number = "X-Club-Pair";
     private sealed record Slot(Guid Device, Guid Challenge, string Actor, string Provider,
-        DateTimeOffset Created, DateTimeOffset Expires, ClubChannelSignIn.Proof? Approval);
+        DateTimeOffset Created, DateTimeOffset Expires, ClubChannelSignIn.Approval? Approval);
 
     private readonly Dictionary<string,Slot> slots = new(StringComparer.Ordinal);
 
@@ -39,23 +39,26 @@ internal sealed class ClubChannelPairs(TimeProvider time)
         return slot;
     }
 
-    internal Guid Challenge(string number,string actor,string provider)
+    internal Guid Challenge(string number,string actor,string provider) => Preview(number,actor,provider).Request;
+
+    internal (Guid Request,DateTimeOffset NotBefore,DateTimeOffset Expires) Preview(string number,string actor,string provider)
     {
         lock (slots)
         {
             var slot = Active(number);
             if (slot.Actor!=actor || slot.Provider!=provider || slot.Approval is not null) throw new ClubFailure("stale");
-            return slot.Challenge;
+            return (slot.Challenge,slot.Created,slot.Expires);
         }
     }
 
-    internal void Approve(string number,ClubChannelSignIn.Proof proof)
+    internal void Approve(string number,ClubChannelSignIn.Approval proof)
     {
         lock (slots)
         {
             var slot = Active(number);
             var signed = proof.Launch;
             if (slot.Approval is not null || signed.Challenge!=slot.Challenge || proof.Created<slot.Created ||
+                proof is ClubChannelSignIn.ClientProof client && client.NotBefore!=slot.Created ||
                 signed.Identity.Provider.ToString()!=slot.Provider || proof.Target.Actor!=slot.Actor ||
                 signed.Tenant!=proof.Profile.Scope.TenantId || !proof.Current(time.GetUtcNow()))
                 throw new ClubFailure("stale");
@@ -64,7 +67,7 @@ internal sealed class ClubChannelPairs(TimeProvider time)
         }
     }
 
-    internal ClubChannelSignIn.Proof Take(string number,Guid device)
+    internal ClubChannelSignIn.Approval Take(string number,Guid device)
     {
         lock (slots)
         {

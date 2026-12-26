@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from check_channel_client import CLIENT, approval
 from check_club_staff import staff_client
 from check_local_club import Club, choice, command, find, require
 from check_recovery_approvals import TestChannels
@@ -70,6 +71,36 @@ def after_signout(api, client, codes_file, root, env):
                        input=json.dumps(dict(provider=provider, code=previous, number=paid["number"], price=paid["price"])),
                        text=True, encoding="utf-8", check=True)
         require(find(api.read("player"), paid) == original, "Paid receipt changed after recovery")
+
+    # Both profiles were confirmed before recovery. No staff session is
+    # required for the messenger to approve a new browser after logout.
+    owner = login(0)
+    post("/staff/channel/settings", dict(action="save", revision=1,
+         rules=["Max/coach/linked", "Telegram/coach/code"]), owner)
+    post("/staff", dict(action="logout"), owner)
+    with subprocess.Popen(["node", "tests/club-web/client-login.cjs", "--disposable"], cwd=root,
+                          env=browser, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8") as child:
+        remaining = ["Max", "Telegram"]
+        try:
+            child.stdin.write(json.dumps(dict(code=previous, lesson=paid["number"])) + "\n")
+            child.stdin.flush()
+            for line in child.stdout:
+                if not line.startswith("LOGIN "):
+                    print(line, end="")
+                    continue
+                request = json.loads(line.removeprefix("LOGIN "))
+                require(remaining and set(request) == {"provider", "number"} and
+                        request["provider"] == remaining.pop(0), "Unexpected login request")
+                proof = approval(post, client, request["number"], request["provider"], "coach", 9)
+                require(post(CLIENT, proof) == {"accepted": True}, "Expected independent approval")
+                child.stdin.write("accepted\n")
+                child.stdin.flush()
+            require(child.wait() == 0 and not remaining, "Incomplete browser login")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+    require(find(api.read("player"), paid) == original, "Paid receipt changed after login")
 
 
 def check_web(run, options, clean, root, web_server, port):

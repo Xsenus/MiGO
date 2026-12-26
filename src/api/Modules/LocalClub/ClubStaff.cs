@@ -111,13 +111,14 @@ internal sealed partial class ClubStore
     }
 
     private static async Task CommitWeb(NpgsqlTransaction tx, VenueAccess? access, CancellationToken ct, bool edit=false,
-        ClubChannelSignIn.Proof? proof=null)
+        ClubChannelSignIn.Approval? proof=null)
     {
         if (access is not null) await RequireWebAccess(tx,access,ct,edit);
         if (proof is not null)
         {
             if (access?.Scope!=proof.Profile || access.Stamp!=proof.Stamp) throw new ClubFailure("denied");
-            await RequireChannelDevice(tx,proof,ct);
+            if (proof is ClubChannelSignIn.Proof device) await RequireChannelDevice(tx,device,ct);
+            else if (proof is not ClubChannelSignIn.ClientProof) throw new ClubFailure("denied");
             if (!proof.Current(await Now(tx.Connection!,ct))) throw new ClubFailure("denied");
         }
         await tx.CommitAsync(ct);
@@ -229,8 +230,11 @@ internal sealed partial class ClubStore
                     (target,group) = await ChooseAssignment(tx,staff.Links,identity,cmd.Assignment,
                         cmd.Action=="switch",session,view,ct);
                 else target = proof?.Target ?? throw new ClubFailure("denied");
-                if (proof is not null)
-                    await CheckChannelSource(tx,proof,target ?? throw new ClubFailure("denied"),ct);
+                if (proof is ClubChannelSignIn.Proof device)
+                    await CheckChannelSource(tx,device,target ?? throw new ClubFailure("denied"),ct);
+                if (proof is ClubChannelSignIn.ClientProof client &&
+                    (target!=client.Target || staff.Approvals is not { HasClients:true }))
+                    throw new ClubFailure("denied");
                 if (target is null)
                 {
                     if (group is not null)
@@ -262,6 +266,8 @@ internal sealed partial class ClubStore
                 await Bind(c,actor,ct);
             }
             var admission = await Admit(tx,session,view,ct);
+            if (proof is ClubChannelSignIn.ClientProof external)
+                await CheckClientSignIn(tx,admission,external,ct);
             string name;
             bool devices, reissue, recovery;
             await using (var person = Query(c,"""
