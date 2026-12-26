@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using MiGO.Api.Modules.LocalClub;
 using Npgsql;
 
 internal static class CoachPayProof
@@ -26,7 +29,7 @@ internal static class CoachPayProof
                         jsonb_build_object('Kind','fixed','Value',3700))
                 FROM club.coach_policy WHERE revision=1;
                 slot := (yesterday+time '10:00') AT TIME ZONE 'Asia/Novosibirsk';
-                FOREACH person IN ARRAY ARRAY[5,6] LOOP
+                FOREACH person IN ARRAY ARRAY[5,6,6] LOOP
                     PERFORM set_config('club.actor','guest',true);
                     lesson := gen_random_uuid();
                     INSERT INTO club.entry(tenant,venue,id,customer,court,coach,coach_id,starts,ends,price,status,payment,version)
@@ -44,11 +47,56 @@ internal static class CoachPayProof
                         INSERT INTO club.receipt(tenant,venue,actor,staff_id,request_id,fingerprint,action,entry_id,version,snapshot)
                         SELECT tenant,venue,'admin',3,gen_random_uuid(),decode(repeat('00',32),'hex'),'attend',id,3,to_jsonb(e)
                         FROM club.entry e WHERE id=lesson;
+                    ELSE
+                        slot := slot+interval '1 hour';
                     END IF;
                 END LOOP;
             END $$;
             """,c);
         await q.ExecuteNonQueryAsync();
+    }
+
+    // On the third disposable past lesson, apply the real attendance transition one
+    // tick before the end. Hold its entry, slot and receipt until the owner waits.
+    // No HTTP clock override or change to the running database clock.
+    internal static async Task HoldAttendance(NpgsqlConnection c)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ct = limit.Token;
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await new NpgsqlCommand("""
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+            SET LOCAL club.actor='admin'; SET LOCAL club.staff_id='3'
+            """,c).ExecuteNonQueryAsync(ct);
+        ClubEntry old;
+        await using (var read = new NpgsqlCommand("""
+            SELECT id,number,starts FROM club.entry
+            WHERE tenant=1 AND venue=1 AND customer='guest' AND coach AND coach_id=6 AND court=2
+                AND starts AT TIME ZONE 'Asia/Novosibirsk' =
+                    (clock_timestamp() AT TIME ZONE 'Asia/Novosibirsk')::date-1+time '11:00'
+                AND price=200000 AND status='confirmed' AND payment='paid' AND version=2
+                AND NOT EXISTS (SELECT FROM club.installation)
+                AND (SELECT count(*) FROM club.coach_accrual)=5 FOR UPDATE
+            """,c))
+        await using (var rows=await read.ExecuteReaderAsync(ct))
+        {
+            if (!await rows.ReadAsync(ct)) throw new InvalidOperationException("Missing race fixture");
+            old = new(rows.GetGuid(0),rows.GetInt64(1),"guest",new(rows.GetDateTime(2)),2,true,200000,
+                "confirmed","paid",2,6);
+        }
+        var cmd = new ClubCommand(Guid.NewGuid(),"attend",old.Id,old.Version,null,null,null,null,null,null);
+        await ClubStore.LockResources(c,old,cmd,ct);
+        var next = ClubRules.Apply(cmd,"admin",old,old.Starts.AddHours(1).AddTicks(-1));
+        await ClubStore.SaveEntry(c,cmd,old,next,null,null,SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd)),ct);
+        Console.WriteLine("attendance pending");
+        await using var observe = new NpgsqlCommand("""
+            SELECT EXISTS (SELECT FROM pg_locks l WHERE l.locktype='advisory'
+                AND NOT l.granted AND pg_backend_pid()=ANY(pg_blocking_pids(l.pid)))
+            """,c);
+        while (await observe.ExecuteScalarAsync(ct) is not true)
+            await Task.Delay(10,ct);
+        await tx.CommitAsync(ct);
+        Console.WriteLine("posting blocked");
     }
 
     internal static async Task Run(NpgsqlConnection c, Guid session, Guid view, CancellationToken ct)

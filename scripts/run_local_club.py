@@ -296,7 +296,21 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
                 return
             if staff_check:
                 from check_club_staff import check_staff
-                def change_access(action):
+                def change_access(action, attempt=None):
+                    if action == "pending-attendance" and attempt is not None:
+                        with subprocess.Popen([*setup, "--staff-fixture", action], cwd=ROOT, stdout=subprocess.PIPE,
+                                              env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix())) as held:
+                            try:
+                                if held.stdout.readline().strip() != b"attendance pending":
+                                    raise RuntimeError("Attendance fixture failed")
+                                attempt()
+                                rest, _ = held.communicate(timeout=10)
+                                if held.returncode or rest.strip() != b"posting blocked":
+                                    raise RuntimeError("Owner did not wait for attendance")
+                            finally:
+                                if held.poll() is None:
+                                    held.kill()
+                        return
                     subprocess.run([*setup, "--staff-fixture", action], cwd=ROOT, check=True,
                                    env=dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()))
 
