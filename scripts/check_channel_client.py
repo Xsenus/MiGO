@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from check_channel_client_coaches import check_coaches
 from check_club_staff import staff_client
 from check_club_upgrade import credentials
 from check_local_club import Club, choice, command, find, require
@@ -38,9 +39,10 @@ def check_client_login(run, options, clean, root):
         direct = dict(entry, code=codes[8])
         coach = post("/staff", direct)
         offer = api.read("player")
-        slot = choice(offer, offer["days"][1], "11:00", 1, True)
+        slot = choice(offer, offer["days"][1], "13:00", 1, True)
         lesson = api.write("player", command("book", coachId=9, **slot))
-        paid = api.write("player", command("pay", lesson))
+        payment = command("pay", lesson)
+        paid = api.post("player", payment)["result"]
         original = post("", dict(actor="coach"), coach)["calendar"]["bookings"]
         receipt = find(api.read("player"), paid)
         require(receipt["payment"] == "paid" and find({"bookings": original}, paid)["coachId"] == 9,
@@ -133,6 +135,10 @@ def check_client_login(run, options, clean, root):
                 "Code confirmation changed the original booking")
         require(find(api.read("player"), paid) == receipt, "Original payment changed")
         post("/staff", dict(action="logout"), current)
+        if not index:
+            policy("linked")
+        check_coaches(api, post, login, owner, client, provider, CHANNEL, approval,
+                      {5: codes[4], 9: issued["code"]}, ("player", payment, paid, receipt))
         # The owner may explicitly enable their own login, without enabling
         # credential recovery. A code is still required by this login policy.
         owner_link = dict(actor="owner", provider=provider)
