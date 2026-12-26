@@ -1,5 +1,6 @@
 """Interactive test client for one disposable LocalClub. No external channels."""
 from copy import copy
+from datetime import datetime
 from http.client import HTTPException
 import json
 from pathlib import Path
@@ -18,6 +19,29 @@ ACTIONS = {"1": "Привязать профиль", "2": "Подтвердит�
            "3": "Подтвердить вход", "4": "Восстановить код после выхода"}
 RECOVERY = "/staff/recovery/client"
 LOGIN = "/staff/channel/client"
+
+
+def expect_fields(reply, *names):
+    if not isinstance(reply, dict) or set(reply) != set(names):
+        raise ValueError("Unexpected response fields")
+
+
+def preview(reply, *extra):
+    expect_fields(reply, "request", "expires", *extra)
+    request = reply["request"]
+    if not isinstance(request, str) or str(UUID(request)) != request:
+        raise ValueError("Invalid request number")
+    for key in ("expires", "notBefore"):
+        if key in reply:
+            value = reply[key]
+            if not isinstance(value, str) or datetime.fromisoformat(value).tzinfo is None:
+                raise ValueError("Invalid response time")
+
+
+def accepted(reply, key):
+    expect_fields(reply, key)
+    if reply[key] is not True:
+        raise ValueError("Unconfirmed decision")
 
 
 def directory(rows):
@@ -74,32 +98,47 @@ def operate(post, client, people, ask, show, reveal):
         return True
     if action == "3":
         fields = dict(provider=provider, actor=actor, number=value)
-        preview = post(LOGIN, dict(fields, action="start"))
-        launch = client.launch(provider, preview, person, "signin_")
+        step = post(LOGIN, dict(fields, action="start"))
+        preview(step, "notBefore")
+        launch = client.launch(provider, step, person, "signin_")
         result = post(LOGIN, dict(fields, **launch, action="approve", confirmed=True))
     else:
         path, purpose = ("/staff/links/approve", "") if action == "1" else ("/staff/recovery/approve", "recover_")
         result = post(path, client.link(provider, value, person, purpose=purpose))
-    if result != {"accepted": True}:
-        raise ValueError("Unexpected approval response")
+    accepted(result, "accepted")
     show("Подтверждение принято. Проверьте результат в исходном окне браузера.")
     return True
 
 
 def recover(post, client, provider, person, ask, show, reveal):
     first = post(RECOVERY, dict(action="start", provider=provider))
+    preview(first)
     proof = client.launch(provider, first, person, "recover_view_")
     review, ticket = post(RECOVERY, dict(action="review", **proof))
-    for member in review["members"]:
+    preview(review, "notBefore", "members")
+    members = review["members"]
+    if not isinstance(members, list) or not members or review["request"] == first["request"]:
+        raise ValueError("Invalid recovery preview")
+    seen = set()
+    for member in members:
+        expect_fields(member, "role", "enabled")
+        role = member["role"]
+        if (not isinstance(role, str) or role not in ROLES or role in seen
+                or not isinstance(member["enabled"], bool)):
+            raise ValueError("Invalid recovery role")
+        seen.add(role)
+    for member in members:
         show(ROLES[member["role"]] + (" · доступ открыт" if member["enabled"] else " · доступ приостановлен"))
     show("Старый код перестанет действовать. Все сеансы этих ролей завершатся. Занятия и графики сохранятся.")
     if ask("Введите «заменить», чтобы получить новый код один раз > ").strip().casefold() != "заменить":
-        post(RECOVERY, dict(action="cancel", request=review["request"]), recovery=ticket)
+        reply = post(RECOVERY, dict(action="cancel", request=review["request"]), recovery=ticket)
+        accepted(reply, "cancelled")
         show("Отменено. Код не изменился.")
         return
     launch = client.launch(provider, review, person, "recover_new_")
     issued = post(RECOVERY, dict(action="replace", confirmed=True, **launch), recovery=ticket)
-    if not re.fullmatch(r"[0-9a-f]{24}", issued["code"]):
+    expect_fields(issued, "code")
+    if not isinstance(issued["code"], str) or not re.fullmatch(r"[0-9a-f]{24}", issued["code"]):
         raise ValueError("Unexpected replacement response")
     reveal(issued["code"])
 
