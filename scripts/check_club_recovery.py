@@ -27,6 +27,7 @@ def check_recovery(run, options, clean, repo):
     def prepare(port, key):
         codes = re.findall(r"^[0-9a-f]{24}$", file.read_text(encoding="utf-8"), re.MULTILINE)
         post, login = staff_client(Club(port, key), codes)
+        post(path + "/approve", {}, expected=404)
         owner, other, admin = login(0), login(1), login(2)
         coach = post("/staff", dict(signin, code=codes[3]))
         require(post(path, status, coach) == dict(revision=1, allowed=False), "Recovery on by default")
@@ -62,6 +63,7 @@ def check_recovery(run, options, clean, repo):
             return dict(details, action="simulate", request=response["request"], confirmed=True)
 
         attempt = start()
+        post(path, dict(attempt, action="confirm"), coach, 403)
         post(path, dict(update, revision=2, allowed=False), owner)
         post(path, dict(update, revision=3), owner)
         post(path, attempt, coach, 409)

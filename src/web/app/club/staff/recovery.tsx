@@ -9,7 +9,7 @@ import s from "./staff.module.css";
 const services = { Max:"MAX", Telegram:"Telegram" };
 type Channel = {provider:keyof typeof services; version:string};
 type Rule = {allowed:boolean; revision:number};
-type Review = {request:string; expires:string; members:{name:string; role:Staff["actor"]; enabled:boolean}[]};
+type Review = {independent?:true; request:string; expires:string; members:{name:string; role:Staff["actor"]; enabled:boolean}[]};
 type Props = {user:Staff; onDenied:()=>void; onBusy:(active:boolean)=>void; onDone:(code:string)=>void};
 const id = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/;
 const time = new Intl.DateTimeFormat("ru-RU",{
@@ -60,6 +60,8 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
   const [rule,setRule]=useState<Rule>();
   const [channels,setChannels]=useState<Channel[]>([]);
   const [review,setReview]=useState<Review & Channel>();
+  const [approval,setApproval]=useState<"waiting" | "pending" | "approved">("waiting");
+  const feedback=useRef<HTMLParagraphElement>(null);
   const [saved,setSaved]=useState(false);
   const [editing,setEditing]=useState(false);
 
@@ -71,6 +73,10 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
   },[]);
   useEffect(()=>{
     if (busy) return;
+    if (feedback.current) {
+      feedback.current.focus();
+      return;
+    }
     if (panel.current) panel.current.scrollTop=0;
     (input.current ?? heading.current)?.focus();
   },[busy,editing]);
@@ -82,7 +88,7 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
     else close();
   }
 
-  async function run(action:"policy"|"save"|"preview"|"simulate"|"cancel",channel?:Channel) {
+  async function run(action:"policy"|"save"|"preview"|"simulate"|"cancel"|"check"|"confirm",channel?:Channel) {
     if (active.current) return;
     const controller=new AbortController();
     const {signal}=controller;
@@ -90,14 +96,24 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
     setBusy(true);
     setError("");
     setSaved(false);
-    if (action==="simulate") onBusy(true);
+    const issuing=action==="simulate" || action==="confirm";
+    if (issuing) onBusy(true);
     try {
       const result=await send(user,{action,provider:channel?.provider,version:channel?.version,
         ...(action==="save" && {allowed:!rule?.allowed,revision:rule?.revision,code:input.current?.value.trim()}),
-        ...(action==="simulate" && {confirmed:true,request:review?.request}),
-        ...(action==="cancel" && {request:review?.request})},signal);
+        ...(issuing && {confirmed:true,request:review?.request}),
+        ...((action==="cancel" || action==="check") && {request:review?.request})},signal);
       if (signal.aborted) return;
-      if (action==="simulate") {
+      if (action==="check") {
+        if (typeof result.approved!=="boolean") throw new Error("invalid");
+        setApproval(result.approved ? "approved" : "pending");
+        return;
+      }
+      if (issuing) {
+        if (action==="confirm" && result.pending===true) {
+          setApproval("pending");
+          return;
+        }
         if (typeof result.code!=="string" || !/^[a-f0-9]{24}$/.test(result.code)) throw new Error("invalid");
         onDone(result.code);
         return;
@@ -105,11 +121,12 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
       if (action==="cancel") {close();return;}
       if (action==="preview") {
         const data:Review=result;
-        if (!channel || !id.test(data.request) || !Number.isFinite(Date.parse(data.expires)) ||
+        if (!channel || (data.independent!==undefined && data.independent!==true) || !id.test(data.request) || !Number.isFinite(Date.parse(data.expires)) ||
           !Array.isArray(data.members) || !data.members.length || data.members.length>3 ||
           data.members.some(m=>!Object.hasOwn(roles,m.role) || m.role==="owner" ||
             typeof m.name!=="string" || !m.name || typeof m.enabled!=="boolean") ||
           !data.members.some(m=>m.role===user.actor && m.name===user.name && m.enabled)) throw new Error("invalid");
+        setApproval("waiting");
         setReview({...data,provider:channel.provider,version:channel.version});
         return;
       }
@@ -130,11 +147,16 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
     } catch (e) {
       if (signal.aborted) return;
       const status=e instanceof Error ? e.message : "";
-      if (action==="simulate" && !["400","403","409","429"].includes(status)) {
+      if (issuing && !["400","403","409","429"].includes(status)) {
         onDone("");
         return;
       }
       if (status==="403") return onDenied();
+      if (action==="check" && !["400","409"].includes(status)) {
+        setApproval("waiting");
+        setError("Не удалось проверить подтверждение. Повторите проверку, пока запрос действует.");
+        return;
+      }
       if (action==="save" && (status==="400" || status==="429")) {
         if (input.current) input.current.value="";
         setError(status==="400" ? "Код не подошёл. Введите код владельца ещё раз." :
@@ -151,7 +173,7 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
       if (!signal.aborted) {
         active.current=null;
         setBusy(false);
-        if (action==="simulate") onBusy(false);
+        if (issuing) onBusy(false);
       }
     }
   }
@@ -161,7 +183,7 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
     <h2 id="recover-title" ref={heading} tabIndex={-1}>{review ? "Заменить личный код?" : "Восстановление кода"}</h2>
     <p>{roles[user.actor]} · {user.name}</p>
     {busy && <p role="status">{review ? "Проверяем запрос…" : "Проверяем данные…"}</p>}
-    {error && <p className={s.error} id="recover-error" role="alert">{error}</p>}
+    {error && !review && <p className={s.error} id="recover-error" role="alert">{error}</p>}
     {saved && <p className={s.result} role="status">Правило клуба сохранено.</p>}
     {review ? <>
       <div className={s.summary}>{review.members.map(m=><p key={m.role}>
@@ -169,11 +191,20 @@ function RecoveryPanel({user,onDenied,onBusy,onDone,close}:Props & {close:()=>vo
       </p>)}</div>
       <p>Старый код перестанет действовать. Все сеансы этих ролей завершатся, включая этот. Занятия и график сохранятся.</p>
       <p>Тестовое подтверждение через {services[review.provider]} до {time.format(Date.parse(review.expires))} по Новосибирску.</p>
+      {review.independent && !busy && (error ?
+        <p ref={feedback} tabIndex={-1} className={s.error} role="alert">{error}</p> :
+        approval==="waiting" ? <p>Подтвердите запрос в отдельном тестовом клиенте {services[review.provider]}. Затем проверьте его здесь.</p> :
+        <p ref={feedback} tabIndex={-1} className={s.result} role="status">{approval==="approved"
+          ? "Подтверждение получено. Теперь можно заменить код."
+          : "Подтверждения пока нет. Код не изменился."}</p>)}
       <div className={s.policyActions}>
         <button disabled={busy} onClick={exit}>Отмена</button>
-        <button disabled={busy} className={c.danger} onClick={()=>void run("simulate",review)}>
-          Подтвердить в {services[review.provider]}
-        </button>
+        {!review.independent ?
+          <button disabled={busy} className={c.danger} onClick={()=>void run("simulate",review)}>
+            Подтвердить в {services[review.provider]}
+          </button> : approval==="approved" ?
+          <button disabled={busy} className={c.danger} onClick={()=>void run("confirm",review)}>Заменить код</button> :
+          <button disabled={busy} className={c.primary} onClick={()=>void run("check",review)}>Проверить подтверждение</button>}
       </div>
     </> : !rule ? !busy && <div className={s.policyActions}>
       <button onClick={exit}>Закрыть</button><button onClick={()=>void run("policy")}>Проверить правило</button>

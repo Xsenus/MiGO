@@ -25,12 +25,14 @@ internal sealed partial class ClubStore
                 Version is null || Version==Guid.Empty) return false;
             if (Action=="preview") return Request is null && Confirmed is null;
             return Request.HasValue && Request!=Guid.Empty &&
-                (Action=="simulate" && Confirmed==true || Action=="cancel" && Confirmed is null);
+                (Action is "simulate" or "confirm" && Confirmed==true ||
+                 Action is "cancel" or "check" && Confirmed is null);
         }
     }
 
     private sealed record RecoveryAttempt(VenueAccess Source, StandExternalIdentity Identity, Guid Link,
-        int Policy, ReissueMember[] Members, Guid Primary, DateTimeOffset Created, DateTimeOffset Expires);
+        int Policy, ReissueMember[] Members, Guid Primary, DateTimeOffset Created, DateTimeOffset Expires,
+        StandVerifiedRecovery? Proof=null);
     private readonly Dictionary<Guid,RecoveryAttempt> recoveries = new();
 
     private Guid Remember(RecoveryAttempt entry)
@@ -47,13 +49,13 @@ internal sealed partial class ClubStore
         }
     }
 
-    private RecoveryAttempt Consume(Guid request, VenueAccess access)
+    private RecoveryAttempt TakeRecovery(Guid request, VenueAccess access, string action)
     {
         lock (recoveries)
         {
             if (!recoveries.TryGetValue(request,out var entry) || entry.Source!=access)
                 throw new ClubFailure("stale");
-            recoveries.Remove(request);
+            if (action!="check" && (action!="confirm" || entry.Proof is not null)) recoveries.Remove(request);
             return entry;
         }
     }
@@ -119,17 +121,19 @@ internal sealed partial class ClubStore
         return (rows.ToArray(),primary);
     }
 
-    // Synthetic messenger on a current D2 device. The client can neither supply
-    // an account nor use an ordinary login approval to change a credential.
+    // Account, installation and expected profile always come from D2.
+    // The local simulator and an independent approval are mutually exclusive.
     internal async Task<IResult> StaffRecovery(HttpContext http,ClubStaff staff,NpgsqlDataSource issuer,CancellationToken ct)
     {
         try
         {
             var cmd = await http.Request.ReadFromJsonAsync<RecoveryCommand>(ct);
             if (cmd is null || !cmd.Valid()) throw new ClubFailure("invalid");
+            if (cmd.Action=="simulate" && staff.Approvals is not null ||
+                cmd.Action is "check" or "confirm" && staff.Approvals is null) throw new ClubFailure("denied");
             await using var c = await issuer.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
-            if (cmd.Action=="simulate") await LockIssuance(c,true,ct);
+            if (cmd.Action is "simulate" or "confirm") await LockIssuance(c,true,ct);
             var access = await BindWeb(tx,cmd.Actor,http,ct) ?? throw new ClubFailure("denied");
             await using var exists = Query(c,"SELECT to_regclass('club.recovery_policy') IS NOT NULL");
             if (await exists.ExecuteScalarAsync(ct) is not true) return Results.NotFound();
@@ -141,7 +145,7 @@ internal sealed partial class ClubStore
                 return Results.Json(rule);
             }
             if (cmd.Actor=="owner") throw new ClubFailure("denied");
-            var entry = cmd.Request is Guid request ? Consume(request,access) : null;
+            var entry = cmd.Request is Guid request ? TakeRecovery(request,access,cmd.Action) : null;
             if (cmd.Action=="cancel")
             {
                 await CommitWeb(tx,access,ct);
@@ -151,6 +155,8 @@ internal sealed partial class ClubStore
             await LockProfile(c,access.Scope.SubjectId,ct);
             var profile = (await MessengerProfiles(c,ct)).Single(p=>p.Identity.Provider.ToString()==cmd.Provider);
             if (!profile.Confirmed || profile.Version!=cmd.Version) throw new ClubFailure("stale");
+            if (staff.Approvals is { } approvals && !approvals.Registered(access.Scope.Scope.TenantId,profile.Identity))
+                throw new ClubFailure("denied");
             var (rows,primary) = await RecoveryRoles(c,staff,access,cmd.Actor,ct);
             var now = await Now(c,ct);
             if (entry is null)
@@ -159,20 +165,39 @@ internal sealed partial class ClubStore
                 var expires = now.AddMinutes(1);
                 var id = Remember(new(access,profile.Identity,cmd.Version!.Value,rule.Revision,rows,primary,now,expires));
                 var members = rows.Select(m=>new {role=m.Subject.Actor,name=m.Name,enabled=m.Enabled});
+                if (staff.Approvals is not null)
+                    return Results.Json(new { request=id, members, expires, independent=true });
                 return Results.Json(new { request=id, members, expires });
             }
             if (entry.Policy!=rule.Revision || entry.Identity!=profile.Identity || entry.Link!=cmd.Version ||
                 entry.Primary!=primary || !entry.Members.SequenceEqual(rows) || now<entry.Created || now>=entry.Expires)
                 throw new ClubFailure("stale");
-            var subject = entry.Identity;
-            var tenant = access.Scope.Scope.TenantId;
-            var token = RandomNumberGenerator.GetBytes(32);
-            var verifier = new StandChannelVerifier([new(subject.Provider,subject.InstallationId,tenant,
-                TimeSpan.FromMinutes(1),token,new Dictionary<long,Guid> { [profile.User]=subject.SubjectId })]);
-            var launch = SimulateLaunch(token,profile.User,now,$"recover_{cmd.Request:N}");
-            var signed = verifier.VerifyRecovery(tenant,cmd.Request!.Value,subject,launch);
-            if (signed is null || signed.OccurredAt>now || signed.OccurredAt.AddSeconds(1)<=now)
-                throw new ClubFailure("denied");
+            var signed = entry.Proof;
+            if (cmd.Action=="check")
+            {
+                await CommitWeb(tx,access,ct);
+                return Results.Json(new { approved=signed is not null && signed.OccurredAt<=now && now<signed.ExpiresAt });
+            }
+            if (cmd.Action=="simulate")
+            {
+                var subject = entry.Identity;
+                var tenant = access.Scope.Scope.TenantId;
+                var token = RandomNumberGenerator.GetBytes(32);
+                var verifier = new StandChannelVerifier([new(subject.Provider,subject.InstallationId,tenant,
+                    TimeSpan.FromMinutes(1),token,new Dictionary<long,Guid> { [profile.User]=subject.SubjectId })]);
+                var launch = SimulateLaunch(token,profile.User,now,$"recover_{cmd.Request:N}");
+                signed = verifier.VerifyRecovery(tenant,cmd.Request!.Value,subject,launch);
+                if (signed is null || signed.OccurredAt>now || signed.OccurredAt.AddSeconds(1)<=now)
+                    throw new ClubFailure("denied");
+            }
+            else if (signed is null)
+            {
+                await CommitWeb(tx,access,ct);
+                return Results.Json(new { pending=true });
+            }
+            if (signed.Tenant!=access.Scope.Scope.TenantId || signed.Identity!=entry.Identity ||
+                signed.Challenge!=cmd.Request || signed.OccurredAt>now || now>=signed.ExpiresAt)
+                throw new ClubFailure("stale");
             var deadline = signed.ExpiresAt<entry.Expires ? signed.ExpiresAt : entry.Expires;
             var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
             var digest = SHA256.HashData(Encoding.ASCII.GetBytes(code));

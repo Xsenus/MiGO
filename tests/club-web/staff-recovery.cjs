@@ -16,6 +16,7 @@ const button=(p,name)=>p.getByRole("button",{name,exact:true});
 const endpoint=base+"/recovery";
 const policy="Восстановление кода";
 const action="Восстановить код";
+const independent=process.argv.includes("--independent");
 
 async function scenario(engine,width,provider,lost) {
   const browser=await engine.launch(engine===chromium?{channel:"chrome"}:{});
@@ -44,7 +45,7 @@ async function scenario(engine,width,provider,lost) {
     const finance=await signIn(8,"finance");
     const settings=owner.getByRole("dialog"),panel=coach.getByRole("dialog");
     let issued=0;
-    coach.on("request",r=>{if(r.url()===endpoint && r.postDataJSON().action==="simulate") issued++;});
+    coach.on("request",r=>{if(r.url()===endpoint && ["simulate","confirm"].includes(r.postDataJSON().action)) issued++;});
     async function audit(page,label) {
       const d=page.getByRole("dialog");
       await page.evaluate(()=>document.fonts.ready);
@@ -63,14 +64,30 @@ async function scenario(engine,width,provider,lost) {
     await button(panel,"Подтвердить "+provider).click();
     await button(panel,"Отключить "+provider).waitFor();
     await button(panel,"Закрыть").press("Enter");
+    // Both dialogs have a Close button. Observe the actual transition before
+    // sending Escape to the newly opened recovery dialog.
+    await expect(panel).toHaveCount(0);
+    await expect(button(coach,"Мессенджеры")).toBeFocused();
     await button(coach,action).press("Enter");
+    await expect(panel.getByRole("heading",{name:policy})).toBeFocused();
+    await expect(panel.getByText(/Владелец может выдать новый код/)).toBeVisible();
     await button(panel,"Закрыть").waitFor();
     await expect(button(panel,"Через "+provider)).toHaveCount(0);
     await coach.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
     await expect(button(coach,action)).toBeFocused();
     await owner.route(endpoint,r=>r.fulfill({status:503,body:""}),{times:1});
     await button(owner,policy).press("Enter");
-    await button(settings,"Проверить правило").press("Enter");
+    await expect(settings.getByRole("alert")).toContainText("Нет ответа от клуба");
+    await expect(settings.getByRole("heading")).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect(button(settings,"Закрыть")).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect(button(settings,"Проверить правило")).toBeFocused();
+    const retry=owner.waitForResponse(response=>response.url()===endpoint &&
+      response.request().postDataJSON().action==="policy");
+    await owner.keyboard.press("Enter");
+    assert.equal((await retry).status(),200);
     const allow=button(settings,"Разрешить через мессенджер");
     await allow.waitFor();
     await expect(settings.getByRole("heading")).toBeFocused();
@@ -104,17 +121,84 @@ async function scenario(engine,width,provider,lost) {
     await expect(panel).toHaveCount(0);
     await expect(button(coach,action)).toBeFocused();
     assert.equal(issued,0);
+    const zoomReview=independent && width===320 &&
+      await coach.addStyleTag({content:"html{font-size:125%!important}"});
+    if(zoomReview) await coach.setViewportSize({width,height:568});
+    const challenge=independent && coach.waitForResponse(response=>response.url()===endpoint &&
+      response.request().postDataJSON().action==="preview");
     await preview();
+    if(independent) {
+      const review=await (await challenge).json();
+      assert.equal(review.independent,true);
+      const check=button(panel,"Проверить подтверждение");
+      const replace=button(panel,"Заменить код");
+      await expect(button(panel,"Подтвердить в "+provider)).toHaveCount(0);
+      await expect(replace).toHaveCount(0);
+      await coach.route(endpoint,r=>r.fulfill({status:503,body:""}),{times:1});
+      await check.press("Enter");
+      await expect(panel.getByRole("alert")).toBeFocused();
+      await expect(panel.getByRole("alert")).toBeInViewport();
+      await audit(coach,"check-failed");
+      let attempts=0,release;
+      const gate=new Promise(resolve=>{release=resolve;});
+      const waitForRead=async route=>{
+        attempts++;
+        await gate;
+        await route.continue();
+      };
+      await coach.route(endpoint,waitForRead);
+      const status=panel.getByRole("status");
+      try {
+        await check.press("Enter");
+        await expect(status).toContainText("Проверяем запрос");
+        await expect(check).toBeDisabled();
+        await coach.keyboard.press("Enter");
+        await coach.keyboard.press("Escape");
+        await expect(panel).toBeVisible();
+      } finally { release(); }
+      await expect(status).toContainText("Подтверждения пока нет");
+      await coach.unroute(endpoint,waitForRead);
+      assert.equal(attempts,1);
+      await expect(status).toBeFocused();
+      await expect(status).toBeInViewport();
+      await expect(replace).toHaveCount(0);
+      await audit(coach,"waiting");
+      // Anonymous pipes to the test client. No registration, launch data,
+      // API key, account details or employee code travels through this pipe.
+      const reply=require("node:readline").createInterface({input:process.stdin,terminal:false});
+      try {
+        const accepted=new Promise(resolve=>reply.once("line",resolve));
+        process.stdout.write("REVIEW "+JSON.stringify({provider,request:review.request,expires:review.expires})+"\n");
+        assert.equal(await accepted,"accepted");
+      } finally { reply.close(); }
+      await check.press("Enter");
+      await expect(status).toContainText("Подтверждение получено");
+      await expect(status).toBeFocused();
+      await expect(status).toBeInViewport();
+      await expect(check).toHaveCount(0);
+      await expect(replace).toBeEnabled();
+      await audit(coach,"approved");
+      await coach.keyboard.press("Tab");
+      await expect(button(panel,"Отмена")).toBeFocused();
+      await coach.keyboard.press("Tab");
+      await expect(replace).toBeFocused();
+      await expect(replace).toBeInViewport();
+      assert.equal(issued,0);
+    }
     if(lost) await coach.route(endpoint,async route=>{
       const response=await route.fetch();
       assert.equal(response.status(),200);
       await route.fulfill({status:200,body:"{"});
     },{times:1});
-    await button(panel,"Подтвердить в "+provider).press("Enter");
+    await button(panel,independent?"Заменить код":"Подтвердить в "+provider).press("Enter");
     await expect(panel.getByRole("heading",{name:lost?"Ответ не получен":"Личный код заменён"})).toBeFocused();
     await expect(coach.locator("[data-staff-view]")).toHaveCount(0);
     await expect(panel.locator("[translate=no]")).toHaveCount(0);
     await audit(coach,lost?"lost":"issued");
+    if(zoomReview) {
+      await zoomReview.evaluate(style=>style.remove());
+      await coach.setViewportSize({width,height:820});
+    }
     if(!lost) {
       await button(panel,"Показать код").press("Enter");
       const next=await panel.locator("[translate=no]").innerText();
@@ -237,7 +321,7 @@ async function scenario(engine,width,provider,lost) {
     await button(owner,"Выйти").click();
     await owner.locator("#staff-code").waitFor();
     assert.deepEqual(errors,[]);
-    console.log(engine.name(),width,provider,lost?"lost response":"new access","owner policy, two roles, retry, focus and axe OK");
+    console.log(engine.name(),width,provider,independent?"independent":"simulated",lost?"lost response":"new access","owner policy, two roles, retry, focus and axe OK");
   } finally {await browser.close();}
 }
 

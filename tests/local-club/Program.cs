@@ -1143,6 +1143,29 @@ Console.WriteLine("Tariff isolation: scope, runtime role, immutable history, pla
 
 await PaymentPairProof.Run(init);
 
+// Feed only synthetic route metadata to the private test controller. The
+// runtime and the browser never receive an account lookup endpoint.
+if (args is ["--recovery-fixture"])
+{
+    if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null || Required("CLUB_FORMAT")!="local-club/5")
+        throw new InvalidOperationException("Expected a disposable channel installation.");
+    await using var q=new NpgsqlCommand("""
+        SELECT s.tenant_id,i.provider,i.installation_id,a.staff_id,a.simulated_user,
+            CASE i.provider WHEN 'Max' THEN a.simulated_max ELSE a.simulated_telegram END
+        FROM club.d2_site s JOIN club.d2_account a USING(tenant,venue)
+        JOIN migo_channel.installation i USING(tenant_id)
+        WHERE s.tenant=1 AND s.venue=1 AND a.actor='coach' AND a.staff_id>0
+        ORDER BY i.provider,a.staff_id LIMIT 7
+        """,init);
+    await using var reader=await q.ExecuteReaderAsync();
+    var profiles=new List<object>();
+    while (await reader.ReadAsync())
+        profiles.Add(new { tenant=reader.GetGuid(0),provider=reader.GetString(1),installation=reader.GetGuid(2),
+            person=reader.GetInt32(3),user=reader.GetInt64(4),subject=reader.GetGuid(5) });
+    if (profiles.Count is not (4 or 6)) throw new InvalidOperationException("Unexpected coach fixture.");
+    Console.WriteLine("Recovery fixture "+JsonSerializer.Serialize(profiles));
+}
+
 if (args is ["--report-limit"])
 {
     using var seed = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("report-limit.sql")!);

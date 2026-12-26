@@ -19,6 +19,9 @@ internal sealed class ClubStaff
     internal bool Channels => format is "local-club/4" or "local-club/5";
     internal bool Linked => format == "local-club/3" || Channels;
     internal bool SupportsRemoval => format == "local-club/5";
+    internal ClubRecoveryApprovals? Approvals { get; } =
+        Environment.GetEnvironmentVariable("CLUB_RECOVERY_CHANNELS") is { } config
+            ? new ClubRecoveryApprovals(config) : null;
     private readonly Queue<long> attempts = new();
     internal bool Enabled { get; } = Environment.GetEnvironmentVariable("CLUB_MODE") switch
     {
