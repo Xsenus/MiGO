@@ -7,7 +7,7 @@ from check_local_club import Club, choice, require
 
 
 def staff_client(api, codes):
-    def post(path, body, who=None, expected=200, *, channel=None, pair=None, recovery=None):
+    def post(path, body, who=None, expected=200, *, channel=None, pair=None, recovery=None, require_code=False):
         headers = dict(api.headers)
         if recovery is not None:
             headers["X-Club-Recovery"] = recovery
@@ -30,7 +30,7 @@ def staff_client(api, codes):
                 return
             result = json.loads(r.read())
             require(r.status in (expected if isinstance(expected, tuple) else (expected,)), f"{path} {body.get('action')}: {r.status} expected {expected}")
-            if path == "/staff/links/approve":
+            if path in ("/staff/links/approve", "/staff/channel/client"):
                 require(not any(r.getheader("X-Club-" + name) for name in
                                 ("Staff", "View", "Session", "Recovery", "Pair", "Channel"))
                         and r.getheader("Cache-Control") == "no-store", "Link approval granted access")
@@ -47,7 +47,7 @@ def staff_client(api, codes):
             ticket = r.getheader("X-Club-Channel")
             if path == "/staff/channel/request" and r.status == 200:
                 number = result["number"]
-                require(set(result) == {"number", "expires", "code"} and result["code"] is False
+                require(set(result) == {"number", "expires", "code"} and result["code"] is require_code
                         and isinstance(number, str) and len(number) == 8 and number.isdigit()
                         and ticket and len(ticket) == 32 and ticket not in json.dumps(result)
                         and not r.getheader("X-Club-Staff") and r.getheader("Cache-Control") == "no-store",

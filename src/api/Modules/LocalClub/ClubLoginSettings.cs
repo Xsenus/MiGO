@@ -8,7 +8,8 @@ internal sealed partial class ClubStore
 {
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record SettingsRequest(string Action, int? Revision, string[]? Rules);
-    private sealed record LoginSettings(int Revision, string[] Rules, bool Temporary);
+    private sealed record LoginSettings(int Revision, string[] Rules, bool Temporary,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] bool Independent=false);
 
     // One local installation per process. Changes replace the entire set of
     // pending attempts. Never resurrect an older set on a late database read.
@@ -90,10 +91,11 @@ internal sealed partial class ClubStore
     {
         try
         {
+            var independent=http.RequestServices.GetRequiredService<ClubStaff>().Approvals is { HasClients:true };
             var cmd = await http.Request.ReadFromJsonAsync<SettingsRequest>(ct);
             await using var c = await data.OpenConnectionAsync(ct);
             if (cmd is { Action:"options", Revision:null, Rules:null })
-                return Results.Json(await ReadLoginSettings(c,ct));
+                return Results.Json((await ReadLoginSettings(c,ct)) with { Independent=independent });
             if (cmd is not { Action:"save", Revision:>0, Rules:{ Length:<=8 } rules })
                 throw new ClubFailure("invalid");
             if (rules.Length!=0) _ = new ClubChannelSignIn(JsonSerializer.Serialize(rules));
@@ -116,7 +118,7 @@ internal sealed partial class ClubStore
                 if (await insert.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("stale");
             }
             await CommitWeb(tx,access,ct,edit:true);
-            return Results.Json(result);
+            return Results.Json(result with { Independent=independent });
         }
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
         catch (ClubFailure e)

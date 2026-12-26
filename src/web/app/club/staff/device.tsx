@@ -1,12 +1,12 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clubFetch } from "../contract";
 import { roles, type Staff } from "./access";
 import c from "../club.module.css";
 import s from "./staff.module.css";
 
-type Option = { provider: string; actor: Staff["actor"]; code: boolean };
+type Option = { provider: string; actor: Staff["actor"]; code: boolean; independent: boolean };
 type Request = { number: string; expires: string; code: boolean };
 export const ChannelRules = createContext<Option[]>([]);
 const service = (provider: string) => provider === "Max" ? "MAX" : "Telegram";
@@ -14,10 +14,12 @@ const time = new Intl.DateTimeFormat("ru-RU", {
   timeZone:"Asia/Novosibirsk", hour:"2-digit", minute:"2-digit", second:"2-digit",
 });
 
-export function ChannelOptions({ rules, children }: { rules: string[]; children: React.ReactNode }) {
+export function ChannelOptions({ rules, independent, children }: {
+  rules: string[]; independent: boolean; children: React.ReactNode;
+}) {
   const options = rules.map(rule => {
     const [provider,actor,mode] = rule.split("/");
-    return { provider, actor:actor as Staff["actor"], code:mode === "code" };
+    return { provider, actor:actor as Staff["actor"], code:mode === "code", independent };
   });
   return <ChannelRules.Provider value={options}>{children}</ChannelRules.Provider>;
 }
@@ -59,7 +61,7 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
   const current = useContext(ChannelRules);
   const [options] = useState(current);
   const [choice,choose] = useState(0);
-  const { actor,provider,code } = options[choice];
+  const { actor,provider,code,independent } = options[choice];
   const [pair,setPair] = useState<Request>();
   const [error,setError] = useState("");
   const [uncertain,setUncertain] = useState(false);
@@ -67,10 +69,11 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
   const notice = useRef<HTMLParagraphElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const { busy,run } = useOperation();
-  useEffect(() => { title.current?.focus(); }, [pair]);
+  useLayoutEffect(() => { title.current?.focus(); }, [pair]);
   const changed = !uncertain && !busy && (current.length!==options.length || current.some((rule,i)=>
-    rule.actor!==options[i].actor || rule.provider!==options[i].provider || rule.code!==options[i].code));
-  useEffect(() => { if (!busy && (error || changed)) notice.current?.focus(); }, [error,busy,changed]);
+    rule.actor!==options[i].actor || rule.provider!==options[i].provider || rule.code!==options[i].code ||
+    rule.independent!==options[i].independent));
+  useLayoutEffect(() => { if (!busy && (error || changed)) notice.current?.focus(); }, [error,busy,changed]);
 
   function submit(cancel=false) {
     setError("");
@@ -93,7 +96,9 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
       onLogin(account);
     }, reason => {
       if (reason==="waiting") {
-        setError("Подтверждения пока нет. Введите номер в открытом кабинете и попробуйте войти снова.");
+        setError(independent
+          ? `Подтверждения пока нет. Проверьте номер в учебном клиенте ${service(provider)} и повторите вход.`
+          : "Подтверждения пока нет. Введите номер в открытом кабинете и попробуйте войти снова.");
       } else if (reason==="limit" || reason==="stale" || reason==="denied" || reason==="not_found") {
         setPair(undefined);
         setError(reason==="limit" ? "Слишком много запросов. Повторите через минуту."
@@ -120,7 +125,9 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
   }}>
     <h2 tabIndex={-1} ref={title} id="device-title">{pair ? "Подтвердите вход" : "Вход через мессенджер"}</h2>
     {!pair ? <>
-      <p>Тестовый вход. Нужен второй браузер с открытым кабинетом и привязанным учебным профилем.</p>
+      <p>{independent
+        ? "Подтвердите вход в отдельном учебном клиенте. Профиль должен быть заранее привязан к выбранной роли."
+        : "Тестовый вход. Нужен второй браузер с открытым кабинетом и привязанным учебным профилем."}</p>
       <label htmlFor="device-method">Мессенджер и роль</label>
       <select id="device-method" name="method" disabled={busy} value={choice}
         onChange={event => { choose(Number(event.target.value)); setError(""); }}>
@@ -135,7 +142,9 @@ export function DeviceLogin({ onLogin, back }: { onLogin: (user:Staff) => void; 
         <strong data-request-number="">{pair.number.slice(0,4)} {pair.number.slice(4)}</strong>
         <span>До {time.format(new Date(pair.expires))} (НСК)</span>
       </div>
-      <p>В другом браузере откройте «Мессенджеры» в кабинете для этой роли. Нажмите «Вход через {service(provider)}» и введите номер. Затем вернитесь сюда и войдите в течение минуты.</p>
+      {independent
+        ? <p>В учебном клиенте <span translate="no">{service(provider)}</span> укажите этот номер и подтвердите вход. Вернитесь сюда и войдите в течение минуты.</p>
+        : <p>В другом браузере откройте «Мессенджеры» в кабинете для этой роли. Нажмите «Вход через {service(provider)}» и введите номер. Затем вернитесь сюда и войдите в течение минуты.</p>}
       {pair.code && !uncertain && <>
         <label htmlFor="device-code">Личный код</label>
         <input ref={input} id="device-code" name="code" type="password" autoComplete="off" autoCapitalize="none"
@@ -165,7 +174,7 @@ export function ApproveDevice({ actor, provider, version, blocked, refresh, open
     if (notice.ok) result.current?.focus();
     else input.current?.select();
   },[notice,busy]);
-  if (!rule) return null;
+  if (!rule || rule.independent) return null;
   const label = service(provider);
   const id = "pair-"+provider;
   return <details className={s.approval} onToggle={event => {

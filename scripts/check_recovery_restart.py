@@ -6,6 +6,7 @@ import re
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from check_channel_client import CHANNEL, CLIENT as LOGIN_CLIENT, approval
 from check_club_staff import staff_client
 from check_club_state import check_roster
 from check_club_upgrade import change_group, credentials
@@ -180,12 +181,28 @@ class TemporaryClub(TestChannels):
         login(6, 403)
         money = post("/staff", signin(self.codes[4], "finance"))
         access(post, owner, 5, "coach", False)
+        settings = CHANNEL + "/settings"
+        def finance_approval(required):
+            ticket, number = post(CHANNEL+"/request", dict(actor="finance", provider=self.provider),
+                                  require_code=required)
+            proof = approval(post, self, number, self.provider, "finance", 7)
+            require(post(LOGIN_CLIENT, proof) == {"accepted": True}, "Expected linked secondary approval")
+            return dict(channel=ticket, pair=number)
+
+        post(settings, dict(action="save", revision=1, rules=[self.provider+"/finance/linked"]), owner)
+        before_change = finance_approval(False)
         self.primary = self.replace(post, 7, [("coach", False), ("finance", True)])
+        post(CHANNEL, dict(action="login", assignment="finance"), expected=403, **before_change)
         post("/staff", CURRENT, money, 403)
         post("/staff", signin(self.codes[4], "finance"), expected=403)
         post("/staff", signin(self.primary, "coach"), expected=403)
         reporting = post("/staff", signin(self.primary, "finance"))
         post("/report", dict(actor="finance"), reporting)
+        post("/staff", dict(action="logout"), reporting)
+        post(settings, dict(action="save", revision=2, rules=[self.provider+"/finance/code"]), owner)
+        reporting = post(CHANNEL, signin(self.primary, "finance"), **finance_approval(True))
+        post("/report", dict(actor="finance"), reporting)
+        post(settings, dict(action="save", revision=3, rules=[]), owner)
         self.check_team(post, owner, {5: 1, 9: 2, 10: 1})
         self.closed = [coach, reporting]
         self.lessons(api, post, {9: coach}, other)
@@ -195,6 +212,7 @@ class TemporaryClub(TestChannels):
         api = Club(port, key)
         post, login = staff_client(api, self.codes)
         post(CLIENT, dict(action="start", provider=self.provider), expected=404)
+        post(LOGIN_CLIENT, {}, expected=404)
         post("/staff/links/approve", self.abandoned, expected=404)
         for old in self.closed:
             post("/staff", CURRENT, old, 403)

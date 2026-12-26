@@ -7,7 +7,7 @@ import { ChannelOptions } from "./device";
 import c from "../club.module.css";
 import s from "./staff.module.css";
 
-type Settings = { revision:number; rules:string[]; temporary:boolean };
+type Settings = { revision:number; rules:string[]; temporary:boolean; independent?:true };
 const channels = { Max:"MAX", Telegram:"Telegram" };
 const modes = { off:"Выключен", code:"С личным кодом", linked:"Без повтора кода" };
 const providers = Object.keys(channels) as (keyof typeof channels)[];
@@ -31,6 +31,7 @@ async function settings(signal:AbortSignal, save?:{revision:number;rules:string[
   const result:Settings = await response.json();
   const {revision,rules,temporary} = result;
   if (!Number.isSafeInteger(revision) || revision<0 || typeof temporary!=="boolean" ||
+      (result.independent!==undefined && result.independent!==true) ||
       !Array.isArray(rules) || rules.length>8 || rules.some(rule=>typeof rule!=="string" ||
         !/^(Max|Telegram)\/(owner|admin|coach|finance)\/(code|linked)$/.test(rule)) ||
       new Set(rules.map(rule=>rule.slice(0,rule.lastIndexOf("/")))).size!==rules.length ||
@@ -66,7 +67,7 @@ export function LoginPolicy({enabled,children}:{enabled:boolean;children:React.R
     };
   },[enabled,publish]);
   return <Policy.Provider value={enabled ? {current,publish} : null}>
-    <ChannelOptions rules={current?.rules ?? []}>{children}</ChannelOptions>
+    <ChannelOptions rules={current?.rules ?? []} independent={current?.independent===true}>{children}</ChannelOptions>
   </Policy.Provider>;
 }
 

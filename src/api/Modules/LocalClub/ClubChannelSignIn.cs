@@ -12,14 +12,31 @@ internal sealed class ClubChannelSignIn
     internal int Revision { get; init; }
     internal ClubChannelPairs Pairs { get; } = new(TimeProvider.System);
     internal const string Header = "X-Club-Channel";
+    internal abstract record Approval(BookingSelection Profile, PostgresVenueAuthority.VenueStamp Stamp,
+        StaffSubject Target, Guid Version, StandVerifiedSignIn Launch, DateTimeOffset Created)
+    {
+        internal bool Current(DateTimeOffset now) =>
+            Launch.OccurredAt <= Created && Created <= now && now < Launch.ExpiresAt &&
+            now-Launch.OccurredAt < TimeSpan.FromMinutes(1) && this switch
+            {
+                Proof => Created < Launch.OccurredAt.AddSeconds(1),
+                ClientProof client => client.NotBefore <= Launch.OccurredAt,
+                _ => false
+            };
+    }
+
     internal sealed record Proof(BookingSelection Profile, PostgresVenueAuthority.VenueStamp Stamp,
         Guid Session, Guid Device, Guid View, StaffSubject Target, Guid Version, StandVerifiedSignIn Launch, DateTimeOffset Created)
+        : Approval(Profile,Stamp,Target,Version,Launch,Created)
     {
         public override string ToString() => nameof(Proof);
+    }
 
-        internal bool Current(DateTimeOffset now) =>
-            Launch.OccurredAt <= Created && Created < Launch.OccurredAt.AddSeconds(1) &&
-            Created <= now && now < Launch.ExpiresAt && now-Created < TimeSpan.FromMinutes(1);
+    internal sealed record ClientProof(BookingSelection Profile, PostgresVenueAuthority.VenueStamp Stamp,
+        StaffSubject Target, Guid Version, StandVerifiedSignIn Launch, DateTimeOffset Created,
+        DateTimeOffset NotBefore, Guid? CodeRevision) : Approval(Profile,Stamp,Target,Version,Launch,Created)
+    {
+        public override string ToString() => nameof(ClientProof);
     }
 
     internal enum Mode { Disabled, Code, Linked }
@@ -57,7 +74,7 @@ internal sealed class ClubChannelSignIn
         }
     }
 
-    internal Proof Take(Guid handle,string? number=null)
+    internal Approval Take(Guid handle,string? number=null)
     {
         if (number is not null) return Pairs.Take(number,handle);
         // A failed code, refusal, cancellation or lost response still consumes this attempt.

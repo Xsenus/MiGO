@@ -423,8 +423,10 @@ if __name__ == "__main__":
             check_web(run, options, clean, ROOT, web_server, port())
             raise SystemExit(0)
         if options.recovery_check or options.channel_check or options.check and not options.database_only:
+            from check_channel_client import check_client_login
             from check_recovery_approvals import check_approvals
             from check_recovery_restart import check_restart
+            check_client_login(run, options, clean, ROOT)
             check_approvals(run, options, clean)
             check_restart(run, options, clean, ROOT)
             if options.recovery_check:
