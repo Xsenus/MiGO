@@ -28,6 +28,7 @@ function Owner({user}:{user:Staff}) {
   const [review,check] = useState<Review>();
   const [uncertain,setUncertain] = useState(false);
   const [lost,setLost] = useState(false);
+  const [reconcile,setReconcile] = useState<{day:string; detail:string}>();
   const [logs,setLogs] = useState<Log[]>([]);
   const [history,setHistory] = useState<History[]>([]);
   const [more,setMore] = useState(false);
@@ -43,7 +44,7 @@ function Owner({user}:{user:Staff}) {
   const view = user.view;
   const name = (id:number|null) => id===null ? "Весь клуб" :
     trainers.find(t=>t.person===id)?.name ?? "Тренер № "+id;
-  usePendingNavigation(!!review && (busy || uncertain));
+  usePendingNavigation(!!reconcile || (!!review && (busy || uncertain)));
 
   function close(focus = true) {
     ++latest.current;
@@ -62,17 +63,20 @@ function Owner({user}:{user:Staff}) {
     setData(undefined);
     setTrainers([]);
     setHistory([]);
+    setReconcile(undefined);
     setLost(true);
     say({text:"Доступ изменился. Вернитесь в кабинет и проверьте роль.",error:true});
   }
 
   async function load(date?:string, note?:string, saved=false) {
+    // A reply may be lost after commit. Re-read only the affected day, even after a failed read.
+    const target = reconcile?.day ?? date;
     const index = ++latest.current;
     setBusy(true);
     say(undefined);
     try {
       const [next, roster] = await Promise.all([
-        readDay(view,date),
+        readDay(view,target),
         request<{members:(Trainer & {role:string})[]}>(view,{action:"team"},true),
       ]);
       if (latest.current!==index) return;
@@ -81,7 +85,10 @@ function Owner({user}:{user:Staff}) {
       setData(next);
       setHistory(next.history);
       pick(next.day);
-      if (note) say({text:note});
+      if (reconcile) {
+        setReconcile(undefined);
+        say({text:"Данные обновлены. Сверьте историю с запросом. "+reconcile.detail});
+      } else if (note) say({text:note});
     } catch (e) {
       if (latest.current!==index) return;
       if (e instanceof Denial && e.message==="denied") return denied();
@@ -90,7 +97,7 @@ function Owner({user}:{user:Staff}) {
         reason==="inconsistent" ? "Не сходятся данные брони, тарифа или оплаты. Проверьте первичные записи." :
         reason==="limit" ? "Слишком много записей для расчёта за день." : "Не удалось получить данные. Повторите загрузку.";
       setData(undefined);
-      pick(date ?? "");
+      pick(target ?? "");
       say({text:(saved ? note+" " : "")+issue,error:true,reload:reason!=="upgrade_required"});
     } finally {
       if (latest.current===index) setBusy(false);
@@ -223,17 +230,21 @@ function Owner({user}:{user:Staff}) {
   const notice = feedback && <div tabIndex={-1} ref={message} role={feedback.error ? "alert" : "status"}
     className={feedback.error ? c.warning : c.success}>
     <p>{feedback.text}</p>
+    {reconcile && <p>{reconcile.detail}</p>}
     {feedback.reload && <button disabled={busy} onClick={()=>void load(day || undefined,"Данные обновлены.")}>
       Повторить загрузку</button>}
     {lost && <a href="/club/staff">В кабинет</a>}
   </div>;
   const active = data?.effective.filter(r=>r.terms) ?? [];
-  const locked = busy || !!feedback?.reload || day!==data?.day;
+  const locked = busy || !!reconcile || !!feedback?.reload || day!==data?.day;
   function dismiss() {
     if (busy) return;
-    if (uncertain) {
+    if (uncertain && review && data) {
+      const target = typeof review.body.from==="string" ? review.body.from : data.day;
+      setReconcile({day:target,detail:review.title+" · "+review.detail});
+      pick(target);
       close(false);
-      say({text:"Ответ не получен. Обновите день и сверьте историю перед новым действием.",error:true,reload:true});
+      say({text:"Ответ не получен. Ниже показаны прежние данные. Нажмите «Повторить загрузку» и сверьте историю.",error:true,reload:true});
     } else if (review) check(undefined);
     else close();
   }
@@ -244,15 +255,15 @@ function Owner({user}:{user:Staff}) {
       <div className={s.title}>
         <div><h1>Начисления тренерам</h1><p className={s.note}>Время клуба · Новосибирск. Тестовые суммы без выплат.</p></div>
         {data && <div className={s.actions}>
-          <label>День занятий<input type="date" disabled={busy} min={plus(data.today,-365)} max={plus(data.today,365)}
+          <label>День занятий<input type="date" disabled={busy || !!reconcile} min={plus(data.today,-365)} max={plus(data.today,365)}
             value={day} onChange={e=>pick(e.target.value)}/></label>
-          <button disabled={busy || !day || day<plus(data.today,-365) || day>plus(data.today,365)}
+          <button disabled={busy || !!reconcile || !day || day<plus(data.today,-365) || day>plus(data.today,365)}
             onClick={()=>void load(day, "Показаны данные за "+when(day)+".")}>
             {day===data.day ? "Обновить" : "Показать"}</button>
         </div>}
       </div>
       {!panel && notice}
-      {data && !busy && data.day!==day && <p className={s.note} role="status">
+      {data && !busy && !reconcile && data.day!==day && <p className={s.note} role="status">
         Открыт день {when(data.day)}. Нажмите «Показать», чтобы перейти к выбранной дате.</p>}
       {busy && !panel && <p role="status" className={c.progress}>Обновляем начисления…</p>}
       {data && <div className={s.grid} aria-busy={busy}>

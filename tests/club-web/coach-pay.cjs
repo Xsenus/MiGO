@@ -185,10 +185,74 @@ async function check(engine,width,index) {
     await dialog.getByLabel("Новая сумма").fill("125");
     await press("Проверить исправление");
     await expect(dialog).toContainText("Было 153");
-    await press("Сохранить исправление");
-    await expect(status).toContainText("Версия 2.");
+    // Both owners reviewed sequence 1. Hold the first real response after commit.
+    const other=await b.newPage({locale:"ru-RU",viewport:{width:820,height:900}});
+    await login(other,1);
+    await other.getByRole("link",{name:/Начисления тренерам/}).click();
+    await other.getByLabel("День занятий").fill(date);
+    await buttons(other)("Показать").click();
+    await buttons(other)("Расчёт "+number).click();
+    await other.getByLabel("Новая сумма").fill("142");
+    await buttons(other)("Проверить исправление").click();
+    await expect(other.getByRole("dialog")).toContainText("Было 153");
+    const committed=Promise.withResolvers(),release=Promise.withResolvers();
+    const corrections=[],reads=[];
+    const watch=req=>{
+      if(req.url()!==api) return;
+      const body=req.postDataJSON();
+      if(body.action==="correct") corrections.push(body);
+      if(body.action==="read") reads.push(body.day);
+    };
+    p.on("request",watch);
+    await p.route(api,async route=>{
+      try {
+        const response=await route.fetch();
+        committed.resolve(response.status());
+        await release.promise;
+        return route.abort("failed");
+      } catch(error) {committed.reject(error);throw error;}
+    },{times:1});
+    try {
+      await press("Сохранить исправление");
+      assert.equal(await committed.promise,200);
+      await p.keyboard.press("Escape");
+      await expect(dialog).toBeVisible();
+      await expect(button("Назад")).toBeDisabled();
+    } finally {release.resolve();}
+    await expect(dialog.getByRole("alert")).toBeFocused();
+    await p.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    const pending=p.locator("[data-coach-pay]").getByRole("alert");
+    await expect(pending).toBeFocused();
+    await expect(dateField).toBeDisabled();
+    await expect(button("Обновить")).toBeDisabled();
+    await expect(button("Добавить правило")).toBeDisabled();
+    await expect(pending).toContainText(number);
+    await expect(pending).toContainText("125");
+    await audit("pending");
+    await p.route(api,route=>route.fulfill({status:503,body:""}),{times:1});
+    await press("Повторить загрузку");
+    await expect(pending).toContainText("Не удалось получить данные");
+    await expect(pending).toContainText(number);
+    await expect(pending).toBeFocused();
+    await press("Повторить загрузку");
+    await expect(status).toContainText("Данные обновлены.");
+    await expect(status).toContainText(number);
     await expect(status).toBeFocused();
+    await expect(dateField).toBeEnabled();
+    await expect(dateField).toHaveValue(date);
     await expect(row).toContainText("125");
+    p.off("request",watch);
+    assert.deepEqual(reads,[date,date]);
+    assert.equal(corrections.length,1);
+    assert.equal(corrections[0].day,date);
+    const conflict=other.waitForResponse(r=>r.url()===api && r.request().postDataJSON().action==="correct");
+    await buttons(other)("Сохранить исправление").click();
+    assert.equal((await conflict).status(),409);
+    await expect(other.locator("[data-coach-pay]").getByRole("alert")).toContainText("Данные изменились");
+    await buttons(other)("Повторить загрузку").click();
+    await expect(other.locator("[data-coach-pay] article").first()).toContainText("125");
+    await other.close();
     await press("Расчёт "+number);
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("Журнал начислений");
@@ -257,6 +321,8 @@ async function check(engine,width,index) {
         await audit("fallback-"+w);
       }
       await press("Добавить правило");
+      const effective=new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
+      await field("from").fill(effective);
       await field("lessonValue").fill("500");
       await press("Проверить правило");
       await p.route(api,route=>route.fulfill({status:503,body:""}),{times:1});
@@ -264,14 +330,21 @@ async function check(engine,width,index) {
       await expect(dialog.getByRole("alert")).toBeFocused();
       await p.keyboard.press("Escape");
       await expect(warning).toContainText("сверьте историю");
+      await expect(dateField).toHaveValue(effective);
+      await expect(dateField).toBeDisabled();
+      await expect(button("Показать")).toBeDisabled();
       await expect(button("Добавить правило")).toBeDisabled();
       await press("Повторить загрузку");
       await expect(status).toContainText("Данные обновлены.");
+      await expect(dateField).toBeEnabled();
+      await expect(dateField).toHaveValue(effective);
+      await expect(row).toHaveCount(0);
       await press("История");
       await expect(dialog.getByRole("article")).toHaveCount(4);
       await press("Закрыть");
     }
     assert.deepEqual(errors,[]);
+    console.log("Coach pay recovery: busy Escape, lost commit, same-day retry, competing correction and one journal OK",engine.name(),width);
     console.log("Coach pay: keyboard, rate validation, lost reply, journal, correction, void, reload and axe OK",engine.name(),width);
   } finally {await b.close();}
 }
