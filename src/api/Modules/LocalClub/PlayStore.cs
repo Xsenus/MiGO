@@ -129,16 +129,31 @@ internal sealed partial class ClubStore
 
     // From is inclusive. Resolve the game only inside the same authorized list. Time alone
     // cannot identify a boundary when several games start at once on different courts.
-    private static async Task<GamePage> GameSlice(NpgsqlConnection c, DateTime first, Guid? from, CancellationToken ct)
+    private static async Task<GamePage> GameSlice(NpgsqlConnection c, DateTime first, Guid? from, CancellationToken ct,
+        bool locateChange = false)
     {
         var rows = new List<GameItem>();
         Guid? previous = null, next = null;
-        await using var list = Query(c, """
+        // A replay from another page must land on the same boundary as forward
+        // navigation. Only this fallback counts earlier keys. Normal requests and
+        // worker passes keep the inclusive cursor and never need a total.
+        const string cursor = "SELECT starts,id FROM eligible WHERE id=$2";
+        const string containingPage = """
+            WITH target AS (SELECT starts,id FROM eligible WHERE id=$2)
+            SELECT starts,id FROM (
+                SELECT starts,id FROM eligible
+                WHERE (starts,id) <= (SELECT starts,id FROM target)
+                ORDER BY starts DESC,id DESC
+                LIMIT (SELECT 1+count(*) % $3 FROM eligible
+                       WHERE (starts,id) < (SELECT starts,id FROM target))
+            ) prefix ORDER BY starts,id LIMIT 1
+            """;
+        await using var list = Query(c, $"""
             WITH eligible AS NOT MATERIALIZED (
                 SELECT * FROM club.game
                 WHERE tenant=1 AND venue=1 AND (starts >= $1 OR roster->>'Phase' IN ('decision','open'))
             ), anchor AS (
-                SELECT starts,id FROM eligible WHERE id=$2
+                {(locateChange ? containingPage : cursor)}
             )
             SELECT id,revision,court,coach,roster,ARRAY(
                 SELECT a.seat_id FROM club.game_refund_ack a
@@ -185,7 +200,7 @@ internal sealed partial class ClubStore
         if (changed is not null && (page.Next != null || page.Previous != null)
             && !page.Rows.Any(item => item.Game.Id == changed))
         {
-            var target = await GameSlice(c, first, changed, ct);
+            var target = await GameSlice(c, first, changed, ct, locateChange: true);
             if (target.Rows.Count > 0) page = target;
         }
         // On refresh, materialize only elapsed deadlines/expirations. Concurrent writers win the CAS.
