@@ -66,6 +66,17 @@
   .dashboard .sessions { padding: 16px; }
   .sessions .policySummary button { width: 100%; }
 }
+.team .reissue { width: min(34rem, calc(100% - 24px)); }
+.reissue .summary { display: grid; gap: 8px; border-block: 1px solid var(--line); padding-block: 12px; }
+.reissue .summary p { margin: 0; }
+.reissue .verify { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 0; cursor: pointer; }
+.reissue .verify input { flex: 0 0 22px; width: 22px; min-height: 22px; height: 22px; accent-color: var(--ring); }
+.reissue .credential { font: 600 1.125rem/1.6 monospace; overflow-wrap: anywhere; user-select: all; }
+.reissue .form { gap: 10px; }
+.reissue .form .policyActions { margin-top: 6px; }
+.reissue .error { color: var(--danger); }
+.reissue .form p { margin: 0; }
+.reissue .summary b { font-weight: 650; }
 .intro .change { margin-top: 10px; }
 .messengers .identity { color: var(--muted); margin-block: 4px 16px; }
 .messengers .test { color: var(--ink); background: var(--selected); padding: 12px 14px; border-radius: 12px; }

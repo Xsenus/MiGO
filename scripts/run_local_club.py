@@ -385,6 +385,8 @@ if __name__ == "__main__":
     try:
         if options.channel_check or options.check and not options.database_only:
             from check_club_links import check_links
+            from check_club_reissue import check_reissue
+            check_reissue(run, options, clean, ROOT)
             check_links(run, options, clean, ROOT)
             if options.channel_check:
                 raise SystemExit(0)

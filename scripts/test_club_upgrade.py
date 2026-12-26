@@ -111,6 +111,27 @@ class UpgradeTests(unittest.TestCase):
                 self.assertNotIn(b"CREATE ROLE club_consent", block)
                 self.assertEqual(block.count(b"COMMIT;"), 1)
 
+    def test_reissue_separate_format_and_dedicated_grants(self):
+        for opt in ({"login_settings": True}, {"accounts": True}, {"channels": True}, {"device_format": 5}):
+            with self.assertRaises(ValueError):
+                copy.route(reissue_format=3, **dict({"channels": False, "accounts": False}, **opt))
+        with self.assertRaises(ValueError):
+            copy.route(False, False, reissue_format=2)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                extra = copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                     channels=False, reissue_format=version)
+                self.assertEqual(extra, {})
+                block = process.call_args.kwargs["input"]
+                self.assertIn(f"format={version} AND id=".encode(), block)
+                self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
+                self.assertIn(b"CREATE ROLE club_reissue_guard NOLOGIN NOSUPERUSER NOBYPASSRLS", block)
+                self.assertIn(b"CREATE FUNCTION club.reissue_code", block)
+                self.assertNotIn(b"-- include ", block)
+                self.assertNotIn(b"CREATE FUNCTION club.personal_devices", block)
+                self.assertEqual(block.count(b"COMMIT;"), 1)
+
     def test_one_transaction_for_each_route(self):
         result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
         with patch.object(subprocess, "run", return_value=result) as process:
