@@ -300,6 +300,132 @@ async function check(engine,width,index) {
     await expect(dialog.getByRole("article").first()).toContainText("Аннулирование");
     await p.keyboard.press("Escape");
     await expect(button("Расчёт "+number)).toBeFocused();
+    // The owner reconciles the entire lesson history, including a zero after a void.
+    await press("Ведомость за период");
+    await expect(p.getByRole("heading",{level:1,name:"Ведомость тренеров"})).toBeFocused();
+    const from=p.getByLabel("Начало периода");
+    const through=p.getByLabel("Конец периода");
+    const trainer=p.getByLabel("Выбрать тренера");
+    const result=p.getByRole("table",{name:"Занятия и начисления"});
+    const reportIssue=p.locator("[data-coach-pay]").getByRole("alert");
+    const exportButton=button("Скачать CSV");
+    await expect(from).toHaveValue(date);
+    await expect(through).toHaveValue(date);
+    const plus=n=>new Date(Date.parse(date)+n*86400000).toISOString().slice(0,10);
+    await through.fill(plus(31));
+    await press("Сформировать");
+    await expect(through).toBeFocused();
+    await expect(through).toHaveAccessibleDescription(/31/);
+    await expect(exportButton).toHaveCount(0);
+    await through.fill(plus(1));
+    await p.route(api,route=>route.fulfill({status:413,json:{error:"limit"}}),{times:1});
+    await press("Сформировать");
+    await expect(reportIssue).toBeFocused();
+    await expect(reportIssue).toContainText("500");
+    await expect(exportButton).toHaveCount(0);
+    await press("Только первый день");
+    await expect(through).toHaveValue(date);
+    await expect(result).toContainText(number);
+    await expect(result).toContainText("Аннулирование");
+    await expect(result.getByRole("row")).toHaveCount(2);
+    await expect(result).toContainText("153");
+    await expect(p.getByRole("heading",{level:2}).first()).toBeFocused();
+    await audit("statement");
+    await trainer.selectOption("6");
+    await expect(exportButton).toHaveCount(0);
+    await expect(result).toHaveCount(0);
+    await press("Сформировать");
+    await expect(p.locator("[data-coach-pay]")).toContainText("Нет занятий");
+    await expect(exportButton).toHaveCount(0);
+    await audit("statement-empty");
+    await trainer.selectOption("5");
+    await from.fill(plus(-1));
+    await p.route(api,route=>route.fulfill({status:503,body:""}),{times:1});
+    await press("Сформировать");
+    await expect(reportIssue).toBeFocused();
+    await expect(trainer).toHaveValue("5");
+    await expect(from).toHaveValue(plus(-1));
+    await press("Повторить запрос");
+    await expect(result).toContainText(number);
+    await expect(result).toContainText("Светлана Александровна");
+    await audit("statement-coach");
+    if (width===1440) {
+      for (const w of [390,768,930]) {
+        await p.setViewportSize({width:w,height:820});
+        await audit("statement-"+w);
+      }
+      await p.setViewportSize({width,height:860});
+    }
+    const clicks=[];
+    const requested=req=>{
+      if(req.url()===api) clicks.push(req.postDataJSON());
+    };
+    p.on("request",requested);
+    const download=p.waitForEvent("download");
+    await press("Скачать CSV");
+    const file=await download;
+    const raw=fs.readFileSync(await file.path(),"utf8");
+    assert.equal(file.suggestedFilename(),"MiGO-coach-5-"+plus(-1)+"-"+date+".csv");
+    assert.ok(raw.startsWith("\uFEFFДата занятия;"));
+    const lines=raw.trimEnd().split("\r\n");
+    assert.equal(lines.length,2);
+    const cells=lines[1].split(";");
+    assert.equal(cells.length,13);
+    assert.deepEqual(cells.slice(0,4),[date,"11:00","5",number]);
+    assert.deepEqual(cells.slice(-4),["3","15300","-15300","0"]);
+    assert.ok(!raw.includes("Светлана"));
+    await file.delete();
+    p.off("request",requested);
+    assert.equal(clicks.length,1);
+    assert.equal(clicks[0].action,"statement");
+    assert.equal(clicks[0].coachId,5);
+    await expect(result).toBeVisible();
+    const unexpected=[];
+    p.on("download",download=>unexpected.push(download));
+    if(width===1440) {
+      const extra=await cancelledLesson(b,index-1);
+      await press("Скачать CSV");
+      await expect(reportIssue).toContainText("Ведомость изменилась");
+      await expect(result).toContainText(extra.number);
+      await expect(result.getByRole("row")).toHaveCount(3);
+      await expect(result).toContainText("Без записи");
+      await audit("statement-changed");
+    }
+    await p.route(api,async route=>{
+      const response=await route.fetch();
+      const json=await response.json();
+      json.report.csv=json.report.csv.replace(";15300;-15300;0",";15300;-15300;1");
+      return route.fulfill({response,json});
+    },{times:1});
+    await press("Скачать CSV");
+    await expect(reportIssue).toContainText("первичные");
+    await expect(reportIssue).toBeFocused();
+    await expect(result).toHaveCount(0);
+    await expect(exportButton).toHaveCount(0);
+    await press("Сформировать");
+    await expect(result).toBeVisible();
+    await p.route(api,async route=>{
+      const response=await route.fetch();
+      const json=await response.json();
+      json.report.total.original++;
+      return route.fulfill({response,json});
+    },{times:1});
+    await press("Скачать CSV");
+    await expect(reportIssue).toBeFocused();
+    await expect(result).toHaveCount(0);
+    await expect(exportButton).toHaveCount(0);
+    await press("Сформировать");
+    await expect(result).toBeVisible();
+    await p.route(api,route=>route.fulfill({status:409,json:{error:"inconsistent"}}),{times:1});
+    await press("Скачать CSV");
+    await expect(reportIssue).toBeFocused();
+    await expect(exportButton).toHaveCount(0);
+    assert.equal(unexpected.length,0);
+    await press("К начислениям за день");
+    await expect(status).toBeFocused();
+    await expect(dateField).toHaveValue(date);
+    await expect(row).toContainText("Аннулировано");
+    console.log("Coach statement: bounds, limit, recovery, empty, roster, CSV, conflicting data and axe OK",engine.name(),width);
     await p.route(api,route=>route.fulfill({status:503,body:""}),{times:1});
     await press("Обновить");
     const warning=p.locator("[data-coach-pay]").getByRole("alert");
@@ -426,6 +552,19 @@ async function check(engine,width,index) {
       assert.equal(writes[0].from,future);
       assert.deepEqual(dates,[future]);
       console.log("Coach pay reset: lost save, one explicit retry, original day read once, one new rule OK.");
+    }
+    if (width===1440) {
+      await press("Ведомость за период");
+      await press("Сформировать");
+      await expect(result).toBeVisible();
+      await p.route(api,route=>route.fulfill({status:403,json:{error:"denied"}}),{times:1});
+      await press("Скачать CSV");
+      await expect(reportIssue).toContainText("Доступ изменился");
+      await expect(reportIssue).toBeFocused();
+      await expect(result).toHaveCount(0);
+      await expect(exportButton).toHaveCount(0);
+      await expect(p.locator("[data-coach-pay]")).not.toContainText(number);
+      assert.equal(unexpected.length,0);
     }
     assert.deepEqual(errors,[]);
     console.log("Coach pay recovery: busy Escape, lost commit, same-day retry, competing correction and one journal OK",engine.name(),width);

@@ -7,6 +7,7 @@ import { price } from "../club-schedule";
 import { amountLabel, Denial, minor, plus, readDay, reasons, request, stamp, when,
   type Entry, type History, type Log, type Policy, type Snapshot, type Terms, type Trainer, type Write } from "./contract";
 import { RuleForm, TermsSummary } from "./rule-form";
+import { CoachStatement } from "./statement";
 import c from "../club.module.css";
 import s from "./pay.module.css";
 
@@ -35,6 +36,7 @@ function Owner({user}:{user:Staff}) {
   const [correction,setCorrection] = useState("");
   const [reason,setReason] = useState("rate_error");
   const [day,pick] = useState("");
+  const [statement,setStatement] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const message = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLHeadingElement>(null);
@@ -66,6 +68,7 @@ function Owner({user}:{user:Staff}) {
     setTrainers([]);
     setHistory([]);
     setReconcile(undefined);
+    setStatement(false);
     setLost(true);
     const lostReply = reconcile || uncertain;
     say({text:"Доступ изменился. Вернитесь в кабинет и проверьте роль."+
@@ -264,6 +267,14 @@ function Owner({user}:{user:Staff}) {
     else if (review) check(undefined);
     else close();
   }
+  if (statement && data) return <div className={c.club}>
+    <a className={c.skip} href="#pay">К ведомости</a>
+    <StaffHeader user={user}/>
+    <main className={c.main+" "+s.pay} id="pay" tabIndex={-1} data-coach-pay="">
+      <CoachStatement view={view} snapshot={data} trainers={trainers} name={name} denied={denied}
+        back={()=>{setStatement(false);void load(data.day,"Данные обновлены.");}}/>
+    </main>
+  </div>;
   return <div className={c.club}>
     <a className={c.skip} href="#pay">К начислениям</a>
     <StaffHeader user={user}/>
@@ -276,6 +287,7 @@ function Owner({user}:{user:Staff}) {
           <button disabled={busy || !!reconcile || !day || day<plus(data.today,-365) || day>plus(data.today,365)}
             onClick={()=>void load(day, "Показаны данные за "+when(day)+".")}>
             {day===data.day ? "Обновить" : "Показать"}</button>
+          <button disabled={locked} onClick={()=>{say(undefined);setStatement(true);}}>Ведомость за период</button>
         </div>}
       </div>
       {!panel && notice}

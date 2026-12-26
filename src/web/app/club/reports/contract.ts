@@ -63,9 +63,17 @@ export async function loadReport(actor: Role, date: string | null, signal: Abort
 }
 
 export function downloadReport(report: ReportData) {
+  downloadCsv(report.csv, ["MiGO", report.actor, report.date ?? report.days[0] + "_week"].join("-") + ".csv");
+}
+
+export function downloadCsv(csv: string, filename: string) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob(["\uFEFF", report.csv], { type: "text/csv;charset=utf-8" }));
-  link.download = ["MiGO", report.actor, report.date ?? report.days[0] + "_week"].join("-") + ".csv";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  const href = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+  try {
+    link.href = href;
+    link.download = filename;
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
 }
