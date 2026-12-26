@@ -3,21 +3,24 @@ from datetime import date, timedelta
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
+from unittest.mock import patch
 
 import run_local_club as launcher
 from check_club_staff import staff_client
-from check_club_upgrade import credentials
+from check_club_upgrade import credentials, snapshot
 from check_coach_upgrade import run
 from check_local_club import Club, require
 
 
-def check():
+def check(old_root=None):
     clean = launcher.clean_environment()
     with TemporaryDirectory(prefix="migo-statement-") as temp:
         folder = Path(temp).resolve() / "club"
-        run(folder, clean, lambda port, key: None, version=3)
+        with patch.object(launcher, "ROOT", old_root or launcher.ROOT):
+            run(folder, clean, lambda port, key: None, version=3)
         codes = credentials(folder.with_suffix(".txt"))
         # Cancelled lessons release the court. Each still needs separate, matching
         # book and cancel receipts. Keep the seed apart from the active calendar.
@@ -63,6 +66,16 @@ def check():
 
         day, = re.findall(rb'fixture_day = "([0-9-]+)"', result.stdout)
         first = date.fromisoformat(day.decode("ascii"))
+
+        if old_root:
+            # Exercise the documented command against the previous projection with
+            # 1,000 postings already on disk. Leave its source stopped and compare it.
+            source, folder = folder, folder.parent / "refreshed"
+            before = snapshot(source)
+            subprocess.run([sys.executable, "-B", "scripts/upgrade_local_club.py", "--source", source,
+                            "--destination", folder, "--coach-statement", "3"], cwd=launcher.ROOT,
+                           check=True, timeout=60)
+            require(snapshot(source) == before, "Upgrade changed the source fixture")
 
         def verify(port, key):
             post, login = staff_client(Club(port, key), codes)
