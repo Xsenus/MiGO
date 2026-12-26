@@ -80,7 +80,14 @@ async function check(engine,width,index) {
     await press("Показать");
     await expect(row).toContainText(number);
     await expect(row).toContainText("Нет правила");
-    await press("Добавить правило");
+    await expect(status).toBeFocused();
+    await p.keyboard.press("Tab");
+    await expect(button("Расчёт "+number)).toBeFocused();
+    await p.keyboard.press("Tab");
+    await expect(button("История")).toBeFocused();
+    await p.keyboard.press("Tab");
+    await expect(button("Добавить правило")).toBeFocused();
+    await p.keyboard.press("Enter");
     await expect(dialog.getByRole("heading",{level:2})).toBeFocused();
     await expect(field("trigger")).toHaveValue("paid_attended");
     await expect(field("from")).toHaveValue(date);
