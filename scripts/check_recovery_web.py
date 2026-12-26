@@ -2,13 +2,60 @@
 from copy import copy
 import json
 import os
+import re
+from uuid import uuid4
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
 from check_club_staff import staff_client
-from check_local_club import Club, require
+from check_local_club import Club, choice, command, find, require
 from check_recovery_approvals import TestChannels
+
+
+def after_signout(api, client, codes_file, root, env):
+    """One real browser per channel. No signed-in employee when either request begins."""
+    codes = re.findall(r"^[0-9a-f]{24}$", codes_file.read_text(encoding="utf-8"), re.MULTILINE)
+    post, login = staff_client(api, codes)
+    owner = login(0)
+    post("/staff/recovery", dict(action="save", actor="owner", allowed=True, revision=1, code=codes[0]), owner)
+    post("/staff", dict(action="logout"), owner)
+    cal = api.read("player")
+    offer = choice(cal, cal["days"][1], "11:00", 1, True)
+    lesson = api.write("player", command("book", coachId=9, **offer))
+    paid = api.write("player", command("pay", lesson))
+    original = find(api.read("player"), paid)
+    require(offer["price"] == lesson["price"] == paid["price"] and paid["payment"] == "paid",
+            "Payment does not match the selected tariff")
+    print("Selected tariff and paid receipt", paid["price"], "kopecks")
+    coach = post("/staff", dict(action="login", assignment="coach", code=codes[8]))
+    for slot, provider in enumerate(("Max", "Telegram")):
+        link = dict(actor="coach", provider=provider)
+        pending = post("/staff/links", dict(link, action="start", request=str(uuid4())), coach)["channels"][slot]
+        bound = post("/staff/links", dict(link, action="simulate", intent=pending["intent"]), coach)
+        require(bound["channels"][slot]["confirmed"], "Expected an existing binding")
+    post("/staff", dict(action="logout"), coach)
+
+    route = "/staff/recovery/client"
+    previous = codes[8]
+    for provider in ("Max", "Telegram"):
+        first = post(route, dict(action="start", provider=provider))
+        signed = client.launch(provider, first, person=9, purpose="recover_view_")
+        review, ticket = post(route, dict(action="review", **signed))
+        require(review["members"] == [dict(role="coach", enabled=True), dict(role="finance", enabled=True)],
+                "Expected both assignments")
+        final = client.launch(provider, review, person=9, purpose="recover_new_")
+        issued = post(route, dict(action="replace", confirmed=True, **final), recovery=ticket)
+        require(set(issued) == {"code"} and re.fullmatch(r"[a-f0-9]{24}", issued["code"]), "Missing replacement")
+        post("/staff", dict(action="login", assignment="coach", code=previous), expected=403)
+        previous = issued["code"]
+        # The test employee enters the newly issued code in a fresh browser.
+        # Neither the code nor the client's private continuation is written to a file.
+        browser = {k: v for k, v in env.items() if k != "CLUB_TEST_CODES"}
+        subprocess.run(["node", "tests/club-web/client-recovery.cjs"], cwd=root, env=browser,
+                       input=json.dumps(dict(provider=provider, code=previous, number=paid["number"], price=paid["price"])),
+                       text=True, encoding="utf-8", check=True)
+        require(find(api.read("player"), paid) == original, "Paid receipt changed after recovery")
 
 
 def check_web(run, options, clean, root, web_server, port):
@@ -19,7 +66,8 @@ def check_web(run, options, clean, root, web_server, port):
     client = TestChannels()
 
     def verify(api_port, key):
-        post, _ = staff_client(Club(api_port, key), [])
+        api = Club(api_port, key)
+        post, _ = staff_client(api, [])
         url = f"http://127.0.0.1:{port}/club/staff"
         # Only the private controller can submit approvals. Neither the Next
         # server nor the browser test process receives the channel registry.
@@ -27,6 +75,8 @@ def check_web(run, options, clean, root, web_server, port):
         if os.environ.get("CLUB_SCREENSHOTS"):
             env["CLUB_SCREENSHOTS"] = os.environ["CLUB_SCREENSHOTS"]
         with web_server(clean, "staff", True, key, api_port, port, url):
+            if options.recovery_client_web_check:
+                return after_signout(api, client, args.staff_codes, root, env)
             command = ["node", "tests/club-web/staff-recovery.cjs", "--disposable", "--lost", "--independent"]
             with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, encoding="utf-8") as child:
