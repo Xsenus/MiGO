@@ -198,6 +198,56 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
             and pay(report)["preview"]["recorded"] == 33700 + amount, "Correction race lost evidence or balance")
     print("Coach pay corrections: wrong day refused, one winner, one stale, exact replay and two versions OK.")
 
+    # The statement uses lesson dates, the latest posting and the original evidence,
+    # even when the policy no longer applies. Do not mix in yesterday's day boundary.
+    query = dict(action="statement", run=player.run, day=days[5], **{"from": yesterday})
+    data = pay(query)["report"]
+    lines = data["rows"]
+    require(data["from"] == yesterday and data["through"] == days[5] and data["coachId"] is None,
+            "Wrong period")
+    require(len([line for line in lines if line["date"] == yesterday]) == 3, "Missing past lessons")
+    actual = [line for line in lines if line["date"] == yesterday and line["start"] == "11:00"]
+    require(len(actual) == 1 and actual[0]["sequence"] == 2 and actual[0]["original"] == 30000
+            and actual[0]["delta"] == amount-30000 and actual[0]["recorded"] == amount
+            and actual[0]["ruleRevision"] == 4 and actual[0]["coachId"] == 6,
+            "Correction was counted twice or the rule was replaced")
+    void, = [line for line in lines if line["reason"] == "void"]
+    require(void["sequence"] == 3 and void["recorded"] == 0 and void["original"] == 15300
+            and void["delta"] == -15300 and void["fee"] == 50001 and void["ruleRevision"] == 2,
+            "Void was dropped or valued at a later rate")
+    total = data["total"]
+    require(total["recorded"] == 33700+amount and total["original"] == 79000
+            and total["original"]+total["delta"] == total["recorded"] and total["posted"] == 4
+            and total["voided"] == 1 and total["unposted"] == len(lines)-4, "Unbalanced statement")
+    pending_rows = [line for line in lines if line["sequence"] is None]
+    require(pending_rows and all(line["recorded"] is None and line["delta"] is None for line in pending_rows),
+            "Unposted rows shown as zero")
+    require(any(line["fee"] == 0 and line["date"] == days[5] for line in pending_rows), "Missing zero-fee lesson")
+    csv = data["csv"].splitlines()
+    require(len(csv) == len(lines)+1 and all(len(line.split(";")) == 13 for line in csv)
+            and all(row.split(";")[3] == line["number"] and row.split(";")[-1] ==
+                    ("" if line["recorded"] is None else str(line["recorded"]))
+                    for row, line in zip(csv[1:], lines, strict=True)), "Statement CSV differs")
+    subset = pay(dict(query, coachId=5), second)["report"]
+    require(subset["total"]["recorded"] == 30000 and subset["rows"] ==
+            [line for line in lines if line["coachId"] == 5], "Wrong individual statement")
+    single = pay(dict(query, day=yesterday, **{"from": yesterday}), first)["report"]
+    require(single["total"]["recorded"] == 33700+amount and len(single["rows"]) == 3, "One day mismatch")
+    require(pay(dict(query, coachId=6))["report"]["total"]["recorded"] == 3700+amount, "Personal totals do not reconcile")
+    earlier = (date.fromisoformat(yesterday)-timedelta(days=30)).isoformat()
+    exact = pay(dict(query, day=yesterday, **{"from": earlier}))["report"]
+    require(exact["rows"] == single["rows"], "31 day inclusive limit")
+    unused = pay(dict(query, day=earlier, **{"from": earlier}))["report"]
+    require(not unused["rows"] and unused["total"]["recorded"] == 0 and len(unused["csv"].splitlines()) == 1,
+            "Empty report")
+    for patch in (dict(day=days[0], **{"from": earlier}), {"from": days[6]}, {"from": None},
+                  dict(day=None), dict(coachId=3), dict(coachId=0), dict(before=1), dict(key=str(uuid4())),
+                  dict(amount=0), dict(entry=record["entry"]), dict(revision=7)):
+        pay(dict(query, **patch), expected=400)
+    pay(dict(query, run=str(uuid4())), expected=409)
+    require(pay(query)["report"] == data, "Report changed journal")
+    print("Coach statement: two coaches, date bounds, latest correction, void, zero fee, unposted and CSV OK.")
+
 
 def equal_total(post, owner, player, days):
     """Same 220000 total across tariff versions. Retain the last accepted fee and trainer."""

@@ -1,0 +1,121 @@
+"""Exercise 500 and 501 lessons across dates in a new temporary staff club only."""
+from datetime import date, timedelta
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+import run_local_club as launcher
+from check_club_staff import staff_client
+from check_club_upgrade import credentials
+from check_coach_upgrade import run
+from check_local_club import Club, require
+
+
+def check():
+    clean = launcher.clean_environment()
+    with TemporaryDirectory(prefix="migo-statement-") as temp:
+        folder = Path(temp).resolve() / "club"
+        run(folder, clean, lambda port, key: None, version=3)
+        codes = credentials(folder.with_suffix(".txt"))
+        # Cancelled lessons release the court. Each still needs separate, matching
+        # book and cancel receipts. Keep the seed apart from the active calendar.
+        sql = b"""BEGIN;
+        SELECT set_config('club.tenant','1',true),set_config('club.venue','1',true),set_config('club.actor','guest',true);
+        WITH params AS (
+            SELECT (clock_timestamp() AT TIME ZONE 'Asia/Novosibirsk')::date-10 AS first_day
+        ), inserted AS (
+            INSERT INTO club.entry(tenant,venue,id,customer,court,coach,coach_id,starts,ends,price,status,payment,version)
+            SELECT 1,1,gen_random_uuid(),'guest',1,true,5+i%2,slot,slot+interval '1 hour',200000,'cancelled','unpaid',2
+            FROM params CROSS JOIN generate_series(0,500) n(i)
+            CROSS JOIN LATERAL (SELECT (first_day+i/250+time '10:00') AT TIME ZONE 'Asia/Novosibirsk' AS slot) s
+            RETURNING *
+        ), receipts AS (
+            INSERT INTO club.receipt(tenant,venue,actor,staff_id,request_id,fingerprint,action,entry_id,version,
+                                     snapshot,tariff_revision)
+            SELECT 1,1,'guest',0,gen_random_uuid(),decode(repeat('00',32),'hex'),a.action,e.id,a.version,
+                to_jsonb(e)||jsonb_build_object('status',a.status,'version',a.version),a.tariff
+            FROM inserted e CROSS JOIN (VALUES('book',1,'confirmed',1),('cancel',2,'cancelled',NULL))
+                AS a(action,version,status,tariff)
+            RETURNING version
+        ) SELECT count(*) AS inserted_receipts, (SELECT first_day::text FROM params) AS fixture_day FROM receipts;
+        INSERT INTO club.coach_policy(tenant,venue,revision,actor,staff_id,author,request_id,fingerprint,effective,terms)
+        SELECT 1,1,1,'owner',1,'Test',gen_random_uuid(),decode(repeat('00',32),'hex'),
+            min(starts AT TIME ZONE 'Asia/Novosibirsk')::date,
+            '{"Lesson":{"Kind":"fixed","Value":30000},"Cancellation":{"Kind":"fixed","Value":15300}}'::jsonb
+        FROM club.entry WHERE tenant=1 AND venue=1 AND status='cancelled' AND coach;
+        WITH seeded AS (
+            INSERT INTO club.coach_accrual(tenant,venue,entry_id,sequence,actor,staff_id,author,request_id,fingerprint,
+                                            entry_version,quote_version,rule_revision,fee,amount,reason)
+            SELECT 1,1,e.id,a.seq,'owner',1,'Test',gen_random_uuid(),decode(repeat('00',32),'hex'),
+                   2,1,1,80000,a.amount,a.reason
+            FROM (SELECT id FROM club.entry WHERE tenant=1 AND venue=1 AND status='cancelled' AND coach
+                  ORDER BY starts,id LIMIT 500) e
+            CROSS JOIN (VALUES(1,15300,'cancelled'),(2,12500,'rate_error')) a(seq,amount,reason)
+            RETURNING sequence
+        ) SELECT count(*) AS inserted_postings FROM seeded;
+        COMMIT;\n\n"""
+        result = subprocess.run(["postgres", "--single", "-D", folder / "data", "-j", "postgres"],
+                                input=sql, cwd=folder, env=clean, capture_output=True, timeout=30, check=True)
+        require(b'inserted_receipts = "1002"' in result.stdout and b'inserted_postings = "1000"' in result.stdout
+                and b"ERROR:" not in result.stderr, "Incomplete temporary fixture")
+
+        day, = re.findall(rb'fixture_day = "([0-9-]+)"', result.stdout)
+        first = date.fromisoformat(day.decode("ascii"))
+
+        def verify(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            owner = login(0)
+            valid = {"actor": "owner", "action": "statement", "from": first.isoformat(),
+                     "day": (first+timedelta(days=1)).isoformat()}
+            start = monotonic()
+            report = post("/coach-pay", valid, owner)["report"]
+            elapsed = monotonic()-start
+            require(len(report["rows"]) == 500 and report["total"] == {
+                    "posted": 500, "unposted": 0, "voided": 0, "original": 7650000, "delta": -1400000,
+                    "recorded": 6250000} and all(row["sequence"] == 2 for row in report["rows"])
+                    and len(report["csv"].splitlines()) == 501, "Incomplete report at the limit")
+            require(len({line["number"] for line in report["rows"]}) == 500, "Duplicate booking")
+            require(post("/coach-pay", valid, owner)["report"] == report, "Unstable ordering for equal times")
+            limit = dict(valid, day=(first+timedelta(days=2)).isoformat())
+            for body in (limit, dict(limit, coachId=5)):
+                require(post("/coach-pay", body, owner, 413) == {"error": "limit"}, "Partial result over limit")
+            single = post("/coach-pay", dict(limit, **{"from": limit["day"]}), owner)["report"]
+            require(len(single["rows"]) == 1 and single["rows"][0]["sequence"] is None, "Daily recovery failed")
+            print(f"Coach statement: 500 in {elapsed:.3f}s locally, 501 refused before filtering, single day OK.")
+
+        run(folder, clean, verify)
+
+        # A broken original quote on an excluded coach must not disappear behind
+        # the filter. Corrupt only the stopped throwaway fixture, never a saved club.
+        damage = b"""BEGIN;
+        SELECT set_config('club.tenant','1',true),set_config('club.venue','1',true),set_config('club.actor','guest',true);
+        WITH changed AS (
+            UPDATE club.receipt SET snapshot=snapshot-'version'
+            WHERE tenant=1 AND venue=1 AND version=1 AND entry_id=(
+                SELECT id FROM club.entry WHERE tenant=1 AND venue=1 AND coach_id=6 AND status='cancelled'
+                ORDER BY starts,id LIMIT 1
+            ) RETURNING version
+        ) SELECT count(*) AS missing FROM changed;
+        COMMIT;\n\n"""
+        result = subprocess.run(["postgres", "--single", "-D", folder / "data", "-j", "postgres"],
+                                input=damage, cwd=folder, env=clean, capture_output=True, timeout=30, check=True)
+        require(b'missing = "1"' in result.stdout and b"ERROR:" not in result.stderr, "Invalid broken quote fixture")
+
+        def verify_incomplete(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            owner = login(0)
+            query = {"actor": "owner", "action": "statement", "from": first.isoformat(), "day": first.isoformat()}
+            for body in (query, dict(query, coachId=5)):
+                require(post("/coach-pay", body, owner, 409) == {"error": "inconsistent"}, "Partial statement")
+            day = (first+timedelta(days=1)).isoformat()
+            other = post("/coach-pay", dict(query, day=day, **{"from": day}), owner)["report"]
+            require(other["total"]["recorded"] == 3125000, "Intact day missing")
+            print("Coach statement: broken historical quote refused before coach filter, intact day OK.")
+
+        run(folder, clean, verify_incomplete)
+
+
+if __name__ == "__main__":
+    check()
