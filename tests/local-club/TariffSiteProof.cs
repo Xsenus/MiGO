@@ -75,6 +75,7 @@ internal static class TariffSiteProof
         }
         foreach(var access in assignments.Values.Where(x=>x.Actor is "owner" or "admin"))
             await Register(access);
+        await CoachPayProof.Run(observer,assignments[a1].Session,assignments[a1].View,ct);
         var builder = WebApplication.CreateSlimBuilder(Array.Empty<string>());
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback,0));

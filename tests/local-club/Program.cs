@@ -135,6 +135,11 @@ if (init.PostgreSqlVersion.Major != 18 ||
 
 // Test controller only. A second process can block D2 while the HTTP
 // handlers still see a valid local assignment, device and page nonce.
+if (args is ["--staff-fixture", "past-lessons"] && Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
+{
+    await CoachPayProof.PastLessons(init);
+    return;
+}
 if (args is ["--staff-fixture", "pause" or "resume"] && Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
 {
     await using var q=new NpgsqlCommand("""
@@ -197,7 +202,7 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
     await Run(init, await tariffs.ReadToEndAsync());
-    foreach (var name in new[] { "identity.sql", "staff.sql", "d2.sql", "staff-roles.sql", "staff-devices.sql", "staff-reissue.sql" })
+    foreach (var name in new[] { "identity.sql", "staff.sql", "d2.sql", "staff-roles.sql", "staff-devices.sql", "staff-reissue.sql", "coach-pay.sql" })
     {
         using var resource = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!);
         await Run(init, await resource.ReadToEndAsync());
