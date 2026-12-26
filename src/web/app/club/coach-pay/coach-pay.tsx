@@ -37,7 +37,7 @@ function Owner({user}:{user:Staff}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const message = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLHeadingElement>(null);
-  const opening = useRef<HTMLElement|null>(null);
+  const opening = useRef<HTMLButtonElement|null>(null);
   const latest = useRef(0);
   const posting = useRef(false);
   const view = user.view;
@@ -114,8 +114,9 @@ function Owner({user}:{user:Staff}) {
     if (feedback && !busy) message.current?.focus();
   },[feedback,busy]);
 
-  function open(next:Panel) {
-    opening.current = document.activeElement as HTMLElement;
+  function open(next:Panel, trigger:HTMLButtonElement) {
+    // A pointer click in WebKit need not focus the button that opened the dialog.
+    opening.current = trigger;
     say(undefined);
     show(next);
     setHistory(data?.history ?? []);
@@ -275,23 +276,23 @@ function Owner({user}:{user:Staff}) {
                 <b>{amountLabel(row.posted?.amount ?? row.estimate.amount)}</b>
               </div>
               <button disabled={locked} aria-haspopup="dialog" aria-label={"Расчёт "+row.number}
-                onClick={()=>open({kind:"lesson",row})}>Расчёт</button>
+                onClick={e=>open({kind:"lesson",row},e.currentTarget)}>Расчёт</button>
             </article>)}
           </div>
         </section>
         <section className={s.rules} aria-labelledby="rules">
           <div className={s.line}><h2 id="rules">Правила на день</h2>
-            <button aria-haspopup="dialog" disabled={locked} onClick={()=>open({kind:"history"})}>История</button></div>
+            <button aria-haspopup="dialog" disabled={locked} onClick={e=>open({kind:"history"},e.currentTarget)}>История</button></div>
           {!active.length && <p className={s.note}>Правил пока нет. Задайте условия для клуба или одного тренера.</p>}
           {active.map(rule=><div key={rule.revision} className={s.rule}>
             <div className={s.line}><h3>{name(rule.coachId)}</h3>
-              <button disabled={locked} onClick={()=>open({kind:"rule",current:rule})}
+              <button disabled={locked} onClick={e=>open({kind:"rule",current:rule},e.currentTarget)}
                 aria-label={"Изменить правило · "+name(rule.coachId)} aria-haspopup="dialog">Изменить</button></div>
             <p className={s.note}>С {when(rule.from)} · Редакция {rule.revision}</p>
             <TermsSummary terms={rule.terms!}/>
           </div>)}
           <button disabled={locked} aria-haspopup="dialog" className={c.primary}
-            onClick={()=>open({kind:"rule"})}>Добавить правило</button>
+            onClick={e=>open({kind:"rule"},e.currentTarget)}>Добавить правило</button>
           <p className={s.note}>Для тренера с личными условиями действует его правило. Для остальных — общее.</p>
         </section>
       </div>}
