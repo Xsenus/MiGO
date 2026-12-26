@@ -15,6 +15,7 @@ from unittest.mock import patch
 from check_club_staff import customer_login, require_codes, staff_client
 from check_local_club import Club, choice, command, find, require, slot, visible
 from club_state import installation
+from check_play_coach import check_game, verify_game
 
 
 def check_roster(original, actual, *, extended=False):
@@ -106,8 +107,9 @@ def exercise(api, post, login):
     require(sum(bool(r.get("result")) for r in race) == 1, "Overlapping trainer race")
     game = command("create", date=next_day, start="18:00", court=2, coach=True, terms=dict(
         minimum=1, capacity=1, cutoffMinutes=60, fee=45000, seats=dict(order="fifo", minutes=15, rejoin=True)))
+    named = check_game(api, post, admin, one, two, game)
     post("/play", dict(actor="admin", run=api.run, command=game), admin)
-    require(any(b["game"] and b["coachId"] == 6 for b in post("", dict(actor="coach"), two)["calendar"]["bookings"]),
+    require(any(b["game"] and b["coachId"] == 6 and b["date"] == next_day and b["start"] == "18:00" for b in post("", dict(actor="coach"), two)["calendar"]["bookings"]),
             "Open Play ignored shift")
     post("/staff", dict(action="access", person=6, role="coach", revision=1, enabled=False), owner)
     require(not slot(api.read("player"), next_day, "11:00", 3)["withCoach"], "Suspended trainer available")
@@ -117,7 +119,7 @@ def exercise(api, post, login):
     original = post("/staff", dict(action="team"), owner)["members"]
     require(len(original) == 8 and next(m for m in original if m["person"] == 5)["hours"] == hours,
             "Unexpected starting roster")
-    return admin, first, receipt, original, api.headers["X-Club-Session"]
+    return admin, first, receipt, original, api.headers["X-Club-Session"], named
 
 
 @dataclass(frozen=True)
@@ -321,7 +323,7 @@ def check_staff_update(run, args, clean, repo, root, access, team, lessons, chec
     print("D2 3 to 5: prior policy, 3 roles, suspended coach, recovery, both schedules and paid receipt OK.")
 
 
-def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster, extra_codes, lesson, paid_tariff):
+def check_existing_links(run, args, clean, repo, root, codes, linked_codes, roster, extra_codes, lesson, paid_tariff, named):
     """Use only the synthetic club above. Exercise the real private issuer with no HTTP during maintenance."""
     launcher = sys.modules[run.__module__]
     marker = root / "state.json"
@@ -515,6 +517,7 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         require(team[6]["name"] == roster[6]["name"], "Different namesake fixture")
         access.extend([peers[0], peers[6]])
         api.read("player")
+        verify_game(api, post, login(2), named, other=True)
         require_codes(api, post, owner)
         customer_login(api, post, "player")
         initial = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
@@ -583,7 +586,7 @@ def check_state(run, options, clean, repo):
                 saved.extend(exercise(api, post, login))
                 paid_tariff = capture_tariff(api, post, login(0))
                 return
-            previous, first, receipt, roster, former = saved
+            previous, first, receipt, roster, former, named = saved
             api.headers["X-Club-Session"] = former
             api.post("player", statuses=(403,))
             status = post("/options", dict(actor="player", action="read"))
@@ -595,6 +598,7 @@ def check_state(run, options, clean, repo):
             login(5, 403)
             owner, admin, peer = login(0), login(2), login(3)
             verify_tariff(api, post, owner, paid_tariff)
+            verify_game(api, post, admin, named)
             guest = Club(port, key)
             guest_post, _ = staff_client(guest, access)
             customer_login(guest, guest_post, "guest")
@@ -695,6 +699,6 @@ def check_state(run, options, clean, repo):
             run(args, clean, root, state=config, verify=choices)
         print("D2 linked roles: namesake, A-B-A, old views, separate devices, revoke, rollback and restart OK.")
         require(marker.read_bytes() == original, "Restart rewrote settings")
-        check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1], extra, saved[2], paid_tariff)
+        check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1], extra, saved[2], paid_tariff, saved[5])
         print("Saved tariff: quote, audit, paid lesson, read-only receipt, old device, guest and second club OK.")
     print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, full roster, append, rollback and replay OK.")

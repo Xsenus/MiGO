@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MiGO.Api.Modules.LocalClub;
 using Xunit;
 
@@ -7,6 +8,33 @@ public sealed class PlayRulesTests
 {
     private static readonly DateTimeOffset Start = new(2027, 1, 1, 16, 0, 0, TimeSpan.FromHours(7));
     private static readonly PlayTerms Rules = new(2, 3, 50000, 60, new("fifo", 15, true));
+
+    [Fact]
+    public void CoachSelectionKeepsOriginalPlayCommandFingerprintWhenOmitted()
+    {
+        var original = new PlayCommand(Guid.NewGuid(), "create", null, null, "2027-01-01", "16:00",
+            2, true, Rules, null, null, null, false);
+        original.Validate("admin");
+        var legacy = new
+        {
+            original.Key, original.Action, original.Id, original.Revision, original.Date, original.Start,
+            original.Court, original.Coach, original.Terms, original.Offer, original.Nominee, original.Fee,
+            original.ShortWindow, original.Provider
+        };
+        Assert.Equal(JsonSerializer.Serialize(legacy), JsonSerializer.Serialize(original));
+        var named = original with { CoachId = 6 };
+        named.Validate("admin");
+        Assert.NotEqual(JsonSerializer.Serialize(original), JsonSerializer.Serialize(named));
+        Assert.NotEqual(JsonSerializer.Serialize(named), JsonSerializer.Serialize(named with { CoachId = 5 }));
+        Assert.Throws<ClubFailure>(() => named.Validate("player"));
+        Assert.Throws<ClubFailure>(() => (named with { Coach = false }).Validate("admin"));
+        Assert.Throws<ClubFailure>(() => (named with { CoachId = 0 }).Validate("admin"));
+        Assert.Throws<ClubFailure>(() => (named with { CoachId = -1 }).Validate("admin"));
+        var join = new PlayCommand(Guid.NewGuid(), "join", Guid.NewGuid(), 1, null, null,
+            null, null, null, null, null, Rules.Fee, null);
+        join.Validate("player");
+        Assert.Throws<ClubFailure>(() => (join with { CoachId = 6 }).Validate("player"));
+    }
 
     [Theory]
     [InlineData(1, "decision")]
