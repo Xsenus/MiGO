@@ -7,8 +7,10 @@ from check_local_club import Club, choice, require
 
 
 def staff_client(api, codes):
-    def post(path, body, who=None, expected=200, *, channel=None, pair=None):
+    def post(path, body, who=None, expected=200, *, channel=None, pair=None, recovery=None):
         headers = dict(api.headers)
+        if recovery is not None:
+            headers["X-Club-Recovery"] = recovery
         if channel is not None:
             headers["X-Club-Channel"] = channel
         if pair is not None:
@@ -28,6 +30,16 @@ def staff_client(api, codes):
                 return
             result = json.loads(r.read())
             require(r.status in (expected if isinstance(expected, tuple) else (expected,)), f"{path} {body.get('action')}: {r.status} expected {expected}")
+            if path == "/staff/recovery/client":
+                continuation = r.getheader("X-Club-Recovery")
+                require(not any(r.getheader("X-Club-" + name) for name in ("Staff", "View", "Session", "Channel"))
+                        and not r.getheader("Set-Cookie") and r.getheader("Cache-Control") == "no-store",
+                        "Recovery must not grant access")
+                if body.get("action") == "review" and r.status == 200:
+                    require(continuation and len(continuation) == 32 and continuation not in json.dumps(result),
+                            "Expected separate client continuation")
+                    return result, continuation
+                require(not continuation, "Unexpected continuation")
             ticket = r.getheader("X-Club-Channel")
             if path == "/staff/channel/request" and r.status == 200:
                 number = result["number"]

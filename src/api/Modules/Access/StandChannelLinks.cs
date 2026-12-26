@@ -63,6 +63,10 @@ internal sealed record StandVerifiedSignIn(Guid Tenant, Guid Challenge, StandExt
 internal sealed record StandVerifiedRecovery(Guid Tenant, Guid Challenge, StandExternalIdentity Identity,
     DateTimeOffset OccurredAt, DateTimeOffset ExpiresAt);
 
+// Identifies a client for an assignment preview only. It is not consent to issue a code.
+internal sealed record StandRecoveryReview(Guid Tenant, Guid Challenge, StandExternalIdentity Identity,
+    DateTimeOffset OccurredAt, DateTimeOffset ExpiresAt);
+
 internal sealed class StandChannelVerifier
 {
     private sealed record SignedLaunch(Guid EventId, StandExternalIdentity Identity,
@@ -103,6 +107,26 @@ internal sealed class StandChannelVerifier
         var signed = VerifyLaunch(tenant,$"signin_{challenge:N}",provider,installationId,initData);
         return signed is null ? null : new StandVerifiedSignIn(tenant,challenge,signed.Identity,
             signed.OccurredAt,signed.ExpiresAt);
+    }
+
+    // A client with no open staff device proves its profile before learning
+    // any assignments. The second launch is a different, explicit decision.
+    internal StandRecoveryReview? VerifyRecoveryReview(Guid tenant, Guid challenge,
+        StandIdentityProvider provider, Guid installation, string? initData)
+    {
+        if (challenge == Guid.Empty) return null;
+        var signed = VerifyLaunch(tenant,$"recover_view_{challenge:N}",provider,installation,initData);
+        return signed is null ? null : new StandRecoveryReview(tenant,challenge,signed.Identity,
+            signed.OccurredAt,signed.ExpiresAt);
+    }
+
+    internal StandVerifiedRecovery? VerifyClientReplacement(Guid tenant, Guid challenge, StandExternalIdentity expected,
+        string? initData)
+    {
+        if (challenge == Guid.Empty || !expected.Valid) return null;
+        var signed = VerifyLaunch(tenant,$"recover_new_{challenge:N}",expected.Provider,expected.InstallationId,initData);
+        return signed is null || signed.Identity!=expected ? null :
+            new StandVerifiedRecovery(tenant,challenge,expected,signed.OccurredAt,signed.ExpiresAt);
     }
 
     internal StandVerifiedRecovery? VerifyRecovery(Guid tenant, Guid challenge, StandExternalIdentity expected,

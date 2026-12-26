@@ -52,12 +52,53 @@ public sealed class StandChannelLinkTests
         internal bool Confirm(string? data) => Links.Confirm(A, Intent, Identity.Provider, Installation, data);
     }
 
+    [Theory]
+    [InlineData("Max", "coach")]
+    [InlineData("Telegram", "finance")]
+    [InlineData("Max", "admin")]
+    public void RecoveryClientProvesTheSameSubjectTwiceBeforeTheDeadline(string provider,string actor)
+    {
+        var f = new Fixture(Enum.Parse<StandIdentityProvider>(provider));
+        var target = new StaffSubject(actor,1,A.Scope.AccountId);
+        var config = new { Provider=provider, Tenant=A.Scope.TenantId, Installation, Key=Convert.ToHexString(f.Key),
+            Subjects=new Dictionary<long,Guid> { [User]=Subject },
+            Accounts=new Dictionary<Guid,StaffSubject> { [Subject]=target } };
+        var routes = new ClubRecoveryApprovals(JsonSerializer.Serialize(new[] {config}));
+        var end = Start.AddMinutes(1);
+        var first = Launch(f.Key,purpose:"recover_view_");
+        var consent = Launch(f.Key,purpose:"recover_new_");
+        Assert.True(routes.CanStart(provider));
+        Assert.False(routes.CanStart("Other"));
+        Assert.Null(routes.Review(provider,Intent,consent,Start,end,Start));
+        Assert.Null(routes.Review(provider,Intent,first,Start.AddTicks(1),end,Start.AddSeconds(1)));
+        Assert.Null(routes.Review(provider,Intent,first,Start,end,end));
+        var (proof,subject) = routes.Review(provider,Intent,first,Start,end,Start)!.Value;
+        Assert.Equal(target,subject);
+        Assert.True(routes.Replaces(proof,Intent,consent,Start,end.AddTicks(-1)));
+        Assert.False(routes.Replaces(proof,Intent,consent,Start,end));
+        Assert.False(routes.Replaces(proof,Intent,consent,Start.AddTicks(1),Start.AddSeconds(1)));
+        Assert.False(routes.Replaces(proof,Intent,first,Start,Start));
+        Assert.False(routes.Replaces(proof,Guid.NewGuid(),consent,Start,Start));
+        Assert.False(routes.Replaces(proof with {Tenant=B.Scope.TenantId},Intent,consent,Start,Start));
+        Assert.False(routes.Replaces(proof,Intent,Launch(f.Key,recovery:true),Start,Start));
+        Assert.Null(routes.Verify(A.Scope.TenantId,Intent,f.Identity,consent,Start,end,Start));
+        var owner = config with { Accounts = new() { [Subject]=target with {Actor="owner"} } };
+        Assert.Null(new ClubRecoveryApprovals(JsonSerializer.Serialize(new[] {owner}))
+            .Review(provider,Intent,first,Start,end,Start));
+        foreach (var malformed in new[] {
+            config with { Accounts = new() },
+            config with { Accounts = new() { [Guid.NewGuid()]=target } },
+            config with { Accounts = new() { [Subject]=target with {Account=Guid.Empty} } },
+            config with { Accounts = new() { [Subject]=target with {Actor="guest"} } } })
+            Assert.Throws<JsonException>(()=>new ClubRecoveryApprovals(JsonSerializer.Serialize(new[] {malformed})));
+    }
+
     // Independent issuer for a fixed synthetic example. Compose the canonical text explicitly.
     private static string Launch(byte[] key, string? date = null, string? user = Profile, Guid? nonce = null,
-        bool signIn = false, bool recovery = false)
+        bool signIn = false, bool recovery = false, string? purpose = null)
     {
         date ??= Start.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        var start = (recovery ? "recover_" : signIn ? "signin_" : "") + (nonce ?? Intent).ToString("N");
+        var start = (purpose ?? (recovery ? "recover_" : signIn ? "signin_" : "")) + (nonce ?? Intent).ToString("N");
         string text = $"auth_date={date}\nquery_id=Test=2\nsignature=extra\nstart_param={start}";
         if (user is not null) text += $"\nuser={user}";
         using var derive = new HMACSHA256("WebAppData"u8.ToArray());

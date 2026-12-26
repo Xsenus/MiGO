@@ -11,12 +11,29 @@ internal sealed class ClubRecoveryApprovals
 {
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record Registration(string Provider,Guid Tenant,Guid Installation,string Key,
-        Dictionary<long,Guid> Subjects)
+        Dictionary<long,Guid> Subjects, Dictionary<Guid,StaffSubject>? Accounts=null)
     {
         public override string ToString() => nameof(Registration);
     }
 
     private readonly StandChannelVerifier verifier;
+    private sealed record ClientRoute(Guid Tenant,Guid Installation,Dictionary<Guid,StaffSubject> Accounts);
+    private readonly Dictionary<string,ClientRoute> clients = new();
+
+    internal bool HasClients => clients.Count!=0;
+    internal bool CanStart(string provider) => clients.ContainsKey(provider);
+
+    internal (StandRecoveryReview Proof,StaffSubject Target)? Review(string provider,Guid request,string launch,
+        DateTimeOffset created,DateTimeOffset expires,DateTimeOffset now)
+    {
+        if (!clients.TryGetValue(provider,out var row) || now<created || now>=expires) return null;
+        var proof=verifier.VerifyRecoveryReview(row.Tenant,request,Enum.Parse<StandIdentityProvider>(provider),
+            row.Installation,launch);
+        if (proof is null || proof.OccurredAt<created || proof.OccurredAt>now || now>=proof.ExpiresAt ||
+            !row.Accounts.TryGetValue(proof.Identity.SubjectId,out var target) || target.Actor=="owner")
+            return null;
+        return (proof,target);
+    }
 
     internal ClubRecoveryApprovals(string json)
     {
@@ -31,10 +48,26 @@ internal sealed class ClubRecoveryApprovals
             if (row.Provider is not ("Max" or "Telegram") || row.Key is not { Length:64 } ||
                 !row.Key.All(char.IsAsciiHexDigit) || row.Subjects is not { Count:>0 })
                 throw new JsonException();
+            if (row.Accounts is { } accounts)
+            {
+                if (accounts.Count!=row.Subjects.Count || !row.Subjects.Values.All(accounts.ContainsKey) ||
+                    accounts.Values.Any(a=>a is not { Actor:"admin" or "finance" or "coach" or "owner",Person:>0 } ||
+                        a.Account==Guid.Empty) || accounts.Values.Select(a=>a.Account).Distinct().Count()!=accounts.Count ||
+                    accounts.Values.Select(a=>(a.Actor,a.Person)).Distinct().Count()!=accounts.Count)
+                    throw new JsonException();
+                clients.Add(row.Provider,new(row.Tenant,row.Installation,accounts));
+            }
             routes.Add(new(Enum.Parse<StandIdentityProvider>(row.Provider),row.Installation,row.Tenant,
                 TimeSpan.FromMinutes(1),Convert.FromHexString(row.Key),row.Subjects));
         }
         verifier = new(routes);
+    }
+
+    internal bool Replaces(StandRecoveryReview review,Guid request,string launch,DateTimeOffset created,DateTimeOffset now)
+    {
+        var proof=verifier.VerifyClientReplacement(review.Tenant,request,review.Identity,launch);
+        return proof is not null && created<=proof.OccurredAt && proof.OccurredAt<=now &&
+            now<proof.ExpiresAt && now<review.ExpiresAt;
     }
 
     internal bool Registered(Guid tenant,StandExternalIdentity identity) => verifier.Registered(tenant,identity);

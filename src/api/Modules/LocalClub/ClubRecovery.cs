@@ -61,9 +61,9 @@ internal sealed partial class ClubStore
     }
 
     private static async Task<ChannelRule> RecoveryPolicy(NpgsqlConnection c, VenueAccess access,
-        RecoveryCommand cmd,CancellationToken ct)
+        RecoveryCommand? cmd,CancellationToken ct)
     {
-        bool change = cmd.Action=="save";
+        bool change = cmd?.Action=="save";
         var tenant = access.Scope.Scope.TenantId;
         string gate = change ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
         await using (var hold = Query(c,$"SELECT {gate}(hashtextextended($1,0))","club:recovery:"+tenant.ToString("D")))
@@ -77,7 +77,7 @@ internal sealed partial class ClubStore
             if (!await r.ReadAsync(ct)) throw new ClubFailure("denied");
             rule = new(r.GetInt32(0),r.GetBoolean(1));
         }
-        if (!change) return rule;
+        if (!change || cmd is null) return rule;
         if (cmd.Revision!=rule.Revision) throw new ClubFailure("stale");
         if (cmd.Allowed==rule.Allowed) return rule;
         var next = new ChannelRule(checked(rule.Revision+1),cmd.Allowed!.Value);
@@ -119,6 +119,29 @@ internal sealed partial class ClubStore
         }
         else if (rows.Any(m=>m.Stamp!=primary)) throw new ClubFailure("stale");
         return (rows.ToArray(),primary);
+    }
+
+    private static async Task<IResult> FinishRecovery(NpgsqlTransaction tx,VenueAccess access,string provider,
+        Guid link,int policy,Guid primary,DateTimeOffset deadline,CancellationToken ct)
+    {
+        var c=tx.Connection!;
+        var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
+        var digest = SHA256.HashData(Encoding.ASCII.GetBytes(code));
+        // This write ends its own session. Check D2 at the last live point.
+        await RequireWebAccess(tx,access,ct,false);
+        await using var issue = Query(c,"SELECT club.recover_code($1,$2,$3,$4,$5,$6)",
+            provider,link,policy,primary,deadline,digest);
+        if (await issue.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("stale");
+        // Even a private, transaction-local authorization must be closed in D2
+        // before any replacement is committed. A missing row fails closed.
+        await using var closed = Query(c,"""
+            SELECT revoked_at IS NOT NULL AND clock_timestamp()<$4
+            FROM migo_session_store.verified_session
+            WHERE tenant_id=$1 AND account_id=$2 AND session_id=$3
+            """,access.Scope.Scope.TenantId,access.Scope.SubjectId,access.Session,deadline);
+        if (await closed.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("stale");
+        await tx.CommitAsync(ct);
+        return Results.Json(new { code });
     }
 
     // Account, installation and expected profile always come from D2.
@@ -199,15 +222,7 @@ internal sealed partial class ClubStore
                 signed.Challenge!=cmd.Request || signed.OccurredAt>now || now>=signed.ExpiresAt)
                 throw new ClubFailure("stale");
             var deadline = signed.ExpiresAt<entry.Expires ? signed.ExpiresAt : entry.Expires;
-            var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
-            var digest = SHA256.HashData(Encoding.ASCII.GetBytes(code));
-            // This write ends its own session. Check D2 at the last live point.
-            await RequireWebAccess(tx,access,ct,false);
-            await using var issue = Query(c,"SELECT club.recover_code($1,$2,$3,$4,$5,$6)",
-                cmd.Provider!,entry.Link,rule.Revision,primary,deadline,digest);
-            if (await issue.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("stale");
-            await tx.CommitAsync(ct);
-            return Results.Json(new { code });
+            return await FinishRecovery(tx,access,cmd.Provider!,entry.Link,rule.Revision,primary,deadline,ct);
         }
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
         catch (ClubFailure e)

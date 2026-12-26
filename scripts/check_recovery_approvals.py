@@ -31,10 +31,13 @@ class TestChannels:
             items = [p for p in profiles if p["provider"] == provider]
             tenant, = {p["tenant"] for p in items}
             installation, = {p["installation"] for p in items}
-            require({p["person"] for p in items} in ({2, 4}, {5, 6, 9}), "Unexpected coach directory")
+            require({p["person"] for p in items if p["actor"] == "coach"} in ({2, 4}, {5, 6, 9}),
+                    "Unexpected coach directory")
             self.users[provider] = {p["person"]: p["user"] for p in items}
             registrations.append(dict(Provider=provider, Tenant=tenant, Installation=installation,
-                                      Key=key.hex(), Subjects={p["user"]: p["subject"] for p in items}))
+                                      Key=key.hex(), Subjects={p["user"]: p["subject"] for p in items},
+                                      Accounts={p["subject"]: dict(Actor=p["actor"], Person=p["person"],
+                                                                  Account=p["account"]) for p in items}))
         return json.dumps(registrations)
 
     def launch(self, provider, review, person=4, purpose="recover_", issued=None):
@@ -43,6 +46,8 @@ class TestChannels:
             # First representable auth_date on or after the preview, using the
             # database's advertised one-minute window. Never send a future tick.
             tick = int(datetime.fromisoformat(review["expires"]).timestamp()) - 59
+            if "notBefore" in review:
+                tick = int(datetime.fromisoformat(review["notBefore"]).timestamp()) + 1
             delay = tick - time.time()
             require(delay <= 1.1, "Unexpected preview lifetime")
             if delay > 0:
@@ -101,7 +106,23 @@ def check_approvals(run, options, clean):
         preview = dict(link, action="preview", version=bind())
         update = dict(actor="owner", action="save", allowed=True, revision=1, code=codes[0])
         post(path, preview, coach, 403)
+        local = path + "/client"
+
+        def begin():
+            first = post(local, dict(action="start", provider=provider))
+            require(set(first) == {"request", "expires"}, "Unexpected information before proof")
+            return first
+
+        def client_review(first, person=4, source=client, purpose="recover_view_"):
+            return dict(action="review", **source.launch(provider, first, person=person, purpose=purpose))
+
+        post(local, client_review(begin()), expected=403)
         post(path, update, owner)
+        post(local, client_review(begin(), person=1), expected=403)
+        post(local, client_review(begin(), person=2), expected=403)
+        post(local, client_review(begin(), purpose="recover_"), expected=403)
+        if index:
+            post(local, client_review(begin(), source=channels[0]), expected=403)
 
         def start():
             result = post(path, preview, coach)
@@ -179,9 +200,81 @@ def check_approvals(run, options, clean):
         post("/staff", dict(signin, code=codes[3]), expected=403)
         post("/staff", dict(action="current"), other)
         fresh = post("/staff", dict(signin, code=issued[0]["code"]))
-        post("/report", dict(actor="finance"), post("/staff", dict(signin, assignment="finance", code=issued[0]["code"])))
+        reader = post("/staff", dict(signin, assignment="finance", code=issued[0]["code"]))
+        post("/report", dict(actor="finance"), reader)
+        post("/staff", dict(action="logout"), reader)
         require(post("", dict(actor="coach"), fresh)["calendar"]["bookings"] == original, "Lesson changed")
         print(f"{provider}: separate channel, approval and issuance races, D2 roles, other coach and lesson OK.")
+
+        # Restore from a separate client after closing *every* device of this person.
+        # Channel login is still disabled and no role is selected by the caller.
+        post("/staff", dict(action="logout"), fresh)
+
+        def inspect(finance_enabled=True):
+            cmd = client_review(begin())
+            post(local, dict(cmd, actor="coach"), expected=400)
+            post(local, cmd, other, 403)
+            details, ticket = post(local, cmd)
+            post(local, cmd, expected=403)
+            require(set(details) == {"members", "expires", "notBefore", "request"}
+                    and details["members"] == [dict(role="coach", enabled=True), dict(role="finance", enabled=finance_enabled)]
+                    and details["request"] != cmd["request"], "Unexpected review")
+            return details, ticket
+
+        def consent(details, person=4, purpose="recover_new_"):
+            return dict(action="replace", confirmed=True, **client.launch(provider, details, person, purpose))
+
+        details, ticket = inspect()
+        post(local, dict(action="cancel", request=details["request"]), recovery=ticket)
+        post(local, consent(details), recovery=ticket, expected=403)
+        details, ticket = inspect()
+        post(local, consent(details, purpose="recover_"), recovery=ticket, expected=403)
+        details, ticket = inspect()
+        post(local, consent(details, person=2), recovery=ticket, expected=403)
+        details, ticket = inspect()
+        post(path, dict(update, revision=4, allowed=False), owner)
+        post(path, dict(update, revision=5), owner)
+        post(local, consent(details), recovery=ticket, expected=409)
+
+        details, ticket = inspect()
+        final = consent(details)
+        post(local, dict(final, confirmed=False), recovery=ticket, expected=400)
+        post(local, final, expected=400)
+        post(local, final, recovery=uuid4().hex, expected=403)
+        outcomes = compete(lambda: post(local, final, recovery=ticket, expected=(200, 403)))
+        replacements = [r for r in outcomes if "code" in r]
+        require(len(replacements) == 1 and set(replacements[0]) == {"code"}
+                and re.fullmatch(r"[a-f0-9]{24}", replacements[0]["code"]), "Expected one client replacement")
+        post(local, final, recovery=ticket, expected=403)
+        post("/staff", dict(signin, code=issued[0]["code"]), expected=403)
+        new_code = replacements[0]["code"]
+        restored = post("/staff", dict(signin, code=new_code))
+        reporting = post("/staff", dict(signin, assignment="finance", code=new_code))
+        require(post("", dict(actor="coach"), restored)["calendar"]["bookings"] == original, "Restored lesson changed")
+        post("/report", dict(actor="finance"), reporting)
+        for actor, device in (("coach", restored), ("finance", reporting)):
+            require(post("/staff/devices", dict(actor=actor, action="list"), device)["others"] == [],
+                    "Unexpected extra device after client recovery")
+        post("/staff", dict(action="current"), other)
+        print(f"{provider}: signed channel recovery with no previous device, consent, two roles and lesson OK.")
+
+        details, ticket = inspect()
+        post("/staff", dict(pause, revision=3), owner)
+        post(local, consent(details), recovery=ticket, expected=409)
+        post("/staff", dict(action="current"), reporting, 403)
+        post("/staff", dict(action="current"), restored)
+        details, ticket = inspect(finance_enabled=False)
+        final = consent(details)
+        replacement = post(local, final, recovery=ticket)
+        require(set(replacement) == {"code"} and replacement["code"] != new_code, "Missing replacement")
+        post("/staff", dict(action="current"), restored, 403)
+        latest = dict(signin, code=replacement["code"])
+        post("/staff", dict(latest, assignment="finance"), expected=403)
+        resumed = post("/staff", latest)
+        require(post("", dict(actor="coach"), resumed)["calendar"]["bookings"] == original, "Lesson changed")
+        post("/staff", dict(pause, revision=4, enabled=True), owner)
+        post("/report", dict(actor="finance"), post("/staff", dict(latest, assignment="finance")))
+        print(f"{provider}: changed role rejected, paused role remained paused until owner reinstatement.")
 
     for index, client in enumerate(channels):
         with TemporaryDirectory(prefix="migo-independent-recovery-") as directory:
