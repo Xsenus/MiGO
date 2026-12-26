@@ -2,6 +2,7 @@
 // can return the independent confirmation. The browser never sees its proof.
 const {chromium,webkit,expect}=require("@playwright/test");
 const {AxeBuilder}=require("@axe-core/playwright");
+const {readRequest}=require("./read-request.cjs");
 const {createInterface}=require("node:readline");
 const path=require("node:path");
 const assert=require("node:assert/strict");
@@ -37,7 +38,8 @@ async function scenario(engine,width,provider,code,lines){
           && active.bottom>Math.max(0,bounds.top) && active.top<Math.min(innerHeight,bounds.bottom);
       }),"Dialog overflow or lost focus");
       if(process.env.CLUB_SCREENSHOTS)
-        await page.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"link-"+state+"-"+width+".png")});
+        await page.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"link-"+state+"-"+width+".png"),
+          mask:[row.locator("textarea:visible")],maskColor:"#505954"});
       const {violations}=await new AxeBuilder({page}).analyze();
       if(violations.length) console.error("axe",state,violations.map(v=>v.id));
       assert.deepEqual(violations.map(v=>v.id),[]);
@@ -63,6 +65,7 @@ async function scenario(engine,width,provider,code,lines){
     await audit("pending");
     await button("Отменить запрос для "+label).press("Enter");
     await expect(result).toContainText("отменён");
+    await expect(row.locator("textarea")).toHaveCount(0);
     const started=page.waitForResponse(r=>r.url()===base+"/links" && r.request().postDataJSON().action==="start");
     await start.press("Enter");
     const channel=(await (await started).json()).channels.find(v=>v.provider===provider);
@@ -101,12 +104,14 @@ async function scenario(engine,width,provider,code,lines){
     await check.focus();
     await audit("zoom");
     await page.setViewportSize({width,height:820});
-    process.stdout.write("LINK "+JSON.stringify({provider,intent:channel.intent})+"\n");
+    const intent=await readRequest(page,row,label,channel.intent,()=>audit("request"));
+    process.stdout.write("LINK "+JSON.stringify({provider,intent})+"\n");
     assert.equal((await lines.next()).value,"accepted");
     await check.press("Enter");
     await expect(result).toContainText(label+" привязан");
     await expect(result).toBeFocused();
     await expect(check).toHaveCount(0);
+    await expect(row.locator("textarea")).toHaveCount(0);
     await expect(result).toBeInViewport({ratio:1});
     await expect(button("Отключить "+label)).toBeVisible();
     await audit("confirmed");

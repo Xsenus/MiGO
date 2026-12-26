@@ -292,7 +292,10 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
 
             if verify:
                 publish()
-                verify(api_port, key)
+                if getattr(args, "channel_lab", False):
+                    verify(api_port, key, api.poll)
+                else:
+                    verify(api_port, key)
                 return
             if staff_check:
                 from check_club_staff import check_staff
@@ -347,6 +350,7 @@ def clean_environment():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--channel-lab", action="store_true", help="Start a disposable club and interactive test client")
     parser.add_argument("--channel-links", action="store_true", help="Enable synthetic Telegram/MAX consent on creation")
     parser.add_argument("--staff-channel-login", action="append", metavar="CHANNEL/ROLE/MODE",
                         choices=[f"{p}/{r}/{m}" for p in ("Telegram", "Max")
@@ -373,6 +377,8 @@ if __name__ == "__main__":
     parser.add_argument("--recovery-web-check", action="store_true", help="Exercise two browsers and a separate test client")
     parser.add_argument("--recovery-client-web-check", action="store_true", help="Verify recovery after signing out")
     options = parser.parse_args()
+    if options.channel_lab and len(sys.argv) != 2:
+        parser.error("--channel-lab runs separately")
     if options.recovery_client_web_check and len(sys.argv) != 2:
         parser.error("--recovery-client-web-check runs separately")
     if options.recovery_web_check and len(sys.argv) != 2:
@@ -418,14 +424,20 @@ if __name__ == "__main__":
     if not subprocess.check_output(["initdb", "--version"], env=clean).startswith(b"initdb (PostgreSQL) 18."):
         raise RuntimeError("PostgreSQL 18 required")
     try:
+        if options.channel_lab:
+            from channel_lab import run_lab
+            run_lab(run, options, clean, ROOT, web_server, port(), staff_roster)
+            raise SystemExit(0)
         if options.recovery_web_check or options.recovery_client_web_check:
             from check_recovery_web import check_web
             check_web(run, options, clean, ROOT, web_server, port())
             raise SystemExit(0)
         if options.recovery_check or options.channel_check or options.check and not options.database_only:
             from check_channel_client import check_client_login
+            from check_channel_lab import check_lab
             from check_recovery_approvals import check_approvals
             from check_recovery_restart import check_restart
+            check_lab(run, options, clean, ROOT, staff_roster)
             check_client_login(run, options, clean, ROOT)
             check_approvals(run, options, clean)
             check_restart(run, options, clean, ROOT)
