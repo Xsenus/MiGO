@@ -260,7 +260,9 @@ export default function Club() {
                 </div>
                 <button type="button" disabled={offline} onClick={club.checkPending}>Проверить результат</button>
                 {club.missing && <button type="button" disabled={offline} onClick={club.retry}>Повторить запрос</button>}
-              </> : <>
+              </> : notice?.shifted && draft.date ? (
+                <p>{notice.text} Показываем {day(draft.date)}.</p>
+              ) : <>
                 <p>{notice?.text}</p>
                 {notice?.error
                   ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>
