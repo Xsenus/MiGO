@@ -163,7 +163,7 @@ CREATE TRIGGER capture_booking_refund AFTER INSERT ON club.refund_ack
     FOR EACH ROW EXECUTE FUNCTION club.capture_refund();
 
 -- Use the same evidence in both reports and the worker. One row per order even on repeated callbacks.
--- The owner is subject to forced RLS. Only the internal report role may read these columns.
+-- The owner is subject to forced RLS. Only internal reporting projections may read these columns.
 CREATE VIEW club.payment_evidence WITH (security_barrier=true) AS
     SELECT o.tenant,o.venue,o.kind,o.entry_id,o.item_id,o.customer,o.request_id,o.revision,
         o.provider,o.amount,o.returned,

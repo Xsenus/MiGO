@@ -83,6 +83,9 @@ internal static class ClubEndpoints
         });
         var staff = app.Services.GetRequiredService<ClubStaff>();
         if (staff.Enabled)
+            routes.MapPost("/coach-pay", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.CoachPay(http,run,ct)).ExcludeFromDescription();
+        if (staff.Enabled)
             routes.MapPost("/staff", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.Staff(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
                 .ExcludeFromDescription();

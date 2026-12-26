@@ -42,13 +42,19 @@ internal sealed record RateBand(DateOnly From, DateOnly Through, int[] Days, int
 }
 
 internal sealed record ClubRate(Guid Id, RateBand Band);
+internal sealed record TariffBaseline(long Day,long Evening,int EveningFrom,long Coach);
 internal sealed record TariffSheet(int Revision, ClubRate[] Rules)
 {
+    internal TariffBaseline? HistoricalBase { get; init; }
+
     internal (long Court,long Coach) Quote(DateTimeOffset local, int court)
     {
         var date = DateOnly.FromDateTime(local.Date);
         var match = Rules.SingleOrDefault(r => r.Band.Matches(date,local.Hour,court));
-        return match is null ? (ClubRules.Price(local),ClubRules.Coaching) : (match.Band.Price,match.Band.Coach);
+        if (match is not null) return (match.Band.Price,match.Band.Coach);
+        return HistoricalBase is { } saved
+            ? (local.Hour < saved.EveningFrom ? saved.Day : saved.Evening,saved.Coach)
+            : (ClubRules.Price(local),ClubRules.Coaching);
     }
 
     internal long Total(DateTimeOffset local, int court, bool coach)

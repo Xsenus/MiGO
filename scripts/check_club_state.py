@@ -116,7 +116,18 @@ def exercise(api, post, login):
     original = post("/staff", dict(action="team"), owner)["members"]
     require(len(original) == 8 and next(m for m in original if m["person"] == 5)["hours"] == hours,
             "Unexpected starting roster")
-    return admin, first, receipt, original, api.headers["X-Club-Session"]
+    # Keep one posted cancellation, including its original rule and command, across restarts.
+    rule = command("set", actor="owner", run=api.run, revision=0,
+                   terms=dict(lesson=dict(kind="percent", value=5000), cancellation=dict(kind="fixed", value=7000)),
+                   **{"from": day})
+    post("/coach-pay", rule, owner)
+    record = command("record", actor="owner", run=api.run, day=day, revision=1, entry=accepted["id"],
+                     version=accepted["version"]+1, sequence=0, amount=7000)
+    post("/coach-pay", record, owner)
+    audit = dict(action="journal", actor="owner", entry=accepted["id"])
+    journal = post("/coach-pay", audit, owner)["journal"]
+    require(len(journal) == 1 and journal[0]["amount"] == 7000, "Original cancellation missing")
+    return admin, first, receipt, original, api.headers["X-Club-Session"], (rule, record, audit, journal)
 
 
 def linked_roles(post, owner, admin, code, namesake, saved):
@@ -400,7 +411,7 @@ def check_state(run, options, clean, repo):
             if not saved:
                 saved.extend(exercise(api, post, login))
                 return
-            previous, first, receipt, roster, former = saved
+            previous, first, receipt, roster, former, accrual = saved
             api.headers["X-Club-Session"] = former
             api.post("player", statuses=(403,))
             require(post("/options", dict(actor="player", action="read"))["signedIn"] is None, "Restored player ticket")
@@ -408,6 +419,14 @@ def check_state(run, options, clean, repo):
             post("/staff", dict(action="current"), previous, 403)
             login(5, 403)
             owner, admin, peer = login(0), login(2), login(3)
+            rule, record, audit, journal = accrual
+            post("/coach-pay", audit, admin, 403)
+            for operation in (rule, record):
+                post("/coach-pay", operation, owner, 409)
+                require(post("/coach-pay", dict(operation, run=api.run), owner)["saved"] == 1,
+                        "A saved operation was not recovered")
+            require(post("/coach-pay", audit, owner)["journal"] == journal, "Accrual history changed on restart")
+            print("Coach pay restart: previous run rejected, current replay, formula and posting unchanged.")
             check_roster(roster, post("/staff", dict(action="team"), owner)["members"], extended=extended)
             calendar = api.read("player")
             require(find(calendar, receipt)["coachId"] == 5, "Lost assignment")

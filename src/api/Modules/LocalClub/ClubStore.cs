@@ -161,16 +161,20 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         return keys.ToArray();
     }
 
-    private static async Task LockResources(NpgsqlConnection c, ClubEntry? old, ClubCommand cmd, CancellationToken ct)
+    internal static async Task LockResources(NpgsqlConnection c, ClubEntry? old, ClubCommand cmd, CancellationToken ct)
         => await LockKeys(c, ResourceKeys(old, cmd), ct);
 
-    private static async Task LockKeys(NpgsqlConnection c, int[] keys, CancellationToken ct)
+    private static Task LockKeys(NpgsqlConnection c, int[] keys, CancellationToken ct)
+        => LockKeys(c, ClubSite.Home, keys, ct);
+
+    private static async Task LockKeys(NpgsqlConnection c, ClubSite site, int[] keys, CancellationToken ct)
     {
         await using var resources = new NpgsqlCommand("""
-            SELECT pg_advisory_xact_lock(hashtext('club:1:1'), resource)
+            SELECT pg_advisory_xact_lock(hashtext($2), resource)
             FROM unnest($1::integer[]) AS claims(resource) ORDER BY resource
             """, c);
         resources.Parameters.AddWithValue(keys);
+        resources.Parameters.AddWithValue(FormattableString.Invariant($"club:{site.Tenant}:{site.Venue}"));
         await resources.ExecuteNonQueryAsync(ct);
     }
 
@@ -257,6 +261,14 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         }
         if (cmd.Action is "book" or "move" or "repair")
             await ClaimOffer(c, next.Starts, next.Court, next.Coach, cmd.Invitation, ct);
+        var result = await SaveEntry(c,cmd,old,next,provider,sheet,fingerprint,ct);
+        await CommitWeb(tx,admission,ct);
+        return result;
+    }
+
+    internal static async Task<ClubResult> SaveEntry(NpgsqlConnection c, ClubCommand cmd, ClubEntry? old,
+        ClubEntry next, string? provider, TariffSheet? sheet, byte[] fingerprint, CancellationToken ct)
+    {
         var sql = old is null ? """
             INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer,coach_id)
             VALUES(1,1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING number
@@ -292,7 +304,6 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         audit.Parameters.AddWithValue(next.Id);
         audit.Parameters.AddWithValue(sheet?.Revision ?? 0);
         if (await audit.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("denied");
-        await CommitWeb(tx,admission,ct);
         return new(next.Id, ClubEntry.Reference(number), next.Version);
     }
 }
