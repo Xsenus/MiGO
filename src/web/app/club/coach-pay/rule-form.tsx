@@ -40,7 +40,7 @@ function RateFields({title,field,rate,optional=false,problem}:{
 
 type RuleProps = {
   day:string; today:string; trainers:Trainer[]; current?:Policy; busy:boolean;
-  review:(action:string, fields:object, title:string, detail:string, terms?:Terms)=>void;
+  review:(trigger:HTMLElement|null, action:string, fields:object, title:string, detail:string, terms?:Terms)=>void;
   name:(coach:number|null)=>string;
 };
 
@@ -66,7 +66,7 @@ export function RuleForm({day,today,trainers,current,busy,review,name}:RuleProps
       if (!lesson) throw new Error("lesson");
       const terms = {lesson,trigger:data.get("trigger") as Terms["trigger"],cancellation:parse("cancellation"),noShow:parse("noShow")};
       setProblem("");
-      review("set",{coachId,from,terms},"Сохранить правило",name(coachId)+" · с "+when(from),terms);
+      review((e.nativeEvent as SubmitEvent).submitter,"set",{coachId,from,terms},"Сохранить правило",name(coachId)+" · с "+when(from),terms);
     } catch (error) {
       const field = error instanceof Error ? error.message : "lesson";
       setProblem(field);
@@ -102,7 +102,7 @@ export function RuleForm({day,today,trainers,current,busy,review,name}:RuleProps
       <div className={s.actions}>
         <button className={c.primary} type="submit">Проверить правило</button>
         {current && old && target===current.coachId && <button className={c.cancel} type="button" disabled={!from || from<today || from>plus(today,365)}
-          onClick={()=>review("stop",{from,coachId:current.coachId},"Остановить правило",
+          onClick={e=>review(e.currentTarget,"stop",{from,coachId:current.coachId},"Остановить правило",
             name(current.coachId)+" · с "+when(from)+". "+(current.coachId ?
               "С этой даты действует общее правило клуба, если оно задано." : "Персональные правила сохранятся."))}>
           Остановить правило

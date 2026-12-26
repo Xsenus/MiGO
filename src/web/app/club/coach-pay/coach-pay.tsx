@@ -39,6 +39,7 @@ function Owner({user}:{user:Staff}) {
   const message = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLHeadingElement>(null);
   const opening = useRef<HTMLButtonElement|null>(null);
+  const reviewTrigger = useRef<HTMLElement|null>(null);
   const latest = useRef(0);
   const posting = useRef(false);
   const view = user.view;
@@ -49,6 +50,7 @@ function Owner({user}:{user:Staff}) {
   function close(focus = true) {
     ++latest.current;
     say(undefined);
+    reviewTrigger.current=null;
     dialog.current?.close();
     show(undefined);
     check(undefined);
@@ -112,7 +114,12 @@ function Owner({user}:{user:Staff}) {
   useLayoutEffect(()=>{
     if (panel) {
       if (!dialog.current?.open) dialog.current?.showModal();
-      prompt.current?.focus();
+      const trigger=reviewTrigger.current;
+      if (!review && trigger?.isConnected && !trigger.matches(":disabled")) {
+        trigger.focus();
+      } else {
+        prompt.current?.focus();
+      }
     }
   },[panel,review]);
 
@@ -170,9 +177,10 @@ function Owner({user}:{user:Staff}) {
     }
   }
 
-  function reviewChange(action:string, fields:object, title:string, detail:string, terms?:Terms) {
+  function reviewChange(trigger:HTMLElement|null, action:string, fields:object, title:string, detail:string, terms?:Terms) {
     if (busy || !data) return;
     say(undefined);
+    reviewTrigger.current=trigger;
     check({body:{action,key:crypto.randomUUID(),run:data.run,revision:data.revision,...fields},title,detail,terms});
   }
 
@@ -219,10 +227,10 @@ function Owner({user}:{user:Staff}) {
   }
 
   const item = panel?.kind==="lesson" ? panel.row : undefined;
-  function post(row:Entry, action:string, title:string, amount:number) {
+  function post(trigger:HTMLElement|null, row:Entry, action:string, title:string, amount:number) {
     if (!data) return;
     const before = row.posted ? "Было "+price(row.posted.amount)+". "+reasons[reason as keyof typeof reasons]+". " : "";
-    reviewChange(action,{day:data.day,entry:row.id,version:row.version,sequence:row.posted?.sequence ?? 0,
+    reviewChange(trigger,action,{day:data.day,entry:row.id,version:row.version,sequence:row.posted?.sequence ?? 0,
       amount,...(action==="correct" ? {reason} : {})},title,
       name(row.coachId)+" · "+row.number+" · "+when(data.day)+" в "+row.start+". "+before+"Итог "+price(amount)+".");
   }
@@ -347,12 +355,12 @@ function Owner({user}:{user:Staff}) {
             <p>{reasons[item.estimate.reason]} · По правилу {amountLabel(item.estimate.amount)}</p>
             {item.estimate.ruleRevision && <p className={s.note}>Редакция правила {item.estimate.ruleRevision}</p>}
             {item.canRecord && item.estimate.amount!==null && <button disabled={busy} className={c.primary}
-              onClick={()=>post(item,"record","Подтвердить начисление",item.estimate.amount!)}>
+              onClick={e=>post(e.currentTarget,item,"record","Подтвердить начисление",item.estimate.amount!)}>
               Начислить {price(item.estimate.amount)}</button>}
             {!item.posted && !item.canRecord && item.estimate.amount!==null &&
               <p className={s.note}>Подтверждение станет доступно после окончания занятия.</p>}
             {item.noShowAmount!==null && <button disabled={busy}
-              onClick={()=>post(item,"record_no_show","Подтвердить неявку и начисление",item.noShowAmount!)}>
+              onClick={e=>post(e.currentTarget,item,"record_no_show","Подтвердить неявку и начисление",item.noShowAmount!)}>
               Неявка · {price(item.noShowAmount)}</button>}
             {item.posted && logs.length>0 && <>
               <h3>{item.posted.reason==="void" ? "Аннулировано" : "Подтверждено"} {price(item.posted.amount)}</h3>
@@ -364,7 +372,7 @@ function Owner({user}:{user:Staff}) {
                     "Укажите новую сумму от 0 до 1 000 000 ₽ с точностью до копейки.",error:true});
                   return;
                 }
-                post(item,"correct","Сохранить исправление",value);
+                post((e.nativeEvent as SubmitEvent).submitter,item,"correct","Сохранить исправление",value);
               }}>
                 <label>Причина исправления<select value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}>
                   <option value="rate_error">Исправление суммы</option>

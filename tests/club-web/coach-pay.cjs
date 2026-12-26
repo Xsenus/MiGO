@@ -104,6 +104,8 @@ async function check(engine,width,index) {
     await press("Проверить правило");
     await expect(field("lessonValue")).toBeFocused();
     await expect(dialog.getByRole("alert")).toContainText("100 %");
+    await expect(field("lessonValue")).toHaveAccessibleDescription(/100 %/);
+    await expect(field("lessonValue")).toHaveAttribute("aria-invalid","true");
     await audit("invalid");
     await p.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -119,16 +121,29 @@ async function check(engine,width,index) {
     await field("lesson").selectOption("percent");
     await field("lessonValue").fill("50");
     await field("cancellation").selectOption("fixed");
+    await field("cancellationValue").fill("1000000,01");
+    await press("Проверить правило");
+    await expect(field("cancellationValue")).toBeFocused();
+    await expect(field("cancellationValue")).toHaveAccessibleDescription(/1 000 000/);
+    await expect(field("cancellationValue")).toHaveAttribute("aria-invalid","true");
+    await expect(dialog.getByRole("alert")).toBeInViewport();
     await field("cancellationValue").fill("153");
     await field("noShow").selectOption("fixed");
+    await field("noShowValue").fill("0");
+    await press("Проверить правило");
+    await expect(field("noShowValue")).toBeFocused();
+    await expect(field("noShowValue")).toHaveAccessibleDescription(/1 000 000/);
+    await expect(field("cancellationValue")).toHaveAttribute("aria-invalid","false");
+    await expect(dialog.getByRole("alert")).toBeInViewport();
     await field("noShowValue").fill("37,50");
     await press("Проверить правило");
     await expect(dialog).toContainText("50 % от работы тренера");
     await p.keyboard.press("Escape");
     await expect(field("noShowValue")).toHaveValue("37,50");
-    await expect(dialog.getByRole("heading",{level:2})).toBeFocused();
+    await expect(button("Проверить правило")).toBeFocused();
+    await expect(button("Проверить правило")).toBeInViewport();
     await audit("form");
-    await press("Проверить правило");
+    await p.keyboard.press("Enter");
     await audit("review");
     await p.route(api,async route=>{
       const body=route.request().postDataJSON();
@@ -174,6 +189,10 @@ async function check(engine,width,index) {
     await expect(button("Расчёт "+number)).toBeFocused();
     await press("Расчёт "+number);
     await dialog.getByRole("button",{name:/Начислить 153/}).click();
+    await button("Назад").click();
+    const record=dialog.getByRole("button",{name:/Начислить 153/});
+    await expect(record).toBeFocused();
+    await p.keyboard.press("Enter");
     await press("Подтвердить начисление");
     await expect(dialog.getByRole("alert")).toBeFocused();
     await press("Повторить тот же запрос");
@@ -184,6 +203,11 @@ async function check(engine,width,index) {
     await press("Расчёт "+number);
     await dialog.getByLabel("Новая сумма").fill("125");
     await press("Проверить исправление");
+    await expect(dialog).toContainText("Было 153");
+    await p.keyboard.press("Escape");
+    await expect(button("Проверить исправление")).toBeFocused();
+    await expect(dialog.getByLabel("Новая сумма")).toHaveValue("125");
+    await p.keyboard.press("Enter");
     await expect(dialog).toContainText("Было 153");
     // Both owners reviewed sequence 1. Hold the first real response after commit.
     const other=await b.newPage({locale:"ru-RU",viewport:{width:820,height:900}});
@@ -286,6 +310,9 @@ async function check(engine,width,index) {
       await p.getByRole("button",{name:/Изменить правило/}).click();
       await expect(field("coach")).toBeDisabled();
       await press("Остановить правило");
+      await p.keyboard.press("Escape");
+      await expect(button("Остановить правило")).toBeFocused();
+      await p.keyboard.press("Enter");
       const peer=await b.newPage({locale:"ru-RU",viewport:{width:820,height:900}});
       await login(peer,1);
       await peer.getByRole("link",{name:/Начисления тренерам/}).click();
