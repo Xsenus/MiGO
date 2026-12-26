@@ -18,6 +18,7 @@ import s from "./staff.module.css";
 type Member = { person: number; role: Staff["actor"]; name: string; enabled: boolean; revision: number; self: boolean;
   hours?: number[]; scheduleVersion?: number };
 const home = "/club/staff";
+const newCodeLogin = "Код заменён. Войдите с новым личным кодом.";
 const checkSessions = "Проверьте список входов. Откройте «Мои сеансы» заново.";
 const checkSettings = "Проверьте правила входа. Откройте «Вход сотрудников» заново.";
 const checkLinks = "Проверьте статус привязки. Откройте «Мессенджеры» заново.";
@@ -45,6 +46,7 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
   const [notice, setNotice] = useState(message);
   const channelRules = useContext(ChannelRules);
   const [alternate, setAlternate] = useState(false);
+  const [help, setHelp] = useState(false);
   const returnToCode = useRef(false);
   useEffect(() => {
     if (!alternate && returnToCode.current) {
@@ -61,6 +63,11 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (message) input.current?.focus(); }, [message]);
   useEffect(() => { if (retryFocus.current && !busy) input.current?.select(); }, [notice, busy]);
+
+  function backToCode() {
+    setHelp(false);
+    input.current?.focus();
+  }
 
   async function enter() {
     if (!input.current || busy) return;
@@ -97,10 +104,10 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
         setAlternate(false);
       }}/> : <form className={s.form} onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
         <h2>Вход для сотрудников</h2>
-        <p>Скопируйте свой код из файла доступа к тестовому клубу.</p>
+        <p id="staff-code-hint">Введите последний выданный код. После замены код из файла доступа больше не действует.</p>
         <label htmlFor="staff-code">Личный код</label>
         <input id="staff-code" name="code" ref={input} type="password" autoComplete="off" autoCapitalize="none"
-          spellCheck={false} required readOnly={busy} maxLength={64} aria-describedby="login-note"
+          spellCheck={false} required readOnly={busy} maxLength={64} aria-describedby="staff-code-hint login-note"
           onChange={() => { setChoices(undefined); setNotice(""); }}/>
         {choices && <>
           <label htmlFor="login-assignment">Роль в клубе</label>
@@ -110,13 +117,28 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
             {choices.map(role => <option key={role} value={role}>{roles[role]}</option>)}
           </select>
         </>}
-        <div id="login-note" role="alert" className={s.error}>{notice}</div>
+        {notice === newCodeLogin
+          ? <div id="login-note" role="status" className={s.codeUpdated}>{notice}</div>
+          : <div id="login-note" role="alert" className={s.error}>{notice}</div>}
         <button type="submit" className={c.primary} disabled={busy}>{busy ? "Проверяем…" : "Войти"}</button>
         {channelRules.length>0 && <button type="button" disabled={busy} onClick={() => {
           setChoices(undefined);
           setNotice("");
+          setHelp(false);
           setAlternate(true);
         }}>Войти через мессенджер</button>}
+        <div className={s.codeHelp} onKeyDown={event => {
+          if (help && event.key === "Escape") { event.preventDefault(); backToCode(); }
+        }}>
+          <button type="button" aria-expanded={help} aria-controls="staff-help" disabled={busy}
+            onClick={() => setHelp(!help)}>Потеряли код?</button>
+          <div id="staff-help" hidden={!help}>
+            <p>Обратитесь лично к владельцу клуба. После проверки он сможет выдать вам новый код. Не отправляйте коды в чат.</p>
+            <p>Если на другом устройстве открыт кабинет и клуб разрешил восстановление, выберите там «Восстановить код» и ранее подтверждённый MAX или Telegram.</p>
+            <p>Для профиля владельца оба способа недоступны.</p>
+            <button type="button" disabled={busy} onClick={backToCode}>К вводу кода</button>
+          </div>
+        </div>
         <small>Сеанс действует 30 минут. На общем устройстве выйдите из кабинета после работы.</small>
       </form>}
     </main>
@@ -475,7 +497,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
   if (replacement!==undefined) return <RecoveryResult code={replacement} close={()=>{
     setReplacement(undefined);
     replacing.current=false;
-    setNotice(replacement ? "Войдите с новым личным кодом." : "Если код изменился, обратитесь к владельцу клуба.");
+    setNotice(replacement ? newCodeLogin : "Если код изменился, обратитесь к владельцу клуба.");
   }}/>;
 
   if (offline || user === undefined) return <div className={c.club}>

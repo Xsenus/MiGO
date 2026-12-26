@@ -177,15 +177,81 @@ async function scenario(engine,width,provider,lost) {
     await button(panel,"Ко входу").press("Enter");
     if(!lost) await button(panel,"Закрыть и скрыть").click();
     await expect(coach.locator("#staff-code")).toBeFocused();
+    await expect(coach.locator("#login-note")).toHaveAttribute("role",lost?"alert":"status");
+    const help=button(coach,"Потеряли код?");
+    const hint=coach.locator("#staff-help");
+    let requests=0;
+    const count=r=>{if(r.method()==="POST" && r.url().startsWith(base) && r.postDataJSON().action!=="current") requests++;};
+    coach.on("request",count);
+    await expect(coach.locator("#staff-code-hint")).toContainText("После замены код из файла доступа больше не действует");
+    await help.press("Enter");
+    await expect(help).toHaveAttribute("aria-expanded","true");
+    await expect(hint).toContainText("лично к владельцу");
+    await expect(hint).toContainText("ранее подтверждённый");
+    await expect(hint).toContainText("Для профиля владельца");
+    await coach.keyboard.press("Tab");
+    await expect(button(hint,"К вводу кода")).toBeFocused();
+    assert(await coach.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(process.env.CLUB_SCREENSHOTS)
+      await coach.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"login-help-"+width+".png"),
+        fullPage:true,maskColor:"#505954",mask:[coach.locator("input")]});
+    const {violations}=await new AxeBuilder({page:coach}).analyze();
+    assert.deepEqual(violations.map(v=>v.id),[]);
+    for (const key of ["Escape","Enter"]) {
+      if(key==="Enter") {
+        await help.press("Space");
+        await coach.keyboard.press("Tab");
+        await expect(button(hint,"К вводу кода")).toBeFocused();
+      }
+      await coach.keyboard.press(key);
+      await expect(coach.locator("#staff-code")).toBeFocused();
+      await expect(hint).toBeHidden();
+    }
+    coach.off("request",count);
+    assert.equal(requests,0);
     assert.equal(issued,1);
     await finance.reload();
     await finance.locator("#staff-code").waitFor();
-    if(!lost) {
-      const fresh=await signIn(8,"finance");
-      await fresh.getByRole("link",{name:"Сверка платежей"}).waitFor();
-      await button(fresh,"Выйти").click();
-      await fresh.locator("#staff-code").waitFor();
+    if(lost) {
+      // The response body was lost after commit. Never repeat the channel command.
+      await coach.locator("#staff-code").fill(codes[8]);
+      const [old]=await Promise.all([
+        coach.waitForResponse(r=>r.url()===base+"/data" && r.request().postDataJSON().action==="login"),
+        button(coach,"Войти").press("Enter"),
+      ]);
+      assert.equal(old.status(),403);
+      await expect(coach.locator("#login-note")).toContainText("Код не подошёл");
+      await expect(coach.locator("#staff-code")).toBeFocused();
+      await owner.reload();
+      const trainer=require("./linked-roster.json").people[0].name;
+      const issue=button(owner,"Перевыпустить код · "+trainer+" · Тренер");
+      let written=0;
+      owner.on("request",r=>{if(r.url()===base+"/reissue" && r.postDataJSON().action==="issue") written++;});
+      await issue.press("Enter");
+      await expect(settings.locator("b")).toHaveText(["Тренер","Финансы"]);
+      await settings.getByRole("checkbox").press("Space");
+      await settings.locator("#reissue-code").fill(codes[0]);
+      await button(settings,"Выдать новый код").press("Enter");
+      await button(settings,"Показать код").press("Enter");
+      const next=await settings.locator("[translate=no]").innerText();
+      assert(/^[a-f0-9]{24}$/.test(next) && !codes.includes(next));
+      codes[8]=next;
+      await button(settings,"Закрыть").press("Enter");
+      await button(settings,"Закрыть и скрыть").press("Enter");
+      await expect(settings).toHaveCount(0);
+      assert.equal(written,1);
+      await coach.locator("#staff-code").fill(next);
+      await button(coach,"Войти").press("Enter");
+      await coach.locator("#login-assignment").selectOption("coach");
+      await button(coach,"Войти").press("Enter");
+      await coach.getByRole("link",{name:"Мои тренировки"}).click();
+      await expect(coach.getByRole("region",{name:"Мои смены"}).getByRole("button")).toHaveCount(7);
+      assert.equal(issued,1);
     }
+    const fresh=await signIn(8,"finance");
+    await fresh.getByRole("link",{name:"Сверка платежей"}).waitFor();
+    await button(fresh,"Выйти").click();
+    await fresh.locator("#staff-code").waitFor();
     await button(owner,policy).press("Enter");
     await button(settings,"Отключить восстановление").click();
     await expect(own).toBeFocused();
