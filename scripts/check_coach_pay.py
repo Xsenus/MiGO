@@ -74,7 +74,12 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     record = dict(attempt, version=4, amount=15300)
     pay(dict(record, amount=25001), expected=409)
     pay(dict(record, entry=str(uuid4())), expected=403)
+    # A fresh key cannot move a posting to another day. A used key is bound to the exact day.
+    other_day = dict(record, day=days[4])
+    pay(dict(other_day, key=str(uuid4())), expected=403)
+    require(not pay(journal)["journal"], "Wrong day created an accrual")
     require(pay(record)["saved"] == pay(record)["saved"] == 1, "Duplicate base")
+    pay(other_day, expected=400)
     pay(dict(record, key=str(uuid4())), second, 409)
     original, = pay(journal)["journal"]
     require(original["reason"] == "cancelled" and original["author"] == roster[0][2]
@@ -166,6 +171,32 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     latest, = [r for r in pay(dict(read, day=next_day))["effective"] if r["coachId"] is None]
     require(latest["revision"] == 7 and latest["terms"] == changed, "Wrong same-day revision")
     print("Coach pay calendar: general stop, scheduled restart and latest same-day revision OK.")
+
+    # Both owners see the same version of yesterday's attended lesson. Only one
+    # correction can win. Its original evidence must survive today's new rule.
+    gate = Barrier(2)
+    owners = (first, second)
+    proposals = [dict(lawful, action="correct", sequence=1, revision=7, amount=value,
+                      reason="rate_error", key=str(uuid4())) for value in (12500, 14200)]
+
+    def adjust(index):
+        gate.wait(timeout=10)
+        return pay(proposals[index], owners[index], (200, 409))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(adjust, range(2)))
+    winner, = [i for i, result in enumerate(results) if result.get("saved") == 2]
+    require(results[1-winner].get("error") == "stale", "Overlapping correction was not rejected")
+    require(pay(proposals[winner], owners[winner])["saved"] == 2, "Winner replay wrote another correction")
+    pay(proposals[1-winner], owners[1-winner], 409)
+    changed, prior = pay(dict(journal, entry=pending["id"]))["journal"]
+    amount = proposals[winner]["amount"]
+    require(prior["sequence"] == 1 and prior["amount"] == 30000 and changed["sequence"] == 2
+            and changed["amount"] == amount and changed["delta"] == amount - 30000
+            and changed["author"] == roster[winner][2] and changed["ruleRevision"] == prior["ruleRevision"] == 4
+            and changed["terms"] == prior["terms"] and changed["quoteVersion"] == prior["quoteVersion"]
+            and pay(report)["preview"]["recorded"] == 33700 + amount, "Correction race lost evidence or balance")
+    print("Coach pay corrections: wrong day refused, one winner, one stale, exact replay and two versions OK.")
 
 
 def equal_total(post, owner, player, days):

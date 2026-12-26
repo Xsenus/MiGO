@@ -28,6 +28,7 @@ function Owner({user}:{user:Staff}) {
   const [review,check] = useState<Review>();
   const [uncertain,setUncertain] = useState(false);
   const [lost,setLost] = useState(false);
+  const [reconcile,setReconcile] = useState<{day:string; detail:string}>();
   const [logs,setLogs] = useState<Log[]>([]);
   const [history,setHistory] = useState<History[]>([]);
   const [more,setMore] = useState(false);
@@ -38,16 +39,18 @@ function Owner({user}:{user:Staff}) {
   const message = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLHeadingElement>(null);
   const opening = useRef<HTMLButtonElement|null>(null);
+  const reviewTrigger = useRef<HTMLElement|null>(null);
   const latest = useRef(0);
   const posting = useRef(false);
   const view = user.view;
   const name = (id:number|null) => id===null ? "Весь клуб" :
     trainers.find(t=>t.person===id)?.name ?? "Тренер № "+id;
-  usePendingNavigation(!!review && (busy || uncertain));
+  usePendingNavigation(!!reconcile || (!!review && (busy || uncertain)));
 
   function close(focus = true) {
     ++latest.current;
     say(undefined);
+    reviewTrigger.current=null;
     dialog.current?.close();
     show(undefined);
     check(undefined);
@@ -62,17 +65,20 @@ function Owner({user}:{user:Staff}) {
     setData(undefined);
     setTrainers([]);
     setHistory([]);
+    setReconcile(undefined);
     setLost(true);
     say({text:"Доступ изменился. Вернитесь в кабинет и проверьте роль.",error:true});
   }
 
   async function load(date?:string, note?:string, saved=false) {
+    // A reply may be lost after commit. Re-read only the affected day, even after a failed read.
+    const target = reconcile?.day ?? date;
     const index = ++latest.current;
     setBusy(true);
     say(undefined);
     try {
       const [next, roster] = await Promise.all([
-        readDay(view,date),
+        readDay(view,target),
         request<{members:(Trainer & {role:string})[]}>(view,{action:"team"},true),
       ]);
       if (latest.current!==index) return;
@@ -81,7 +87,10 @@ function Owner({user}:{user:Staff}) {
       setData(next);
       setHistory(next.history);
       pick(next.day);
-      if (note) say({text:note});
+      if (reconcile) {
+        setReconcile(undefined);
+        say({text:"Данные обновлены. Сверьте историю с запросом. "+reconcile.detail});
+      } else if (note) say({text:note});
     } catch (e) {
       if (latest.current!==index) return;
       if (e instanceof Denial && e.message==="denied") return denied();
@@ -90,7 +99,7 @@ function Owner({user}:{user:Staff}) {
         reason==="inconsistent" ? "Не сходятся данные брони, тарифа или оплаты. Проверьте первичные записи." :
         reason==="limit" ? "Слишком много записей для расчёта за день." : "Не удалось получить данные. Повторите загрузку.";
       setData(undefined);
-      pick(date ?? "");
+      pick(target ?? "");
       say({text:(saved ? note+" " : "")+issue,error:true,reload:reason!=="upgrade_required"});
     } finally {
       if (latest.current===index) setBusy(false);
@@ -105,7 +114,12 @@ function Owner({user}:{user:Staff}) {
   useLayoutEffect(()=>{
     if (panel) {
       if (!dialog.current?.open) dialog.current?.showModal();
-      prompt.current?.focus();
+      const trigger=reviewTrigger.current;
+      if (!review && trigger?.isConnected && !trigger.matches(":disabled")) {
+        trigger.focus();
+      } else {
+        prompt.current?.focus();
+      }
     }
   },[panel,review]);
 
@@ -163,9 +177,10 @@ function Owner({user}:{user:Staff}) {
     }
   }
 
-  function reviewChange(action:string, fields:object, title:string, detail:string, terms?:Terms) {
+  function reviewChange(trigger:HTMLElement|null, action:string, fields:object, title:string, detail:string, terms?:Terms) {
     if (busy || !data) return;
     say(undefined);
+    reviewTrigger.current=trigger;
     check({body:{action,key:crypto.randomUUID(),run:data.run,revision:data.revision,...fields},title,detail,terms});
   }
 
@@ -212,10 +227,10 @@ function Owner({user}:{user:Staff}) {
   }
 
   const item = panel?.kind==="lesson" ? panel.row : undefined;
-  function post(row:Entry, action:string, title:string, amount:number) {
+  function post(trigger:HTMLElement|null, row:Entry, action:string, title:string, amount:number) {
     if (!data) return;
     const before = row.posted ? "Было "+price(row.posted.amount)+". "+reasons[reason as keyof typeof reasons]+". " : "";
-    reviewChange(action,{day:data.day,entry:row.id,version:row.version,sequence:row.posted?.sequence ?? 0,
+    reviewChange(trigger,action,{day:data.day,entry:row.id,version:row.version,sequence:row.posted?.sequence ?? 0,
       amount,...(action==="correct" ? {reason} : {})},title,
       name(row.coachId)+" · "+row.number+" · "+when(data.day)+" в "+row.start+". "+before+"Итог "+price(amount)+".");
   }
@@ -223,17 +238,21 @@ function Owner({user}:{user:Staff}) {
   const notice = feedback && <div tabIndex={-1} ref={message} role={feedback.error ? "alert" : "status"}
     className={feedback.error ? c.warning : c.success}>
     <p>{feedback.text}</p>
+    {reconcile && <p>{reconcile.detail}</p>}
     {feedback.reload && <button disabled={busy} onClick={()=>void load(day || undefined,"Данные обновлены.")}>
       Повторить загрузку</button>}
     {lost && <a href="/club/staff">В кабинет</a>}
   </div>;
   const active = data?.effective.filter(r=>r.terms) ?? [];
-  const locked = busy || !!feedback?.reload || day!==data?.day;
+  const locked = busy || !!reconcile || !!feedback?.reload || day!==data?.day;
   function dismiss() {
     if (busy) return;
-    if (uncertain) {
+    if (uncertain && review && data) {
+      const target = typeof review.body.from==="string" ? review.body.from : data.day;
+      setReconcile({day:target,detail:review.title+" · "+review.detail});
+      pick(target);
       close(false);
-      say({text:"Ответ не получен. Обновите день и сверьте историю перед новым действием.",error:true,reload:true});
+      say({text:"Ответ не получен. Ниже показаны прежние данные. Нажмите «Повторить загрузку» и сверьте историю.",error:true,reload:true});
     } else if (review) check(undefined);
     else close();
   }
@@ -244,15 +263,15 @@ function Owner({user}:{user:Staff}) {
       <div className={s.title}>
         <div><h1>Начисления тренерам</h1><p className={s.note}>Время клуба · Новосибирск. Тестовые суммы без выплат.</p></div>
         {data && <div className={s.actions}>
-          <label>День занятий<input type="date" disabled={busy} min={plus(data.today,-365)} max={plus(data.today,365)}
+          <label>День занятий<input type="date" disabled={busy || !!reconcile} min={plus(data.today,-365)} max={plus(data.today,365)}
             value={day} onChange={e=>pick(e.target.value)}/></label>
-          <button disabled={busy || !day || day<plus(data.today,-365) || day>plus(data.today,365)}
+          <button disabled={busy || !!reconcile || !day || day<plus(data.today,-365) || day>plus(data.today,365)}
             onClick={()=>void load(day, "Показаны данные за "+when(day)+".")}>
             {day===data.day ? "Обновить" : "Показать"}</button>
         </div>}
       </div>
       {!panel && notice}
-      {data && !busy && data.day!==day && <p className={s.note} role="status">
+      {data && !busy && !reconcile && data.day!==day && <p className={s.note} role="status">
         Открыт день {when(data.day)}. Нажмите «Показать», чтобы перейти к выбранной дате.</p>}
       {busy && !panel && <p role="status" className={c.progress}>Обновляем начисления…</p>}
       {data && <div className={s.grid} aria-busy={busy}>
@@ -336,12 +355,12 @@ function Owner({user}:{user:Staff}) {
             <p>{reasons[item.estimate.reason]} · По правилу {amountLabel(item.estimate.amount)}</p>
             {item.estimate.ruleRevision && <p className={s.note}>Редакция правила {item.estimate.ruleRevision}</p>}
             {item.canRecord && item.estimate.amount!==null && <button disabled={busy} className={c.primary}
-              onClick={()=>post(item,"record","Подтвердить начисление",item.estimate.amount!)}>
+              onClick={e=>post(e.currentTarget,item,"record","Подтвердить начисление",item.estimate.amount!)}>
               Начислить {price(item.estimate.amount)}</button>}
             {!item.posted && !item.canRecord && item.estimate.amount!==null &&
               <p className={s.note}>Подтверждение станет доступно после окончания занятия.</p>}
             {item.noShowAmount!==null && <button disabled={busy}
-              onClick={()=>post(item,"record_no_show","Подтвердить неявку и начисление",item.noShowAmount!)}>
+              onClick={e=>post(e.currentTarget,item,"record_no_show","Подтвердить неявку и начисление",item.noShowAmount!)}>
               Неявка · {price(item.noShowAmount)}</button>}
             {item.posted && logs.length>0 && <>
               <h3>{item.posted.reason==="void" ? "Аннулировано" : "Подтверждено"} {price(item.posted.amount)}</h3>
@@ -353,7 +372,7 @@ function Owner({user}:{user:Staff}) {
                     "Укажите новую сумму от 0 до 1 000 000 ₽ с точностью до копейки.",error:true});
                   return;
                 }
-                post(item,"correct","Сохранить исправление",value);
+                post((e.nativeEvent as SubmitEvent).submitter,item,"correct","Сохранить исправление",value);
               }}>
                 <label>Причина исправления<select value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}>
                   <option value="rate_error">Исправление суммы</option>
