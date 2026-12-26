@@ -11,6 +11,17 @@
 .form p, .form small, .team span, .intro p { color: var(--muted); }
 .form small, .team span { font-size: .9375rem; }
 .form label { margin-top: 6px; font-weight: 650; }
+.codeUpdated { color: var(--ring); font-weight: 650; }
+.form .codeHelp > button {
+  background: transparent;
+  border: 0;
+  padding-inline: 0;
+  color: var(--ring);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.form .codeHelp > button:hover { color: var(--strong); }
+.codeHelp > div:not([hidden]) { display: grid; gap: 12px; margin-top: 4px; }
 .personal { display: flex; flex-wrap: wrap; column-gap: 10px; }
 .dashboard .personal { row-gap: 8px; }
 .dashboard .loginPolicy { width: min(45rem, calc(100% - 24px)); }
