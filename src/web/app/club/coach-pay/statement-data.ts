@@ -13,6 +13,11 @@ export type Statement = Period & {
   csv:string;
 };
 
+// Match the exact order and units emitted by CoachStatement.cs. Two identical
+// malformed responses must never count as confirmation of an export.
+const header = "Дата занятия;Время;Тренер №;Бронь;Корт;Работа тренера (коп.);" +
+  "Основание;Последнее действие;Редакция правила;Версия;Начислено (коп.);Изменение (коп.);Итог (коп.)";
+
 export async function readStatement(view:string, run:string, period:Period) {
   const {from,through,coachId}=period;
   const response=await request<{run:string;report:Statement}>(view,{action:"statement",run,from,day:through,coachId});
@@ -24,7 +29,7 @@ export async function readStatement(view:string, run:string, period:Period) {
       !Object.values(report.total).every(Number.isSafeInteger) ||
       !report.csv.endsWith("\r\n")) throw new Denial("inconsistent");
   const lines=report.csv.slice(0,-2).split("\r\n");
-  if (lines.length!==report.rows.length+1 || lines[0].split(";").length!==13)
+  if (lines.length!==report.rows.length+1 || lines[0]!==header)
     throw new Denial("inconsistent");
   // Check that the summary, the rows on screen and the download describe one
   // result. Only the server computes compensation and applies tariff policies.

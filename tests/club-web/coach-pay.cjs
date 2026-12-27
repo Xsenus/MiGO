@@ -409,6 +409,45 @@ async function check(engine,width,index) {
       assert.equal(unexpected.length,0);
       await audit("statement-changed");
     }
+    // A changed unit or a swap still leaves 13 columns and identical data.
+    // Check both the initial view and the fresh read before a download.
+    await p.evaluate(()=>{
+      const create=URL.createObjectURL;
+      window.statementFiles=0;
+      URL.createObjectURL=function(blob) {
+        if (blob.type.startsWith("text/csv")) window.statementFiles++;
+        return create.call(URL,blob);
+      };
+    });
+    for(const [before,after] of [
+      ["Начислено (коп.)","Начислено (₽)"],
+      ["Основание;Последнее действие","Последнее действие;Основание"],
+    ]) {
+      for(const action of ["Сформировать","Скачать CSV"]) {
+        await p.route(api,async route=>{
+          const response=await route.fetch();
+          const json=await response.json();
+          const [header,...data]=json.report.csv.split("\r\n");
+          assert.ok(header.includes(before));
+          const altered=header.replace(before,after);
+          assert.equal(altered.split(";").length,13);
+          json.report.csv=[altered,...data].join("\r\n");
+          return route.fulfill({response,json});
+        },{times:1});
+        await press(action);
+        await expect(reportIssue).toContainText("первичные");
+        await expect(reportIssue).toBeFocused();
+        await expect(reportIssue).toBeInViewport();
+        await expect(result).toHaveCount(0);
+        await expect(exportButton).toHaveCount(0);
+        assert.equal(await p.evaluate(()=>window.statementFiles),0);
+        assert.equal(unexpected.length,0);
+        await press("Сформировать");
+        await expect(result).toContainText(number);
+        await expect(exportButton).toBeEnabled();
+      }
+    }
+    console.log("Coach header: wrong unit and swapped columns refused at both reads, no CSV created",engine.name(),width);
     await p.route(api,async route=>{
       const response=await route.fetch();
       const json=await response.json();
