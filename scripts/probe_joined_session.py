@@ -123,6 +123,7 @@ def setup(db):
 # Дочерний процесс подтверждает этапы по одному разу в указанном порядке.
 # Неизвестную строку не копируем в журнал даже при отказе.
 D2_EVIDENCE = (
+    ("scope-binding", "Joined session D2: reader and writer reject tenant changes; SQL error, savepoints, clean A to B pool reuse, cancellation and retry on a new backend verified."),
     ("revoke-first", "Joined session D2: A1/A2/B and no legacy fallback, latest PostgreSQL snapshot denies "
                      "read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering."),
     ("write-first", "Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; "
