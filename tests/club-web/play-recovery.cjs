@@ -110,11 +110,35 @@ async function scenario(engine,width,hour) {
           sessionStorage.removeItem(name+".guest");
         },section);
       }
+      // Take the first keyboard action as soon as the restored prompt is in the DOM.
+      // A late focus effect must not take Enter away from the schedule link.
+      await p.addInitScript(pagePath=>{
+        if (location.pathname!==pagePath) return;
+        const observer=new MutationObserver(()=>{
+          // A later normal navigation opens the other player's board.
+          if (document.querySelector("[data-play-ready],[data-wait-ready]")) {
+            observer.disconnect();
+            return;
+          }
+          const prompt=document.querySelector('[role=status] button');
+          const schedule=document.querySelector('nav a[href="/club"]');
+          if (prompt?.textContent!=="Повторить запрос" || !schedule) return;
+          observer.disconnect();
+          const focused=prompt.closest('[role=status]')===document.activeElement;
+          schedule.focus();
+          schedule.dataset.firstFocus=focused ? "notice" : "other";
+        });
+        observer.observe(document,{subtree:true,childList:true});
+      },"/club/"+section);
       await p.reload();
       await expect(button(p,"Повторить запрос")).toBeVisible();
       await expect(role(p)).toHaveValue("guest");
       assert.equal(writes.length,1);
-      await link(p,"Расписание").press("Enter");
+      const schedule=link(p,"Расписание");
+      await expect(schedule).toHaveAttribute("data-first-focus","notice");
+      await expect(schedule).toBeFocused();
+      await p.keyboard.press("Enter");
+      await expect(p.locator("[data-club-calendar]")).toBeVisible();
       await expect(role(p)).toBeEnabled();
       await role(p).selectOption("player");
       await expect(role(p)).toBeEnabled();

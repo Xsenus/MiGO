@@ -3,7 +3,7 @@
 import { StaffHeader, useStaff } from "../staff/access";
 import { clubFetch } from "../contract";
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { day, period, price } from "../club-schedule";
 import { requestClub, type Calendar, type Provider } from "../contract";
@@ -422,7 +422,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     return () => { seq.current++; };
   }, []);
 
-  useEffect(() => {
+  // Focus the restored notice before the first keyboard action can target a link.
+  useLayoutEffect(() => {
     if (busy) return;
     if (notice || error) focus.current?.focus();
     else if (document.activeElement === document.body && restore.current) {
