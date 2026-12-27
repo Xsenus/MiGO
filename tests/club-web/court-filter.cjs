@@ -271,6 +271,18 @@ async function scenario(engine, width, index) {
     await selections("1","","5");
     await expect(page.locator("input[name=slot]:checked")).toHaveCount(0);
     await expect(lookup).not.toContainText("Понадобится заново выбрать время");
+    const selectionSummary = page.getByRole("group",{name:"Выбор",exact:true});
+    await expect(selectionSummary).toBeVisible();
+    await dates.nth(6).check();
+    await expect(page.locator("input[name=slot]:checked")).toHaveCount(0);
+    await expect(selectionSummary).toContainText("Выберите время");
+    await expect(found).toHaveAttribute("href","#"+record);
+    await expect(lookup).not.toContainText("Понадобится заново выбрать время");
+    await found.press("Enter");
+    await expect(dates.nth(index)).toBeChecked();
+    await expect(rows).toHaveAttribute("id",record);
+    await expect(page.locator("input[name=slot]:checked")).toHaveCount(0);
+    await expect(selectionSummary).toContainText("Выберите время");
     await toggle.press("Enter");
     await expect(query).toHaveCount(0);
     await toggle.press("Enter");
@@ -278,6 +290,12 @@ async function scenario(engine, width, index) {
     await expect(found).toHaveCount(0);
     // Opening a booking on the selected day leaves the draft slot selected.
     await slot("15:00-3").press("Space");
+    await status.selectOption("confirmed");
+    await selections("1","confirmed","5");
+    await expect(rows.filter({hasText:number})).toHaveCount(0);
+    await expect(slot("15:00-3")).toBeChecked();
+    await expect(selectionSummary).toContainText("15:00–16:00");
+    await expect(selectionSummary).toContainText("Корт 3");
     await query.fill(number);
     await query.press("Enter");
     await expect(found).toHaveAttribute("href","#"+record);
@@ -285,6 +303,11 @@ async function scenario(engine, width, index) {
     await found.press("Enter");
     await expect(rows).toBeFocused();
     await expect(slot("15:00-3")).toBeChecked();
+    await selections("1","","5");
+    await expect(dates.nth(index)).toBeChecked();
+    await expect(rows).toHaveAttribute("id",record);
+    await expect(selectionSummary).toContainText("15:00–16:00");
+    await expect(selectionSummary).toContainText("Корт 3");
     assert.equal(requests,0);
     assert.equal(writes,5);
     assert.deepEqual(errors,[]);
