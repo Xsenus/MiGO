@@ -167,6 +167,7 @@ async function scenario(engine, width, index) {
     await coach.selectOption("5");
     await status.selectOption("confirmed");
     const number = (await rows.innerText()).match(/MG-\d+/)[0];
+    const record = await rows.getAttribute("id");
     await rows.getByRole("button",{name:"Отменить",exact:true}).press("Enter");
     await expect(dialog).toContainText(number);
     const peer = await browser.newPage({locale:"ru-RU", viewport:{width,height:900}});
@@ -181,9 +182,26 @@ async function scenario(engine, width, index) {
       r.request().postDataJSON().command?.action === "cancel");
     await dialog.getByRole("button",{name:"Отменить бронь"}).press("Enter");
     assert.equal((await conflict).status(),409);
-    await expect(page.getByRole("status").filter({hasText:"Данные изменились"})).toBeFocused();
+    const warning = page.getByRole("status").filter({hasText:"Данные изменились"});
+    await expect(warning).toBeFocused();
     await selections("1","confirmed","5");
     await expect(rows).toHaveCount(0);
+    await expect(warning).toContainText("Эту запись уже отменили.");
+    await expect(warning).toContainText(number);
+    await expect(warning).toContainText("Отменена");
+    await expect(warning).toContainText("11:00–12:00 · Корт 1");
+    const current = warning.getByRole("link",{name:/К записи/});
+    await expect(current).toHaveAttribute("href","#"+record);
+    await expect(button("Обновить расписание")).toBeEnabled();
+    await page.keyboard.press("Tab");
+    await expect(current).toBeFocused();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.CLUB_SCREENSHOTS)
+      await page.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"admin-stale-"+width+".png")});
+    await page.keyboard.press("Enter");
+    await expect(rows).toHaveAttribute("id",record);
+    await expect(rows).toBeFocused();
+    await selections("1","","5");
     await status.selectOption("cancelled");
     await expect(rows).toHaveCount(1);
     await expect(rows).toContainText(number);

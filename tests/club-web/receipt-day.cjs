@@ -70,7 +70,7 @@ async function check(engine, width, index) {
     await peerButton("К проверке").click();
     await peerButton("Подтвердить перенос").click();
     await expect(peer.getByRole("status").filter({hasText:"Бронь перенесена"})).toContainText(number);
-    await peer.close();
+    await p.bringToFront();
     await button("Проверить результат").press("Enter");
     const receipt=p.getByRole("status").filter({hasText:"Статус записи изменился"});
     await expect(receipt).toContainText(number);
@@ -111,8 +111,100 @@ async function check(engine, width, index) {
     await day(index+1).check();
     await expect(rows).toHaveCount(0);
     await expect(slot("12:00-3")).toHaveCount(1);
-    // Simulate a receipt whose booking has left the returned window.
+    // A prepares another move. B edits the same record before A submits or refreshes.
     await day(index+2).check();
+    await p.unroute(base+"/gateway");
+    const writes=[];
+    p.on("request",r=>{
+      if(r.url()===base+"/gateway" && r.method()==="POST" && r.postDataJSON().command)
+        writes.push(r.postDataJSON().command.action);
+    });
+    async function peerMove(next,time) {
+      await peer.bringToFront();
+      const card=peer.getByRole("article").filter({hasText:number});
+      await card.getByRole("button",{name:"Перенести"}).press("Enter");
+      await peerDate(next).check();
+      await peer.locator('input[name=slot][value="'+time+'"]').press("Space");
+      await peerButton("К проверке").press("Enter");
+      await peerButton("Подтвердить перенос").press("Enter");
+      await expect(card).toContainText(time.slice(0,5)+"–");
+      await p.bringToFront();
+    }
+    const original="booking-"+calls[0].id;
+    async function follow(text,next,time) {
+      const warning=p.getByRole("status").filter({hasText:text});
+      await expect(warning).toBeFocused();
+      await expect(warning).toContainText(number);
+      await expect(warning).toContainText(time);
+      await expect(day(index+1)).toBeChecked();
+      await expect(rows).toHaveCount(0);
+      await expect(button("Оставить как есть")).toHaveCount(0);
+      await expect(p.locator("input[name=slot]:checked")).toHaveCount(0);
+      const target=warning.getByRole("link",{name:/К записи/});
+      await expect(target).toHaveAttribute("href","#"+original);
+      if (process.env.CLUB_SCREENSHOTS)
+        await p.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"conflict-"+next+"-"+width+".png")});
+      assert.deepEqual((await new AxeBuilder({page:p}).analyze()).violations.map(v=>v.id),[]);
+      assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await target.press("Enter");
+      await expect(day(next)).toBeChecked();
+      await expect(rows).toBeFocused();
+      await expect(rows).toHaveAttribute("id",original);
+      await expect(rows).toContainText(number);
+      await expect(filter("coach")).toHaveValue("5");
+      await expect(filter("status")).toHaveValue("confirmed");
+      await expect(filter("court")).toHaveValue("");
+      assert.deepEqual(writes,["move"]);
+    }
+    await button("Перенести").press("Enter");
+    await day(index+1).check();
+    await slot("15:00-1").press("Space");
+    await button("К проверке").press("Enter");
+    await peerMove(index,"14:00-3");
+    await expect(filter("court")).toHaveValue("2");
+    const stale=p.waitForResponse(r=>r.url()===base+"/gateway" && r.request().postDataJSON().command?.action==="move");
+    await button("Подтвердить перенос").press("Enter");
+    assert.equal((await stale).status(),409);
+    await follow("Перенос не выполнен",index,"14:00–15:00 · Корт 3");
+
+    await filter("court").selectOption("3");
+    await button("Перенести").press("Enter");
+    await day(index+1).check();
+    await slot("15:00-1").press("Space");
+    await peerMove(index+2,"13:00-2");
+    await peer.close();
+    await button("Обновить").press("Enter");
+    await follow("Исходная запись изменилась",index+2,"13:00–14:00 · Корт 2");
+
+    // A stale quote can have the same booking version. The other profile can also see
+    // a response where the original record has left the returned week. Neither is
+    // evidence of an updated booking. Read only, without sending the proposed move.
+    await button("Перенести").press("Enter");
+    await day(index+1).check();
+    await slot("15:00-1").press("Space");
+    await button("К проверке").press("Enter");
+    await p.route(base+"/gateway",async route=>{
+      const {command}=route.request().postDataJSON();
+      const response=await route.fetch({postData:{actor:"admin"}});
+      const json=await response.json();
+      const row=json.calendar.bookings.find(item=>item.id===command.id);
+      assert.equal(row.version,command.version);
+      if (width===320) json.calendar.bookings=json.calendar.bookings.filter(item=>item.id!==command.id);
+      await route.fulfill({response,status:409,json:{...json,error:"stale",key:command.key}});
+    },{times:1});
+    await button("Подтвердить перенос").press("Enter");
+    const quote=p.getByRole("status").filter({hasText:"Проверьте расписание и сумму"});
+    await expect(quote).toBeFocused();
+    await expect(quote.getByRole("link")).toHaveCount(0);
+    await expect(quote).not.toContainText(number);
+    await button("Обновить расписание").press("Enter");
+    await expect(day(index+1)).toBeFocused();
+    if (width!==320) await button("Оставить как есть").press("Enter");
+    await day(index+2).check();
+    await expect(rows).toHaveAttribute("id",original);
+    assert.deepEqual(writes,["move","move"]);
+
+    // Simulate a receipt whose booking has left the returned window.
     await rows.getByRole("button",{name:"Отменить",exact:true}).click();
     await p.route(base+"/gateway",async route=>{
       const response=await route.fetch();
@@ -126,7 +218,8 @@ async function check(engine, width, index) {
     await expect(gone).toBeFocused();
     await expect(gone).toContainText(number);
     await expect(gone.getByRole("link")).toHaveCount(0);
-    console.log("Two admins, two transfers, one original lookup, latest day, filters, focus and absent target OK",engine.name(),width);
+    assert.deepEqual(writes,["move","move","cancel"]);
+    console.log("Two admins, lost response, stale move, draft refresh, latest day, filters, focus and absent target OK",engine.name(),width);
   } finally {await b.close()}
 }
 (async()=>{await check(chromium,1440,1);await check(webkit,320,4)})()

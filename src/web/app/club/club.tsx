@@ -278,11 +278,17 @@ export default function Club() {
               </> : notice?.shifted && draft.date ? (
                 <p>{notice.text} Показываем {day(draft.date)}.</p>
               ) : <>
-                <p>{notice?.text}</p>
+                {notice?.error && target ? (
+                  <div className={s.request}>
+                    <strong>{notice.text}</strong>
+                    <p>№ {target.number} · {statuses[target.status]}</p>
+                    <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
+                  </div>
+                ) : <p>{notice?.text}</p>}
+                {target && <a tabIndex={0} href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>}
                 {notice?.error
                   ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>
-                  : target ? <a href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>
-                  : <p>Запись недоступна в текущем расписании.</p>}
+                  : !target && <p>Запись недоступна в текущем расписании.</p>}
               </>}
             </div>
           ) : null}
