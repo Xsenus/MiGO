@@ -355,7 +355,7 @@ export default function Club() {
               {!trainer && <Schedule reveal={reveal} calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
             </fieldset>
 
-            {!trainer && <div className={s.summary} aria-label="Выбор" role="group">
+            {!trainer && <div className={s.summary} aria-label="Выбор" role="group" data-idle={!slot && !moving ? true : undefined}>
               <div aria-live="polite">
                 <span>{draft.date && day(draft.date)}{slot && " · Корт " + slot.court}</span>
                 <strong>{slot ? period(slot.start) : moving ? "Выберите новое время" : "Выберите время"}</strong>
