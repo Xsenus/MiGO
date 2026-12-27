@@ -80,6 +80,38 @@ async function scenario(engine,width) {
     await p.keyboard.press("Escape");
     await expect(history).toBeFocused();
 
+    total=13;
+    const tailCalls=calls.length;
+    await p.reload();
+    await open();
+    const savedRows=await rows.allTextContents();
+    assert.deepEqual(savedRows.map(text=>Number(text.match(/Редакция (\d+) ·/)[1])),
+      Array.from({length:12},(_,i)=>13-i));
+    assert.deepEqual(calls.slice(tailCalls),[null]);
+    fault="short";
+    await more.press("Enter");
+    const emptyError=dialog.getByRole("alert");
+    await expect(emptyError).toBeFocused();
+    await expect(emptyError).toHaveText("Не удалось загрузить историю. Повторите запрос.");
+    await expect(rows).toHaveCount(12);
+    assert.deepEqual(await rows.allTextContents(),savedRows);
+    await expect(more).toHaveCount(0);
+    assert.deepEqual(calls.slice(tailCalls),[null,2]);
+    await p.keyboard.press("Tab");
+    await expect(button("Повторить загрузку")).toBeFocused();
+    await p.keyboard.press("Enter");
+    await expect(rows).toHaveCount(13);
+    await expect(rows.last()).toHaveText(/Редакция 1 ·/);
+    await expect(rows.last()).toBeFocused();
+    await expect(rows.last()).toBeInViewport();
+    assert.deepEqual((await rows.allTextContents()).slice(0,12),savedRows);
+    await expect(emptyError).toHaveCount(0);
+    await expect(button("Повторить загрузку")).toHaveCount(0);
+    await expect(more).toHaveCount(0);
+    assert.deepEqual(calls.slice(tailCalls),[null,2,2]);
+    await p.keyboard.press("Escape");
+    await expect(history).toBeFocused();
+
     total=25;
     await p.reload();
     await open();
@@ -129,7 +161,7 @@ async function scenario(engine,width) {
     await expect(p.getByRole("main").getByRole("status")).toHaveText("Данные обновлены.");
     await open();
     await expect(rows.first()).toContainText("Редакция 26 ·");
-    assert.deepEqual(calls,[null,null,14,14,14,14,2,14,null]);
+    assert.deepEqual(calls,[null,null,2,2,null,14,14,14,14,2,14,null]);
     assert.deepEqual(errors,[]);
     console.log("Coach policy pagination OK",engine.name(),width);
   } finally {await browser.close();}
