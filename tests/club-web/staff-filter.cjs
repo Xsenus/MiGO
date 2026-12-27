@@ -1,0 +1,156 @@
+// Fresh synthetic club, use linked-roster.json with one person in two roles.
+const { chromium, webkit, expect } = require("@playwright/test");
+const { AxeBuilder } = require("@axe-core/playwright");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const port = process.env.CLUB_TEST_PORT || "3137";
+assert.match(port,/^[1-9]\d{0,4}$/);
+const base = "http://127.0.0.1:" + port + "/club";
+const source = readFileSync(process.env.CLUB_TEST_CODES, "utf8").replaceAll("\r\n","\n");
+assert(source.startsWith("MiGO · " + base + "/staff\n"));
+const codes = source.match(/^[a-f0-9]{24}$/gm);
+assert.equal(codes?.length, 9);
+
+async function scenario(engine, width) {
+  const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
+  try {
+    const context = await browser.newContext({locale:"ru-RU", viewport:{width,height:900},
+      reducedMotion:width<=390 ? "reduce" : "no-preference"});
+    context.setDefaultTimeout(7500);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.name));
+    const input = page.getByLabel("Личный код");
+    const button = name => page.getByRole("button",{name,exact:true});
+    const team = page.getByRole("region",{name:"Сотрудники"});
+    const rows = team.getByRole("listitem");
+    const result = team.getByRole("status");
+    const search = team.getByRole("searchbox",{name:"Имя или фамилия"});
+    const role = team.getByRole("combobox",{name:"Роль",exact:true});
+    const access = team.getByRole("combobox",{name:"Доступ",exact:true});
+    const clear = button("Сбросить");
+    const name = require("./linked-roster.json").people[0].name;
+    const pause = button("Приостановить доступ · "+name+" · Тренер");
+    const calls = [];
+    let lost = false;
+    await page.route("**/club/staff/data",async route=>{
+      const action = route.request().postDataJSON().action;
+      if (["access","team"].includes(action)) calls.push(action);
+      if (action !== "access" || lost) return route.continue();
+      // The write succeeds. Only its response is lost.
+      const saved = await route.fetch();
+      lost = saved.ok();
+      return route.fulfill({status:503,json:{error:"unavailable"}});
+    });
+    async function audit(state) {
+      await page.evaluate(()=>document.fonts.ready);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),state);
+      if (process.env.CLUB_SCREENSHOTS)
+        await page.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"team-"+state+"-"+width+".png"),fullPage:true});
+      const {violations} = await new AxeBuilder({page}).analyze();
+      assert.deepEqual(violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[],state);
+    }
+    await page.goto(base+"/staff");
+    await input.fill(codes[0]);
+    await input.press("Enter");
+    await expect(rows).toHaveCount(10);
+    await expect(search).toBeVisible();
+    await expect(clear).toBeDisabled();
+    await search.fill("СОКОЛОВА");
+    await expect(rows).toHaveCount(3);
+    await search.press("Tab");
+    await expect(role).toBeFocused();
+    await role.selectOption({label:"Финансы"});
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText(name);
+    await role.press("Tab");
+    await expect(access).toBeFocused();
+    await access.selectOption({label:"Приостановлен"});
+    await expect(rows).toHaveCount(0);
+    await expect(team.getByText("Совпадений нет. Измените условия поиска.")).toBeVisible();
+    await audit("empty");
+    await access.press("Tab");
+    await expect(clear).toBeFocused();
+    await clear.press("Enter");
+    await expect(search).toBeFocused();
+    await expect(rows).toHaveCount(10);
+    await expect(clear).toBeDisabled();
+    await role.selectOption({label:"Тренер"});
+    await access.selectOption({label:"Есть доступ"});
+    const query = "  РОЖДЕСТВЕНСКАЯ   сок  ";
+    await search.fill(query);
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText(name);
+    await expect(team.getByText("Назначения · 1 из 10")).toBeVisible();
+    await audit("coach");
+    const edit = button("Рабочий график · "+name);
+    await edit.press("Enter");
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Escape");
+    await expect(edit).toBeFocused();
+    await pause.press("Enter");
+    await expect(button("Отмена")).toBeFocused();
+    for (const control of [search,role,access,clear]) await expect(control).toBeDisabled();
+    await audit("confirm");
+    await button("Отмена").press("Enter");
+    await expect(pause).toBeFocused();
+    assert.deepEqual(calls,["team"]);
+    await pause.press("Enter");
+    await button("Завершить сеансы").press("Enter");
+    await expect(result).toContainText("Не удалось подтвердить");
+    assert(lost);
+    await expect(result).toBeFocused();
+    await expect(rows).toHaveCount(0);
+    await audit("retry");
+    await page.keyboard.press("Tab");
+    const refresh = button("Обновить список");
+    await expect(refresh).toBeFocused();
+    await refresh.press("Enter");
+    await expect(result).toHaveText("Список сотрудников обновлён.");
+    await expect(result).toBeFocused();
+    await expect(search).toHaveValue(query);
+    await expect(role).toHaveValue("coach");
+    await expect(access).toHaveValue("active");
+    await expect(rows).toHaveCount(0);
+    await page.keyboard.press("Tab");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(role).toBeFocused();
+    await role.selectOption({label:"Финансы"});
+    await expect(rows).toHaveCount(1);
+    await expect(button("Приостановить доступ · "+name+" · Финансы")).toBeVisible();
+    await expect(role).toBeFocused();
+    await role.selectOption({label:"Тренер"});
+    await page.keyboard.press("Tab");
+    await expect(access).toBeFocused();
+    await access.selectOption({label:"Приостановлен"});
+    await expect(access).toBeFocused();
+    await expect(rows).toHaveCount(1);
+    await expect(edit).toHaveCount(0);
+    await audit("paused");
+    await button("Восстановить доступ · "+name+" · Тренер").press("Enter");
+    await button("Вернуть доступ").press("Enter");
+    await expect(result).toContainText("Доступ восстановлен");
+    await expect(result).toBeFocused();
+    await expect(rows).toHaveCount(0);
+    await expect(access).toHaveValue("paused");
+    await clear.press("Enter");
+    await expect(search).toBeFocused();
+    await expect(rows).toHaveCount(10);
+    await expect(edit).toBeVisible();
+    assert.deepEqual(calls,["team","access","team","access"]);
+    await button("Выйти").click();
+    await input.fill(codes[3]);
+    await input.press("Enter");
+    await page.locator("#staff-sections").waitFor();
+    await expect(team).toHaveCount(0);
+    assert.deepEqual(errors,[]);
+    console.log("Team filters OK",engine.name(),width);
+  } finally { await browser.close(); }
+}
+
+(async()=>{
+  for (const width of [1440,768,390]) await scenario(chromium,width);
+  await scenario(webkit,320);
+})().catch(error=>{console.error(error);process.exitCode=1;});
