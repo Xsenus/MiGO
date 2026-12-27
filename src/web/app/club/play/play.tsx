@@ -26,7 +26,8 @@ type Game = {
 type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | "wait" | "hold" | "cancel" | "invite";
 type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number; provider?: Provider;
   terms?: Rules; policy?: Policy; date?: string; start?: string; court?: number; coach?: boolean; coachId?: number; shortWindow?: boolean } | Accept;
-type Pending = { actor: Actor; run: string; command: Choice & { key: string } };
+type Pending = { actor: Actor; run: string; command: Choice & { key: string };
+  slot?: { date: string; start: string; court: number } };
 type Board = { run: string; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null;
   previous?: string | null; next?: string | null; from?: string | null };
 const phases = { open: "Набор открыт", decision: "Ждём решения", running: "Игра состоится",
@@ -35,6 +36,32 @@ const messages = { busy: "Время или место уже занято. Об
   stale: "Условия изменились или время истекло. Обновите список и проверьте условия.",
   invalid: "Проверьте время, минимум участников и параметры очереди.", reset: "Стенд перезапущен. Обновите список.",
   limit: "Слишком много игр для одной выборки." };
+
+function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean }) {
+  const { actor, command, slot } = pending;
+  const labels = {
+    create: courts ? "Создание очереди" : "Создание игры",
+    wait: courts ? "Заявка на корт" : "Ожидание места в игре",
+    withdraw: courts ? "Выход из очереди на корт" : "Выход из очереди на место",
+    decline: courts ? "Отказ от корта" : "Отказ от места в игре",
+    invite: courts ? "Приглашение на корт" : "Приглашение на место",
+    book: "Бронь корта по приглашению", join: "Запись на игру", accept: "Принятие места в игре",
+    leave: "Выход из игры", hold: "Проведение игры", cancel: "Отмена игры",
+  };
+  if (!Object.hasOwn(labels, command.action)) return null;
+  // Older tabs may only have a command. Never infer a slot from the current list.
+  const { date, start, court } = slot ?? command;
+  const amount = command.action === "book" ? command.price :
+    command.action === "join" || command.action === "accept" ? command.fee : undefined;
+  return <>
+    <strong>{labels[command.action]} · {roles[actor]}</strong>
+    {typeof date === "string" && /^\d{4}-\d\d-\d\d$/.test(date) && Number.isFinite(Date.parse(date)) &&
+      typeof start === "string" && /^(09|1\d|20):00$/.test(start) && court != null && [1,2,3].includes(court) &&
+      <div>{day(date)} · {period(start)} · Корт {court}</div>}
+    {amount != null && Number.isSafeInteger(amount) && amount >= 0 &&
+      <div>{amount === 0 ? "Бесплатно" : price(amount) + (command.action === "book" ? " за час" : " за место")}</div>}
+  </>;
+}
 
 function NewGame({ calendar, apply }: { calendar: Calendar; apply: (choice: Choice) => void }) {
   const [date, setDate] = useState(calendar.days[1]);
@@ -285,7 +312,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       const request = booked ? undefined : attempt;
       // The page is view state. A pending command survives navigation and reload without a cursor.
       const from = !courts && role === actor && data ? move ?? data.from : null;
-      const body = request ?? { actor: role };
+      // The display snapshot is local to this tab and never participates in replay.
+      const body = request ? { actor: role, run: request.run, command: request.command } : { actor: role };
       const response = await clubFetch(courts ? "/club/wait/data" : "/club/play/data", {
         method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(from ? { ...body, from, run: request?.run ?? data?.run } : body), signal: AbortSignal.timeout(10000),
@@ -404,7 +432,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   }, [busy, notice, error]);
 
   function apply(choice: Choice) {
-    if (!busy && data && !pending) void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() } });
+    if (busy || !data || pending) return;
+    const row = "id" in choice && choice.id ? data.board.find(item => item.id === choice.id) : undefined;
+    const slot = row ? { date: row.date, start: row.start, court: row.court } : undefined;
+    void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() }, slot });
   }
   const movePage = (from: string) => void load(actor, undefined, false, from);
   const verify = pending?.command.action === "book" && !missing;
@@ -446,7 +477,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       {volatile && <p className={c.warning}>Хранилище недоступно. Дождитесь ответа перед закрытием вкладки.</p>}
       {busy ? <p role="status" className={c.progress}>Обновляем список…</p> :
         (error || notice) && <div ref={focus} role="status" tabIndex={-1} className={error ? c.warning : c.success}>
-          <p>{error || notice}</p>
+          {pending ? <div className={c.request}>
+            <RequestSummary pending={pending} courts={courts}/>
+            <p>{error || notice}</p>
+          </div> : <p>{error || notice}</p>}
           {error && <button onClick={() => void load(actor, pending, verify, failedMove)}>
             {failedMove ? "Повторить переход" : verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
           </button>}

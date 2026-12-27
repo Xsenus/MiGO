@@ -34,7 +34,7 @@ async function scenario(engine,width,hour) {
     const start = hour+":00";
     await admin.locator("select[name=date]").selectOption(date);
     await admin.locator("select[name=start]").selectOption(start);
-    await admin.locator("input[name=rubles]").fill("0");
+    await admin.locator("input[name=rubles]").fill("470");
     await button(admin,"Создать игру").press("Enter");
     await expect(status(admin)).toContainText("Изменения сохранены");
     await admin.goto(base+"/wait");
@@ -44,7 +44,7 @@ async function scenario(engine,width,hour) {
     await expect(status(admin)).toContainText("Изменения сохранены");
 
     for (const [section,title,action,confirmed] of [
-      ["play","Открытые игры","Записаться бесплатно","Вы в игре"],
+      ["play","Открытые игры",/^Записаться за 470/,"Вы в игре"],
       ["wait","Очередь на корт","Встать в очередь","Вы в очереди"],
     ]) {
       const p = await page();
@@ -69,16 +69,35 @@ async function scenario(engine,width,hour) {
         assert.equal(reply.status(),200);
         await r.fulfill({status:503,body:"{}"});
       },{times:1});
-      await button(card,action).press("Enter");
+      const send = () => card.getByRole("button",{name:action,exact:true}).press("Enter");
+      const legacy = engine===webkit && section==="wait";
+      async function summary(restored = false) {
+        const feedback = status(p);
+        await expect(feedback).toContainText(section==="play" ? "Запись на игру" : "Заявка на корт");
+        if (legacy && restored) {
+          await expect(feedback).not.toContainText(start+"–");
+          await expect(feedback).not.toContainText("Корт 1");
+        } else {
+          await expect(feedback).toContainText(start+"–");
+          await expect(feedback).toContainText("Корт 1");
+        }
+        await expect(feedback).toContainText("Женя");
+        if (section==="play") await expect(feedback).toContainText(/470\s*₽ за место/);
+        else await expect(feedback).not.toContainText("₽");
+        assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      await send();
       await expect(status(p)).toContainText("Ответ не получен");
+      await summary();
       await expect(status(p)).toBeFocused();
-      if (engine===webkit) {
+      if (legacy) {
         // Simulate updating an older tab with a single saved command for the whole section.
         await p.evaluate(section=>{
           const name="migo."+section+".pending";
           const pending=sessionStorage.getItem(name+".guest");
           if (!pending) throw new Error("Missing guest request");
-          sessionStorage.setItem(name,pending);
+          const {actor,run,command}=JSON.parse(pending);
+          sessionStorage.setItem(name,JSON.stringify({actor,run,command}));
           sessionStorage.removeItem(name+".guest");
         },section);
       }
@@ -93,7 +112,7 @@ async function scenario(engine,width,hour) {
       await link(p,title).press("Enter");
       await ready("player");
       await expect(button(p,"Повторить запрос")).toHaveCount(0);
-      await button(card,action).press("Enter");
+      await send();
       await expect(card).toContainText(confirmed);
       await ready("player");
       assert.deepEqual(writes.map(r=>r.actor),["guest","player"]);
@@ -101,6 +120,7 @@ async function scenario(engine,width,hour) {
       await expect(button(p,"Повторить запрос")).toBeVisible();
       await expect(status(p)).toBeFocused();
       await expect(role(p)).toBeDisabled();
+      await summary(true);
       await expect(p.getByRole("article")).toHaveCount(0);
       assert.equal(writes.length,2);
       if (process.env.CLUB_SCREENSHOTS)
@@ -113,6 +133,8 @@ async function scenario(engine,width,hour) {
       await expect(card).toContainText(confirmed);
       assert.equal(writes.length,3);
       assert.deepEqual(writes[2],writes[0]);
+      assert.deepEqual(Object.keys(writes[2]).sort(),["actor","command","run"]);
+      if (section==="play") assert.equal(writes[2].command.fee,47000);
       assert.notEqual(writes[2].command.key,writes[1].command.key);
       await expect(card).toContainText(section==="play" ? "2 из 4" : "В очереди 2");
       await p.reload();
