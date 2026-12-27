@@ -21,6 +21,9 @@ INSERT INTO migo_c1_read.booking(tenant_id,venue_id,id,client_id,starts_at,ends_
   '30000000-0000-0000-0000-000000000007','2030-01-02 12:00+00','2030-01-02 13:00+00',2,'60000000-0000-0000-0000-000000000003');
 
 SET LOCAL migo.tenant_id = '10000000-0000-0000-0000-000000000002';
+-- Третья допустимая цель B1 для конкурирующего переноса C7, отличная от исходной и выбранной.
+INSERT INTO migo_c1_read.booking_item(tenant_id,venue_id,id) VALUES
+ (migo_catalog.tenant_scope(),'20000000-0000-0000-0000-000000000001','60000000-0000-0000-0000-000000000006');
 INSERT INTO migo_c1_read.membership VALUES (migo_catalog.tenant_scope(),'30000000-0000-0000-0000-000000000007',true);
 INSERT INTO migo_c1_read.session(tenant_id,account_id,session_id,starts_at,expires_at) VALUES
  (migo_catalog.tenant_scope(),'30000000-0000-0000-0000-000000000007','50000000-0000-0000-0000-000000000007',
