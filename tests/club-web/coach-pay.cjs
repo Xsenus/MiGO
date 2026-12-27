@@ -139,6 +139,7 @@ async function check(engine,width,index) {
     await press("Проверить правило");
     await expect(field("noShowValue")).toBeFocused();
     await expect(field("noShowValue")).toHaveAccessibleDescription(/1 000 000/);
+    await expect(field("noShowValue")).toHaveAttribute("aria-invalid","true");
     await expect(field("cancellationValue")).toHaveAttribute("aria-invalid","false");
     await expect(dialog.getByRole("alert")).toBeInViewport();
     await expect(field("noShowValue")).toBeInViewport();
@@ -316,6 +317,8 @@ async function check(engine,width,index) {
     await press("Сформировать");
     await expect(through).toBeFocused();
     await expect(through).toHaveAccessibleDescription(/31/);
+    await expect(through).toHaveAttribute("aria-invalid","true");
+    await expect(through).toBeInViewport();
     await expect(exportButton).toHaveCount(0);
     await through.fill(plus(1));
     await p.route(api,route=>route.fulfill({status:413,json:{error:"limit"}}),{times:1});
@@ -323,7 +326,11 @@ async function check(engine,width,index) {
     await expect(reportIssue).toBeFocused();
     await expect(reportIssue).toContainText("500");
     await expect(exportButton).toHaveCount(0);
-    await press("Только первый день");
+    await expect(through).toHaveAttribute("aria-invalid","false");
+    await expect(reportIssue).toBeInViewport();
+    await p.keyboard.press("Tab");
+    await expect(button("Только первый день")).toBeFocused();
+    await p.keyboard.press("Enter");
     await expect(through).toHaveValue(date);
     await expect(result).toContainText(number);
     await expect(result).toContainText("Аннулирование");
@@ -337,6 +344,8 @@ async function check(engine,width,index) {
     await press("Сформировать");
     await expect(p.locator("[data-coach-pay]")).toContainText("Нет занятий");
     await expect(exportButton).toHaveCount(0);
+    await expect(p.getByRole("heading",{level:2}).first()).toBeFocused();
+    await expect(result).toHaveCount(0);
     await audit("statement-empty");
     await trainer.selectOption("5");
     await from.fill(plus(-1));
@@ -345,8 +354,12 @@ async function check(engine,width,index) {
     await expect(reportIssue).toBeFocused();
     await expect(trainer).toHaveValue("5");
     await expect(from).toHaveValue(plus(-1));
-    await press("Повторить запрос");
+    await expect(reportIssue).toBeInViewport();
+    await p.keyboard.press("Tab");
+    await expect(button("Повторить запрос")).toBeFocused();
+    await p.keyboard.press("Enter");
     await expect(result).toContainText(number);
+    await expect(p.getByRole("heading",{level:2}).first()).toBeFocused();
     await expect(result).toContainText("Светлана Александровна");
     await audit("statement-coach");
     if (width===1440) {
@@ -389,6 +402,11 @@ async function check(engine,width,index) {
       await expect(result).toContainText(extra.number);
       await expect(result.getByRole("row")).toHaveCount(3);
       await expect(result).toContainText("Без записи");
+      await expect(reportIssue).toBeFocused();
+      await expect(reportIssue).toBeInViewport();
+      await p.keyboard.press("Tab");
+      await expect(exportButton).toBeFocused();
+      assert.equal(unexpected.length,0);
       await audit("statement-changed");
     }
     await p.route(api,async route=>{
