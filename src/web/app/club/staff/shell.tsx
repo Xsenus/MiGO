@@ -232,7 +232,22 @@ function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff
 const weekdays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const fromHours = Array.from({ length: 12 }, (_, i) => i + 9);
 
-function EditWeek({ member, close }: { member: Member; close: (members?: Member[], refreshed?: boolean) => void }) {
+function SavedWeek({ hours }: { hours: number[] }) {
+  return <>
+    <p>Доступ тренера приостановлен. Время Новосибирска.</p>
+    <dl className={s.savedWeek}>
+      {weekdays.map((day, i) => {
+        const from = hours[i * 2], until = hours[i * 2 + 1];
+        return <div key={day}>
+          <dt>{day}</dt>
+          <dd>{from ? clock(from) + "–" + clock(until) : "Выходной"}</dd>
+        </div>;
+      })}
+    </dl>
+  </>;
+}
+
+function CoachWeek({ member, close }: { member: Member; close: (members?: Member[], refreshed?: boolean) => void }) {
   const [hours, setHours] = useState(member.hours!);
   const [notice, setNotice] = useState("");
   const [reload, setReload] = useState(false);
@@ -257,7 +272,7 @@ function EditWeek({ member, close }: { member: Member; close: (members?: Member[
     setNotice("");
   }
   async function save() {
-    if (busy) return;
+    if (busy || !member.enabled) return;
     setNotice("");
     setBusy(true);
     try {
@@ -277,34 +292,36 @@ function EditWeek({ member, close }: { member: Member; close: (members?: Member[
   return <dialog ref={ref} className={c.review + " " + s.editor} aria-labelledby="week-title"
     onCancel={event => { event.preventDefault(); if (!busy) dismiss(); }}>
     <div className={c.line}>
-      <h2 id="week-title">Рабочая неделя</h2>
+      <h2 id="week-title">{member.enabled ? "Рабочая неделя" : "Сохранённый график"}</h2>
       <button className={c.close} aria-label="Закрыть" disabled={busy} onClick={() => dismiss()}>×</button>
     </div>
     <p><b>{member.name}</b></p>
-    <p>Время Новосибирска. График повторяется каждую неделю.</p>
-    <div className={s.week}>
-      {weekdays.map((day, i) => {
-        const index = i * 2, from = hours[index], until = hours[index + 1];
-        return <div key={day}>
-          <b>{day}</b>
-          <select name={"from-" + i} aria-label={day + " · Начало"} disabled={busy || reload} value={from}
-            onChange={event => change(index, Number(event.target.value), until)}>
-            <option value={0}>Выходной</option>
-            {fromHours.map(h => <option key={h} value={h}>{clock(h)}</option>)}
-          </select>
-          {from > 0 && <select name={"until-" + i} aria-label={day + " · Конец"} disabled={busy || reload} value={until}
-            onChange={event => change(index, from, Number(event.target.value))}>
-            {fromHours.filter(h => h >= from).map(h => <option key={h} value={h+1}>{clock(h+1)}</option>)}
-          </select>}
-        </div>;
-      })}
-    </div>
-    <p role="alert" tabIndex={-1} ref={message} className={s.error}>{notice}</p>
-    <div className={c.operations}>
-      <button disabled={busy} onClick={() => dismiss()}>Отмена</button>
-      <button className={c.primary} disabled={busy || !reload && hours.every((h,i) => h === member.hours![i])}
-        onClick={() => void save()}>{busy ? "Проверяем…" : reload ? "Обновить список" : "Сохранить график"}</button>
-    </div>
+    {!member.enabled ? <SavedWeek hours={hours}/> : <>
+      <p>Время Новосибирска. График повторяется каждую неделю.</p>
+      <div className={s.week}>
+        {weekdays.map((day, i) => {
+          const index = i * 2, from = hours[index], until = hours[index + 1];
+          return <div key={day}>
+            <b>{day}</b>
+            <select name={"from-" + i} aria-label={day + " · Начало"} disabled={busy || reload} value={from}
+              onChange={event => change(index, Number(event.target.value), until)}>
+              <option value={0}>Выходной</option>
+              {fromHours.map(h => <option key={h} value={h}>{clock(h)}</option>)}
+            </select>
+            {from > 0 && <select name={"until-" + i} aria-label={day + " · Конец"} disabled={busy || reload} value={until}
+              onChange={event => change(index, from, Number(event.target.value))}>
+              {fromHours.filter(h => h >= from).map(h => <option key={h} value={h+1}>{clock(h+1)}</option>)}
+            </select>}
+          </div>;
+        })}
+      </div>
+      <p role="alert" tabIndex={-1} ref={message} className={s.error}>{notice}</p>
+      <div className={c.operations}>
+        <button disabled={busy} onClick={() => dismiss()}>Отмена</button>
+        <button className={c.primary} disabled={busy || !reload && hours.every((h,i) => h === member.hours![i])}
+          onClick={() => void save()}>{busy ? "Проверяем…" : reload ? "Обновить список" : "Сохранить график"}</button>
+      </div>
+    </>}
   </dialog>;
 }
 
@@ -408,10 +425,10 @@ function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
             onClick={event=>{action.current=event.currentTarget;setReset(member);}}>
             Перевыпустить код
           </button>}
-        {member.hours && member.enabled && <button className={s.edit} disabled={busy || !!confirm}
-          aria-label={"Рабочий график · " + member.name} aria-haspopup="dialog"
+        {member.role === "coach" && member.hours && <button className={s.edit} disabled={locked}
+          aria-label={(member.enabled ? "Рабочий график · " : "Сохранённый график · ") + member.name} aria-haspopup="dialog"
           onClick={event => { action.current = event.currentTarget; setNotice(""); setEditing(member); }}>
-          Рабочий график
+          {member.enabled ? "Рабочий график" : "Сохранённый график"}
         </button>}
       </div>
       <strong className={member.enabled ? s.active : s.paused}>{member.enabled ? "Есть доступ" : "Приостановлен"}</strong>
@@ -434,7 +451,7 @@ function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
       setReset(undefined);
       action.current?.focus();
     }}/>}
-    {editing && <EditWeek member={editing} close={(rows, refreshed) => {
+    {editing && <CoachWeek member={editing} close={(rows, refreshed) => {
       if (rows) {
         setMembers(rows);
         setNotice(refreshed ? "Список сотрудников обновлён." : editing.name + " · График сохранён.");
