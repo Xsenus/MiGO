@@ -30,7 +30,7 @@ internal static partial class JoinedDurableSessionProof
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
             return 2;
-        var passwords = new string[6];
+        var passwords = new string[7];
         for (var i = 0; i < passwords.Length; i++)
         {
             var password = await Console.In.ReadLineAsync();
@@ -49,7 +49,8 @@ internal static partial class JoinedDurableSessionProof
             await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d2_writer", passwords[2], proveNoReset: true);
             await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_d2_revoker_a", passwords[3]);
             await using var clientReader = PersistentBookingMoveProof.Source(socket, "migo_d2_client_reader", passwords[4], proveNoReset: true);
-            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[5], maxPool: 2);
+            await using var coachReader = PersistentBookingMoveProof.Source(socket, "migo_d2_coach_reader", passwords[5], proveNoReset: true);
+            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[6], maxPool: 2);
             await using var observe = await control.OpenConnectionAsync(ct);
             await using var block = await control.OpenConnectionAsync(ct);
             await using var revoke = await revoker.OpenConnectionAsync(ct);
@@ -59,13 +60,22 @@ internal static partial class JoinedDurableSessionProof
             var readPid = await CleanAsync(reader, socket.Run, "migo_d2_reader", ct);
             var writePid = await CleanAsync(writer, socket.Run, "migo_d2_writer", ct);
             var clientPid = await CleanAsync(clientReader, socket.Run, "migo_d2_client_reader", ct);
-            Require(new[] { readPid, writePid, clientPid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 6,
-                "Не наблюдаются раздельные backend обоих reader, writer, revoker, lock holder и независимой сверки.");
+            var coachPid = await CleanAsync(coachReader, socket.Run, "migo_d2_coach_reader", ct);
+            var pids = new[] { readPid, writePid, clientPid, coachPid, observe.ProcessID, block.ProcessID, revoke.ProcessID };
+            Require(pids.Distinct().Count() == pids.Length,
+                "Не наблюдаются раздельные backend читателей, writer, revoker, lock holder и независимой сверки.");
             var ef = new StandEfBookingCas(collectEvidence: true);
             var read = new PostgresVenueBookingRead(resolver, reader, VenueSessionAuthority.Durable);
             var move = new PostgresVenueBookingMove(resolver, writer, ef, VenueSessionAuthority.Durable);
             var a = Scope(A, OldSession);
             var b = Scope(B, BSession);
+
+            stage = "расписание тренера D2, смена назначения и отзыв доступа";
+            await CheckCoachAsync(resolver, coachReader, read,
+                new PostgresVenueBookingRead(resolver, clientReader, VenueSessionAuthority.Durable),
+                move, observe, block, coachPid, ct);
+            Require(await CleanAsync(coachReader, socket.Run, "migo_d2_coach_reader", ct) == coachPid,
+                "Не подтверждена очистка соединения тренера после чтения A/B.");
 
             stage = "свои брони клиента D2 и отзыв связи";
             await CheckClientAsync(resolver, clientReader, read, move, observe, block, clientPid, ct);
@@ -240,6 +250,7 @@ internal static partial class JoinedDurableSessionProof
             Console.WriteLine("Joined session D2: calendar overlap before limit, window-bound cursors and 256/257 in-window candidates verified.");
             Console.WriteLine("Joined session D2: 10000 historical bookings, two current rows and scoped window index verified.");
             Console.WriteLine("Joined session D2: client-only RLS, own card and pages, binding revoke and reissue verified.");
+            Console.WriteLine("Joined session D2: coach-only RLS, venue schedule, reassignment and concurrent revoke verified.");
             Console.WriteLine("Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; " +
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +

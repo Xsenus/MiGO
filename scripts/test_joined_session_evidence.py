@@ -16,6 +16,7 @@ Joined session D2: venue calendar pages, scoped cursors, invalid projection, con
 Joined session D2: calendar overlap before limit, window-bound cursors and 256/257 in-window candidates verified.
 Joined session D2: 10000 historical bookings, two current rows and scoped window index verified.
 Joined session D2: client-only RLS, own card and pages, binding revoke and reissue verified.
+Joined session D2: coach-only RLS, venue schedule, reassignment and concurrent revoke verified.
 Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.
 Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.""".splitlines()
 
@@ -33,6 +34,7 @@ class JoinedSessionEvidenceTests(unittest.TestCase):
                 self.assertEqual(3, sql.call_count)
                 self.assertIn("NOLOGIN", sql.call_args_list[1].args[2])
                 self.assertIn("ALTER ROLE migo_d2_client_reader NOLOGIN PASSWORD NULL", sql.call_args_list[1].args[2])
+                self.assertIn("ALTER ROLE migo_d2_coach_reader NOLOGIN PASSWORD NULL", sql.call_args_list[1].args[2])
             return output.getvalue().splitlines()
 
     def test_complete_receipt_with_unrelated_stdout(self):

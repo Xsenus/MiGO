@@ -23,8 +23,8 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
 {
     // Весь ограниченный набор проверяется до фильтра статуса и разбиения на страницы.
     // Составной ключ ограничивает и карточку, и список одной площадкой до LIMIT.
-    private const string Projection = """
-        SELECT b.tenant_id, b.venue_id, b.id, b.client_id,
+    private const string Keys = "SELECT b.tenant_id, b.venue_id, b.id, ";
+    private const string Details = """
             CASE WHEN b.starts_at >= bounds.lo AND b.starts_at < bounds.hi THEN b.starts_at END,
             CASE WHEN b.ends_at >= bounds.lo AND b.ends_at < bounds.hi THEN b.ends_at END,
             b.state
@@ -32,9 +32,13 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
         JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (b.tenant_id,b.venue_id)
         CROSS JOIN (SELECT TIMESTAMPTZ '0001-01-01 00:00:00+00' AS lo,
                            TIMESTAMPTZ '9999-12-31 00:00:00+00' + INTERVAL '24 hours' AS hi) AS bounds
-        WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND v.data_revision=@revision
         """;
-    private const string ClientProjection = Projection + " AND b.client_id=@client";
+    private const string Scope = " WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND v.data_revision=@revision";
+    private const string Projection = Keys + "b.client_id, " + Details + Scope;
+    private const string ClientProjection = Projection + " AND b.client_id=@profile";
+    private const string CoachProjection = Keys + "c.coach_id, " + Details +
+        " JOIN migo_d2_scope.booking_coach c ON (c.tenant_id,c.venue_id,c.id)=(b.tenant_id,b.venue_id,b.id)" +
+        Scope + " AND c.coach_id=@profile";
     private const string Overlap = " AND b.starts_at < @until AND b.ends_at > @since LIMIT @take";
     internal const string WindowSql = "/* migo-d2-window */ " + Projection + Overlap;
 
@@ -49,6 +53,10 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
     internal async ValueTask<BookingObjectRead> ReadOwnAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, CancellationToken cancellation) =>
         (await ReadCardAsync(context, venue, booking, BookingReadView.ClientOwn, cancellation)).Response;
+
+    internal async ValueTask<BookingObjectRead> ReadCoachAsync(VerifiedVenueCalendarContext context,
+        Guid venue, Guid booking, CancellationToken cancellation) =>
+        (await ReadCardAsync(context, venue, booking, BookingReadView.CoachOwn, cancellation)).Response;
 
     private ValueTask<ObservedBookingRead<BookingObjectRead>> ReadCardAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, BookingReadView view, CancellationToken cancellation) =>
@@ -82,6 +90,19 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
         CancellationToken cancellation) =>
         ReadPageObservedAsync(context, venue, BookingReadView.ClientOwn, window, pageSize, filter, cursor, cancellation);
 
+    internal async ValueTask<VenueCalendarList> ReadCoachListAsync(VerifiedVenueCalendarContext context, Guid venue,
+        int pageSize, ReadBookingState? filter, VenueCalendarCursor? cursor, CancellationToken cancellation) =>
+        (await ReadCoachListObservedAsync(context, venue, null, pageSize, filter, cursor, cancellation)).Response;
+
+    internal async ValueTask<VenueCalendarList> ReadCoachWindowAsync(VerifiedVenueCalendarContext context, Guid venue,
+        ScheduleWindow window, int pageSize, ReadBookingState? filter, VenueCalendarCursor? cursor, CancellationToken cancellation) =>
+        (await ReadCoachListObservedAsync(context, venue, window, pageSize, filter, cursor, cancellation)).Response;
+
+    internal ValueTask<ObservedBookingRead<VenueCalendarList>> ReadCoachListObservedAsync(VerifiedVenueCalendarContext context,
+        Guid venue, ScheduleWindow? window, int pageSize, ReadBookingState? filter, VenueCalendarCursor? cursor,
+        CancellationToken cancellation) =>
+        ReadPageObservedAsync(context, venue, BookingReadView.CoachOwn, window, pageSize, filter, cursor, cancellation);
+
     private ValueTask<ObservedBookingRead<VenueCalendarList>> ReadPageObservedAsync(VerifiedVenueCalendarContext context,
         Guid venue, BookingReadView view, ScheduleWindow? window, int pageSize, ReadBookingState? filter, VenueCalendarCursor? cursor,
         CancellationToken cancellation)
@@ -97,11 +118,17 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
         async ValueTask<VenueCalendarList> ReadPageAsync(TransactionFacts facts, BookingSelection selection, CancellationToken ct)
         {
             var reader = new ScopedBookingReader(facts);
-            var result = window is not { } range
-                ? await reader.ReadListAsync(selection, view, pageSize, filter, cursor?.Position, ct)
-                : view == BookingReadView.ClientOwn
-                    ? await reader.ReadOwnWindowAsync(selection, range, pageSize, filter, cursor?.Position, ct)
-                    : await reader.ReadWindowAsync(selection, range, pageSize, filter, cursor?.Position, ct);
+            var result = (view, window) switch
+            {
+                (_, null) => await reader.ReadListAsync(selection, view, pageSize, filter, cursor?.Position, ct),
+                (BookingReadView.CoachOwn, { } range) =>
+                    await reader.ReadCoachWindowAsync(selection, range, pageSize, filter, cursor?.Position, ct),
+                (BookingReadView.ClientOwn, { } range) =>
+                    await reader.ReadOwnWindowAsync(selection, range, pageSize, filter, cursor?.Position, ct),
+                (BookingReadView.VenueCalendar, { } range) =>
+                    await reader.ReadWindowAsync(selection, range, pageSize, filter, cursor?.Position, ct),
+                _ => new BookingListRead(ScopedReadStatus.Unavailable)
+            };
             if (result is not { Status: ScopedReadStatus.Found, Page: { } page } ||
                 facts.Phase != PostgresReadPhase.FinalMatched || facts.First is not { } stamp)
                 return unavailable;
@@ -118,8 +145,8 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
         cancellation.ThrowIfCancellationRequested();
         var session = context.Session;
         if (!valid || ReferenceEquals(resolver, app) || venue == Guid.Empty || !PostgresVenueAuthority.ValidContext(context) ||
-            view is not (BookingReadView.VenueCalendar or BookingReadView.ClientOwn) ||
-            view == BookingReadView.ClientOwn && sessionAuthority != VenueSessionAuthority.Durable)
+            view is not (BookingReadView.VenueCalendar or BookingReadView.ClientOwn or BookingReadView.CoachOwn) ||
+            view != BookingReadView.VenueCalendar && sessionAuthority != VenueSessionAuthority.Durable)
             return Unavailable();
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -137,7 +164,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                 await readOnly.ExecuteNonQueryAsync(ct);
             if (!await PostgresVenueAuthority.BindAccessScopeAsync(connection, tx, session.Scope, sessionAuthority, ct))
                 return Unavailable();
-            if (view == BookingReadView.ClientOwn)
+            if (view is BookingReadView.ClientOwn or BookingReadView.CoachOwn)
             {
                 var id = session.SessionId.ToString("D");
                 await using var bind = new NpgsqlCommand("SELECT pg_catalog.set_config('migo.d2_session_id', @id, true)", connection, tx);
@@ -186,9 +213,9 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             if (selection != authorizedScope)
                 return null;
 
-            var observed = view == BookingReadView.ClientOwn
-                ? await PostgresVenueAuthority.ObserveClientAsync(connection, tx, selection, sessionId, ct)
-                : await PostgresVenueAuthority.ObserveAsync(connection, tx, selection, sessionId, authority, ct);
+            var observed = view == BookingReadView.VenueCalendar
+                ? await PostgresVenueAuthority.ObserveAsync(connection, tx, selection, sessionId, authority, ct)
+                : await PostgresVenueAuthority.ObserveProfileAsync(connection, tx, selection, sessionId, view, ct);
             if (!checkedFirst)
             {
                 checkedFirst = true;
@@ -210,7 +237,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
         public async ValueTask<BookingReadBatch?> ReadBookingsAsync(BookingReadDemand demand, CancellationToken ct)
         {
             if (First is not { } stamp || demand.Selection != authorizedScope || demand.View != view ||
-                (view == BookingReadView.ClientOwn) != stamp.ClientId.HasValue ||
+                stamp.View != view || (view != BookingReadView.VenueCalendar) != stamp.ProfileId.HasValue ||
                 demand.AccessRevision != stamp.Grant || demand.DataRevision != stamp.Data ||
                 (demand.BookingId is Guid id
                     ? id == Guid.Empty || demand.Take != 2 || demand.Window is not null
@@ -218,19 +245,23 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                 return null;
 
             // При переполнении отклоняется весь набор. Успешный набор сортирует ScopedBookingReader.
-            var sql = (view, demand.BookingId, demand.Window) switch
+            var sql = view switch
             {
-                (BookingReadView.ClientOwn, not null, _) => ClientProjection + " AND b.id=@id LIMIT @take",
-                (BookingReadView.ClientOwn, _, not null) => ClientProjection + Overlap,
-                (BookingReadView.ClientOwn, _, _) => ClientProjection + " LIMIT @take",
-                (_, not null, _) => "/* migo-c1-object */ " + Projection + " AND b.id=@id LIMIT @take",
-                (_, _, not null) => WindowSql,
-                _ => "/* migo-d2-list */ " + Projection + " LIMIT @take"
+                BookingReadView.CoachOwn => ProfileSql(CoachProjection),
+                BookingReadView.ClientOwn => ProfileSql(ClientProjection),
+                BookingReadView.VenueCalendar when demand.BookingId.HasValue =>
+                    "/* migo-c1-object */ " + Projection + " AND b.id=@id LIMIT @take",
+                BookingReadView.VenueCalendar when demand.Window.HasValue => WindowSql,
+                BookingReadView.VenueCalendar => "/* migo-d2-list */ " + Projection + " LIMIT @take",
+                _ => throw new ArgumentOutOfRangeException(nameof(demand))
             };
+            string ProfileSql(string projection) => projection + (demand.BookingId.HasValue
+                ? " AND b.id=@id LIMIT @take" : demand.Window.HasValue ? Overlap : " LIMIT @take");
+
             await using var command = new NpgsqlCommand(sql, connection, tx);
             PostgresVenueAuthority.AddScope(command, authorizedScope);
-            if (stamp.ClientId is Guid client)
-                command.Parameters.AddWithValue("client", client);
+            if (stamp.ProfileId is Guid profile)
+                command.Parameters.AddWithValue("profile", profile);
             if (demand.BookingId is Guid booking)
                 command.Parameters.AddWithValue("id", booking);
             if (demand.Window is { } range)
@@ -245,15 +276,17 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             while (await r.ReadAsync(ct))
             {
                 // Допустимый для PostgreSQL timestamptz может не помещаться в CLR. Не скрываем строку фильтром.
-                var clientId = r.GetGuid(3);
-                if (r.IsDBNull(4) || r.IsDBNull(5) || stamp.ClientId is Guid owner && clientId != owner)
+                if (r.IsDBNull(3) || r.IsDBNull(4) || r.IsDBNull(5) ||
+                    stamp.ProfileId is Guid owner && r.GetGuid(3) != owner)
                 {
                     Phase = PostgresReadPhase.InvalidProjection;
                     return null;
                 }
                 // Ядро сравнивает субъектов. Преобразуем локальный ID только после сверки с явной связью.
-                var related = view == BookingReadView.ClientOwn ? authorizedScope.SubjectId : clientId;
-                rows.Add(new(new(r.GetGuid(0), RoleScopeKind.Venue, r.GetGuid(1)), r.GetGuid(2), related, null,
+                var related = stamp.ProfileId.HasValue ? authorizedScope.SubjectId : r.GetGuid(3);
+                var coach = view == BookingReadView.CoachOwn;
+                rows.Add(new(new(r.GetGuid(0), RoleScopeKind.Venue, r.GetGuid(1)), r.GetGuid(2),
+                    coach ? null : related, coach ? related : null,
                     new(r.GetFieldValue<DateTimeOffset>(4), r.GetFieldValue<DateTimeOffset>(5)),
                     (ReadBookingState)r.GetInt16(6), ReadFreshness.Current));
             }

@@ -19,7 +19,8 @@ internal sealed record BookingReadAuthority(RoleContext Context, RoleAssignment 
 internal readonly record struct BookingReadDemand(BookingSelection Selection, BookingReadView View,
     long AccessRevision, long DataRevision, Guid? BookingId, int Take, ScheduleWindow? Window);
 
-internal sealed record BookingReadFact(RoleScope Scope, Guid Id, Guid ClientId, Guid? CoachId, ScheduleWindow Window,
+// Тренерская проекция не требует доступа к идентификатору клиента.
+internal sealed record BookingReadFact(RoleScope Scope, Guid Id, Guid? ClientId, Guid? CoachId, ScheduleWindow Window,
     ReadBookingState State, ReadFreshness Freshness, bool Deleted = false);
 
 internal sealed record BookingReadBatch(BookingReadDemand Demand, ReadFreshness Freshness, IReadOnlyList<BookingReadFact> Rows);
@@ -72,6 +73,10 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
     internal ValueTask<BookingListRead> ReadOwnWindowAsync(BookingSelection? selection, ScheduleWindow window,
         int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation) =>
         ReadPageAsync(selection, BookingReadView.ClientOwn, window, pageSize, filter, cursor, cancellation);
+
+    internal ValueTask<BookingListRead> ReadCoachWindowAsync(BookingSelection? selection, ScheduleWindow window,
+        int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation) =>
+        ReadPageAsync(selection, BookingReadView.CoachOwn, window, pageSize, filter, cursor, cancellation);
 
     // Нельзя незаметно сдвинуть границу при записи timestamptz или передать MinValue как -infinity.
     internal static bool ValidWindow(ScheduleWindow window) =>
@@ -149,6 +154,7 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
                 // Противоречивый ответ источника не превращается в пустую или частичную «успешную» выдачу.
                 if (row is not { Freshness: ReadFreshness.Current, Deleted: false } || row.Scope != selected.Scope ||
                     row.Id == Guid.Empty || row.ClientId == Guid.Empty || row.CoachId == Guid.Empty ||
+                    (view != BookingReadView.CoachOwn && row.ClientId is null) ||
                     (id is not null && row.Id != id) || !seen.Add(row.Id) || !row.Window.Valid || !ValidState(row.State) ||
                     (window is { } range && !range.Overlaps(row.Window)) ||
                     !StandRolePolicy.Allows(authority.Context, authority.Assignment, action,
@@ -179,7 +185,7 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
         StandRolePolicy.Allows(authority.Context, authority.Assignment, action,
             new(selection.Scope, RelatedSubject(view, selection.SubjectId, selection.SubjectId)));
 
-    private static Guid? RelatedSubject(BookingReadView view, Guid client, Guid? coach) => view switch
+    private static Guid? RelatedSubject(BookingReadView view, Guid? client, Guid? coach) => view switch
     {
         BookingReadView.ClientOwn => client,
         BookingReadView.CoachOwn => coach,
