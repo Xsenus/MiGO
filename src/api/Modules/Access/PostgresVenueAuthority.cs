@@ -8,14 +8,24 @@ internal enum VenueSessionAuthority { Durable = 1, LegacyFixture = 2 }
 // Общая SQL-граница авторитета для карточки и узкой команды. Нет cookie/route adapter или подключения DI.
 internal static class PostgresVenueAuthority
 {
-    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove, Guid? Admission)
+    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove,
+        Guid? Admission, BookingReadView View, Guid? ProfileId)
     {
         internal RoleContext RoleContext(BookingSelection selected) => new(selected.Scope, selected.SubjectId, true);
-        internal RoleAssignment Assignment(BookingSelection selected) => new(selected.Scope, selected.SubjectId,
-            StandRole.VenueAdmin, true, MayMove ? StandPermit.MoveVenueBooking : StandPermit.None);
+        internal RoleAssignment Assignment(BookingSelection selected) => (View, ProfileId) switch
+        {
+            (BookingReadView.ClientOwn, Guid id) when id != Guid.Empty =>
+                new(selected.Scope, selected.SubjectId, StandRole.Client, true),
+            (BookingReadView.CoachOwn, Guid id) when id != Guid.Empty =>
+                new(selected.Scope, selected.SubjectId, StandRole.Coach, true),
+            (BookingReadView.VenueCalendar, null) => new(selected.Scope, selected.SubjectId, StandRole.VenueAdmin, true,
+                MayMove ? StandPermit.MoveVenueBooking : StandPermit.None),
+            _ => default
+        };
         internal bool SameAccess(Stamp next) =>
             Tenant == next.Tenant && Membership == next.Membership && Session == next.Session &&
-            Grant == next.Grant && MayMove == next.MayMove && Admission == next.Admission;
+            Grant == next.Grant && MayMove == next.MayMove && Admission == next.Admission &&
+            View == next.View && ProfileId == next.ProfileId;
     }
 
     internal static bool Valid(VerifiedVenueCalendarContext context, Guid venue, Guid booking) =>
@@ -81,7 +91,7 @@ internal static class PostgresVenueAuthority
         if (!await r.ReadAsync(ct))
             return null;
         var observed = new Stamp(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetBoolean(5),
-            r.IsDBNull(6) ? null : r.GetGuid(6));
+            r.IsDBNull(6) ? null : r.GetGuid(6), BookingReadView.VenueCalendar, null);
         return await r.ReadAsync(ct) ? null : observed;
     }
 
@@ -100,6 +110,37 @@ internal static class PostgresVenueAuthority
         """;
 
     private const string CurrentSessionCte = "WITH current_session AS MATERIALIZED (" + PostgresVerifiedSessionStore.CurrentRowsSql + ") ";
+
+    internal static async Task<Stamp?> ObserveProfileAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        BookingSelection selection, Guid sessionId, BookingReadView view, CancellationToken ct)
+    {
+        // Два закрытых SQL-профиля. Идентификатор ресурса или клиента задаёт только текущий допуск D1.
+        var profiles = view switch
+        {
+            BookingReadView.ClientOwn => "SELECT tenant_id,account_id,admission_id,venue_id,grant_id,client_id AS profile_id " +
+                "FROM migo_d2_scope.client_admission WHERE revoked_at IS NULL",
+            BookingReadView.CoachOwn => "SELECT tenant_id,account_id,admission_id,venue_id,grant_id,coach_id AS profile_id " +
+                "FROM migo_d2_scope.coach_admission WHERE revoked_at IS NULL",
+            _ => throw new ArgumentOutOfRangeException(nameof(view))
+        };
+        await using var command = new NpgsqlCommand(CurrentSessionCte + ", profiles AS (" + profiles + ") " + """
+            SELECT t.revision,p.grant_id,v.data_revision,s.admission_id,p.profile_id
+            FROM current_session s
+            JOIN migo_c1_read.tenant_state t ON t.tenant_id=s.tenant_id
+            JOIN profiles p ON (p.tenant_id,p.account_id,p.admission_id)=(s.tenant_id,s.account_id,s.admission_id)
+            JOIN migo_c1_read.venue_calendar_projection v ON (v.tenant_id,v.venue_id)=(p.tenant_id,p.venue_id)
+            WHERE p.venue_id=@venue AND t.enabled
+            """, connection, tx);
+        AddScope(command, selection);
+        command.Parameters.AddWithValue("subject", selection.SubjectId);
+        command.Parameters.AddWithValue("session", sessionId);
+        await using var rows = await command.ExecuteReaderAsync(ct);
+        if (!await rows.ReadAsync(ct))
+            return null;
+        var observed = new Stamp(rows.GetInt64(0), 0, 0, rows.GetInt64(1), rows.GetInt64(2), false,
+            rows.GetGuid(3), view, rows.GetGuid(4));
+        return await rows.ReadAsync(ct) ? null : observed;
+    }
 
     // Общие текущие D2 факты. Projection относится к карточке C1, а не к подтверждению новой D3 книги.
     private const string DurableVenueFacts = """
