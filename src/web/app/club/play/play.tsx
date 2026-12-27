@@ -222,9 +222,20 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setError(kind === "directory" ? "Состав клуба изменился. Обновите список." : "Условия входа изменились. Проверьте профиль и обновите список.");
   });
 
-  function clearPending() {
+  function requestSlot(role: Actor) {
+    return staff === null ? pendingName + "." + role : pendingName;
+  }
+
+  function clearPending(completed: Pending) {
     setPending(undefined);
-    try { sessionStorage.removeItem(pendingName); } catch { setVolatile(true); }
+    try {
+      sessionStorage.removeItem(requestSlot(completed.actor));
+      if (staff === null) {
+        const old = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
+        if (old?.actor === completed.actor && old.run === completed.run && old.command?.key === completed.command.key)
+          sessionStorage.removeItem(pendingName);
+      }
+    } catch { setVolatile(true); }
   }
 
   async function load(role: Actor, attempt?: Pending, lookup = false, move?: string) {
@@ -241,7 +252,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     if (attempt && !lookup) {
       writing.current = true;
       setPending(attempt);
-      try { sessionStorage.setItem(pendingName, JSON.stringify(attempt)); } catch { setVolatile(true); }
+      try { sessionStorage.setItem(requestSlot(role), JSON.stringify(attempt)); } catch { setVolatile(true); }
     }
     let booked = "";
     try {
@@ -259,7 +270,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           setError("Подтверждения пока нет. Можно повторить ту же заявку, пока приглашение действует.");
           return;
         }
-        clearPending();
+        clearPending(attempt);
         setData(undefined);
         if (reply.error) {
           setError(messages[reply.error]);
@@ -307,7 +318,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           ? "Игры с " + day(next.board[0].date) + ", " + next.board[0].start + "."
           : "Список изменился. Показано начало списка.");
       }
-      if (request && next.error !== "denied") clearPending();
+      if (request && next.error !== "denied") clearPending(request);
       if (role === "admin" && response.ok) {
         try {
           const current = await requestClub("admin");
@@ -341,28 +352,43 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     }
   }
 
-  useEffect(() => {
+  function openProfile(recipient: Actor) {
     let saved: Pending | undefined;
-    let recipient: Actor = "player";
     try {
-      const link = (courts ? "migo.wait" : "migo.play") + ".recipient";
-      const fromInbox = sessionStorage.getItem(link);
-      if (fromInbox === "guest" || staff === undefined && fromInbox === "admin") recipient = fromInbox;
-      // Strict Mode can replay this effect. Keep the chosen test profile for this tab.
-      const old = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
-      if (old?.command?.key && old.run && ["admin", "player", "guest"].includes(old.actor)) saved = old;
+      // Read older requests in place. Never move a request into the other player's slot.
+      const current = sessionStorage.getItem(requestSlot(recipient));
+      const old = JSON.parse(current ?? (staff === null ? sessionStorage.getItem(pendingName) : null) ?? "null");
+      if (old?.command?.key && old.run && ["admin", "player", "guest"].includes(old.actor) &&
+          (staff === undefined || old.actor === recipient)) saved = old;
     } catch { setVolatile(true); }
+    if (!saved) { void load(recipient); return; }
+
+    setActor(saved.actor);
+    setPending(saved);
+    setCalendar(undefined);
+    setData(undefined);
+    setNotice("");
+    setFailedMove(undefined);
+    setMissing(false);
+    if (courts && saved.command.action === "book") void load(saved.actor, saved, true);
+    else {
+      setBusy(false);
+      setError("Остался запрос без ответа. Повтор выполнит действие, если оно ещё не прошло.");
+    }
+  }
+
+  useEffect(() => {
+    let recipient: Actor = "player";
     if (staff === null) recipient = publicCalendarRole();
-    if (staff?.actor === "admin") recipient = "admin";
-    if (saved && (staff === undefined || saved.actor === recipient)) {
-      setActor(saved.actor);
-      setPending(saved);
-      if (courts && saved.command.action === "book") void load(saved.actor, saved, true);
-      else {
-        setBusy(false);
-        setError("Остался запрос без ответа. Повтор выполнит действие, если оно ещё не прошло.");
-      }
-    } else void load(recipient);
+    else if (staff?.actor === "admin") recipient = "admin";
+    else if (staff === undefined) {
+      try {
+        const link = (courts ? "migo.wait" : "migo.play") + ".recipient";
+        const fromInbox = sessionStorage.getItem(link);
+        if (fromInbox === "guest" || fromInbox === "admin") recipient = fromInbox;
+      } catch { setVolatile(true); }
+    }
+    openProfile(recipient);
     return () => { seq.current++; };
   }, []);
 
@@ -391,7 +417,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           onChange={e => {
             const role = e.target.value as Actor;
             if (staff === null && !rememberCalendarRole(role)) setVolatile(true);
-            void load(role);
+            openProfile(role);
           }}>
           {(["player","guest","admin"] as const).filter(r => staff !== null || r !== "admin").map(r => <option value={r} key={r}>{roles[r]}</option>)}
         </select>
