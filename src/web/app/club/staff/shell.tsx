@@ -11,6 +11,7 @@ import { Recovery, RecoveryResult } from "./recovery";
 import { Reissue } from "./reissue";
 import { PersonalSessions } from "./sessions";
 import { LoginSettings } from "./login-policy";
+import { HistoryButton } from "./history";
 import { roles, StaffContext, type Staff } from "./access";
 import c from "../club.module.css";
 import s from "./staff.module.css";
@@ -325,7 +326,7 @@ function CoachWeek({ member, close }: { member: Member; close: (members?: Member
   </dialog>;
 }
 
-function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
+function Team({reissue,onDenied,user}:{reissue:boolean;onDenied:()=>void;user:Staff}) {
   const [reset,setReset] = useState<Member>();
   const [editing, setEditing] = useState<Member>();
   const [members, setMembers] = useState<Member[]>();
@@ -430,6 +431,7 @@ function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
           onClick={event => { action.current = event.currentTarget; setNotice(""); setEditing(member); }}>
           {member.enabled ? "Рабочий график" : "Сохранённый график"}
         </button>}
+        <HistoryButton key={user.view} user={user} member={member} disabled={locked}/>
       </div>
       <strong className={member.enabled ? s.active : s.paused}>{member.enabled ? "Есть доступ" : "Приостановлен"}</strong>
       {confirm === member && <div className={s.confirm}>
@@ -601,6 +603,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
                   setUser(null);
                   setReplacement(code);
                 }}/>}
+              <HistoryButton key={"history-"+user.view} user={user}/>
               {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}
                 onDenied={()=>recheckAccess(checkSettings)} onOpen={()=>{ if (notice===checkSettings) setNotice(""); }}/>}
             </div>
@@ -609,7 +612,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
           <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">
             {sections[user.actor].map(([label, url]) => <a key={url} href={url}>{label}<span aria-hidden="true">↗</span></a>)}
           </nav>
-          {user.actor === "owner" && <Team reissue={!!user.staffReissue}
+          {user.actor === "owner" && <Team user={user} reissue={!!user.staffReissue}
             onDenied={()=>recheckAccess("Проверьте состояние сотрудника перед повторным перевыпуском кода.")}/>}
         </main>
       </div> : children}
