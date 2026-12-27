@@ -39,6 +39,7 @@ function Owner({user}:{user:Staff}) {
   const [statement,setStatement] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const message = useRef<HTMLDivElement>(null);
+  const progress = useRef<HTMLParagraphElement>(null);
   const prompt = useRef<HTMLHeadingElement>(null);
   const opening = useRef<HTMLButtonElement|null>(null);
   const reviewTrigger = useRef<HTMLElement|null>(null);
@@ -127,6 +128,11 @@ function Owner({user}:{user:Staff}) {
       }
     }
   },[panel,review]);
+
+  // Returning from a statement or retrying a failed day removes the triggering button.
+  useLayoutEffect(()=>{
+    if (busy && !data && day) progress.current?.focus();
+  },[busy,data,day]);
 
   // Finish focus restoration before the user can tab to the next action.
   useLayoutEffect(()=>{
@@ -244,7 +250,9 @@ function Owner({user}:{user:Staff}) {
 
   const notice = feedback && <div tabIndex={-1} ref={message} role={feedback.error ? "alert" : "status"}
     className={feedback.error ? c.warning : c.success}>
-    <p>{feedback.text}</p>
+    <p>{feedback.text}
+      {feedback.reload && !data && day && <> День занятий — <time dateTime={day}>{when(day)}</time></>}
+    </p>
     {reconcile && <p>{reconcile.detail}</p>}
     {reconcile?.terms && <TermsSummary terms={reconcile.terms}/>}
     {feedback.terms && <TermsSummary terms={feedback.terms}/>}
@@ -272,7 +280,12 @@ function Owner({user}:{user:Staff}) {
     <StaffHeader user={user}/>
     <main className={c.main+" "+s.pay} id="pay" tabIndex={-1} data-coach-pay="">
       <CoachStatement view={view} snapshot={data} trainers={trainers} name={name} denied={denied}
-        back={()=>{setStatement(false);void load(data.day,"Данные обновлены.");}}/>
+        back={()=>{
+          // Another owner may have changed the amounts while the statement was open.
+          setStatement(false);
+          setData(undefined);
+          void load(data.day,"Данные обновлены.");
+        }}/>
     </main>
   </div>;
   return <div className={c.club}>
@@ -293,7 +306,9 @@ function Owner({user}:{user:Staff}) {
       {!panel && notice}
       {data && !busy && !reconcile && data.day!==day && <p className={s.note} role="status">
         Открыт день {when(data.day)}. Нажмите «Показать», чтобы перейти к выбранной дате.</p>}
-      {busy && !panel && <p role="status" className={c.progress}>Обновляем начисления…</p>}
+      {busy && !panel && <p ref={progress} tabIndex={-1} role="status" className={c.progress}>
+        <span>Обновляем начисления{!data && day ? <> за <time dateTime={day}>{when(day)}</time></> : "…"}</span>
+      </p>}
       {data && <div className={s.grid} aria-busy={busy}>
         <section className={s.lessons} aria-labelledby="lessons">
           <div className={s.total}>

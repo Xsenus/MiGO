@@ -45,6 +45,9 @@ async function scenario(engine,index) {
 
       const page=await login(site,0);
       await page.getByRole("link",{name:/Начисления тренерам/}).click();
+      await page.getByLabel("День занятий").fill(date);
+      await page.getByRole("button",{name:"Показать",exact:true}).click();
+      await expect(page.locator("[data-coach-pay] article").first()).toContainText(time);
       await page.getByRole("button",{name:"Ведомость за период"}).click();
       await page.getByLabel("Начало периода").fill(date);
       await page.getByLabel("Конец периода").fill(date);
@@ -67,8 +70,23 @@ async function scenario(engine,index) {
       assert.deepEqual(lines[1].split(";").slice(0,3),[date,time,"5"]);
       assert(!lines[1].includes(other.time));
       await file.delete();
+      const back=page.getByRole("button",{name:"К начислениям за день"});
+      await expect(back).toBeEnabled();
+      const [response]=await Promise.all([
+        page.waitForResponse(r=>r.url().endsWith("/club/coach-pay/data") && r.request().postDataJSON().action==="read"),
+        back.press("Enter"),
+      ]);
+      assert.equal(response.status(),200);
+      assert.equal(response.request().postDataJSON().day,date);
+      await expect(page.getByRole("heading",{level:1})).toHaveText("Начисления тренерам");
+      await expect(page.getByRole("status")).toContainText("Данные обновлены.");
+      await expect(page.getByLabel("День занятий")).toHaveValue(date);
+      const lessons=page.locator("[data-coach-pay] article");
+      await expect(lessons).toHaveCount(1);
+      await expect(lessons).toContainText(time);
+      await expect(lessons).not.toContainText(other.time);
     }
-    console.log("Coach CSV: two clubs in one profile, same date and trainer, distinct hours and exports OK",engine.name());
+    console.log("Coach CSV: two clubs in one profile, same date and trainer, distinct hours, exports and day after return OK",engine.name());
   } finally {await browser.close();}
 }
 (async()=>{await scenario(chromium,2);await scenario(webkit,5);})()
