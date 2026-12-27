@@ -80,10 +80,21 @@ async function scenario(engine,width) {
     await team.getByRole("listitem").filter({hasText:name}).getByRole("button",{name:/^Восстановить доступ/}).press("Enter");
     await button("Вернуть доступ").press("Enter");
     await expect(result).toContainText("Доступ восстановлен");
-    await view.press("Enter");
+    const historyOpener=await view.evaluateHandle(el=>el);
+    await view.press("Space");
     const articles=dialog.getByRole("article");
     await expect(articles.first()).toContainText("Доступ восстановлен");
     await expect(articles.first()).toContainText("Владелец № 1");
+    const closeHistory=dialog.getByRole("button",{name:"Закрыть",exact:true});
+    const historyFilter=dialog.getByLabel("Что показать");
+    await expect(historyFilter).toBeVisible();
+    await expect(dialog.getByRole("heading",{level:2})).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect(closeHistory).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect(historyFilter).toBeFocused();
+    await owner.keyboard.press("Shift+Tab");
+    await expect(closeHistory).toBeFocused();
     await audit(owner,"access");
     await dialog.getByLabel("Что показать").selectOption({label:"Рабочий график"});
     await expect(articles).toHaveCount(12);
@@ -92,6 +103,7 @@ async function scenario(engine,width) {
     const previous=await articles.allTextContents();
     const cursor=engine===chromium ? 3 : 16;
     const requests=[];
+    const pending=Promise.withResolvers();
     const brokenContinuation=async route=>{
       const body=route.request().postDataJSON();
       assert.equal(body.action,"hours");
@@ -103,12 +115,23 @@ async function scenario(engine,width) {
       const data=await response.json();
       const page=data.history;
       assert.equal(page.entries[0].revision,cursor-1);
-      if (requests.length===1) data.history={entries:[],more:false};
+      if (requests.length===1) {
+        await pending.promise;
+        data.history={entries:[],more:false};
+      }
       if (requests.length===2) data.history={...page,more:String(page.more)};
       await route.fulfill({response,json:data});
     };
     await owner.route("**/club/staff/history",brokenContinuation);
     await button("Показать ещё").press("Enter");
+    try {
+      await expect(dialog.getByRole("status")).toHaveText("Загружаем…");
+      await expect(button("Показать ещё")).toBeDisabled();
+      assert.deepEqual(await articles.allTextContents(),previous);
+      await expect(articles.last()).toBeVisible();
+    } finally {
+      pending.resolve();
+    }
     for (let attempt=1;attempt<=2;attempt++) {
       const alert=dialog.getByRole("alert");
       await expect(alert).toBeFocused();
@@ -140,7 +163,10 @@ async function scenario(engine,width) {
       Array.from({length:count},(_,i)=>count+1-i));
     await expect(articles.last()).toContainText("09:00–21:00");
     await owner.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
     await expect(view).toBeFocused();
+    assert(await historyOpener.evaluate(el=>el===el.ownerDocument.activeElement));
+    await historyOpener.dispose();
 
     let writes=0;
     await owner.route("**/club/staff/history",async route=>{
