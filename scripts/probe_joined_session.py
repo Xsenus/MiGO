@@ -129,6 +129,8 @@ D2_EVIDENCE = (
                     "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend."),
     ("post-write-expiry", "Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; "
                           "PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set."),
+    ("venue-calendar", "Joined session D2: venue calendar pages, scoped cursors, invalid projection, "
+                       "concurrent disable and 256-row limit verified."),
 )
 
 

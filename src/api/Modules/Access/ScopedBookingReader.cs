@@ -46,6 +46,7 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
 {
     internal const int MaxPage = 50;
     private const int MaxCandidates = 256;
+    internal const int ListTake = MaxCandidates + 1;
 
     internal async ValueTask<BookingObjectRead> ReadObjectAsync(BookingSelection? selection, BookingReadView view,
         Guid id, CancellationToken cancellation)
@@ -112,7 +113,7 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
 
             // Авторизация области/субъекта до любого чтения объекта или списка, не по состоянию клиентской страницы.
             var demand = new BookingReadDemand(selected, view, authority.AccessRevision, authority.DataRevision,
-                id, id is null ? MaxCandidates + 1 : 2);
+                id, id is null ? ListTake : 2);
             var batch = await facts.ReadBookingsAsync(demand, cancellation);
             cancellation.ThrowIfCancellationRequested();
             var maximum = id is null ? MaxCandidates : 1;

@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json.Serialization;
 using MiGO.Api.Modules.Schedule;
 using Npgsql;
 
@@ -9,21 +10,61 @@ internal readonly record struct VerifiedVenueCalendarContext(string RegisteredPu
 
 // Наблюдение фазы только для внутренней пробы. Не сериализуется и не меняет внешнюю форму отказа.
 internal enum PostgresReadPhase { NoFinalCheck, FinalMatched, FinalMissing, FinalRevisionChanged, InvalidProjection, StorageFailure }
-internal readonly record struct ObservedBookingRead(BookingObjectRead Response, PostgresReadPhase Phase);
+internal readonly record struct ObservedBookingRead<T>(T Response, PostgresReadPhase Phase);
 
-// Внутренний путь карточки календаря. Не регистрируется в DI, не принимает DSN и не выдаёт права.
+// Продолжение существует только внутри сервера. Курсор ядра знает назначение и данные,
+// но не смену сессии, допуска или ревизии самого клуба.
+internal sealed record VenueCalendarCursor(VerifiedVenueCalendarContext Context,
+    PostgresVenueAuthority.Stamp Authority, BookingCursor Position);
+internal readonly record struct VenueCalendarList(ScopedReadStatus Status, IReadOnlyList<BookingReadRow>? Rows = null,
+    [property: JsonIgnore] VenueCalendarCursor? Next = null);
+
+// Внутреннее чтение календаря. Не регистрируется в DI, не принимает DSN и не выдаёт права.
 internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, NpgsqlDataSource app, VenueSessionAuthority sessionAuthority)
 {
     internal async ValueTask<BookingObjectRead> ReadAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, CancellationToken cancellation) =>
         (await ReadObservedAsync(context, venue, booking, cancellation)).Response;
 
-    internal async ValueTask<ObservedBookingRead> ReadObservedAsync(VerifiedVenueCalendarContext context,
-        Guid venue, Guid booking, CancellationToken cancellation)
+    internal ValueTask<ObservedBookingRead<BookingObjectRead>> ReadObservedAsync(VerifiedVenueCalendarContext context,
+        Guid venue, Guid booking, CancellationToken cancellation) =>
+        ReadScopedAsync(context, venue, null, new BookingObjectRead(ScopedReadStatus.Unavailable),
+            (facts, selection, ct) => new ScopedBookingReader(facts).ReadObjectAsync(selection,
+                BookingReadView.VenueCalendar, booking, ct), cancellation, booking != Guid.Empty);
+
+    internal async ValueTask<VenueCalendarList> ReadListAsync(VerifiedVenueCalendarContext context, Guid venue,
+        int pageSize, ReadBookingState? filter, VenueCalendarCursor? cursor, CancellationToken cancellation) =>
+        (await ReadListObservedAsync(context, venue, pageSize, filter, cursor, cancellation)).Response;
+
+    internal ValueTask<ObservedBookingRead<VenueCalendarList>> ReadListObservedAsync(VerifiedVenueCalendarContext context,
+        Guid venue, int pageSize, ReadBookingState? filter, VenueCalendarCursor? cursor, CancellationToken cancellation)
+    {
+        var valid = sessionAuthority == VenueSessionAuthority.Durable &&
+            pageSize is >= 1 and <= ScopedBookingReader.MaxPage &&
+            (cursor is null || cursor.Authority is not null && cursor.Context == context);
+        var unavailable = new VenueCalendarList(ScopedReadStatus.Unavailable);
+        return ReadScopedAsync(context, venue, cursor?.Authority, unavailable, ReadPageAsync, cancellation, valid);
+
+        async ValueTask<VenueCalendarList> ReadPageAsync(TransactionFacts facts, BookingSelection selection, CancellationToken ct)
+        {
+            var result = await new ScopedBookingReader(facts).ReadListAsync(selection, BookingReadView.VenueCalendar,
+                pageSize, filter, cursor?.Position, ct);
+            if (result is not { Status: ScopedReadStatus.Found, Page: { } page } ||
+                facts.Phase != PostgresReadPhase.FinalMatched || facts.First is not { } stamp)
+                return unavailable;
+            return new(ScopedReadStatus.Found, page.Rows,
+                page.Next is { } next ? new VenueCalendarCursor(context, stamp, next) : null);
+        }
+    }
+
+    private async ValueTask<ObservedBookingRead<T>> ReadScopedAsync<T>(VerifiedVenueCalendarContext context, Guid venue,
+        PostgresVenueAuthority.Stamp? expected, T unavailable,
+        Func<TransactionFacts, BookingSelection, CancellationToken, ValueTask<T>> read,
+        CancellationToken cancellation, bool valid)
     {
         cancellation.ThrowIfCancellationRequested();
         var session = context.Session;
-        if (ReferenceEquals(resolver, app) || !PostgresVenueAuthority.Valid(context, venue, booking))
+        if (!valid || ReferenceEquals(resolver, app) || venue == Guid.Empty || !PostgresVenueAuthority.ValidContext(context))
             return Unavailable();
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -43,9 +84,8 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                 return Unavailable();
 
             var selection = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, venue), session.Scope.AccountId);
-            var facts = new TransactionFacts(connection, tx, selection, session.SessionId, sessionAuthority);
-            var result = await new ScopedBookingReader(facts).ReadObjectAsync(selection,
-                BookingReadView.VenueCalendar, booking, ct);
+            var facts = new TransactionFacts(connection, tx, selection, session.SessionId, sessionAuthority, expected);
+            var result = await read(facts, selection, ct);
             await tx.CommitAsync(ct);
             ct.ThrowIfCancellationRequested();
             return new(result, facts.Phase);
@@ -64,16 +104,17 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
         {
             return Unavailable(PostgresReadPhase.StorageFailure);
         }
+
+        ObservedBookingRead<T> Unavailable(PostgresReadPhase phase = PostgresReadPhase.NoFinalCheck) =>
+            new(unavailable, phase);
     }
 
-    private static ObservedBookingRead Unavailable(PostgresReadPhase phase = PostgresReadPhase.NoFinalCheck) =>
-        new(new(ScopedReadStatus.Unavailable), phase);
-
-    // access-версия ядра — ревизия назначения; в карточке сравниваем весь кортеж без свёртки.
+    // access-версия ядра — ревизия назначения; для карточки и списка сравниваем весь кортеж без свёртки.
     private sealed class TransactionFacts(NpgsqlConnection connection, NpgsqlTransaction tx,
-        BookingSelection authorizedScope, Guid sessionId, VenueSessionAuthority authority) : IBookingReadFacts
+        BookingSelection authorizedScope, Guid sessionId, VenueSessionAuthority authority,
+        PostgresVenueAuthority.Stamp? expected) : IBookingReadFacts
     {
-        private PostgresVenueAuthority.Stamp? first;
+        internal PostgresVenueAuthority.Stamp? First { get; private set; }
         private bool checkedFirst;
         internal PostgresReadPhase Phase { get; private set; }
 
@@ -86,14 +127,16 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             if (!checkedFirst)
             {
                 checkedFirst = true;
-                first = observed;
+                if (expected is not null && expected != observed)
+                    return null;
+                First = observed;
             }
             else
             {
                 Phase = observed is null ? PostgresReadPhase.FinalMissing :
-                    observed != first ? PostgresReadPhase.FinalRevisionChanged : PostgresReadPhase.FinalMatched;
+                    observed != First ? PostgresReadPhase.FinalRevisionChanged : PostgresReadPhase.FinalMatched;
             }
-            if (observed is null || observed != first)
+            if (observed is null || observed != First)
                 return null;
             return new(observed.RoleContext(selection), observed.Assignment(selection),
                 ReadFreshness.Current, observed.Grant, observed.Data);
@@ -101,14 +144,16 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
 
         public async ValueTask<BookingReadBatch?> ReadBookingsAsync(BookingReadDemand demand, CancellationToken ct)
         {
-            if (first is not { } stamp || demand.Selection != authorizedScope || demand.View != BookingReadView.VenueCalendar ||
+            if (First is not { } stamp || demand.Selection != authorizedScope || demand.View != BookingReadView.VenueCalendar ||
                 demand.AccessRevision != stamp.Grant || demand.DataRevision != stamp.Data ||
-                demand.BookingId is not Guid id || id == Guid.Empty || demand.Take != 2)
+                (demand.BookingId is Guid id
+                    ? id == Guid.Empty || demand.Take != 2
+                    : authority != VenueSessionAuthority.Durable || demand.Take != ScopedBookingReader.ListTake))
                 return null;
 
-            // RLS отделяет tenant даже без WHERE, а собственный запрос отсеивает площадку до LIMIT.
-            await using var command = new NpgsqlCommand("""
-                /* migo-c1-object */
+            // Весь ограниченный набор проверяется до фильтра статуса и разбиения на страницы.
+            // Составной ключ ограничивает и карточку, и список одной площадкой до LIMIT.
+            const string projection = """
                 SELECT b.tenant_id, b.venue_id, b.id, b.client_id,
                     CASE WHEN b.starts_at >= bounds.lo AND b.starts_at < bounds.hi THEN b.starts_at END,
                     CASE WHEN b.ends_at >= bounds.lo AND b.ends_at < bounds.hi THEN b.ends_at END,
@@ -117,11 +162,15 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                 JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (b.tenant_id,b.venue_id)
                 CROSS JOIN (SELECT TIMESTAMPTZ '0001-01-01 00:00:00+00' AS lo,
                                    TIMESTAMPTZ '9999-12-31 00:00:00+00' + INTERVAL '24 hours' AS hi) AS bounds
-                WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND b.id=@id AND v.data_revision=@revision
-                LIMIT @take
-                """, connection, tx);
+                WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND v.data_revision=@revision
+                """;
+            const string card = "/* migo-c1-object */ " + projection + " AND b.id=@id LIMIT @take";
+            // При переполнении отклоняется весь набор. Успешный набор сортирует ScopedBookingReader.
+            const string list = "/* migo-d2-list */ " + projection + " LIMIT @take";
+            await using var command = new NpgsqlCommand(demand.BookingId.HasValue ? card : list, connection, tx);
             PostgresVenueAuthority.AddScope(command, authorizedScope);
-            command.Parameters.AddWithValue("id", id);
+            if (demand.BookingId is Guid booking)
+                command.Parameters.AddWithValue("id", booking);
             command.Parameters.AddWithValue("revision", stamp.Data);
             command.Parameters.AddWithValue("take", demand.Take);
             var rows = new List<BookingReadFact>();

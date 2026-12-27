@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
-internal static class JoinedDurableSessionProof
+internal static partial class JoinedDurableSessionProof
 {
     private static readonly Guid A = Id("10000000", 1);
     private static readonly Guid B = Id("10000000", 2);
@@ -76,6 +76,13 @@ internal static class JoinedDurableSessionProof
             await ReadAsync(Scope(B, OldSession), A1, false);
             Require(await LegacyActiveAsync(observe, B, ct), "Legacy-only контроль B должен быть положительным.");
             await ReadAsync(a with { RegisteredPublicId = "fixture-b" }, A1, false);
+            var invalidPage = await read.ReadListObservedAsync(a, A1, 1, ReadBookingState.Held, null, ct);
+            Require(invalidPage.Phase == PostgresReadPhase.InvalidProjection && Denied(invalidPage.Response),
+                "Непредставимая дата в A1 должна блокировать даже отфильтрованную страницу.");
+            Require(Denied(await read.ReadListAsync(a, A2, 1, null, null, ct)) &&
+                    Denied(await read.ReadListAsync(Scope(B, OldSession), A1, 1, null, null, ct)) &&
+                    Denied(await read.ReadListAsync(a with { RegisteredPublicId = "fixture-b" }, A1, 1, null, null, ct)),
+                "Список требует действующей D2 сессии и точного клуба и площадки.");
             var first = Command(Item2, 1, "d2-initial");
             await MoveAsync(a, first with { Venue = A2, Item = Item3 }, VenueBookingMovePhase.FirstAccessDenied);
             await MoveAsync(Scope(B, OldSession), first, VenueBookingMovePhase.FirstAccessDenied);
@@ -201,7 +208,12 @@ internal static class JoinedDurableSessionProof
             Require(await SnapshotAsync(observe, A, A2, ct) == outsideA2 &&
                     await SnapshotAsync(observe, B, A1, ct) == outsideB, "Независимые A2/B изменены.");
             await ReadAsync(b, A1, true);
+            stage = "страницы календаря D2, смена полномочий и данных";
+            var cursor = await CheckCalendarAsync(read, b, observe, block, readPid, ct);
             await MoveAsync(b, Command(Item5, 1, "d2-other-club"), VenueBookingMovePhase.Committed);
+            Require(Denied(await read.ReadListAsync(b, A1, 1, null, cursor, ct)),
+                "После переноса нельзя продолжать выдачу из старой версии календаря.");
+            await CheckCalendarLimitAsync(read, b, block, ct);
             Require(ef.Started == 4 && await SnapshotAsync(observe, B, A1, ct) == new Snapshot(Item5, 2, 1, 1, 1) &&
                     await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
                     await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
@@ -210,6 +222,7 @@ internal static class JoinedDurableSessionProof
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +
                 "PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.");
+            Console.WriteLine("Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.");
             return 0;
 
             async Task ReadAsync(VerifiedVenueCalendarContext context, Guid venue, bool allowed)
@@ -365,11 +378,11 @@ internal static class JoinedDurableSessionProof
         await tx.CommitAsync(ct);
     }
 
-    private static async Task SetControlScopeAsync(NpgsqlConnection control, NpgsqlTransaction tx, CancellationToken ct)
+    private static async Task SetControlScopeAsync(NpgsqlConnection control, NpgsqlTransaction tx, CancellationToken ct, Guid? tenant = null)
     {
         await using (var set = new NpgsqlCommand("SET LOCAL ROLE migo_owner", control, tx))
             await set.ExecuteNonQueryAsync(ct);
-        Require(await PostgresVenueAuthority.BindTenantAsync(control, tx, A, ct), "Нет fixture scope.");
+        Require(await PostgresVenueAuthority.BindTenantAsync(control, tx, tenant ?? A, ct), "Нет fixture scope.");
         await using var gate = new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()", control, tx);
         Require(await gate.ExecuteScalarAsync(ct) is true, "Fixture issuer обязан взять тот же lock.");
     }
