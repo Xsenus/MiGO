@@ -84,6 +84,11 @@ async function capture(page, name) {
     await ready(staff);
     await refresh(guest);
     await capture(guest,"play-offer");
+    await expect(game(guest,3).getByText(/^Ваше место до /)).toBeVisible();
+    await expect(game(guest,3).getByText("Ваше приглашение",{exact:true})).toHaveCount(0);
+    for (const label of ["Принять приглашение","Отказаться"]) {
+      await expect(button(game(guest,3),label)).toHaveAccessibleDescription(/Корт 3 · 500\s*₽ за место .*Ваше место до /);
+    }
     await button(game(guest,3),"Принять приглашение").click();
     await ready(guest);
     await expect(game(guest,3)).toContainText("Вы в игре");
