@@ -80,6 +80,13 @@ async function capture(page, name) {
     await capture(player,"wait-review");
     await player.keyboard.press("Escape");
     await expect(button(player,"Принять приглашение")).toBeFocused();
+    const courtOffer=player.getByRole("article").filter({has:button(player,"Принять приглашение")});
+    await expect(courtOffer.getByText("Ваше приглашение",{exact:true})).toBeVisible();
+    await expect(courtOffer.getByText(/^Ответьте до /)).toBeVisible();
+    await expect(courtOffer.getByText(/^Ваше место до /)).toHaveCount(0);
+    for (const label of ["Принять приглашение","Отказаться"]) {
+      await expect(button(courtOffer,label)).toHaveAccessibleDescription(/Корт 1 с тренером .*за час .*Ответьте до /);
+    }
     await player.emulateMedia({reducedMotion:"no-preference"});
     await button(player,"Принять приглашение").click();
     const calls = [];

@@ -3,7 +3,7 @@
 import { StaffHeader, useStaff } from "../staff/access";
 import { clubFetch } from "../contract";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { day, period, price } from "../club-schedule";
 import { requestClub, type Calendar, type Provider } from "../contract";
@@ -150,10 +150,12 @@ function Match({ game: g, actor, apply, options, trainer }: {
   const act = (action: Action, fields?: Partial<Exclude<Choice, Accept>>) =>
     apply({ action, id: g.id, revision: g.revision, ...fields });
   const confirm = useRef<HTMLDialogElement>(null);
+  const offerId = useId();
+  const offerContext = offerId + "-time " + offerId + "-rate " + offerId + "-until";
   return <article className={s.game} data-phase={phase}>
-    <div className={c.line}><h2>{day(g.date)} · {period(g.start)}</h2><strong className={s.phase}>{phases[phase]}</strong></div>
+    <div className={c.line}><h2 id={offerId+"-time"}>{day(g.date)} · {period(g.start)}</h2><strong className={s.phase}>{phases[phase]}</strong></div>
     <div>
-      <p>Корт {g.court} · {terms.fee ? price(terms.fee) + " за место" : "Бесплатно"}</p>
+      <p id={offerId+"-rate"}>Корт {g.court} · {terms.fee ? price(terms.fee) + " за место" : "Бесплатно"}</p>
       <p>{g.coach ? trainer ? "Тренер · " + trainer : "С тренером" : "Без тренера"}</p>
     </div>
     <div className={s.capacity}>
@@ -185,9 +187,9 @@ function Match({ game: g, actor, apply, options, trainer }: {
       {terms.fee > 0 && !g.registered && (g.offer || (!g.waiting && available)) &&
         <Payment options={options} value={provider} choose={select}/>}
       {g.registered ? <><b>Вы в игре</b><button onClick={() => act("leave")}>Выйти из игры</button></> :
-        g.offer ? <><b>Ваше место до {stamp(g.offer.until)}</b>
-          <button disabled={disabled} className={s.primary} onClick={() => act("accept", { offer: g.offer!.id, fee: terms.fee, provider })}>Принять приглашение</button>
-          <button onClick={() => act("decline", { offer: g.offer!.id })}>Отказаться</button></> :
+        g.offer ? <><b id={offerId+"-until"}>Ваше место до {stamp(g.offer.until)}</b>
+          <button aria-describedby={offerContext} disabled={disabled} className={s.primary} onClick={() => act("accept", { offer: g.offer!.id, fee: terms.fee, provider })}>Принять приглашение</button>
+          <button aria-describedby={offerContext} onClick={() => act("decline", { offer: g.offer!.id })}>Отказаться</button></> :
         g.waiting ? <><b>Вы в очереди</b><button onClick={() => act("withdraw")}>Выйти из очереди</button></> :
         available ? <button disabled={disabled} className={s.primary} onClick={() => act("join", { fee: terms.fee, provider })}>
           {terms.fee ? "Записаться за " + price(terms.fee) : "Записаться бесплатно"}</button> :

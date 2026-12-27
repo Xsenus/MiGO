@@ -53,6 +53,7 @@ async function visit(engine,width) {
     await button(p,"Обновить").press("Enter");
     const status = p.getByRole("status");
     await expect(status).toContainText("Не удалось получить список");
+    await expect(status).toBeVisible();
     await expect(status).toBeFocused();
     await p.keyboard.press("Tab");
     await expect(button(p,"Обновить список")).toBeFocused();
@@ -60,6 +61,8 @@ async function visit(engine,width) {
     await empty("wait","guest");
     await expect(status).toHaveCount(0);
     await expect(button(p,"Обновить")).toBeFocused();
+    await expect(button(p,"Обновить")).toBeVisible();
+    await expect(button(p,"Обновить")).toBeEnabled();
     await role.selectOption("player");
     await empty("wait","player");
     await link(p,"Открытые игры").press("Enter");
