@@ -12,6 +12,7 @@
     <EmbeddedResource Include="../../infra/local-club/staff-devices.sql" LogicalName="staff-devices.sql" />
     <EmbeddedResource Include="../../infra/local-club/staff-reissue.sql" LogicalName="staff-reissue.sql" />
     <EmbeddedResource Include="../../infra/local-club/staff.sql" LogicalName="staff.sql" />
+    <EmbeddedResource Include="../../infra/local-club/staff-history.sql" LogicalName="staff-history.sql" />
     <EmbeddedResource Include="../../infra/local-club/channel-removal.sql" LogicalName="channel-removal.sql" />
     <EmbeddedResource Include="../../infra/local-club/channel-recovery.sql" LogicalName="channel-recovery.sql" />
     <EmbeddedResource Include="../../infra/local-club/channel-login.sql" LogicalName="channel-login.sql" />
