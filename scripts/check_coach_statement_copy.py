@@ -97,6 +97,23 @@ def policy_pages(post, owners, own, create):
     return rows, current["preview"], future
 
 
+def check_calendars(own, calendars, player):
+    # Anchor both calendars to the old installation, before either the
+    # cancellation or the access change. Two equally empty snapshots can agree.
+    (kept,), (moved,) = own["calendars"]
+    receipt = own["receipt"]
+    require(kept["coachId"] == 5 and kept["version"] == 2 and kept["status"] == "confirmed"
+            and kept["id"] != receipt["id"], "Missing original paid lesson")
+    require(moved["coachId"] == 6 and moved["status"] == "confirmed"
+            and all(moved[k] == receipt[k] for k in ("id", "number", "version")), "Missing original transfer")
+    version = moved["version"] + 1
+    require(calendars == [[kept], [dict(moved, version=version, status="cancelled")]],
+            "Lost, duplicated or changed coach lesson")
+    cancelled = find(player, dict(receipt, version=version))
+    require(cancelled["coachId"] == 6 and cancelled["status"] == "cancelled"
+            and cancelled["payment"] == "refunded", "Cancelled lesson and refund disagree")
+
+
 def contents(folder, clean, own, other, *, correct=False, previous=None, replay=()):
     observed = {}
 
@@ -155,7 +172,7 @@ def contents(folder, clean, own, other, *, correct=False, previous=None, replay=
                 "Incomplete history")
         calendars = [post("", dict(actor="coach"), who)["calendar"]["bookings"]
                      for who in (profile(post, own["codes"][4]), login(5))]
-        require(any(row["id"] == entry for row in calendars[1]), "Coach lost the cancelled lesson")
+        check_calendars(own, calendars, api.read("player"))
         observed.update(owner=owner, data=(report, selected, journal, policies, calendars))
 
     run(folder, clean, inspect)
