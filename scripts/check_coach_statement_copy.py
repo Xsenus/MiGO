@@ -3,7 +3,6 @@ import argparse
 from datetime import date, timedelta
 from pathlib import Path
 import shutil
-import subprocess
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -11,7 +10,7 @@ import run_local_club as launcher
 from check_club_staff import staff_client
 from check_club_state import check_roster
 from check_club_upgrade import snapshot
-from check_coach_statement import check as check_limit
+from check_coach_statement import check as check_limit, ledger, offline
 from check_coach_upgrade import original, run, verify
 from check_local_club import Club, require
 from club_state import reopen
@@ -31,7 +30,7 @@ def refuse(folder, version):
         raise AssertionError("Unexpected second publication")
 
 
-def contents(folder, clean, own, other, *, correct=False, previous=None):
+def contents(folder, clean, own, other, *, correct=False, previous=None, replay=()):
     observed = {}
 
     def inspect(port, key):
@@ -54,6 +53,18 @@ def contents(folder, clean, own, other, *, correct=False, previous=None):
                           run=latest["run"], version=first["version"], revision=1, sequence=1, amount=12500,
                           reason="rate_error")
             require(post("/coach-pay", change, owner)["saved"] == 2, "Missing correction")
+            observed["correction"] = change
+        if replay:
+            current = post("/coach-pay", history, owner)["run"]
+            for original, number in zip(replay, (1, 1, 2), strict=True):
+                require(post("/coach-pay", original, owner, 409) == {"error": "reset"}, "Accepted old run")
+                again = dict(original, run=current)
+                require(post("/coach-pay", again, owner)["saved"] == number, "Changed replay result")
+                if again["action"] == "set":
+                    changed = dict(again, terms=dict(again["terms"], trigger="paid_attended"))
+                else:
+                    changed = dict(again, amount=again["amount"]+1)
+                require(post("/coach-pay", changed, owner, 400) == {"error": "invalid"}, "Changed replay accepted")
         report = post("/coach-pay", query, owner)["report"]
         require(report["total"] == dict(posted=1, unposted=1, voided=0, original=15300, delta=-2800, recorded=12500),
                 "Changed journal or duplicate posting")
@@ -70,13 +81,6 @@ def contents(folder, clean, own, other, *, correct=False, previous=None):
 
     run(folder, clean, inspect)
     return observed
-
-
-def offline(folder, clean, sql):
-    result = subprocess.run(["postgres", "--single", "-D", folder / "data", "-j", "postgres"],
-                            input=sql+b"\n\n", cwd=folder, env=clean, capture_output=True, timeout=30, check=True)
-    require(b"ERROR:" not in result.stderr, "Temporary fixture failed")
-    return result.stdout
 
 
 def check_payment(folder, clean, own):
@@ -116,16 +120,21 @@ def check(old):
         for source, own, other in ((one, left, right), (two, right, left)):
             version = own["version"]
             # Use the new API against the old projection to establish a comparison.
-            verify(source, clean, own, other, ready=True, request_id=str(uuid4()))
+            commands = verify(source, clean, own, other, ready=True, request_id=str(uuid4()))
             before = contents(source, clean, own, other, correct=True)
+            commands.append(before["correction"])
+            saved = ledger(source, clean)
             files = snapshot(source)
             target = base / (source.name + "-updated")
             require(upgrade(source, target, statement_format=version) == version, "Format change")
             require(reopen(target) == reopen(source), "Settings changed")
-            after = contents(target, clean, own, other, previous=before["owner"])
+            require(ledger(target, clean) == saved, "Updated copy changed stored rules or postings")
+            after = contents(target, clean, own, other, previous=before["owner"], replay=commands)
             require(before["data"] == after["data"], "Changed statement, schedule, rules or journal")
-            again = contents(target, clean, own, other, previous=after["owner"])
+            again = contents(target, clean, own, other, previous=after["owner"], replay=commands)
             require(again["data"] == before["data"], "Restart changed journal")
+            require(ledger(target, clean) == saved, "Restart or replay changed stored rules or postings")
+            print(f"Coach statement copy {version}: complete rows, rule, posting and correction replays OK.")
             refuse(target, version)
             duplicate = base / (source.name + "-unknown")
             shutil.copytree(source, duplicate)
