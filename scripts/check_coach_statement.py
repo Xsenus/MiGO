@@ -15,6 +15,31 @@ from check_coach_upgrade import run
 from check_local_club import Club, require
 
 
+def offline(folder, clean, sql):
+    result = subprocess.run(["postgres", "--single", "-D", folder / "data", "-j", "postgres"],
+                            input=sql+b"\n\n", cwd=folder, env=clean, capture_output=True, timeout=30, check=True)
+    require(b"ERROR:" not in result.stderr, "Temporary fixture failed")
+    return result.stdout
+
+
+def ledger(folder, clean, count=2):
+    # The API intentionally omits request IDs and replay fingerprints. Check all
+    # stored columns in these disposable fixtures, without printing rows.
+    sql = b"""BEGIN READ ONLY;
+    SET LOCAL TIME ZONE 'UTC';
+    SELECT encode(sha256(convert_to(jsonb_agg(p ORDER BY tenant,venue,revision)::text,'UTF8')),'hex') AS policies
+        FROM club.coach_policy p HAVING count(*)=1;
+    SELECT count(*) AS entries,
+        encode(sha256(convert_to(jsonb_agg(a ORDER BY tenant,venue,entry_id,sequence)::text,'UTF8')),'hex') AS postings
+        FROM club.coach_accrual a;
+    COMMIT;"""
+    output = offline(folder, clean, sql)
+    require(re.findall(rb'entries = "([0-9]+)"', output) == [str(count).encode("ascii")], "Posting count")
+    rows = re.findall(rb'(policies|postings) = "([0-9a-f]{64})"', output)
+    require([name for name, _ in rows] == [b"policies", b"postings"], "Incomplete ledger fixture")
+    return dict(rows)
+
+
 def check(old_root=None):
     clean = launcher.clean_environment()
     with TemporaryDirectory(prefix="migo-statement-") as temp:
@@ -71,11 +96,13 @@ def check(old_root=None):
             # Exercise the documented command against the previous projection with
             # 1,000 postings already on disk. Leave its source stopped and compare it.
             source, folder = folder, folder.parent / "refreshed"
+            saved = ledger(source, clean, 1000)
             before = snapshot(source)
             subprocess.run([sys.executable, "-B", "scripts/upgrade_local_club.py", "--source", source,
                             "--destination", folder, "--coach-statement", "3"], cwd=launcher.ROOT,
                            check=True, timeout=60)
             require(snapshot(source) == before, "Upgrade changed the source fixture")
+            require(ledger(folder, clean, 1000) == saved, "Large ledger changed on upgrade")
 
         def verify(port, key):
             post, login = staff_client(Club(port, key), codes)
@@ -128,6 +155,19 @@ def check(old_root=None):
             print("Coach statement: broken historical quote refused before coach filter, intact day OK.")
 
         run(folder, clean, verify_incomplete)
+        if old_root:
+            require(ledger(folder, clean, 1000) == saved, "Large ledger changed after restart")
+            # A change in the replay key cannot be detected from the displayed totals.
+            # Exercise this control only on the already damaged, disposable copy.
+            offline(folder, clean, b"""BEGIN;
+            UPDATE club.coach_policy SET request_id=gen_random_uuid() WHERE revision=1;
+            UPDATE club.coach_accrual SET request_id=gen_random_uuid()
+                WHERE sequence=2 AND entry_id=(SELECT entry_id FROM club.coach_accrual ORDER BY entry_id LIMIT 1);
+            COMMIT;""")
+            changed = ledger(folder, clean, 1000)
+            require(all(saved[key]!=changed[key] for key in saved), "Replay metadata change went unnoticed")
+            require(snapshot(source) == before, "Stopped source changed during verification")
+            print("Coach statement: 1000 complete postings and rule retained, metadata changes detected.")
 
 
 if __name__ == "__main__":

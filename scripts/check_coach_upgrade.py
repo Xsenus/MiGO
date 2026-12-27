@@ -69,6 +69,8 @@ def original(old, clean, source, version):
 
 
 def verify(folder, clean, expected, other, *, ready, request_id):
+    commands = []
+
     def check(port, key):
         api = Club(port, key)
         codes = expected["codes"]
@@ -134,9 +136,11 @@ def verify(folder, clean, expected, other, *, ready, request_id):
         require(selected["rows"] == [second] and len(selected["csv"].splitlines()) == 2
                 and f';{expected["fee"]};' in selected["csv"] and f';{other["fee"]};' not in selected["csv"],
                 "Unexpected coach fee in filtered CSV")
+        commands.extend((change, record))
         print(f"Coach statement {expected['version']}: owner only, two clubs and historical CSV OK.")
 
     run(folder, clean, check)
+    return commands
 
 
 def refused_copy(root, version, detail):
