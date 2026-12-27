@@ -223,7 +223,17 @@
 .confirm { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .team .edit { width: fit-content; margin-top: 6px; }
 .team .editor { width: min(34rem, calc(100% - 24px)); }
-.week { margin-block: 16px; }
+.savedWeek, .week { margin-block: 16px; }
+.savedWeek > div {
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.savedWeek dt { font-weight: 600; }
+.savedWeek dd { white-space: nowrap; }
 .week > div {
   padding-block: 6px;
   border-top: 1px solid var(--line);

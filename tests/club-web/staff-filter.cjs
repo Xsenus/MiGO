@@ -36,7 +36,7 @@ async function scenario(engine, width) {
     let lost = false;
     await page.route("**/club/staff/data",async route=>{
       const action = route.request().postDataJSON().action;
-      if (["access","team"].includes(action)) calls.push(action);
+      if (["access","team","hours"].includes(action)) calls.push(action);
       if (action !== "access" || lost) return route.continue();
       // The write succeeds. Only its response is lost.
       const saved = await route.fetch();
@@ -45,9 +45,10 @@ async function scenario(engine, width) {
     });
     async function audit(state) {
       await page.evaluate(()=>document.fonts.ready);
-      assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),state);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll("dialog[open]")].every(d=>d.scrollWidth<=d.clientWidth)),state);
       if (process.env.CLUB_SCREENSHOTS)
-        await page.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"team-"+state+"-"+width+".png"),fullPage:true});
+        await page.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"team-"+state+"-"+width+".png"),fullPage:!(await page.locator("dialog[open]").count())});
       const {violations} = await new AxeBuilder({page}).analyze();
       assert.deepEqual(violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[],state);
     }
@@ -96,6 +97,18 @@ async function scenario(engine, width) {
     await button("Отмена").press("Enter");
     await expect(pause).toBeFocused();
     assert.deepEqual(calls,["team"]);
+    const dialog = page.getByRole("dialog");
+    const monday = dialog.getByLabel("Понедельник · Начало");
+    const start = dialog.getByLabel("Вторник · Начало");
+    const end = dialog.getByLabel("Вторник · Конец");
+    await edit.press("Enter");
+    await monday.selectOption("0");
+    await start.selectOption("10");
+    await end.selectOption("18");
+    await button("Сохранить график").press("Enter");
+    await expect(result).toContainText("График сохранён");
+    await expect(result).toBeFocused();
+    await expect(search).toHaveValue(query);
     await pause.press("Enter");
     await button("Завершить сеансы").press("Enter");
     await expect(result).toContainText("Не удалось подтвердить");
@@ -129,6 +142,22 @@ async function scenario(engine, width) {
     await expect(rows).toHaveCount(1);
     await expect(edit).toHaveCount(0);
     await audit("paused");
+    const saved = button("Сохранённый график · "+name);
+    await expect(saved).toBeVisible();
+    await saved.press("Enter");
+    await expect(button("Закрыть")).toBeFocused();
+    await expect(dialog).toHaveAccessibleName("Сохранённый график");
+    await expect(dialog).toContainText(name);
+    await expect(dialog).toContainText("Время Новосибирска");
+    await expect(dialog.getByRole("combobox")).toHaveCount(0);
+    await expect(button("Сохранить график")).toHaveCount(0);
+    await expect(dialog.locator("dt")).toHaveText(["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"]);
+    await expect(dialog.locator("dd")).toHaveText(["Выходной","10:00–18:00",...Array(5).fill("09:00–21:00")]);
+    await audit("week");
+    await page.keyboard.press("Escape");
+    await expect(saved).toBeFocused();
+    await expect(access).toHaveValue("paused");
+    assert.deepEqual(calls,["team","hours","access","team"]);
     await button("Восстановить доступ · "+name+" · Тренер").press("Enter");
     await button("Вернуть доступ").press("Enter");
     await expect(result).toContainText("Доступ восстановлен");
@@ -139,7 +168,17 @@ async function scenario(engine, width) {
     await expect(search).toBeFocused();
     await expect(rows).toHaveCount(10);
     await expect(edit).toBeVisible();
-    assert.deepEqual(calls,["team","access","team","access"]);
+    await expect(saved).toHaveCount(0);
+    await edit.press("Enter");
+    await expect(monday).toHaveValue("0");
+    await expect(start).toHaveValue("10");
+    await expect(end).toHaveValue("18");
+    await monday.selectOption("9");
+    await start.selectOption("9");
+    await end.selectOption("21");
+    await button("Сохранить график").press("Enter");
+    await expect(result).toContainText("График сохранён");
+    assert.deepEqual(calls,["team","hours","access","team","access","hours"]);
     await button("Выйти").click();
     await input.fill(codes[3]);
     await input.press("Enter");
