@@ -79,7 +79,12 @@ def check_settings(db):
 
 
 def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
-          pay_format=None, statement_format=None):
+          pay_format=None, statement_format=None, history_format=None):
+    if history_format is not None:
+        if (accounts or channels or login_settings or device_format is not None or reissue_format is not None
+                or recovery or pay_format is not None or statement_format is not None or history_format not in (3, 5)):
+            raise ValueError("Use --staff-history alone for a format 3 or 5 club with D2")
+        return history_format, history_format
     if statement_format is not None:
         if (accounts or channels or login_settings or device_format is not None or reissue_format is not None
                 or recovery or pay_format is not None or statement_format not in (3, 5)):
@@ -129,9 +134,9 @@ def statement_upgrade():
 
 
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False, pay_format=None, statement_format=None):
+            reissue_format=None, recovery=False, pay_format=None, statement_format=None, history_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                          pay_format, statement_format)
+                          pay_format, statement_format, history_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -141,7 +146,10 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if statement_format:
+    if history_format:
+        sql = sql.replace("-- include channels.sql", resource("upgrade-staff-history.sql"))
+        sql = sql.replace("-- include staff-history.sql", resource("staff-history.sql"))
+    elif statement_format:
         sql = sql.replace("-- include channels.sql", statement_upgrade())
     elif pay_format:
         sql = sql.replace("-- include channels.sql", resource("upgrade-coach-pay.sql"))
@@ -191,14 +199,14 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
 
 
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False, pay_format=None, statement_format=None):
+            reissue_format=None, recovery=False, pay_format=None, statement_format=None, history_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
         start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                              pay_format, statement_format)
+                              pay_format, statement_format, history_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -214,7 +222,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             check_settings(db)
             extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
                             login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
-                            recovery=recovery, pay_format=pay_format, statement_format=statement_format)
+                            recovery=recovery, pay_format=pay_format, statement_format=statement_format, history_format=history_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -258,11 +266,17 @@ if __name__ == "__main__":
                         help="Add owner-assisted code reissue to a stopped copy of this format. Use alone.")
     parser.add_argument("--channel-recovery", action="store_true",
                         help="Add optional recovery to a stopped format 5 copy with owner reissue. Disabled by default.")
+    parser.add_argument("--staff-history", type=int, choices=(3, 5),
+                        help="Enable staff history on a stopped copy with D2 and existing event logs. Use alone.")
     parser.add_argument("--coach-pay", type=int, choices=(3, 5),
                         help="Add empty coach rules and journal on a stopped copy with tariff history. Use alone.")
     parser.add_argument("--coach-statement", type=int, choices=(3, 5),
                         help="Refresh the earlier coach projection on a stopped copy. Keep the journal. Use alone.")
     options = parser.parse_args()
+    if options.staff_history and (options.channel_links or options.upgrade_accounts or options.login_settings
+                                  or options.staff_devices or options.staff_reissue or options.channel_recovery
+                                  or options.coach_pay or options.coach_statement):
+        parser.error("--staff-history runs alone")
     if options.coach_statement and (options.channel_links or options.upgrade_accounts or options.login_settings
                                     or options.staff_devices or options.staff_reissue or options.channel_recovery
                                     or options.coach_pay):
@@ -285,12 +299,12 @@ if __name__ == "__main__":
                          accounts=options.upgrade_accounts, login_settings=options.login_settings,
                          device_format=options.staff_devices, reissue_format=options.staff_reissue,
                          recovery=options.channel_recovery, pay_format=options.coach_pay,
-                         statement_format=options.coach_statement)
+                         statement_format=options.coach_statement, history_format=options.staff_history)
     except CoachCopyRefused as error:
         raise SystemExit(str(error)) from None
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
         version, _ = route(options.upgrade_accounts, options.channel_links, options.login_settings,
                            options.staff_devices, options.staff_reissue, options.channel_recovery, options.coach_pay,
-                           options.coach_statement)
+                           options.coach_statement, options.staff_history)
         raise SystemExit(f"Copy not published. Check stopped LocalClub {version}, PG18, Release build and private folders.") from None
     print(f"LocalClub {result} copy verified. Use the original separate codes file. Keep the stopped source for rollback.")
