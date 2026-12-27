@@ -3,14 +3,88 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from check_club_staff import staff_client
 from check_club_upgrade import credentials
 from check_coach_upgrade import run
 from check_local_club import Club, require
+from club_state import installation
 import run_local_club as launcher
 
 PATH = "/staff/history"
+
+
+def linked_assignments(folder, clean):
+    # A single identity now owns three different assignment numbers. Each must
+    # retain its own access events while the browser switches its current role.
+    codes = credentials(folder.with_suffix(".txt"))
+    args = SimpleNamespace(append_staff=None, staff_codes=None, link_staff=True, unlink_staff=False)
+    for index in (6, 2):
+        with installation(folder, None, launcher.ROOT) as state, \
+                patch.object(launcher, "link_inputs", return_value=[codes[0], codes[4], codes[index]]), \
+                patch.object(launcher, "confirm_links", return_value=True):
+            launcher.run(args, clean, folder, state=state)
+
+    saved = {}
+
+    def inspect(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        owner, peer = login(0), login(1)
+        options = dict(action="options", actor="owner")
+        policy = post(PATH, options, owner)
+        run_id = policy["run"]
+        members = {"admin":3, "coach":5, "finance":7}
+        require(login(4) == dict(signedIn=False, roles=list(members)), "Unexpected linked roles")
+        if not saved:
+            require(policy["revision"] == 0 and not policy["personal"] and not policy["adminShifts"],
+                    "Linking granted history access")
+            for count, (role, person) in enumerate(members.items(), 1):
+                for revision in range(1, count*2+1):
+                    post("/staff", dict(action="access", person=person, role=role, revision=revision,
+                                        enabled=revision%2 == 0), owner if revision%2 else peer)
+            grant = dict(options, action="save", run=run_id, revision=0, personal=True, adminShifts=False)
+            require(post(PATH, grant, owner)["revision"] == 1, "Could not enable personal history")
+        else:
+            require(policy["revision"] == 1 and policy["personal"] and not policy["adminShifts"],
+                    "Personal history policy changed on restart")
+        access = dict(actor="owner", action="access", run=run_id, revision=1)
+        coach_hours = dict(access, actor="coach", action="hours")
+        current = post("/staff", dict(action="login", assignment="coach", code=codes[4]))
+        history = {}
+        prior = None
+        for role in ("coach", "finance", "admin", "coach"):
+            if prior is not None:
+                old = current
+                current = post("/staff", dict(action="switch", assignment=role, code=codes[4]), old)
+                post(PATH, dict(access, actor=prior), old, 403)
+                post(PATH, dict(access, actor=prior), current, 403)
+            request = dict(access, actor=role)
+            theirs = post(PATH, dict(access, role=role, person=members[role]), owner)["history"]
+            count = 2*(list(members).index(role)+1)
+            require(not theirs["more"] and
+                    [(e["revision"],e["enabled"],e["author"]) for e in theirs["entries"]] ==
+                    [(v+1,v%2 == 0,1 if v%2 else 2) for v in range(count,0,-1)], "Wrong owner events")
+            own = post(PATH, request, current)["history"]
+            require(own == dict(entries=[dict(e, author=None) for e in theirs["entries"]], more=False),
+                    "Linked history included another role or author")
+            if role in history:
+                require(history[role] == own, "Round trip changed coach history")
+            history[role] = own
+            if role == "coach":
+                row, = post(PATH, coach_hours, current)["history"]["entries"]
+                require(row["author"] is None and row["hours"] == [12,19]*7, "Wrong linked coach hours")
+            else:
+                post(PATH, dict(coach_hours, actor=role, person=5, role="coach"), current, 403)
+            prior = role
+        if saved:
+            require(history == saved, "Linked history changed after restart")
+        saved.update(history)
+
+    run(folder, clean, inspect)
+    run(folder, clean, inspect)
+    print("Staff history: one D2 identity, three distinct event streams, round trip and restart OK.")
 
 
 def check():
@@ -129,6 +203,7 @@ def check():
 
         run(first, clean, reopened)
         print("Staff history: two clubs with matching staff numbers, restart and revocation OK.")
+        linked_assignments(second, clean)
 
 
 if __name__ == "__main__":
