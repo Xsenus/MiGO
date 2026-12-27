@@ -69,6 +69,10 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
         int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation) =>
         ReadPageAsync(selection, BookingReadView.VenueCalendar, window, pageSize, filter, cursor, cancellation);
 
+    internal ValueTask<BookingListRead> ReadOwnWindowAsync(BookingSelection? selection, ScheduleWindow window,
+        int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation) =>
+        ReadPageAsync(selection, BookingReadView.ClientOwn, window, pageSize, filter, cursor, cancellation);
+
     // Нельзя незаметно сдвинуть границу при записи timestamptz или передать MinValue как -infinity.
     internal static bool ValidWindow(ScheduleWindow window) =>
         window.Valid && window.End - window.Start <= ScheduleReadLimits.WindowSpan &&

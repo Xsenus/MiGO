@@ -30,7 +30,7 @@ internal static partial class JoinedDurableSessionProof
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
             return 2;
-        var passwords = new string[5];
+        var passwords = new string[6];
         for (var i = 0; i < passwords.Length; i++)
         {
             var password = await Console.In.ReadLineAsync();
@@ -48,7 +48,8 @@ internal static partial class JoinedDurableSessionProof
             await using var reader = PersistentBookingMoveProof.Source(socket, "migo_d2_reader", passwords[1], proveNoReset: true);
             await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d2_writer", passwords[2], proveNoReset: true);
             await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_d2_revoker_a", passwords[3]);
-            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[4], maxPool: 2);
+            await using var clientReader = PersistentBookingMoveProof.Source(socket, "migo_d2_client_reader", passwords[4], proveNoReset: true);
+            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[5], maxPool: 2);
             await using var observe = await control.OpenConnectionAsync(ct);
             await using var block = await control.OpenConnectionAsync(ct);
             await using var revoke = await revoker.OpenConnectionAsync(ct);
@@ -57,13 +58,19 @@ internal static partial class JoinedDurableSessionProof
             await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_d2_revoker_a", ct);
             var readPid = await CleanAsync(reader, socket.Run, "migo_d2_reader", ct);
             var writePid = await CleanAsync(writer, socket.Run, "migo_d2_writer", ct);
-            Require(new[] { readPid, writePid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 5,
-                "Не наблюдаются раздельные backend reader, writer, revoker, lock holder и независимой сверки.");
+            var clientPid = await CleanAsync(clientReader, socket.Run, "migo_d2_client_reader", ct);
+            Require(new[] { readPid, writePid, clientPid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 6,
+                "Не наблюдаются раздельные backend обоих reader, writer, revoker, lock holder и независимой сверки.");
             var ef = new StandEfBookingCas(collectEvidence: true);
             var read = new PostgresVenueBookingRead(resolver, reader, VenueSessionAuthority.Durable);
             var move = new PostgresVenueBookingMove(resolver, writer, ef, VenueSessionAuthority.Durable);
             var a = Scope(A, OldSession);
             var b = Scope(B, BSession);
+
+            stage = "свои брони клиента D2 и отзыв связи";
+            await CheckClientAsync(resolver, clientReader, read, move, observe, block, clientPid, ct);
+            Require(await CleanAsync(clientReader, socket.Run, "migo_d2_client_reader", ct) == clientPid,
+                "Не подтверждена очистка клиентского подключения после чтения A/B.");
 
             stage = "A1/A2/B, права и первая запись";
             var outsideA2 = await SnapshotAsync(observe, A, A2, ct);
@@ -232,6 +239,7 @@ internal static partial class JoinedDurableSessionProof
             Console.WriteLine("Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.");
             Console.WriteLine("Joined session D2: calendar overlap before limit, window-bound cursors and 256/257 in-window candidates verified.");
             Console.WriteLine("Joined session D2: 10000 historical bookings, two current rows and scoped window index verified.");
+            Console.WriteLine("Joined session D2: client-only RLS, own card and pages, binding revoke and reissue verified.");
             Console.WriteLine("Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; " +
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +
@@ -287,6 +295,7 @@ internal static partial class JoinedDurableSessionProof
         await using var q = new NpgsqlCommand("""
             SELECT NULLIF(current_setting('migo.tenant_id',true),'') IS NULL
                AND NULLIF(current_setting('migo.session_subject_id',true),'') IS NULL
+               AND NULLIF(current_setting('migo.d2_session_id',true),'') IS NULL
                AND NULLIF(current_setting('migo.c3_principal_id',true),'') IS NULL
                AND NULLIF(current_setting('migo.c3_venue_id',true),'') IS NULL
                AND NOT EXISTS (SELECT FROM migo_session_store.verified_session)

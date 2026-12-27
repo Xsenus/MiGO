@@ -93,6 +93,54 @@ public sealed class ScopedBookingReaderTests
     }
 
     [Fact]
+    public async Task OwnWindowPagesBelongToOneClientAndVenueEvenWhenLocalIdsMatch()
+    {
+        var window = new ScheduleWindow(Day.AddMinutes(100), Day.AddMinutes(110));
+        var source = new Fixture(Here, StandRole.Client,
+            Row(A1, 1, 95, Actor), Row(A1, 2, 105, Actor), Row(A1, 3, 100, Other, Actor),
+            Row(A1, 4, 90, Actor), Row(A2, 1, 95, Actor), Row(B1, 1, 95, Actor));
+        var reader = new ScopedBookingReader(source);
+        var first = Page(await reader.ReadOwnWindowAsync(Here, window, 1, null, null, default));
+        Assert.Equal(Id(1), Assert.Single(first.Rows).Id);
+        var cursor = Assert.IsType<BookingCursor>(first.Next);
+        Assert.Equal(Own, cursor.View);
+        Assert.Equal(window, cursor.Window);
+        var last = Page(await reader.ReadOwnWindowAsync(Here, window, 1, null, cursor, default));
+        Assert.Equal(Id(2), Assert.Single(last.Rows).Id);
+        Assert.Null(last.Next);
+
+        var reads = source.Demands.Count;
+        foreach (var selection in new BookingSelection[] { new(A1, Other), new(A2, Actor), new(B1, Actor) })
+        {
+            source.Set(selection, StandRole.Client);
+            Missing(await reader.ReadOwnWindowAsync(selection, window, 1, null, cursor, default));
+        }
+        Missing(await reader.ReadOwnWindowAsync(Here, window with { Start = Day }, 1, null, cursor, default));
+        source.Set(Here, StandRole.VenueAdmin);
+        Missing(await reader.ReadOwnWindowAsync(Here, window, 1, null, null, default));
+        Missing(await reader.ReadWindowAsync(Here, window, 1, null, cursor, default));
+        Assert.Equal(reads, source.Demands.Count);
+    }
+
+    [Fact]
+    public async Task OwnWindowRejectsForeignFactsEvenWhenTheFilterWouldHideThem()
+    {
+        var window = new ScheduleWindow(Day, Day.AddHours(1));
+        var own = Row(A1, 1, 10, Actor);
+        var source = new Fixture(Here, StandRole.Client, own, Row(A1, 3, 15, Actor, state: ReadBookingState.Held));
+        var reader = new ScopedBookingReader(source);
+        var page = Page(await reader.ReadOwnWindowAsync(Here, window, 1, ReadBookingState.Confirmed, null, default));
+        Assert.Equal(own.Id, Assert.Single(page.Rows).Id);
+        Assert.Null(page.Next);
+        var other = Row(A1, 2, 20, Other, Actor, ReadBookingState.Held);
+        foreach (var foreign in new[] { other, other with { Scope = B1, ClientId = Actor } })
+        {
+            source.Override = demand => Batch(demand, own, foreign);
+            Missing(await reader.ReadOwnWindowAsync(Here, window, 1, ReadBookingState.Confirmed, null, default));
+        }
+    }
+
+    [Fact]
     public async Task VenueWindowKeepsFullOverlappingBookingsAndExcludesAdjacentRowsBeforeLimit()
     {
         var window = new ScheduleWindow(Day.AddMinutes(100), Day.AddMinutes(110));

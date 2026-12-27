@@ -8,14 +8,17 @@ internal enum VenueSessionAuthority { Durable = 1, LegacyFixture = 2 }
 // Общая SQL-граница авторитета для карточки и узкой команды. Нет cookie/route adapter или подключения DI.
 internal static class PostgresVenueAuthority
 {
-    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove, Guid? Admission)
+    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove,
+        Guid? Admission, Guid? ClientId = null)
     {
         internal RoleContext RoleContext(BookingSelection selected) => new(selected.Scope, selected.SubjectId, true);
-        internal RoleAssignment Assignment(BookingSelection selected) => new(selected.Scope, selected.SubjectId,
-            StandRole.VenueAdmin, true, MayMove ? StandPermit.MoveVenueBooking : StandPermit.None);
+        internal RoleAssignment Assignment(BookingSelection selected) => ClientId.HasValue
+            ? new(selected.Scope, selected.SubjectId, StandRole.Client, true)
+            : new(selected.Scope, selected.SubjectId, StandRole.VenueAdmin, true,
+                MayMove ? StandPermit.MoveVenueBooking : StandPermit.None);
         internal bool SameAccess(Stamp next) =>
             Tenant == next.Tenant && Membership == next.Membership && Session == next.Session &&
-            Grant == next.Grant && MayMove == next.MayMove && Admission == next.Admission;
+            Grant == next.Grant && MayMove == next.MayMove && Admission == next.Admission && ClientId == next.ClientId;
     }
 
     internal static bool Valid(VerifiedVenueCalendarContext context, Guid venue, Guid booking) =>
@@ -100,6 +103,30 @@ internal static class PostgresVenueAuthority
         """;
 
     private const string CurrentSessionCte = "WITH current_session AS MATERIALIZED (" + PostgresVerifiedSessionStore.CurrentRowsSql + ") ";
+
+    internal static async Task<Stamp?> ObserveClientAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        BookingSelection selection, Guid sessionId, CancellationToken ct)
+    {
+        // Только явная связь текущего допуска с профилем клиента. grant_id меняется при перевыдаче.
+        await using var command = new NpgsqlCommand(CurrentSessionCte + """
+            SELECT t.revision,c.grant_id,v.data_revision,s.admission_id,c.client_id
+            FROM current_session s
+            JOIN migo_c1_read.tenant_state t ON t.tenant_id=s.tenant_id
+            JOIN migo_d2_scope.client_admission c
+              ON (c.tenant_id,c.account_id,c.admission_id)=(s.tenant_id,s.account_id,s.admission_id)
+            JOIN migo_c1_read.venue_calendar_projection v ON (v.tenant_id,v.venue_id)=(c.tenant_id,c.venue_id)
+            WHERE c.venue_id=@venue AND t.enabled AND c.revoked_at IS NULL
+            """, connection, tx);
+        AddScope(command, selection);
+        command.Parameters.AddWithValue("subject", selection.SubjectId);
+        command.Parameters.AddWithValue("session", sessionId);
+        await using var rows = await command.ExecuteReaderAsync(ct);
+        if (!await rows.ReadAsync(ct))
+            return null;
+        var observed = new Stamp(rows.GetInt64(0), 0, 0, rows.GetInt64(1), rows.GetInt64(2), false,
+            rows.GetGuid(3), rows.GetGuid(4));
+        return await rows.ReadAsync(ct) ? null : observed;
+    }
 
     // Общие текущие D2 факты. Projection относится к карточке C1, а не к подтверждению новой D3 книги.
     private const string DurableVenueFacts = """
