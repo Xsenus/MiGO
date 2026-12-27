@@ -254,8 +254,72 @@ async function scenario(engine,width) {
     await coach.keyboard.press("Escape");
     await expect(self).toHaveCount(0);
     await expect(coach.locator("#staff-sections")).toBeFocused();
+
+    // Check each option on its own after both have been granted, then revoked.
+    // Always read the saved configuration afresh before checking another role.
+    const optionsSaved=async(personalOn,adminOn,total)=>{
+      await expect(personal).toBeChecked({checked:personalOn});
+      await expect(admin).toBeChecked({checked:adminOn});
+      await save.press("Enter");
+      await expect(dialog.getByRole("status")).toHaveText("Настройки истории сохранены.");
+      await expect(dialog.getByRole("status")).toBeFocused();
+      assert.equal(writes,total);
+      await owner.keyboard.press("Escape");
+      await expect(settings).toBeFocused();
+      await settings.press("Enter");
+      await expect(personal).toBeVisible();
+      await expect(admin).toBeVisible();
+      await expect(personal).toBeChecked({checked:personalOn});
+      await expect(admin).toBeChecked({checked:adminOn});
+      await expect(save).toBeDisabled();
+    };
+    const refreshRole=async page=>{
+      const response=page.waitForResponse(r=>r.url()===base+"/staff/history" &&
+        r.request().postDataJSON().action==="options");
+      await page.reload();
+      assert.equal((await response).status(),200);
+      await expect(page.locator("#staff-sections")).toBeVisible();
+    };
+    await personal.press("Space");
+    await expect(personal).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect(admin).toBeFocused();
+    await owner.keyboard.press("Shift+Tab");
+    await expect(personal).toBeFocused();
+    await optionsSaved(true,false,3);
+    await audit(owner,"personal-only");
+    await refreshRole(manager);
+    await buttons(manager)("История изменений").press("Enter");
+    await expect(scope).toContainText("Доступ к роли");
+    await expect(choose).toHaveCount(0);
+    await expect(scope).not.toContainText(name);
+    await manager.keyboard.press("Escape");
+    await refreshRole(coach);
+    await self.press("Enter");
+    await expect(own.getByRole("article").first()).toContainText("Доступ восстановлен");
+    assert.deepEqual(await own.getByRole("option").allTextContents(),["Доступ к роли","Рабочий график"]);
+    await coach.keyboard.press("Escape");
+
+    await personal.press("Space");
+    await expect(admin).not.toBeChecked();
+    await dialog.getByText("Администраторы видят изменения графиков тренеров",{exact:true}).click();
+    await optionsSaved(false,true,4);
+    await audit(owner,"shifts-only");
+    await refreshRole(manager);
+    await buttons(manager)("История изменений").press("Enter");
+    await expect(choose.getByRole("option")).toHaveCount(2);
+    assert((await choose.getByRole("option").allTextContents()).every(t=>t.startsWith("График · ")));
+    await expect(scope.getByRole("article")).toHaveCount(12);
+    await expect(scope).not.toContainText("Доступ к роли");
+    await expect(scope).not.toContainText("Владелец №");
+    await refreshRole(coach);
+    await expect(self).toHaveCount(0);
+    await admin.press("Space");
+    await expect(admin).toBeFocused();
+    await optionsSaved(false,false,5);
+    await owner.keyboard.press("Escape");
     assert.deepEqual(errors,[]);
-    console.log("Staff history UI: options, lost save, 13 edits, self, admin, revocation and axe OK",engine.name(),width);
+    console.log("Staff history UI: four settings, lost save, 13 edits, self, admin, revocation and axe OK",engine.name(),width);
   } finally {await browser.close();}
 }
 (async()=>{
