@@ -73,8 +73,18 @@ def linked_assignments(folder, clean):
                 require(history[role] == own, "Round trip changed coach history")
             history[role] = own
             if role == "coach":
-                row, = post(PATH, coach_hours, current)["history"]["entries"]
-                require(row["author"] is None and row["hours"] == [12,19]*7, "Wrong linked coach hours")
+                shifts = post(PATH, coach_hours, current)["history"]
+                target = dict(access, action="hours", role="coach", person=members["coach"])
+                original = post(PATH, target, owner)["history"]
+                row, = original["entries"]
+                require(not original["more"] and row["author"] == 1 and row["revision"] == 2 and
+                        row["previous"] == [9,21]*7 and row["hours"] == [12,19]*7 and
+                        datetime.fromisoformat(row["at"]).utcoffset().total_seconds() == 7*3600,
+                        "Wrong source shift for the linked coach")
+                require(shifts == dict(entries=[dict(row, author=None)], more=False), "Wrong linked coach hours")
+                if "hours" in history:
+                    require(history["hours"] == shifts, "Role switch changed the linked coach shift")
+                history["hours"] = shifts
             else:
                 post(PATH, dict(coach_hours, actor=role, person=5, role="coach"), current, 403)
             prior = role
@@ -160,6 +170,8 @@ def check():
             current = dict(mine, revision=1)
             own = post(PATH, current, coach)["history"]
             require(own == dict(page, entries=[dict(e, author=None) for e in page["entries"]]), "Self scope")
+            tail = dict(entries=[dict(row, author=None)], more=False)
+            require(post(PATH, dict(current, before=3), coach)["history"] == tail, "Coach lost first shift")
             events = post(PATH, dict(current, action="access"), coach)["history"]["entries"]
             require(events == [dict(e, author=None) for e in history], "Author visible outside owner")
             require(not post(PATH, current, other)["history"]["entries"], "Other coach history")
@@ -174,6 +186,7 @@ def check():
                     all(set(m) == {"person","name"} for m in roster["coaches"]), "Unexpected admin roster")
             allowed = dict(shifts, actor="admin", revision=2)
             require(post(PATH, allowed, admin)["history"] == own, "Admin shift projection")
+            require(post(PATH, dict(allowed, before=3), admin)["history"] == tail, "Admin lost first shift")
             post(PATH, dict(allowed, action="access"), admin, 403)
             post(PATH, dict(allowed, role="finance"), admin, 400)
             post(PATH, dict(allowed, actor="finance"), finance, 403)
@@ -184,7 +197,7 @@ def check():
                     == dict(entries=[], more=False), "Combined grants changed admin access scope")
             post(PATH, dict(allowed, action="access", revision=3), admin, 403)
             post(PATH, dict(allowed, before=3), admin, 409)
-            saved.update(owner=owner, shifts=shifts, page=page)
+            saved.update(owner=owner, shifts=shifts, page=page, tail=tail)
 
         run(first, clean, exercise, version=3)
         print("Staff history: owner, self, admin shifts, competing saves, redaction and pagination OK.")
@@ -215,10 +228,16 @@ def check():
             require(policy["revision"] == 3 and policy["personal"] and policy["adminShifts"], "Lost policy")
             query = dict(saved["shifts"], run=policy["run"], revision=3)
             require(post(PATH, query, owner)["history"] == saved["page"], "History changed across restart")
+            admin_tail = dict(query, actor="admin", before=3)
+            coach_tail = dict(query, actor="coach", person=None, role=None, before=3)
+            coach = login(4)
             post(PATH, dict(query, actor="admin"), admin)
+            require(post(PATH, admin_tail, admin)["history"] == saved["tail"], "Admin tail changed on restart")
+            require(post(PATH, coach_tail, coach)["history"] == saved["tail"], "Coach tail changed on restart")
             post(PATH, dict(actor="owner", action="save", run=policy["run"], revision=3,
                             personal=False, adminShifts=False), owner)
-            post(PATH, dict(query, actor="admin", before=3), admin, 403)
+            post(PATH, admin_tail, admin, 403)
+            post(PATH, coach_tail, coach, 403)
             post(PATH, dict(query, revision=4, actor="coach", person=None, role=None), login(4), 403)
             own = dict(action="access", actor="owner", run=policy["run"], revision=4)
             require(post(PATH, own, login(1))["history"] == saved["owner_events"],
