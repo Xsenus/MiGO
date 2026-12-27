@@ -66,6 +66,11 @@ function save(name: string, value: unknown) {
   } catch { return false; }
 }
 
+// The public view of a staff-enabled club only offers the two demo players.
+export function publicCalendarRole() {
+  return read("role") === "guest" ? "guest" : "player";
+}
+
 export function rememberCalendarRole(actor: Actor) {
   return save("role", actor);
 }
@@ -277,9 +282,8 @@ export function useCalendar() {
   }
 
   useEffect(() => {
-    const saved = staff?.actor ?? read("role");
-    switchRole(staff === null ? (saved === "guest" ? "guest" : "player") :
-        typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
+    const saved = staff === null ? publicCalendarRole() : staff?.actor ?? read("role");
+    switchRole(typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
     const network = () => setOffline(!navigator.onLine);
     network();
     window.addEventListener("offline", network);
