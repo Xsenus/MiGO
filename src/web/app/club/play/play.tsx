@@ -9,7 +9,7 @@ import { day, period, price } from "../club-schedule";
 import { requestClub, type Calendar, type Provider } from "../contract";
 import { useAccessChange } from "../access-change";
 import { Payment } from "../payment";
-import { roles, usePendingNavigation } from "../use-calendar";
+import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
 import { LineCard, NewLine, QueueFields, names, stamp, readPolicy,
   type Accept, type Actor, type Line, type Player, type Policy } from "./queue";
 import c from "../club.module.css";
@@ -201,6 +201,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const [volatile, setVolatile] = useState(false);
   const seq = useRef(0);
   const focus = useRef<HTMLDivElement>(null);
+  const refresh = useRef<HTMLButtonElement>(null);
   const writing = useRef(false);
   const restore = useRef<HTMLElement | null>(null);
   const [missing, setMissing] = useState(false);
@@ -351,6 +352,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       const old = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
       if (old?.command?.key && old.run && ["admin", "player", "guest"].includes(old.actor)) saved = old;
     } catch { setVolatile(true); }
+    if (staff === null) recipient = publicCalendarRole();
     if (staff?.actor === "admin") recipient = "admin";
     if (saved && (staff === undefined || saved.actor === recipient)) {
       setActor(saved.actor);
@@ -367,7 +369,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   useEffect(() => {
     if (busy) return;
     if (notice || error) focus.current?.focus();
-    else if (document.activeElement === document.body && restore.current?.isConnected) restore.current.focus();
+    else if (document.activeElement === document.body && restore.current) {
+      // The retry button disappears on success. Keep the next action reachable.
+      if (restore.current.isConnected) restore.current.focus();
+      else refresh.current?.focus();
+    }
     restore.current = null;
   }, [busy, notice, error]);
 
@@ -382,7 +388,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
       <label className={c.role}><span>Сменить роль</span>
         <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || !!pending}
-          onChange={e => void load(e.target.value as Actor)}>
+          onChange={e => {
+            const role = e.target.value as Actor;
+            if (staff === null && !rememberCalendarRole(role)) setVolatile(true);
+            void load(role);
+          }}>
           {(["player","guest","admin"] as const).filter(r => staff !== null || r !== "admin").map(r => <option value={r} key={r}>{roles[r]}</option>)}
         </select>
       </label>
@@ -404,7 +414,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         <div className={s.actions}>
           {!courts && actor === "admin" && !!data?.board.length && calendar && !busy && !pending &&
             <a className={c.jump} href="#new-game">К созданию игры</a>}
-          <button disabled={busy || !!pending} onClick={() => void load(actor)}>Обновить</button>
+          <button ref={refresh} disabled={busy || !!pending} onClick={() => void load(actor)}>Обновить</button>
         </div>
       </div>
       {volatile && <p className={c.warning}>Хранилище недоступно. Дождитесь ответа перед закрытием вкладки.</p>}
@@ -422,13 +432,13 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {!data.board.length && courts && <div className={s.empty}>
             <h2>Очередей пока нет</h2>
             <p>Клуб может открыть очередь на занятый час. Вы сможете выбрать корт отдельно или вместе с тренером.</p>
-            {actor !== "admin" && <button onClick={() => void load("admin")}>Настроить очередь</button>}
+            {staff === undefined && actor !== "admin" && <button onClick={() => void load("admin")}>Настроить очередь</button>}
           </div>}
           {!data.board.length && !courts && <div className={s.empty}>
             <h2>Пока нет открытых игр</h2>
             <p>{actor === "admin" ? "Выберите свободный час и настройте набор. Игра появится в расписании клуба." :
               "Когда клуб откроет набор, здесь можно будет занять место или встать в очередь."}</p>
-            {actor !== "admin" && <button onClick={() => void load("admin")}>Перейти к созданию игры</button>}
+            {staff === undefined && actor !== "admin" && <button onClick={() => void load("admin")}>Перейти к созданию игры</button>}
           </div>}
           {data.board.map(row => "policy" in row ? <LineCard key={row.id} line={row} actor={actor} apply={apply}/> :
             <Match trainer={actor === "admin" ? calendar?.coaches?.find(t => t.id === row.coachId)?.name : undefined}
