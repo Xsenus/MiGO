@@ -216,6 +216,8 @@ if (args is ["--tariff-sites"])
 {
     await using var revoker = new NpgsqlConnection(bootstrapSettings.ConnectionString);
     await TariffSiteProof.Run(pool,init,revoker);
+    await InstallInbox(init);
+    await CalendarPolicyProof.Run(pool,init);
     return;
 }
 
@@ -573,10 +575,7 @@ await Probe(1,1,"player",0);
 Console.WriteLine("Private PG18: roles, two clubs, branch, revoke and pooled connection after commit, rollback and error OK.");
 
 // No background process runs during bootstrap. Simulate crashes on both sides of the inbox commit.
-using (var notices = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("notices.sql")!))
-    await Run(init,await notices.ReadToEndAsync());
-using (var channels = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("channels.sql")!))
-    await Run(init,await channels.ReadToEndAsync());
+await InstallInbox(init);
 await using (var setDispatch = new NpgsqlCommand("SELECT set_config('club.worker_pass',$1,false)",init))
 {
     setDispatch.Parameters.AddWithValue(Required("CLUB_WORKER_PASSWORD"));
@@ -1034,4 +1033,13 @@ if (args is ["--report-limit"])
 {
     using var seed = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("report-limit.sql")!);
     await Run(init,await seed.ReadToEndAsync());
+}
+
+static async Task InstallInbox(NpgsqlConnection connection)
+{
+    foreach (var name in new[] { "notices.sql", "channels.sql" })
+    {
+        using var resource = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!);
+        await Run(connection,await resource.ReadToEndAsync());
+    }
 }
