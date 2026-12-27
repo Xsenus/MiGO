@@ -208,8 +208,74 @@ async function scenario(engine, width, index) {
     await expect(rows).toContainText("Отменена");
     await audit("conflict");
     assert.equal(writes,5);
+
+    // Search the current week while the cancelled booking is hidden on another day.
+    const lookup=region.locator("details").filter({hasText:"Найти по номеру"});
+    const toggle=lookup.locator("summary");
+    const query=lookup.getByRole("searchbox",{name:"Номер записи"});
+    const found=lookup.getByRole("link",{name:/К записи/});
+    await dates.nth(6).check();
+    await status.selectOption("confirmed");
+    await slot("15:00-3").press("Space");
+    let requests=0;
+    page.on("request",r=>{if(r.url()===base+"/gateway") requests++});
+    await expect(toggle).toBeVisible();
+    await toggle.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(query).toBeFocused();
+    for (const bad of ["",number.slice(0,-1),number+"x","9".repeat(90)]) {
+      await query.fill(bad);
+      await query.press("Enter");
+      await expect(lookup).toContainText("Введите полный номер");
+      await expect(found).toHaveCount(0);
+    }
+    await query.fill("MG-999999");
+    await query.press("Enter");
+    await expect(lookup).toContainText("В текущем расписании такой записи нет");
+    await expect(found).toHaveCount(0);
+    await query.fill(" № "+number.toLowerCase()+" ");
+    await query.press("Enter");
+    await expect(lookup).toContainText(number+" · Отменена");
+    await expect(lookup).toContainText("11:00–12:00 · Корт 1");
+    await expect(lookup).toContainText("Понадобится заново выбрать время");
+    await expect(found).toHaveAttribute("href","#"+record);
+    await expect(slot("15:00-3")).toBeChecked();
+    await expect(dates.nth(6)).toBeChecked();
+    await selections("1","confirmed","5");
+    await expect(rows).toHaveCount(0);
+    await query.fill(number.slice(3));
+    await expect(found).toHaveCount(0);
+    await page.keyboard.press("Tab");
+    await expect(lookup.getByRole("button",{name:"Найти"})).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(found).toBeFocused();
+    await audit("number");
+    await page.keyboard.press("Enter");
+    await expect(dates.nth(index)).toBeChecked();
+    await expect(rows).toHaveAttribute("id",record);
+    await expect(rows).toBeFocused();
+    await selections("1","","5");
+    await expect(page.locator("input[name=slot]:checked")).toHaveCount(0);
+    await expect(lookup).not.toContainText("Понадобится заново выбрать время");
+    await toggle.press("Enter");
+    await expect(query).toHaveCount(0);
+    await toggle.press("Enter");
+    await expect(query).toHaveValue("");
+    await expect(found).toHaveCount(0);
+    // Opening a booking on the selected day leaves the draft slot selected.
+    await slot("15:00-3").press("Space");
+    await query.fill(number);
+    await query.press("Enter");
+    await expect(found).toHaveAttribute("href","#"+record);
+    await expect(lookup).not.toContainText("Понадобится заново выбрать время");
+    await found.press("Enter");
+    await expect(rows).toBeFocused();
+    await expect(slot("15:00-3")).toBeChecked();
+    assert.equal(requests,0);
+    assert.equal(writes,5);
     assert.deepEqual(errors,[]);
-    console.log("Admin court, coach, status, draft, grid, retry, cancellation, 409, focus and axe OK",engine.name(),width);
+    console.log("Admin court, coach, status, draft, grid, retry, cancellation, 409, weekly number search, focus and axe OK",engine.name(),width);
   } finally { await browser.close(); }
 }
 

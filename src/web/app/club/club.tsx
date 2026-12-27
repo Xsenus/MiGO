@@ -136,6 +136,47 @@ function ReviewDialog({ review, coachName, options, close, submit }: {
   );
 }
 
+function BookingFinder({ bookings, reveal, chosenDay, blocked }: {
+  bookings: Booking[]; reveal: (booking: Booking) => void; chosenDay?: string; blocked: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const [submitted, submit] = useState(false);
+  // Compare the entire reference as text. Leading zeroes are part of the number.
+  const digits = submitted && query.trim().match(/^(?:№\s*)?(?:MG-)?([0-9]{4,19})$/i)?.[1];
+  const matches = digits ? bookings.filter(row => row.number === "MG-" + digits) : [];
+  const found = matches.length === 1 ? matches[0] : undefined;
+
+  // Native toggle events can coalesce on a quick close and reopen.
+  return <details className={s.finder}>
+    <summary onClick={() => { setQuery(""); submit(false); }}>Найти по номеру</summary>
+    <form role="search" aria-label="Поиск записи за неделю" onSubmit={event => {
+      event.preventDefault();
+      submit(true);
+    }}>
+      <label htmlFor="record-number">Номер записи</label>
+      <span id="record-hint">За всю неделю · Например, MG-0042</span>
+      <div className={s.line}>
+        <input id="record-number" type="search" autoComplete="off" spellCheck={false}
+          aria-describedby="record-hint" value={query} onChange={event => {
+            setQuery(event.target.value);
+            submit(false);
+          }}/>
+        <button type="submit">Найти</button>
+      </div>
+      <div aria-live="polite" aria-atomic="true">
+        {submitted && (!digits ? <p>Введите полный номер, например MG-0042 или 0042.</p> :
+          !matches.length ? <p>В текущем расписании такой записи нет. Проверьте номер или обновите расписание.</p> :
+          !found ? <p>Номер встречается несколько раз. Обновите расписание.</p> : <>
+            <strong>№ {found.number} · {statuses[found.status]}</strong>
+            <p>{day(found.date)} · {period(found.start)} · Корт {found.court}</p>
+            {chosenDay && chosenDay !== found.date && <p>Откроется другой день. Понадобится заново выбрать время.</p>}
+            {!blocked && <a tabIndex={0} href={"#booking-" + found.id} onClick={() => reveal(found)}>К записи&nbsp;↓</a>}
+          </>)}
+      </div>
+    </form>
+  </details>;
+}
+
 function Reservation({ booking, actor, blocked, move, review, coachName }: {
   coachName?: string;
   booking: Booking; actor: Actor; blocked: boolean; move: () => void; review: (item: Review) => void;
@@ -331,6 +372,8 @@ export default function Club() {
                 <h2 id="record-heading">{heading}{trainer && draft.date && calendar.coaches && " · " + day(draft.date)}</h2>
                 <a href="#days">К датам&nbsp;↑</a>
               </div>
+              {admin && <BookingFinder bookings={calendar.bookings} reveal={reveal}
+                chosenDay={draft.start ? draft.date : undefined} blocked={locked}/>}
               {admin && <div className={s.filters} role="group" aria-label="Фильтры записей">
                 <label>Корт
                   <select ref={courtFilter} name="record-court" value={selectedCourt ?? ""}
