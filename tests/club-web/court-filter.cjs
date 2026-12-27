@@ -84,6 +84,10 @@ async function scenario(engine, width, index) {
     await expect(court).toHaveValue("1");
     await page.keyboard.press("Tab");
     await expect(status).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(coach).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(status).toBeFocused();
     await status.selectOption("confirmed");
     await coach.selectOption("5");
     await selections("1","confirmed","5");
@@ -121,11 +125,20 @@ async function scenario(engine, width, index) {
     await selections("2","confirmed","5");
     await expect(rows).toHaveCount(1);
     await expect(rows).toBeFocused();
-    await rows.getByRole("button",{name:"Отменить",exact:true}).press("Enter");
+    const dismissDraft = rows.getByRole("button",{name:"Отменить",exact:true});
+    const move = rows.getByRole("button",{name:"Перенести",exact:true});
+    await move.focus();
+    await expect(move).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(dismissDraft).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(rows.getByRole("button",{name:"Отменить",exact:true})).toBeFocused();
+    await expect(dialog).toBeHidden();
+    await expect(dismissDraft).toBeFocused();
     await selections("2","confirmed","5");
+    await expect(rows).toHaveCount(1);
+    await expect(card("12:00",2)).toBeVisible();
 
     await page.route(base+"/gateway", route => route.fulfill({status:503}), {times:1});
     await button("Обновить").press("Enter");
