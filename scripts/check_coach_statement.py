@@ -22,18 +22,20 @@ def offline(folder, clean, sql):
     return result.stdout
 
 
-def ledger(folder, clean, count=2):
+def ledger(folder, clean, count=2, *, policies=1):
     # The API intentionally omits request IDs and replay fingerprints. Check all
     # stored columns in these disposable fixtures, without printing rows.
     sql = b"""BEGIN READ ONLY;
     SET LOCAL TIME ZONE 'UTC';
-    SELECT encode(sha256(convert_to(jsonb_agg(p ORDER BY tenant,venue,revision)::text,'UTF8')),'hex') AS policies
-        FROM club.coach_policy p HAVING count(*)=1;
+    SELECT count(*) AS rules,
+        encode(sha256(convert_to(jsonb_agg(p ORDER BY tenant,venue,revision)::text,'UTF8')),'hex') AS policies
+        FROM club.coach_policy p;
     SELECT count(*) AS entries,
         encode(sha256(convert_to(jsonb_agg(a ORDER BY tenant,venue,entry_id,sequence)::text,'UTF8')),'hex') AS postings
         FROM club.coach_accrual a;
     COMMIT;"""
     output = offline(folder, clean, sql)
+    require(re.findall(rb'rules = "([0-9]+)"', output) == [str(policies).encode("ascii")], "Rule count")
     require(re.findall(rb'entries = "([0-9]+)"', output) == [str(count).encode("ascii")], "Posting count")
     rows = re.findall(rb'(policies|postings) = "([0-9a-f]{64})"', output)
     require([name for name, _ in rows] == [b"policies", b"postings"], "Incomplete ledger fixture")
