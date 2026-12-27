@@ -68,5 +68,10 @@ export async function readDay(view: string, day?: string, run?: string, before?:
       !Array.isArray(data.history) || !Array.isArray(data.preview?.rows) ||
       !Number.isSafeInteger(data.preview.recorded) || !Number.isSafeInteger(data.preview.total))
     throw new Error();
+  // Policy revisions start at 1 and are never deleted. Do not present a
+  // repeated or incomplete page as the end of the owner's audit history.
+  const newest = before === undefined ? data.revision : before - 1;
+  if (newest < 0 || data.history.length !== Math.min(newest, 12) ||
+      data.history.some((item,index) => item?.revision !== newest-index)) throw new Error();
   return data;
 }
