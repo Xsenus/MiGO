@@ -13,6 +13,84 @@ const codes = source.match(/^[a-f0-9]{24}$/gm);
 assert.equal(codes?.length,8);
 const button = (page, name) => page.getByRole("button",{name,exact:true});
 
+// A transport can finish after cancellation. Complete both reads explicitly,
+// including the discarded one, instead of relying on network timing.
+async function lateDayReplies(owner,first,second) {
+  const date = owner.locator("select[name=date]");
+  const table = owner.getByRole("table",{name:"Загрузка по дням и кортам"});
+  const save = button(owner,"Скачать CSV");
+  const status = owner.getByRole("status");
+  await owner.evaluate(() => {
+    const original = window.fetch;
+    window.reportReads = [];
+    window.restoreReports = () => {
+      window.fetch = original;
+      delete window.reportReads;
+      delete window.restoreReports;
+    };
+    window.fetch = (url,options) => {
+      if (url !== "/club/reports/data") return original(url,options);
+      const {actor,date} = JSON.parse(options.body);
+      return new Promise(resolve => {
+        window.reportReads.push({actor,date,signal:options.signal,resolve});
+      });
+    };
+  });
+  const reply = (index,data) => owner.evaluate(async ({index,data}) => {
+    const read = window.reportReads[index];
+    read.resolve(Response.json(data ?? {error:"unavailable"},{status:data ? 200 : 503}));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  },{index,data});
+  const reads = () => owner.evaluate(() => window.reportReads.map(r => [r.actor,r.date,r.signal.aborted]));
+  async function check(message,ready) {
+    await expect(date).toHaveValue(second.date);
+    await expect(status).toContainText(message);
+    if (ready) {
+      await expect(table.locator("tbody tr")).toHaveCount(3);
+      await expect(table.locator('time[datetime="'+second.date+'"]')).toHaveCount(3);
+      await expect(save).toBeEnabled();
+    } else {
+      await expect(table).toHaveCount(0);
+      await expect(save).toBeDisabled();
+    }
+  }
+  try {
+    for (const oldLast of [true,false]) for (const oldFailed of [true,false]) for (const failed of [true,false]) {
+      await owner.evaluate(() => { window.reportReads = []; });
+      await date.focus();
+      await date.selectOption(first.date);
+      await expect.poll(reads).toEqual([["owner",first.date,false]]);
+      await date.selectOption(second.date);
+      const expected = [["owner",first.date,true],["owner",second.date,false]];
+      await expect.poll(reads).toEqual(expected);
+      await check("Загружаем отчёт",false);
+      const finishOld = () => reply(0,oldFailed ? null : first);
+      if (!oldLast) {
+        await finishOld();
+        await check("Загружаем отчёт",false);
+      }
+      await reply(1,failed ? null : second);
+      const message = failed ? "Не удалось получить отчёт" : "Отчёт обновлён";
+      await check(message,!failed);
+      if (oldLast) {
+        await finishOld();
+        await check(message,!failed);
+      }
+      await expect(date).toBeFocused();
+      assert.deepEqual(await reads(),expected);
+      if (failed) {
+        await owner.keyboard.press("Tab");
+        await expect(button(owner,"Повторить")).toBeFocused();
+        await owner.keyboard.press("Enter");
+        await expect.poll(reads).toEqual([...expected.slice(0,1),["owner",second.date,true],["owner",second.date,false]]);
+        await reply(2,second);
+        await check("Отчёт обновлён",true);
+        await expect(button(owner,"Обновить")).toBeFocused();
+      }
+    }
+  } finally { await owner.evaluate(() => window.restoreReports()); }
+}
+
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
   try {
@@ -244,6 +322,76 @@ async function scenario(engine, width) {
       await expect(total("Посещения")).toHaveText("1");
       await expect(total("Ремонт")).toHaveText("8 ч");
       const refresh = button(owner,"Обновить");
+      // Exercise refresh itself for one selected day. A pending reply must not
+      // leave the previous table or CSV available, or require a second request.
+      const ownerDate = owner.locator("select[name=date]");
+      const selectedDate = viewedUsage.days[0];
+      const singleDay = report => ({
+        ...report,date:selectedDate,rows:report.rows.slice(0,3),
+        total:{...report.total,capacity:report.total.capacity-6*36},
+        csv:report.csv.split("\r\n").slice(0,4).join("\r\n")+"\r\n",
+      });
+      const dayRequests = [];
+      const heldDay = Promise.withResolvers();
+      let attempt = 0;
+      const respondDay = async route => {
+        const {actor,date} = route.request().postDataJSON();
+        if (date === null) return route.fallback();
+        dayRequests.push({actor,date});
+        attempt++;
+        if (attempt === 2) {
+          await heldDay.promise;
+          return route.fulfill({status:503,json:{error:"unavailable"}});
+        }
+        return route.fulfill({json:singleDay(attempt===1 ? viewedUsage : changedUsage)});
+      };
+      await owner.route(endpoint,respondDay);
+      try {
+        await ownerDate.selectOption(selectedDate);
+        await expect(usageTable.locator("tbody tr")).toHaveCount(3);
+        await expect(total("Занято часов")).toHaveText("3 из 28");
+        await expect(ownerSave).toBeEnabled();
+        await refresh.press("Enter");
+        await expect.poll(()=>dayRequests.length).toBe(2);
+        await expect(ownerStatus).toContainText("Загружаем отчёт");
+        await expect(refresh).toBeFocused();
+        await expect(refresh).toHaveAttribute("aria-disabled","true");
+        await expect(ownerSave).toBeDisabled();
+        await expect(usageTable).toHaveCount(0);
+        await expect(total("Занято часов")).toHaveCount(0);
+        await owner.keyboard.press("Enter");
+        heldDay.resolve();
+        const retry = button(owner,"Повторить");
+        await expect(retry).toBeFocused();
+        await expect(retry).toBeInViewport();
+        await expect(ownerStatus).toContainText("Не удалось получить отчёт");
+        await expect(ownerDate).toHaveValue(selectedDate);
+        await expect(ownerSave).toBeDisabled();
+        await expect(usageTable).toHaveCount(0);
+        await owner.keyboard.press("Enter");
+        await expect(usageTable.locator("tbody tr")).toHaveCount(3);
+        await expect(total("Занято часов")).toHaveText("5 из 27");
+        await expect(refresh).toBeFocused();
+        await expect(ownerDate).toHaveValue(selectedDate);
+        await expect(ownerSave).toBeEnabled();
+        assert.deepEqual(dayRequests,Array(3).fill({actor:"owner",date:selectedDate}));
+        assert.equal(ownerFiles.length,0);
+        console.log("Usage: pending refresh, one 503 and one explicit retry retained date and focus",engine.name(),width);
+      } finally {
+        heldDay.resolve();
+        await owner.unroute(endpoint,respondDay);
+      }
+      const entries = viewedUsage.csv.split("\r\n");
+      await lateDayReplies(owner,singleDay(viewedUsage),{
+        ...viewedUsage,date:viewedUsage.days[1],rows:viewedUsage.rows.slice(3,6),
+        total:{booked:0,capacity:36,attended:0,maintenance:0,cancelled:0},
+        csv:[entries[0],...entries.slice(4,7),""].join("\r\n"),
+      });
+      assert.equal(ownerFiles.length,0);
+      console.log("Usage: all 8 late previous-day outcomes, cancelled signal, current date, focus and explicit retry OK",engine.name(),width);
+      await ownerDate.selectOption({index:0});
+      await expect(usageTable.locator("tbody tr")).toHaveCount(21);
+      await expect(total("Занято часов")).toHaveText("3 из 244");
       for (const bad of [
         {...viewedUsage,rows:viewedUsage.rows.slice(1)},
         {...viewedUsage,total:{...viewedUsage.total,booked:20}},
