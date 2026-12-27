@@ -39,9 +39,11 @@ internal static partial class JoinedDurableSessionProof
         var right = new BookingReadRow(later, new(start.AddHours(3), start.AddHours(4)), ReadBookingState.Held);
         var crossing = new ScheduleWindow(left.Window.Start.AddMinutes(30), right.Window.Start.AddMinutes(30));
         var first = await read.ReadWindowAsync(b, A1, crossing, 2, null, null, ct);
+        var offset = TimeSpan.FromHours(3);
+        var same = new ScheduleWindow(crossing.Start.ToOffset(offset), crossing.End.ToOffset(offset));
         Require(first is { Status: ScopedReadStatus.Found, Rows: [var one, var two], Next: { } next } &&
                 one == left && two == right &&
-                await read.ReadWindowAsync(b, A1, crossing, 2, null, next, ct) is
+                await read.ReadWindowAsync(b, A1, same, 2, null, next, ct) is
                     { Status: ScopedReadStatus.Found, Rows: [var three], Next: null } &&
                 three == (right with { Id = last }),
             "Брони с обеих границ окна нужны целиком, в порядке начала и ID без потерь между страницами.");
