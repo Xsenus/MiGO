@@ -177,6 +177,7 @@ D2_EVIDENCE = (
     ("client-own", "Joined session D2: client-only RLS, own card and pages, binding revoke and reissue verified."),
     ("coach-own", "Joined session D2: coach-only RLS, venue schedule, reassignment and concurrent revoke verified."),
     ("coach-plans", "Joined session D2: coach card, list and window avoid 1024 unrelated lessons in custom and generic plans."),
+    ("coach-parallel", "Joined session D2: three simultaneous coach reads, dense 256/257 window, isolated revoke and clean reused backends verified."),
     ("write-first", "Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; "
                     "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend."),
     ("post-write-expiry", "Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; "

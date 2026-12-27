@@ -71,9 +71,11 @@ internal static partial class JoinedDurableSessionProof
             var b = Scope(B, BSession);
 
             stage = "расписание тренера D2, смена назначения и отзыв доступа";
-            await CheckCoachAsync(resolver, coachReader, read,
-                new PostgresVenueBookingRead(resolver, clientReader, VenueSessionAuthority.Durable),
-                move, observe, block, coachPid, ct);
+            await using (var second = PersistentBookingMoveProof.Source(socket, "migo_d2_coach_reader", passwords[5], proveNoReset: true))
+            await using (var third = PersistentBookingMoveProof.Source(socket, "migo_d2_coach_reader", passwords[5], proveNoReset: true))
+                await CheckCoachAsync(resolver, [coachReader, second, third], socket.Run, read,
+                    new PostgresVenueBookingRead(resolver, clientReader, VenueSessionAuthority.Durable),
+                    move, observe, block, coachPid, ct);
             Require(await CleanAsync(coachReader, socket.Run, "migo_d2_coach_reader", ct) == coachPid,
                 "Не подтверждена очистка соединения тренера после чтения A/B.");
 
@@ -252,6 +254,7 @@ internal static partial class JoinedDurableSessionProof
             Console.WriteLine("Joined session D2: client-only RLS, own card and pages, binding revoke and reissue verified.");
             Console.WriteLine("Joined session D2: coach-only RLS, venue schedule, reassignment and concurrent revoke verified.");
             Console.WriteLine("Joined session D2: coach card, list and window avoid 1024 unrelated lessons in custom and generic plans.");
+            Console.WriteLine("Joined session D2: three simultaneous coach reads, dense 256/257 window, isolated revoke and clean reused backends verified.");
             Console.WriteLine("Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; " +
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +

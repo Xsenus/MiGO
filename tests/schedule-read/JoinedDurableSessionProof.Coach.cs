@@ -6,10 +6,11 @@ namespace MiGO.Schedule.ReadProbe;
 
 internal static partial class JoinedDurableSessionProof
 {
-    private static async Task CheckCoachAsync(NpgsqlDataSource resolver, NpgsqlDataSource source,
+    private static async Task CheckCoachAsync(NpgsqlDataSource resolver, NpgsqlDataSource[] sources, string run,
         PostgresVenueBookingRead admin, PostgresVenueBookingRead client, PostgresVenueBookingMove move,
         NpgsqlConnection observe, NpgsqlConnection block, int coachPid, CancellationToken ct)
     {
+        var source = sources[0];
         var read = new PostgresVenueBookingRead(resolver, source, VenueSessionAuthority.Durable);
         var account = Id("30000000", 10);
         var coach = Id("30000000", 3);
@@ -87,23 +88,20 @@ internal static partial class JoinedDurableSessionProof
                 "История тренера не должна нарушать пагинацию и границы текущего периода.");
             await ReassignAsync(archive, coach, other);
 
+            var dense = await PrepareDenseCoachAsync(block, other, archive, ct);
+            await CheckRlsAsync(dense.Context, ids[..^1], other);
+            await CheckParallelCoachesAsync(resolver, sources, run, observe, block,
+                new(a, [inA]), new(b, [inB, extra]), dense, ct);
+            await CheckRlsAsync(dense.Context, [], other);
+            await CheckRlsAsync(b, [id, extra.Id]);
+
             await using var tx = await block.BeginTransactionAsync(ct);
             await SetControlScopeAsync(block, tx, ct, B);
             await using var table = new NpgsqlCommand("LOCK TABLE migo_c1_read.booking IN ACCESS EXCLUSIVE MODE", block, tx);
             await table.ExecuteNonQueryAsync(ct);
             var pending = read.ReadCoachListObservedAsync(b, A1, null, 1, null, null, ct).AsTask();
             await ObserveWaitAsync(observe, coachPid, block.ProcessID, advisory: false, pending, ct);
-            await using var revoke = new NpgsqlCommand("""
-                UPDATE migo_d2_scope.coach_admission SET revoked_at=clock_timestamp()
-                WHERE tenant_id=@tenant AND account_id=@account AND admission_id=@admission
-                    AND venue_id=@venue AND coach_id=@coach AND revoked_at IS NULL
-                """, block, tx);
-            revoke.Parameters.AddWithValue("tenant", B);
-            revoke.Parameters.AddWithValue("account", account);
-            revoke.Parameters.AddWithValue("admission", Id("70000000", 10));
-            revoke.Parameters.AddWithValue("venue", A1);
-            revoke.Parameters.AddWithValue("coach", coach);
-            Require(await revoke.ExecuteNonQueryAsync(ct) == 1, "Не подтверждён отзыв допуска тренера B1.");
+            await RevokeCoachAsync(block, tx, account, Id("70000000", 10), coach, ct);
             await tx.CommitAsync(ct);
             var denied = await pending;
             Require(denied.Phase == PostgresReadPhase.FinalMissing && Denied(denied.Response) &&
@@ -117,7 +115,7 @@ internal static partial class JoinedDurableSessionProof
             await ChangeBookingsAsync(remove: true);
         }
 
-        async Task CheckRlsAsync(VerifiedVenueCalendarContext context, Guid[] expected)
+        async Task CheckRlsAsync(VerifiedVenueCalendarContext context, Guid[] expected, Guid? profile = null)
         {
             await using var c = await source.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
@@ -141,7 +139,7 @@ internal static partial class JoinedDurableSessionProof
                 foreach (var booking in expected)
                     Require(await rows.ReadAsync(ct) && !rows.IsDBNull(0) && !rows.IsDBNull(3) &&
                             rows.GetGuid(0) == context.Session.Scope.TenantId &&
-                            rows.GetGuid(1) == A1 && rows.GetGuid(2) == booking && rows.GetGuid(3) == coach,
+                            rows.GetGuid(1) == A1 && rows.GetGuid(2) == booking && rows.GetGuid(3) == (profile ?? coach),
                         "RLS тренера вернула неверное занятие.");
                 Require(!await rows.ReadAsync(ct), "RLS тренера открыла лишние брони.");
             }
