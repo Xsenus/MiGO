@@ -109,6 +109,13 @@ function restore(actor: Actor): Draft {
   };
 }
 
+// A price conflict alone does not mean another employee changed the booking.
+function changedBooking(role: Actor, calendar: Calendar | undefined, previous?: Draft["move"]) {
+  if (role !== "admin" || !calendar || !previous?.id || previous.version == null) return;
+  const matches = calendar.bookings.filter(b => b.id === previous.id);
+  if (matches.length === 1 && matches[0].version > previous.version) return matches[0];
+}
+
 function reconcile(calendar: Calendar, draft: Draft) {
   const date = draft.date && calendar.days.includes(draft.date) ? draft.date :
     calendar.slots.find(slot => available(slot, draft))?.date ?? calendar.days[0];
@@ -116,14 +123,14 @@ function reconcile(calendar: Calendar, draft: Draft) {
     return { draft: { ...draft, date, customer: calendar.players[0], start: undefined, coach: false, coachId: undefined },
       warning: "Игрок больше недоступен. Проверьте профиль и выберите время заново." };
   }
+  const move = draft.move;
+  if (move && !calendar.bookings.some(b => b.id === move.id && b.version === move.version && b.canChange)) {
+    return { draft: { ...initial, date }, warning: "Исходная запись изменилась. Выберите её заново для переноса." };
+  }
   if (draft.coach && (calendar.coachAvailable === false || (calendar.coaches
     ? !calendar.coaches.some(t => t.enabled && t.id === draft.coachId) : draft.coachId != null))) {
     return { draft: { ...draft, date, coach: false, coachId: undefined, start: undefined },
       warning: "Тренер больше недоступен. Выберите время заново." };
-  }
-  const move = draft.move;
-  if (move && !calendar.bookings.some(b => b.id === move.id && b.version === move.version && b.canChange)) {
-    return { draft: { ...initial, date }, warning: "Исходная запись изменилась. Выберите её заново для переноса." };
   }
   if (draft.start && !selected(calendar, draft)) {
     return { draft: { ...draft, date, start: undefined }, warning: problems.busy };
@@ -224,7 +231,16 @@ export function useCalendar() {
         setNotice({ text: outcome + " · № " + result.number, id: result.id });
         if (command.date) next = { ...initial, date: command.date };
       } else if (error) {
-        setNotice({ text: problems[error], error: true });
+        const row = error === "stale" ? changedBooking(role, updated, command) : undefined;
+        const conflict = row && (
+          row.status === "cancelled" ? "Эту запись уже отменили." :
+          row.status === "attended" ? "Посещение уже отмечено." :
+          command?.action === "move" ? "Перенос не выполнен." :
+          command?.action === "cancel" ? "Отмена не выполнена." :
+          command?.action === "attend" ? "Посещение не отмечено." : undefined
+        );
+        setNotice(row && conflict ? { text: "Данные изменились. " + conflict, error: true, id: row.id }
+          : { text: problems[error], error: true });
         if (error === "busy") next = { ...choice, start: undefined };
         if (error === "reset") next = initial;
       }
@@ -235,8 +251,10 @@ export function useCalendar() {
         }
         const { draft: checked, warning } = reconcile(updated, next);
         change(checked, role);
-        if (warning && !result && !error) setNotice({ text: warning, error: true });
-        else if (shifted && !result && !error) {
+        if (warning && !result && !error) {
+          const id = !checked.move ? changedBooking(role, updated, next.move)?.id : undefined;
+          setNotice({ text: warning, error: true, id });
+        } else if (shifted && !result && !error) {
           setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
         }
       }
