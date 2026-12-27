@@ -79,7 +79,7 @@ def policy_pages(post, owners, own, create):
         require(len(page["history"]) == expected, "Wrong policy page size")
         rows.extend(page["history"])
         page = post("/coach-pay", dict(query, before=rows[-1]["revision"]), second)
-        require(all(page[field] == current[field] for field in ("revision", "effective", "preview")),
+        require(all(page[field] == current[field] for field in ("run", "revision", "effective", "preview")),
                 "Reading older policies changed the selected day")
     require(not page["history"] and [row["revision"] for row in rows] == list(range(25, 0, -1)),
             "Missing or duplicate policy revision")
@@ -107,12 +107,15 @@ def posting(number):
     return number % 2, 12500 if number in (2, 25) else 12000 + number, "rate_error"
 
 
-def journal_pages(post, owners, own, query, rule):
+def journal_pages(post, owners, own, query, rule, run_id):
     authors = {m["person"]: m["name"] for m in own["team"] if m["role"] == "owner"}
+    require(set(authors) == {1, 2} and len(set(authors.values())) == 2, "Fixture must distinguish the two owners")
     entries = []
     for page, size in enumerate((12, 12, 1, 0)):
         request = dict(query, before=entries[-1]["sequence"]) if entries else query
-        rows = post("/coach-pay", request, owners[page % 2])["journal"]
+        result = post("/coach-pay", request, owners[page % 2])
+        require(result["run"] == run_id, "Journal page belongs to a different run")
+        rows = result["journal"]
         require(len(rows) == size, "Incomplete journal page")
         entries.extend(rows)
     previous = 0
@@ -173,6 +176,12 @@ def contents(folder, clean, own, other, *, correct=False, previous=None, replay=
                               amount=amount, reason=reason)
                 require(post("/coach-pay", change, owners[actor])["saved"] == number, "Missing correction")
                 observed["corrections"].append(change)
+            # Retry the latest correction before adding any future policies or restarting.
+            before_retry = post("/coach-pay", history, owner)
+            require(before_retry["run"] == latest["run"] and before_retry["journal"][0]["sequence"] == 25,
+                    "Missing final correction")
+            require(post("/coach-pay", change, owners[actor])["saved"] == 25, "Immediate retry changed receipt")
+            require(post("/coach-pay", history, owner) == before_retry, "Immediate retry changed journal")
             check_assignment(post, login, owner, own)
             # The local worker confirms a requested refund independently. Compare
             # two settled states, not a pending request against a later confirmation.
@@ -195,14 +204,15 @@ def contents(folder, clean, own, other, *, correct=False, previous=None, replay=
                 else:
                     changed = dict(again, amount=again["amount"]+1)
                 require(post("/coach-pay", changed, owners[actor], 400) == {"error": "invalid"}, "Changed replay accepted")
-        report = post("/coach-pay", query, owner)["report"]
+        statement = post("/coach-pay", query, owner)
+        report = statement["report"]
         require(report["total"] == dict(posted=1, unposted=1, voided=0, original=15300, delta=-2800, recorded=12500),
                 "Changed journal or duplicate posting")
         selected = post("/coach-pay", dict(query, coachId=6), owner)["report"]
         line, = selected["rows"]
         require(line["fee"] == own["fee"] and line["sequence"] == 25 and line["ruleRevision"] == 1
                 and f';{other["fee"]};' not in selected["csv"], "Cross-club fee")
-        journal = journal_pages(post, owners, own, history, policies[0][-1])
+        journal = journal_pages(post, owners, own, history, policies[0][-1], statement["run"])
         require(sum(row["delta"] for row in journal) == line["recorded"]
                 and selected["csv"].splitlines()[-1].endswith(";1;25;15300;-2800;12500"),
                 "Journal and statement disagree")
@@ -310,6 +320,8 @@ def check(old):
             compare(records, history(target, clean), "after update")
             after = contents(target, clean, own, other, previous=before["owner"], replay=commands)
             require(before["data"] == after["data"], "Changed statement, schedule, rules or journal")
+            require(ledger(target, clean, count=25, policies=25) == saved,
+                    "First restart or replay changed stored rules or postings")
             compare(records, history(target, clean), "after first start")
             again = contents(target, clean, own, other, previous=after["owner"], replay=commands)
             require(again["data"] == before["data"], "Restart changed journal")
