@@ -89,6 +89,28 @@ async function scenario(engine,width,index) {
     await p.goto(base);
     await expect(dates).toHaveCount(7);
     await expect(dates.first()).toHaveAttribute("aria-current","date");
+    const dateGroup=p.getByRole("radiogroup",{name:"День игры",exact:true});
+    const dayCopy=[
+      ["2026-12-29","29 декабря 2026","вт","29","дек"],
+      ["2026-12-30","30 декабря 2026","ср","30","дек"],
+      ["2026-12-31","31 декабря 2026","чт","31","дек"],
+      ["2027-01-01","1 января 2027","пт","1","янв"],
+      ["2027-01-02","2 января 2027","сб","2","янв"],
+      ["2027-01-03","3 января 2027","вс","3","янв"],
+      ["2027-01-04","4 января 2027","пн","4","янв"],
+    ];
+    await expect(dateGroup.locator("label")).toHaveCount(dayCopy.length);
+    await expect(dateGroup.locator('input[aria-current="date"]')).toHaveCount(1);
+    for (const [i,[iso,full,shortDay,number,shortMonth]] of dayCopy.entries()) {
+      const radio=dates.nth(i), card=radio.locator("..");
+      await expect(radio).toHaveValue(iso);
+      await expect(radio).toHaveAccessibleName(new RegExp(full.replace(/ /g,"\\s+"),"i"));
+      await expect(card).toBeVisible();
+      for (const part of ["span","b","small"]) await expect(card.locator(":scope > "+part)).toBeVisible();
+      await expect(card.locator(":scope > span")).toHaveText(new RegExp("^"+shortDay+"\\.?$","i"));
+      await expect(card.locator(":scope > b")).toHaveText(number);
+      await expect(card.locator(":scope > small")).toHaveText(new RegExp("^"+shortMonth+"$","i"));
+    }
     await expect(dates.nth(3)).toHaveAccessibleName(/1 января 2027/);
     await expect(dates.nth(3).locator("..")).toContainText(/янв/i);
     const heading=p.locator("#days").locator("..");
@@ -106,6 +128,12 @@ async function scenario(engine,width,index) {
     const reads=requests.length;
     await toggle.press("Enter");
     await expect(rows).toHaveCount(7);
+    for (const [i,[iso,full]] of dayCopy.entries()) {
+      const time=rows.nth(i).locator("time");
+      await expect(time).toHaveAttribute("datetime",iso);
+      await expect(time).toContainText(full.replace(/ \d{4}$/,""));
+      await expect(time).toBeVisible();
+    }
     await expect(rows.nth(0)).toContainText("Сегодня");
     await expect(rows.nth(1).getByRole("button")).toHaveCount(0);
     await expect(rows.nth(2).getByRole("button")).toHaveCount(0);
@@ -143,6 +171,7 @@ async function scenario(engine,width,index) {
     if (width===320) {
       await p.evaluate(()=>document.documentElement.style.fontSize="200%");
       assert.equal(await p.evaluate(()=>getComputedStyle(document.documentElement).fontSize),"32px");
+      assert(await dateGroup.evaluate(el=>el.scrollWidth<=el.clientWidth));
       await toggle.evaluate(el=>el.scrollIntoView({block:"start"}));
       await capture("zoom-filters");
       await rows.nth(3).getByRole("button").evaluate(el=>el.scrollIntoView({block:"start"}));
@@ -157,6 +186,14 @@ async function scenario(engine,width,index) {
       await p.evaluate(()=>document.documentElement.style.removeProperty("font-size"));
     }
     await toggle.focus();
+    await p.keyboard.press("Tab");
+    await expect(byCourt).toBeFocused();
+    await p.keyboard.press("Tab");
+    await expect(byHour).toBeFocused();
+    await p.keyboard.press("Shift+Tab");
+    await expect(byCourt).toBeFocused();
+    await p.keyboard.press("Shift+Tab");
+    await expect(toggle).toBeFocused();
     await p.keyboard.press("Tab");
     await expect(byCourt).toBeFocused();
     await p.keyboard.press("Tab");
@@ -208,6 +245,16 @@ async function scenario(engine,width,index) {
     await expect(heading).toContainText(/февраль.*март 2028/i);
     await expect(week.getByRole("button")).toHaveCount(0);
     await expect(week).toContainText("На этой неделе нет подходящего времени");
+    await expect(week.getByRole("status")).toHaveText("На этой неделе нет подходящего времени.");
+    await expect(week.getByRole("status")).toBeVisible();
+    const emptyDays=["2028-02-26","2028-02-27","2028-02-28","2028-02-29","2028-03-01","2028-03-02","2028-03-03"];
+    await expect(dates).toHaveCount(7);
+    await expect(rows).toHaveCount(7);
+    for (const [i,iso] of emptyDays.entries()) {
+      await expect(dates.nth(i)).toHaveValue(iso);
+      await expect(rows.nth(i).locator("time")).toHaveAttribute("datetime",iso);
+      await expect(rows.nth(i).getByText("Нет свободных часов",{exact:true})).toBeVisible();
+    }
     await audit("empty");
     first="2028-09-11";noPlayer=true;
     await button("Обновить").press("Enter");

@@ -146,6 +146,9 @@
 }
 .role { max-width: 100%; gap: 8px; }
 .jump { font-size: .9375rem; }
+/* Keep the header and poster in place until the first calendar is ready. */
+.jump:not([href]) { visibility: hidden; }
+.loading { grid-area: schedule; min-height: 100vh; min-height: 100svh; }
 .footer { margin-top: 32px; border-top: 1px solid var(--line); padding-block: 16px; }
 
 .layout {
