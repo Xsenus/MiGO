@@ -310,6 +310,10 @@ function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
   const [reset,setReset] = useState<Member>();
   const [editing, setEditing] = useState<Member>();
   const [members, setMembers] = useState<Member[]>();
+  const [query, setQuery] = useState("");
+  const [role, setRole] = useState("");
+  const [access, setAccess] = useState("");
+  const search = useRef<HTMLInputElement>(null);
   const [confirm, setConfirm] = useState<Member>();
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(true);
@@ -332,6 +336,7 @@ function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
       setMembers(data.members);
       if (member) setNotice(member.name + " · " + roles[member.role] + (member.enabled ? " · Доступ приостановлен. Все сеансы завершены."
         : " · Доступ восстановлен. Нужно войти заново."));
+      else if (!signal) setNotice("Список сотрудников обновлён.");
     } catch {
       if (!signal?.aborted) {
         setMembers(undefined);
@@ -348,11 +353,52 @@ function Team({reissue,onDenied}:{reissue:boolean;onDenied:()=>void}) {
     return () => controller.abort();
   }, []);
 
+  function filter(name: string, assignment: string, status: string) {
+    action.current = null;
+    setNotice("");
+    setQuery(name);
+    setRole(assignment);
+    setAccess(status);
+  }
+
+  const words = query.toLowerCase().trim().split(/\s+/);
+  const visible = members?.filter(member =>
+    (!role || member.role === role) &&
+    (!access || member.enabled === (access === "active")) &&
+    words.every(word => member.name.toLowerCase().includes(word)));
+  const locked = busy || !!confirm;
+
   return <section className={s.team} aria-labelledby="team-heading" aria-busy={busy}>
     <h2 id="team-heading">Сотрудники</h2>
     <p ref={result} tabIndex={-1} role="status">{busy ? "Проверяем доступ…" : notice}</p>
     {!members && !busy && <button onClick={() => void load()}>Обновить список</button>}
-    {members && <ul>{members.map(member => <li key={member.person + member.role}>
+    {members && visible && <>
+      <div className={s.teamFilters} role="search" aria-label="Поиск сотрудников">
+        <label>Имя или фамилия
+          <input ref={search} type="search" autoComplete="off" disabled={locked} value={query}
+            onChange={event => filter(event.target.value, role, access)}/>
+        </label>
+        <label>Роль
+          <select value={role} disabled={locked} onChange={event => filter(query, event.target.value, access)}>
+            <option value="">Все роли</option>
+            {Object.entries(roles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        <label>Доступ
+          <select value={access} disabled={locked} onChange={event => filter(query, role, event.target.value)}>
+            <option value="">Любой</option>
+            <option value="active">Есть доступ</option>
+            <option value="paused">Приостановлен</option>
+          </select>
+        </label>
+        <button type="button" disabled={locked || !(query || role || access)}
+          onClick={() => { filter("", "", ""); search.current?.focus(); }}>Сбросить</button>
+      </div>
+      <p className={s.teamCount} aria-live="polite" aria-atomic="true">
+        {visible.length ? `Назначения · ${visible.length} из ${members.length}` : "Совпадений нет. Измените условия поиска."}
+      </p>
+    </>}
+    {members && !!visible?.length && <ul>{visible.map(member => <li key={member.person + member.role}>
       <div><b>{member.name}{member.self ? " · Вы" : ""}</b><span>{roles[member.role]}</span>
         {reissue && !member.self && member.enabled && member.role!=="owner" &&
           <button type="button" className={s.edit} disabled={busy || !!confirm} aria-haspopup="dialog"

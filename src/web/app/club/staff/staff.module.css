@@ -136,7 +136,7 @@
 .messengers .rule h3 { font-size: 1.0625rem; }
 .messengers .rule p { margin-block: 6px 12px; font-size: .9375rem; }
 .messengers .footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; justify-content: flex-end; }
-.form input, .form select {
+.form input, .form select, .teamFilters input {
   font: inherit;
   width: 100%;
   min-width: 0;
@@ -203,7 +203,26 @@
 .links a:first-child { background: var(--accent); }
 .links a:only-child { max-width: 28rem; }
 .links a:hover { background: var(--line); }
-.team { display: grid; gap: 14px; }
+.team { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.teamFilters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 12rem 12rem auto;
+  align-items: end;
+  gap: 12px;
+}
+.teamFilters label { display: grid; gap: 5px; font-size: .9375rem; font-weight: 600; min-width: 0; }
+.teamFilters input, .teamFilters select { font-size: 1rem; font-weight: 400; width: 100%; }
+.team .teamFilters :is(input, select, button) { min-height: 48px; }
+.team .teamFilters label:has(input:disabled) { background: transparent; }
+.teamFilters input:disabled { background: var(--line); cursor: not-allowed; }
+.teamCount { color: var(--muted); font-size: .9375rem; }
+@media (max-width: 48rem) {
+  .teamFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .teamFilters label:first-child, .teamFilters button { grid-column: 1/-1; }
+}
+@media (max-width: 26rem) {
+  .teamFilters { grid-template-columns: minmax(0, 1fr); }
+}
 .team ul { margin: 0; padding: 0; list-style: none; }
 .team li {
   border-top: 1px solid var(--line);
