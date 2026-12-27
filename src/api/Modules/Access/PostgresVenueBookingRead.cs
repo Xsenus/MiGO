@@ -21,6 +21,22 @@ internal readonly record struct VenueCalendarList(ScopedReadStatus Status, IRead
 // Внутреннее чтение календаря. Не регистрируется в DI, не принимает DSN и не выдаёт права.
 internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, NpgsqlDataSource app, VenueSessionAuthority sessionAuthority)
 {
+    // Весь ограниченный набор проверяется до фильтра статуса и разбиения на страницы.
+    // Составной ключ ограничивает и карточку, и список одной площадкой до LIMIT.
+    private const string Projection = """
+        SELECT b.tenant_id, b.venue_id, b.id, b.client_id,
+            CASE WHEN b.starts_at >= bounds.lo AND b.starts_at < bounds.hi THEN b.starts_at END,
+            CASE WHEN b.ends_at >= bounds.lo AND b.ends_at < bounds.hi THEN b.ends_at END,
+            b.state
+        FROM migo_c1_read.booking AS b
+        JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (b.tenant_id,b.venue_id)
+        CROSS JOIN (SELECT TIMESTAMPTZ '0001-01-01 00:00:00+00' AS lo,
+                           TIMESTAMPTZ '9999-12-31 00:00:00+00' + INTERVAL '24 hours' AS hi) AS bounds
+        WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND v.data_revision=@revision
+        """;
+    internal const string WindowSql = "/* migo-d2-window */ " + Projection +
+        " AND b.starts_at < @until AND b.ends_at > @since LIMIT @take";
+
     internal async ValueTask<BookingObjectRead> ReadAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, CancellationToken cancellation) =>
         (await ReadObservedAsync(context, venue, booking, cancellation)).Response;
@@ -158,25 +174,10 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
                     : authority != VenueSessionAuthority.Durable || demand.Take != ScopedBookingReader.ListTake))
                 return null;
 
-            // Весь ограниченный набор проверяется до фильтра статуса и разбиения на страницы.
-            // Составной ключ ограничивает и карточку, и список одной площадкой до LIMIT.
-            const string projection = """
-                SELECT b.tenant_id, b.venue_id, b.id, b.client_id,
-                    CASE WHEN b.starts_at >= bounds.lo AND b.starts_at < bounds.hi THEN b.starts_at END,
-                    CASE WHEN b.ends_at >= bounds.lo AND b.ends_at < bounds.hi THEN b.ends_at END,
-                    b.state
-                FROM migo_c1_read.booking AS b
-                JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id) = (b.tenant_id,b.venue_id)
-                CROSS JOIN (SELECT TIMESTAMPTZ '0001-01-01 00:00:00+00' AS lo,
-                                   TIMESTAMPTZ '9999-12-31 00:00:00+00' + INTERVAL '24 hours' AS hi) AS bounds
-                WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND v.data_revision=@revision
-                """;
-            const string card = "/* migo-c1-object */ " + projection + " AND b.id=@id LIMIT @take";
+            const string card = "/* migo-c1-object */ " + Projection + " AND b.id=@id LIMIT @take";
             // При переполнении отклоняется весь набор. Успешный набор сортирует ScopedBookingReader.
-            const string list = "/* migo-d2-list */ " + projection + " LIMIT @take";
-            const string windowed = "/* migo-d2-window */ " + projection +
-                " AND b.starts_at < @until AND b.ends_at > @since LIMIT @take";
-            var sql = demand.BookingId.HasValue ? card : demand.Window.HasValue ? windowed : list;
+            const string list = "/* migo-d2-list */ " + Projection + " LIMIT @take";
+            var sql = demand.BookingId.HasValue ? card : demand.Window.HasValue ? WindowSql : list;
             await using var command = new NpgsqlCommand(sql, connection, tx);
             PostgresVenueAuthority.AddScope(command, authorizedScope);
             if (demand.BookingId is Guid booking)

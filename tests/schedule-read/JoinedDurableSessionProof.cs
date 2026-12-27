@@ -223,12 +223,15 @@ internal static partial class JoinedDurableSessionProof
             Require(Denied(await read.ReadListAsync(b, A1, 1, null, cursor, ct)),
                 "После переноса нельзя продолжать выдачу из старой версии календаря.");
             await CheckCalendarLimitAsync(read, b, block, ct);
+            stage = "календарь D2 на длинной истории";
+            await CheckCalendarHistoryAsync(read, b, block, reader, ct);
             Require(ef.Started == 4 && await SnapshotAsync(observe, B, A1, ct) == new Snapshot(Item5, 2, 1, 1, 1) &&
                     await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
                     await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
                 "Контекст/физическое соединение A не должно загрязнить B и следующие leases.");
             Console.WriteLine("Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.");
             Console.WriteLine("Joined session D2: calendar overlap before limit, window-bound cursors and 256/257 in-window candidates verified.");
+            Console.WriteLine("Joined session D2: 10000 historical bookings, two current rows and scoped window index verified.");
             Console.WriteLine("Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; " +
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +
