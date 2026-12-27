@@ -31,6 +31,19 @@ on:
       - 'scripts/upgrade_local_club.py'
       - 'scripts/club_state.py'
       - 'scripts/check_club_state.py'
+      - 'scripts/check_club_upgrade.py'
+      - 'scripts/channel_lab.py'
+      - 'scripts/check_channel_lab.py'
+      - 'scripts/check_channel_client.py'
+      - 'scripts/check_channel_client_coaches.py'
+      - 'scripts/check_recovery_approvals.py'
+      - 'scripts/check_recovery_restart.py'
+      - 'scripts/check_coach_upgrade.py'
+      - 'scripts/check_coach_pay.py'
+      - 'scripts/check_coach_statement.py'
+      - 'scripts/check_staff_history.py'
+      - 'scripts/check_play_coach.py'
+      - 'scripts/check_play_queues.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
@@ -265,6 +278,15 @@ jobs:
       - *build
       - name: Verify the disposable local club and concurrent reservations
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
+
+      - name: Check D2 staff history, role changes and revocation across clubs and restarts
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_staff_history.py
+
+      - name: Check coach statement limits and incomplete historical prices
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_coach_statement.py
+
+      - name: Reconcile D2 Open Play queues, cancellations, refunds and court usage
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_play_queues.py
 
   # Preserve the combined check even when a prerequisite fails or is skipped.
   stand:
