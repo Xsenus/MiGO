@@ -36,11 +36,28 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
     private const string Scope = " WHERE b.tenant_id=@tenant AND b.venue_id=@venue AND v.data_revision=@revision";
     private const string Projection = Keys + "b.client_id, " + Details + Scope;
     private const string ClientProjection = Projection + " AND b.client_id=@profile";
-    private const string CoachProjection = Keys + "c.coach_id, " + Details +
+    private const string CoachFields = Keys + "c.coach_id, " + Details;
+    private const string CoachScope = Scope + " AND c.coach_id=@profile";
+    private const string CoachProjection = CoachFields +
         " JOIN migo_d2_scope.booking_coach c ON (c.tenant_id,c.venue_id,c.id)=(b.tenant_id,b.venue_id,b.id)" +
-        Scope + " AND c.coach_id=@profile";
+        CoachScope;
+    // В периоде начинаем с индекса календаря. По PK у каждой брони максимум одно назначение.
+    // LIMIT 1 удерживает точечный поиск внутри LATERAL, общий лимит остаётся после фильтра периода.
+    private const string CoachWindowProjection = CoachFields + " " + """
+        CROSS JOIN LATERAL (
+            SELECT coach_id FROM migo_d2_scope.booking_coach
+            WHERE (tenant_id,venue_id,id)=(b.tenant_id,b.venue_id,b.id)
+            LIMIT 1
+        ) AS c
+        """ + CoachScope;
     private const string Overlap = " AND b.starts_at < @until AND b.ends_at > @since LIMIT @take";
     internal const string WindowSql = "/* migo-d2-window */ " + Projection + Overlap;
+
+    internal static string CoachSql(bool card, bool window) =>
+        ProfileSql(window ? CoachWindowProjection : CoachProjection, card, window);
+
+    private static string ProfileSql(string projection, bool card, bool window) =>
+        projection + (card ? " AND b.id=@id LIMIT @take" : window ? Overlap : " LIMIT @take");
 
     internal async ValueTask<BookingObjectRead> ReadAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, CancellationToken cancellation) =>
@@ -247,16 +264,14 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             // При переполнении отклоняется весь набор. Успешный набор сортирует ScopedBookingReader.
             var sql = view switch
             {
-                BookingReadView.CoachOwn => ProfileSql(CoachProjection),
-                BookingReadView.ClientOwn => ProfileSql(ClientProjection),
+                BookingReadView.CoachOwn => CoachSql(demand.BookingId.HasValue, demand.Window.HasValue),
+                BookingReadView.ClientOwn => ProfileSql(ClientProjection, demand.BookingId.HasValue, demand.Window.HasValue),
                 BookingReadView.VenueCalendar when demand.BookingId.HasValue =>
                     "/* migo-c1-object */ " + Projection + " AND b.id=@id LIMIT @take",
                 BookingReadView.VenueCalendar when demand.Window.HasValue => WindowSql,
                 BookingReadView.VenueCalendar => "/* migo-d2-list */ " + Projection + " LIMIT @take",
                 _ => throw new ArgumentOutOfRangeException(nameof(demand))
             };
-            string ProfileSql(string projection) => projection + (demand.BookingId.HasValue
-                ? " AND b.id=@id LIMIT @take" : demand.Window.HasValue ? Overlap : " LIMIT @take");
 
             await using var command = new NpgsqlCommand(sql, connection, tx);
             PostgresVenueAuthority.AddScope(command, authorizedScope);

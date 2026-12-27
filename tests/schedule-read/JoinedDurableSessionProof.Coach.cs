@@ -40,12 +40,13 @@ internal static partial class JoinedDurableSessionProof
             "Допуск тренера не даёт чтения от имени клиента, прав администратора или переноса.");
 
         // В B1 по занятию в день. Только последнее назначено тренеру 3, у всех client_id совпадает с ID аккаунта.
-        var ids = Enumerable.Range(1, 258).Select(i => Id("45000000", i)).ToArray();
+        var ids = Enumerable.Range(1, 1025).Select(i => Id("45000000", i)).ToArray();
         var extra = new BookingReadRow(ids[^1], new(inB.Window.End, inB.Window.End.AddHours(1)), ReadBookingState.Held);
         await ChangeBookingsAsync(remove: false);
         try
         {
             await CheckRlsAsync(b, [id, extra.Id]);
+            await CheckCoachPlansAsync(block, source, b, withArchive: false, ct);
             var first = await read.ReadCoachListAsync(b, A1, 1, null, null, ct);
             var cursor = first.Next ?? throw new ProofFailure("Нет продолжения расписания тренера B1.");
             var second = await read.ReadCoachListAsync(b, A1, 1, null, cursor, ct);
@@ -62,15 +63,29 @@ internal static partial class JoinedDurableSessionProof
                         { Status: ScopedReadStatus.Found, Rows.Count: 0, Next: null },
                 "Фильтр периода должен вернуть занятие целиком и исключить соседнее за правой границей.");
 
-            await ReassignAsync(coach, other);
+            await ReassignAsync([extra.Id], coach, other);
             Require(Denied(await read.ReadCoachListAsync(b, A1, 1, null, cursor, ct)) &&
                     await read.ReadCoachAsync(b, A1, extra.Id, ct) == unavailable,
                 "Смена тренера должна закрыть карточку и старое продолжение.");
             await CheckRlsAsync(b, [id]);
-            await ReassignAsync(other, coach);
+            await ReassignAsync([extra.Id], other, coach);
             Require(await read.ReadCoachAsync(b, A1, extra.Id, ct) == new BookingObjectRead(ScopedReadStatus.Found, extra) &&
                     Denied(await read.ReadCoachListAsync(b, A1, 1, null, cursor, ct)),
                 "Возврат занятия тренеру не восстанавливает прежнюю версию расписания.");
+
+            // Ограничение в 256 применяется после отбора по времени. Более старые назначения не вытесняют текущие.
+            var archive = ids[..ScopedBookingReader.ListTake];
+            await ReassignAsync(archive, other, coach);
+            await CheckCoachPlansAsync(block, source, b, withArchive: true, ct);
+            var current = await read.ReadCoachWindowAsync(b, A1, window, 1, null, null, ct);
+            Require(Denied(await read.ReadCoachListAsync(b, A1, 1, null, null, ct)) &&
+                    current is { Status: ScopedReadStatus.Found, Rows: [var head], Next: { } next } && head == inB &&
+                    await read.ReadCoachWindowAsync(b, A1, window, 1, null, next, ct) is
+                        { Status: ScopedReadStatus.Found, Rows: [var tail], Next: null } && tail == extra &&
+                    await read.ReadCoachWindowAsync(b, A1, extra.Window, 2, null, null, ct) is
+                        { Status: ScopedReadStatus.Found, Rows: [var adjacent], Next: null } && adjacent == extra,
+                "История тренера не должна нарушать пагинацию и границы текущего периода.");
+            await ReassignAsync(archive, coach, other);
 
             await using var tx = await block.BeginTransactionAsync(ct);
             await SetControlScopeAsync(block, tx, ct, B);
@@ -146,20 +161,20 @@ internal static partial class JoinedDurableSessionProof
             }
         }
 
-        async Task ReassignAsync(Guid previous, Guid next)
+        async Task ReassignAsync(Guid[] bookings, Guid previous, Guid next)
         {
             await using var tx = await block.BeginTransactionAsync(ct);
             await SetControlScopeAsync(block, tx, ct, B);
             await using var q = new NpgsqlCommand("""
                 UPDATE migo_d2_scope.booking_coach SET coach_id=@next
-                WHERE tenant_id=@tenant AND venue_id=@venue AND id=@id AND coach_id=@previous
+                WHERE tenant_id=@tenant AND venue_id=@venue AND id=ANY(@ids) AND coach_id=@previous
                 """, block, tx);
             q.Parameters.AddWithValue("tenant", B);
             q.Parameters.AddWithValue("venue", A1);
-            q.Parameters.AddWithValue("id", extra.Id);
+            q.Parameters.AddWithValue("ids", bookings);
             q.Parameters.AddWithValue("previous", previous);
             q.Parameters.AddWithValue("next", next);
-            Require(await q.ExecuteNonQueryAsync(ct) == 1, "Не подтверждена смена тренера B1.");
+            Require(await q.ExecuteNonQueryAsync(ct) == bookings.Length, "Не подтверждена смена тренера B1.");
             await tx.CommitAsync(ct);
         }
 

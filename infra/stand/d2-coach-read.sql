@@ -85,8 +85,11 @@ CREATE POLICY d2_coach ON migo_d2_scope.booking_coach FOR SELECT TO migo_d2_coac
     USING (tenant_id=migo_catalog.tenant_scope() AND (tenant_id,venue_id,coach_id) IN (
         SELECT tenant_id,venue_id,coach_id FROM migo_d2_scope.coach_admission));
 CREATE POLICY d2_coach ON migo_c1_read.booking FOR SELECT TO migo_d2_coach_reader
-    USING (tenant_id=migo_catalog.tenant_scope() AND (tenant_id,venue_id,id) IN (
-        SELECT tenant_id,venue_id,id FROM migo_d2_scope.booking_coach));
+    -- Скалярный подзапрос по PK не собирает хеш всех назначений. Без видимой по RLS строки
+    -- результат NULL, доступ закрыт. RLS booking_coach проверяет тренера и действующий допуск.
+    USING (tenant_id=migo_catalog.tenant_scope() AND (
+        SELECT true FROM migo_d2_scope.booking_coach AS c
+        WHERE (c.tenant_id,c.venue_id,c.id)=(booking.tenant_id,booking.venue_id,booking.id)));
 
 -- Один и тот же локальный ID тренера в двух клубах. В A2 есть занятие, но чтение не назначено.
 DO $$
