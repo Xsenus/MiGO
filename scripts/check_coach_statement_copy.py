@@ -2,17 +2,19 @@
 import argparse
 from datetime import date, timedelta
 from pathlib import Path
+import re
 import shutil
 from tempfile import TemporaryDirectory
+import time
 from uuid import uuid4
 
 import run_local_club as launcher
 from check_club_staff import staff_client
 from check_club_state import check_roster
-from check_club_upgrade import snapshot
+from check_club_upgrade import profile, snapshot
 from check_coach_statement import check as check_limit, ledger, offline
 from check_coach_upgrade import original, run, verify
-from check_local_club import Club, require
+from check_local_club import Club, find, require
 from club_state import reopen
 from upgrade_local_club import CoachCopyRefused, upgrade
 
@@ -28,6 +30,30 @@ def refuse(folder, version):
         require(before == snapshot(folder), "Refused source changed")
     else:
         raise AssertionError("Unexpected second publication")
+
+
+def check_assignment(post, login, owner, own):
+    # Two distinct owners change only the linked coach assignment. The other
+    # role and its current session must be unaffected by either action.
+    code = own["codes"][4]
+    finance = post("/staff", dict(action="login", assignment="finance", code=code))
+    change = dict(action="access", person=5, role="coach", revision=1, enabled=False)
+    paused = post("/staff", change, owner)["members"]
+
+    def team(enabled, revision):
+        return [dict(m, enabled=enabled, revision=revision) if m["person"] == 5 and m["role"] == "coach"
+                else m for m in own["team"]]
+
+    check_roster(team(False, 2), paused)
+    post("/staff", dict(action="login", assignment="coach", code=code), expected=403)
+    post("/staff", dict(action="current"), finance)
+    second = login(1)
+    post("/staff", change, second, 409)
+    post("/staff", dict(change, enabled=True, revision=2), second)
+    post("/staff", dict(action="current"), finance)
+    restored = post("/staff", dict(action="team"), owner)["members"]
+    check_roster(team(True, 3), restored)
+    own["team"] = restored
 
 
 def contents(folder, clean, own, other, *, correct=False, previous=None, replay=()):
@@ -54,6 +80,14 @@ def contents(folder, clean, own, other, *, correct=False, previous=None, replay=
                           reason="rate_error")
             require(post("/coach-pay", change, owner)["saved"] == 2, "Missing correction")
             observed["correction"] = change
+            check_assignment(post, login, owner, own)
+            # The local worker confirms a requested refund independently. Compare
+            # two settled states, not a pending request against a later confirmation.
+            deadline = time.monotonic() + 10
+            cancelled = dict(own["receipt"], version=first["version"])
+            while find(api.read("player"), cancelled)["payment"] != "refunded":
+                require(time.monotonic() < deadline, "Missing test refund before snapshot")
+                time.sleep(0.2)
         if replay:
             current = post("/coach-pay", history, owner)["run"]
             for original, number in zip(replay, (1, 1, 2), strict=True):
@@ -77,10 +111,58 @@ def contents(folder, clean, own, other, *, correct=False, previous=None, replay=
                 "Incomplete history")
         rules = post("/coach-pay", dict(actor="owner", action="read", day=own["day"]), owner)
         require(rules["revision"] == 1 and len(rules["history"]) == 1, "Changed policy")
-        observed.update(owner=owner, data=(report, selected, journal, rules["history"], rules["preview"]))
+        calendars = [post("", dict(actor="coach"), who)["calendar"]["bookings"]
+                     for who in (profile(post, own["codes"][4]), login(5))]
+        require(any(row["id"] == entry for row in calendars[1]), "Coach lost the cancelled lesson")
+        observed.update(owner=owner, data=(report, selected, journal, rules["history"], rules["preview"], calendars))
 
     run(folder, clean, inspect)
     return observed
+
+
+def history(folder, clean):
+    # This fixture starts with coach pay installed. No column is added by the
+    # statement upgrade. Compare all fields, including authors and timestamps.
+    keys = {
+        "staff_event": "tenant,venue,actor,staff_id,revision",
+        "shift_event": "tenant,venue,staff_id,revision",
+        "tariff_log": "tenant,venue,revision",
+        "entry": "tenant,venue,id",
+        "receipt": "tenant,venue,actor,staff_id,request_id",
+        "payment_order": "tenant,venue,id",
+        "payment_event": "provider,environment,merchant,event_id",
+        "payment_issue": "tenant,venue,order_id,event_id,reason",
+        "refund_part": "tenant,venue,request_id",
+        "refund_event": "tenant,venue,provider,event_id",
+        "refund_ack": "tenant,venue,entry_id",
+        "payment_evidence": "tenant,venue,kind,entry_id,item_id,request_id",
+    }
+    # The view uses the club scope. Empty tables must still return a digest.
+    sql = """BEGIN READ ONLY;
+    SET LOCAL TIME ZONE 'UTC';
+    SELECT set_config('club.tenant','1',true),set_config('club.venue','1',true);
+    """
+    for name, order in keys.items():
+        sql += f"""SELECT '{name}:'||count(*)||':'||encode(sha256(convert_to(
+            coalesce(jsonb_agg(t ORDER BY {order}),'[]'::jsonb)::text,'UTF8')),'hex') AS history_digest
+            FROM club.{name} t;
+        """
+    output = offline(folder, clean, (sql+"COMMIT;").encode("ascii"))
+    rows = re.findall(rb'history_digest = "([a-z_]+):([0-9]+):([a-f0-9]{64})"', output)
+    require([name.decode() for name, _, _ in rows] == list(keys), "Incomplete history comparison")
+    saved = {name.decode(): (int(count), digest) for name, count, digest in rows}
+    for name in ("staff_event", "shift_event", "tariff_log", "entry", "receipt",
+                 "payment_order", "payment_event", "payment_evidence"):
+        require(saved[name][0] > 0, f"Empty {name} fixture")
+    require(saved["staff_event"][0] == 2 and saved["shift_event"][0] == 1, "Unexpected staff history")
+    require(all(saved[name][0] == 1 for name in ("refund_part", "refund_event", "refund_ack")),
+            "Missing or duplicate test refund")
+    return saved
+
+
+def compare(saved, current, step):
+    changed = {name:(saved[name][0],current[name][0]) for name in saved if saved[name] != current[name]}
+    require(not changed, f"Operational history changed {step}: {changed}")
 
 
 def check_payment(folder, clean, own):
@@ -124,17 +206,22 @@ def check(old):
             before = contents(source, clean, own, other, correct=True)
             commands.append(before["correction"])
             saved = ledger(source, clean)
+            records = history(source, clean)
             files = snapshot(source)
             target = base / (source.name + "-updated")
             require(upgrade(source, target, statement_format=version) == version, "Format change")
             require(reopen(target) == reopen(source), "Settings changed")
             require(ledger(target, clean) == saved, "Updated copy changed stored rules or postings")
+            compare(records, history(target, clean), "after update")
             after = contents(target, clean, own, other, previous=before["owner"], replay=commands)
             require(before["data"] == after["data"], "Changed statement, schedule, rules or journal")
+            compare(records, history(target, clean), "after first start")
             again = contents(target, clean, own, other, previous=after["owner"], replay=commands)
             require(again["data"] == before["data"], "Restart changed journal")
             require(ledger(target, clean) == saved, "Restart or replay changed stored rules or postings")
             print(f"Coach statement copy {version}: complete rows, rule, posting and correction replays OK.")
+            compare(records, history(target, clean), "after second start")
+            print(f"Staff history {version}: assignment, shifts, both calendars, receipts and payment records retained.")
             refuse(target, version)
             duplicate = base / (source.name + "-unknown")
             shutil.copytree(source, duplicate)
@@ -144,6 +231,9 @@ def check(old):
                                       b"ALTER TABLE club.coach_accrual NO FORCE ROW LEVEL SECURITY;")
             refuse(duplicate, version)
             check_payment(target, clean, own)
+            changed = history(target, clean)
+            require([name for name in records if records[name] != changed[name]] == ["receipt"],
+                    "Receipt control did not isolate the changed table")
             require(snapshot(source) == files, "Source changed")
             print(f"Coach statement copy {version}: history, correction, access, CSV, restart and refusals OK.")
 
