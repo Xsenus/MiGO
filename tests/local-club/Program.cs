@@ -207,7 +207,7 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
     await Run(init, await tariffs.ReadToEndAsync());
-    foreach (var name in new[] { "identity.sql", "staff.sql", "d2.sql", "staff-roles.sql", "staff-devices.sql", "staff-reissue.sql", "coach-pay.sql" })
+    foreach (var name in new[] { "identity.sql", "staff.sql", "d2.sql", "staff-roles.sql", "staff-devices.sql", "staff-reissue.sql", "coach-pay.sql", "staff-history.sql" })
     {
         using var resource = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!);
         await Run(init, await resource.ReadToEndAsync());
@@ -317,6 +317,12 @@ await Check(init,"""
         AND NOT has_function_privilege(r.oid,'club.d2_device()','EXECUTE')
         AND NOT pg_has_role(r.oid,'club_d2_issuer','MEMBER')
         AND NOT pg_has_role(r.oid,'club_role_list','MEMBER')
+        AND NOT pg_has_role(r.oid,'club_history_reader','MEMBER')
+        AND NOT has_any_column_privilege(r.oid,'club.staff_event','SELECT')
+        AND NOT has_any_column_privilege(r.oid,'club.shift_event','SELECT')
+        AND NOT has_any_column_privilege(r.oid,'club.history_policy','SELECT,UPDATE')
+        AND NOT has_table_privilege(r.oid,'club.history_policy','DELETE,TRUNCATE')
+        AND has_function_privilege(r.oid,'club.staff_history(int,int,text,text,int,int)','EXECUTE')=(r.oid='club_runtime'::regrole)
         AND NOT has_any_column_privilege(r.oid,'club.staff_identity','INSERT,UPDATE,REFERENCES')
         AND NOT has_table_privilege(r.oid,'club.staff_identity','DELETE,TRUNCATE,TRIGGER')
         AND has_function_privilege(r.oid,'club.login_roles()','EXECUTE')=(r.oid='club_login'::regrole)
