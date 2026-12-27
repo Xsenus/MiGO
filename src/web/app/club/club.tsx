@@ -232,6 +232,7 @@ export default function Club() {
   const player = !admin && !trainer;
   useAccessChange(kind => { if (player || kind === "directory") setReview(undefined); });
   const locked = busy || !!pending || offline;
+  const reading = busy && !pending && !club.checking;
   const keepPage = club.volatile && !!pending;
   usePendingNavigation(keepPage);
   const missingPlayer = admin && !draft.repair && !draft.move && calendar?.players?.length === 0;
@@ -287,23 +288,25 @@ export default function Club() {
           </select>
         </label>
         {keepPage && player && !calendar &&
-          <a className={s.jump} href="/club/login" target="_blank" rel="noopener">Вход в новой вкладке</a>}
-        {calendar && <a className={s.jump} href="#records">{heading}</a>}
+          <a className={s.jump} tabIndex={0} href="/club/login" target="_blank" rel="noopener">Вход в новой вкладке</a>}
+        {(calendar || reading) &&
+          <a className={s.jump} tabIndex={calendar ? 0 : undefined} href={calendar ? "#records" : undefined}>{heading}</a>}
         {!keepPage && <>
-          <a className={s.jump} href="/club/play">Открытые игры</a>
-          <a className={s.jump} href="/club/wait">Очередь на корт</a>
-          {admin && calendar && <a className={s.jump} href="/club/people">Люди клуба</a>}
-          {staff === null ? <a className={s.jump} href="/club/staff">Вход для сотрудников</a> : <a className={s.jump} href="/club/reports">Отчёты</a>}
-          <a className={s.jump} href="/club/login">Вход</a>
-          {staff !== null && <a className={s.jump} href="/club/settings">Настройки</a>}
+          <a className={s.jump} tabIndex={0} href="/club/play">Открытые игры</a>
+          <a className={s.jump} tabIndex={0} href="/club/wait">Очередь на корт</a>
+          {admin && calendar && <a className={s.jump} tabIndex={0} href="/club/people">Люди клуба</a>}
+          {staff === null ? <a className={s.jump} tabIndex={0} href="/club/staff">Вход для сотрудников</a> : <a className={s.jump} tabIndex={0} href="/club/reports">Отчёты</a>}
+          <a className={s.jump} tabIndex={0} href="/club/login">Вход</a>
+          {staff !== null && <a className={s.jump} tabIndex={0} href="/club/settings">Настройки</a>}
         </>}
       </header>}
 
       <main className={s.main} id="club" tabIndex={-1}>
         {club.volatile && <p className={s.warning} role="status">Браузер запретил сохранение. Не закрывайте вкладку до получения результата.</p>}
         {offline && <p className={s.warning} role="status">Нет сети. Данные могут устареть. После подключения обновите расписание.</p>}
-        {busy ? <p className={s.progress} role="status">{club.checking ? "Проверяем результат…" :
-          pending ? "Сохраняем изменения…" : "Обновляем расписание…"}</p> :
+        {busy ? !reading && <p className={s.progress} role="status">
+          {club.checking ? "Проверяем результат…" : "Сохраняем изменения…"}
+        </p> :
           pending || notice ? (
             <div className={pending || notice?.error ? s.warning : s.success} ref={club.feedback} tabIndex={-1} role="status">
               {pending ? <>
@@ -336,6 +339,9 @@ export default function Club() {
         {!keepPage && !!calendar?.notices?.length && <Inbox key={actor} notices={calendar.notices} actor={actor}/>}
         <div className={s.layout} data-view={player ? "player" : actor}>
           {player ? <Poster/> : <h1 className={s.staffTitle}>{trainer ? "Тренировки" : "Расписание"}</h1>}
+          {reading && !calendar && <div className={s.loading}>
+            <p className={s.progress} role="status">Обновляем расписание…</p>
+          </div>}
           {calendar && <>
             <fieldset className={s.schedule} disabled={busy || !!pending} data-club-calendar=""
               aria-label="Расписание" aria-busy={busy}>
@@ -344,7 +350,8 @@ export default function Club() {
                 <CoachWeek calendar={calendar} draft={draft} change={change}/>
               </> : <Dates calendar={calendar} draft={draft} change={change}/>}
               <div className={s.meta}>
-                <span>Время клуба · {calendar.zone === "Asia/Novosibirsk" ? "Новосибирск" : calendar.zone}</span>
+                {reading ? <span role="status">Обновляем расписание…</span> :
+                  <span>Время клуба · {calendar.zone === "Asia/Novosibirsk" ? "Новосибирск" : calendar.zone}</span>}
                 <button type="button" disabled={offline} onClick={club.refresh}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                     strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
