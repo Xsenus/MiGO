@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Booking, Calendar, Slot, Trainer } from "./contract";
 import { available, type Draft } from "./use-calendar";
 import s from "./club.module.css";
@@ -8,6 +9,10 @@ const rubles = new Intl.NumberFormat("ru-RU", {
 const dayLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: "UTC" });
 const weekday = new Intl.DateTimeFormat("ru-RU", { weekday: "short", timeZone: "UTC" });
 const month = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" });
+const shortMonth = new Intl.DateTimeFormat("ru-RU", { month: "short", timeZone: "UTC" });
+const fullDate = new Intl.DateTimeFormat("ru-RU", {
+  weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
+});
 export const day = (date: string) => dayLabel.format(new Date(date));
 export const price = (kopecks: number) => rubles.format(kopecks / 100);
 export const period = (start: string) => start + "–" + String(Number(start.slice(0, 2)) + 1).padStart(2, "0") + ":00";
@@ -27,6 +32,7 @@ export function CoachWeek({ calendar, draft, change }: Pick<Props, "calendar" | 
     {calendar.days.map(date => {
       const lessons = calendar.bookings.filter(b => b.date === date && b.status !== "cancelled").length;
       return <button key={date} type="button" aria-pressed={draft.date === date}
+        aria-current={date === calendar.days[0] ? "date" : undefined}
         onClick={() => change({ ...draft, date })}>
         <span>{weekday.format(new Date(date))}, {day(date)}</span>
         <b>{shift(trainer, date)}</b>
@@ -46,30 +52,111 @@ type Props = {
 };
 
 export function Dates({ calendar, draft, change }: Pick<Props, "calendar" | "draft" | "change">) {
+  const first = calendar.days[0], last = calendar.days[calendar.days.length - 1];
+  const spansMonths = first.slice(0, 7) !== last.slice(0, 7);
   return (
     <>
       <div className={s.line}>
         <h2 id="days" tabIndex={-1}>День игры</h2>
-        {draft.date && <span className={s.month}>
+        <span className={s.month}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
             <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/>
-          </svg>{month.format(new Date(draft.date))}
-        </span>}
+          </svg>
+          <span>{month.format(new Date(first))}{spansMonths && " – " + month.format(new Date(last))}</span>
+        </span>
       </div>
       <div className={s.days} role="radiogroup" aria-labelledby="days">
         {calendar.days.map(date => (
           <label key={date} className={s.day}>
             <input type="radio" name="date" checked={date === draft.date} value={date}
-              aria-label={weekday.format(new Date(date)) + ", " + day(date)}
+              aria-current={date === first ? "date" : undefined}
+              aria-label={fullDate.format(new Date(date))}
               onChange={() => change({ ...draft, date, start: undefined })}/>
             <span>{weekday.format(new Date(date))}</span>
             <b>{Number(date.slice(-2))}</b>
+            {spansMonths && <small>{shortMonth.format(new Date(date)).replace(/\.$/, "")}</small>}
           </label>
         ))}
       </div>
     </>
   );
+}
+
+function WeekOptions({ calendar, draft, change, moving }: Pick<Props, "calendar" | "draft" | "change" | "moving">) {
+  const [court, setCourt] = useState("");
+  const [hour, setHour] = useState("");
+  const courts = [...new Set(calendar.slots.map(slot => slot.court))].sort((a, b) => a - b);
+  const hours = [...new Set(calendar.slots.map(slot => slot.start))].sort();
+  const courtFilter = courts.includes(Number(court)) ? court : "";
+  const hourFilter = hours.includes(hour) ? hour : "";
+  const panel = useRef<HTMLDetailsElement>(null);
+  const focusSlot = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusSlot.current || !panel.current) return;
+    focusSlot.current = false;
+    panel.current.open = false;
+    panel.current.closest("[data-club-calendar]")?.querySelector<HTMLInputElement>('input[name="slot"]:checked')?.focus();
+  }, [draft]);
+
+  const options = new Map<string, { first: Slot; count: number }>();
+  for (const slot of calendar.slots) {
+    if ((courtFilter && slot.court !== Number(courtFilter)) || (hourFilter && slot.start !== hourFilter)) continue;
+    if (slot.elapsed || !available(slot, draft, moving)) continue;
+    if (moving?.payment === "paid" && amount(slot, draft) !== moving.price) continue;
+    const entry = options.get(slot.date);
+    if (!entry) {
+      options.set(slot.date, { first: slot, count: 1 });
+      continue;
+    }
+    entry.count++;
+    const { first } = entry;
+    if (slot.start < first.start || (slot.start === first.start && slot.court < first.court)) entry.first = slot;
+  }
+
+  function choose({ date, start, court }: Slot) {
+    focusSlot.current = true;
+    change({ ...draft, date, start, court });
+  }
+
+  return <details ref={panel} className={s.weekOptions} data-week-options="">
+    <summary>Свободное время на неделю</summary>
+    <div role="group" aria-label="Поиск свободного времени" className={s.weekFilters}>
+      <label>Корт
+        <select name="week-court" value={courtFilter} onChange={event => setCourt(event.target.value)}>
+          <option value="">Все корты</option>
+          {courts.map(id => <option key={id} value={id}>Корт {id}</option>)}
+        </select>
+      </label>
+      <label>Начало
+        <select name="week-hour" value={hourFilter} onChange={event => setHour(event.target.value)}>
+          <option value="">Любое время</option>
+          {hours.map(time => <option key={time} value={time}>{time}</option>)}
+        </select>
+      </label>
+    </div>
+    <p role="status">{options.size
+      ? <>Дней со свободным временем · {options.size}. Показан первый час каждого дня. Корты считаются отдельно.</>
+      : "На этой неделе нет подходящего времени."}
+      {moving?.payment === "paid" && <> Для переноса подходят только варианты за {price(moving.price)}.</>}
+    </p>
+    <ol role="list">
+      {calendar.days.map((date, index) => {
+        const entry = options.get(date);
+        const label = <time dateTime={date}>{index === 0 ? "Сегодня" : weekday.format(new Date(date))}, {day(date)}</time>;
+        if (!entry) return <li key={date}><div>{label}<span>Нет свободных часов</span></div></li>;
+        const { first, count } = entry;
+        return <li key={date}>
+          <button type="button" onClick={() => choose(first)}>
+            {label}
+            <span>Вариантов · {count}</span>
+            <b>{period(first.start)} · Корт {first.court}</b>
+            {!draft.repair && <strong>{price(amount(first, draft))}</strong>}
+          </button>
+        </li>;
+      })}
+    </ol>
+  </details>;
 }
 
 function SlotCell({ slot, booking, draft, change, moving, reveal }: Pick<Props, "draft" | "change" | "moving" | "reveal"> & {
@@ -153,6 +240,8 @@ export function Schedule({ calendar, draft, change, admin, moving, reveal }: Pro
         </label>
       </div>}
       {trainer && draft.date && <p className={s.shiftNote} role="status">{trainer.name} · {shift(trainer, draft.date)}</p>}
+      {(!admin || draft.repair || moving || calendar.players?.length !== 0) &&
+        <WeekOptions calendar={calendar} draft={draft} change={change} moving={moving}/>}
       <div className={s.line}>
         <h2 id="times">{admin ? "Расписание кортов" : "Доступное время"}</h2>
         <span role="status">{slots.length > 0 ? count + " из " + slots.length + " свободно" : "День завершён"}</span>

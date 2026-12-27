@@ -149,6 +149,7 @@
 .footer { margin-top: 32px; border-top: 1px solid var(--line); padding-block: 16px; }
 
 .layout {
+  container: calendar-layout / inline-size;
   display: grid;
   align-items: start;
   gap: 24px clamp(32px, 5vw, 72px);
@@ -209,7 +210,9 @@
   padding: 0;
   border: 0;
 }
-.month { gap: 8px; }
+.month { gap: 8px; flex-wrap: nowrap; }
+.month svg { flex: none; }
+.day small { font-size: .75rem; }
 .days {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -267,6 +270,72 @@
 .options button[aria-pressed="true"] { color: var(--strong-ink); background: var(--strong); }
 .filters label { min-width: 0; display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: 8px; font-size: .875rem; font-weight: 600; }
 .shiftNote { margin-bottom: 16px; color: var(--strong); font-weight: 600; }
+.weekOptions { container-type: inline-size; margin-bottom: 16px; border-block: 1px solid var(--line); }
+.weekOptions summary {
+  padding-block: 12px;
+  min-height: 44px;
+  font-weight: 650;
+  color: var(--ring);
+  cursor: pointer;
+  scroll-margin-block: 16px;
+}
+.weekFilters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem,100%),1fr));
+  gap: 8px 16px;
+  padding-top: 10px;
+}
+.weekFilters label {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  align-items: center;
+  gap: 6px;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.weekFilters select { width: 100%; font-size: 1rem; }
+.weekOptions p { padding-top: 8px; }
+.weekOptions p, .weekOptions li span { font-size: .875rem; font-weight: 450; color: var(--muted); }
+.weekOptions ol { display: grid; gap: 6px; margin: 12px 0 16px; padding: 0; list-style: none; }
+.club .weekOptions button, .weekOptions li div {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr);
+  align-items: center;
+  grid-template-areas: "date time price" "count time price";
+  text-align: left;
+  gap: 0 12px;
+  padding: 8px 12px;
+}
+.weekOptions time { grid-area: date; }
+.weekOptions time::first-letter { text-transform: uppercase; }
+.weekOptions li div {
+  color: var(--muted);
+  grid-template-areas: "date count count";
+}
+.weekOptions li div span { text-align: right; }
+.weekOptions li span { grid-area: count; }
+.weekOptions b { grid-area: time; color: var(--ring); }
+.weekOptions strong { grid-area: price; text-align: right; }
+@container (max-width: 32rem) {
+  .weekOptions li div { grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "date count"; }
+  .club .weekOptions button {
+    grid-template-columns: minmax(0,1fr) auto;
+    grid-template-areas: "date count" "time price";
+    gap: 4px 8px;
+    font-size: .9375rem;
+  }
+  .weekOptions li span { text-align: right; }
+}
+@container (max-width: 17rem) {
+  .weekFilters label { grid-template-columns: minmax(0,1fr); }
+  .club .weekOptions button, .weekOptions li div {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-areas: "date" "count" "time" "price";
+    gap: 0;
+  }
+  .weekOptions li div span, .weekOptions li span, .weekOptions strong { text-align: left; }
+}
 .shifts {
   display: grid;
   gap: 8px;
@@ -522,11 +591,12 @@
     border-radius: 0;
     box-shadow: 0 -8px 24px color-mix(in srgb, var(--ink) 5%, transparent);
   }
+  .layout .summary[data-idle], .layout[data-view="player"] .summary[data-idle] { position: static; }
   .summary div { gap: 0; }
   .summary div span { font-size: .8125rem; }
   .summary div :is(strong,b) { font-size: .9375rem; text-align: left; }
   .club .summary .primary { flex-shrink: 0; font-size: .9375rem; padding: 8px 12px; }
-  .schedule :is(input,button,select,a,[tabindex]) { scroll-margin-block-end: 10rem; }
+  .schedule :is(input,button,select,a,summary,[tabindex]) { scroll-margin-block-end: 10rem; }
   .role > span { display: none; }
 }
 @media (max-width: 40rem) {
@@ -594,6 +664,15 @@
   .club .summary .primary span { display: none; }
   .club .summary .primary { max-width: 46%; }
   .slot, .busySlot, .club .occupied { padding-inline: 8px; gap: 6px; }
+}
+@container calendar-layout (max-width: 17rem) {
+  .layout .summary, .layout[data-view="player"] .summary {
+    position: static;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .club .summary .primary { max-width: 100%; }
+  .days { grid-template-columns: repeat(auto-fit, minmax(2.6rem, 1fr)); }
 }
 @media (max-height: 32rem) {
   .layout .summary, .layout[data-view="player"] .summary { position: static; }
