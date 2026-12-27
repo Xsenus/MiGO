@@ -10,18 +10,6 @@ from persistent_move_restore_proof import verify_joined_restore, with_effect_sna
 SEED = ROOT / "infra/stand/c3-receipt-fixture.sql"
 
 
-def verified_move_race(result):
-    # Старый бинарник без параллельных команд выдаёт тот же префикс и тот же итоговый снимок.
-    expected = ("Persistent receipt 105-05C7: four rows share one PostgreSQL PID/XID; "
-                "pending invisible to independent scoped LOGIN, server rejected COMMIT rolls back all, "
-                "actual session expiry after all four writes yields PostWriteAccessDenied and full rollback, "
-                "one fresh COMMIT, three concurrent writers waited; exact replay, intent conflict and stale revision "
-                "verified, no extra effects, RLS and durable dedup verified.")
-    if result.returncode or result.stdout.splitlines() != [expected]:
-        raise RuntimeError(f"C7 не подтвердил параллельные переносы (код {result.returncode}).")
-    return expected
-
-
 def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, revoker_a_password, revoker_b_password):
     db.bootstrap_sql(f"""
         BEGIN;
@@ -162,3 +150,15 @@ def verify_move_receipt(db, dotnet, probe, resolve_password, writer_password, re
         pid_path.unlink(missing_ok=True)
     print("Persistent receipt 105-05C8: independent exact snapshot unchanged by recovery/replay; evidence file removed.",
           flush=True)
+
+
+def verified_move_race(result):
+    # Старый бинарник без параллельных команд выдаёт тот же префикс и тот же итоговый снимок.
+    expected = ("Persistent receipt 105-05C7: four rows share one PostgreSQL PID/XID; "
+                "pending invisible to independent scoped LOGIN, server rejected COMMIT rolls back all, "
+                "actual session expiry after all four writes yields PostWriteAccessDenied and full rollback, "
+                "one fresh COMMIT, three concurrent writers waited; exact replay, intent conflict and stale revision "
+                "verified, no extra effects, RLS and durable dedup verified.")
+    if result.returncode or result.stdout.splitlines() != [expected]:
+        raise RuntimeError(f"C7 не подтвердил параллельные переносы (код {result.returncode}).")
+    return expected
