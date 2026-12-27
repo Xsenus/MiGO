@@ -19,6 +19,28 @@ def action(name, row, **fields):
     return command(name, id=row["id"], revision=row["revision"], **fields)
 
 
+def usage(post, owner, days, day, booked, cancelled, *, week=False):
+    """Seats, holds and invitations never count as additional court hours."""
+    selected = None if week else day
+    data = post("/report", dict(actor="owner", date=selected), owner)
+    dates = days if week else [day]
+    expected = []
+    lines = ["Дата игры;Корт;Часы брони;Посещения;Часы ремонта;Отмены;Часы без ремонта"]
+    for date in dates:
+        for court in range(1, 4):
+            hours, lost = (booked, cancelled) if date == day and court == 2 else (0, 0)
+            expected.append(dict(date=date, court=court, booked=hours, attended=0,
+                                 maintenance=0, cancelled=lost, capacity=12))
+            lines.append(f"{date};{court};{hours};0;0;{lost};12")
+    require(data["actor"] == "owner" and data["date"] == selected and data["days"] == days,
+            "Wrong court report period")
+    require(data["rows"] == expected and data["csv"].splitlines() == lines,
+            f"Court rows or export disagree with {booked} bookings and {cancelled} cancellations")
+    require(data["total"] == dict(booked=booked, attended=0, maintenance=0, cancelled=cancelled,
+                                  capacity=36*len(dates)), "Wrong court summary")
+    return data
+
+
 def check():
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
@@ -34,7 +56,10 @@ def check():
             calendar = api.read("player")
             day = calendar["days"][3]
             post, login = staff_client(api, codes)
-            admin, peer, coach, other, finance = (login(i) for i in (2,3,5,4,6))
+            owner, admin, peer, coach, other, finance = (login(i) for i in (0,2,3,5,4,6))
+
+            def hours(booked, cancelled, *, week=False):
+                return usage(post, owner, calendar["days"], day, booked, cancelled, week=week)
 
             def send(path, actor, cmd=None, status=200, who=None):
                 user = (who or admin) if actor == "admin" else None
@@ -73,10 +98,14 @@ def check():
                 require(api.post("guest", saved["accept"], lookup=True)["result"] == saved["receipt"],
                         "Missing original court receipt")
                 require(check_settled() == saved["report"], "Settlement changed after restart")
+                require(hours(4, 1, week=True) == saved["week"], "Court usage changed after restart")
                 require(timetable(coach) == saved["schedule"] and not timetable(other), "Wrong coach after restart")
                 require(lines("guest") == saved["lines"], "Queue changed after restart")
                 return
 
+            post("/report", dict(actor="owner", date=day), finance, 403)
+            post("/report", dict(actor="finance", date=day), owner, 403)
+            hours(0, 0)
             fifo = dict(order="fifo", minutes=10, rejoin=True)
             for hour, minimum, capacity, fee in ((10,1,1,0),(11,2,2,47000),(12,2,2,0),(13,1,2,0)):
                 moment = dict(date=day, start=f"{hour}:00", court=2)
@@ -101,6 +130,7 @@ def check():
             offer = at(play("guest")["board"], 10)
             require(offer["offer"] and not at(lines("guest"),10)["offer"], "Seat released the court")
             require(not slot(api.read("player"), day, "10:00", 2)["available"], "Offered seat freed the court")
+            hours(4, 0)
             accept_seat = action("accept", offer, offer=offer["offer"]["id"], fee=0)
             play("guest", accept_seat)
             require(at(play("guest", accept_seat)["board"],10)["count"] == 1, "Seat replay duplicated a place")
@@ -121,11 +151,13 @@ def check():
                 play("guest", join(hour), 409)
             require(not at(lines("guest"),11)["offer"], "Pending decision released court")
             require(report()["total"]["requested"] == 0, "Early refund")
+            hours(4, 0, week=True)
             hold = action("hold", at(board,12))
             play("admin", hold)
             play("admin", hold)
             held = at(play("guest", join(12))["board"],12)
             require(held["count"] == 2 and held["phase"] == "running", "Holding failed to reopen registration")
+            hours(4, 0)
             cancel = action("cancel", at(board,11))
             play("admin", cancel, 403, coach)
             cancelled = at(play("admin", cancel)["board"],11)
@@ -140,6 +172,7 @@ def check():
                     "Cancelled game did not release its coach")
             target = at(lines("guest"),11)
             require(target["offer"] and not at(lines("guest"),10)["offer"], "Wrong court invitation")
+            hours(3, 1)
             court = choice(calendar, day, "11:00", 2)
             accept = command("book", invitation=target["offer"]["id"], **court)
             api.post("player", dict(accept, key=str(uuid4())), statuses=(409,))
@@ -151,13 +184,15 @@ def check():
             accept["key"] = winner["key"]
             receipt = winner["result"]
             require(api.write("guest", accept)["payment"] == "unpaid", "Court invitation caused a payment")
+            hours(4, 1)
             deadline = time.monotonic()+26
             while at(play("player")["board"],11)["refunded"] != 47000:
                 require(time.monotonic() < deadline, "Missing simulated refund acknowledgement")
                 time.sleep(0.5)
             require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
             saved.update(admin=admin, day=day, cancel=cancel, board=play()["board"], accept=accept, receipt=receipt,
-                         report=check_settled(), schedule=timetable(coach), lines=lines("guest"))
+                         report=check_settled(), schedule=timetable(coach), lines=lines("guest"),
+                         week=hours(4, 1, week=True))
 
         def independent(port, key):
             codes = re.findall(r"^[0-9a-f]{24}$", other_file.read_text(encoding="utf-8"), re.MULTILINE)
@@ -173,6 +208,7 @@ def check():
                     "Foreign court receipt in new club")
             require(not post("/report", dict(actor="finance", date=saved["day"]), finance)["rows"],
                     "Foreign payment or refund in new club")
+            usage(post, login(0), before["days"], saved["day"], 0, 0, week=True)
             after = api.read("guest")
             target = slot(before, saved["day"], "11:00", 2)
             require(target["available"] and slot(after, saved["day"], "11:00", 2) == target and
