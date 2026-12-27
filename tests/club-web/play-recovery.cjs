@@ -75,17 +75,26 @@ async function scenario(engine,width,hour) {
         const feedback = status(p);
         await expect(feedback).toContainText(section==="play" ? "Запись на игру" : "Заявка на корт");
         if (legacy && restored) {
+          await expect(feedback).not.toContainText(selectedDay);
           await expect(feedback).not.toContainText(start+"–");
           await expect(feedback).not.toContainText("Корт 1");
         } else {
-          await expect(feedback).toContainText(start+"–");
-          await expect(feedback).toContainText("Корт 1");
+          await expect(feedback.getByText(selectedTitle+" · Корт 1",{exact:true})).toBeVisible();
         }
         await expect(feedback).toContainText("Женя");
         if (section==="play") await expect(feedback).toContainText(/470\s*₽ за место/);
         else await expect(feedback).not.toContainText("₽");
         assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       }
+      const selectedDay = new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"long",timeZone:"UTC"}).format(new Date(date));
+      const selectedEnd = String(Number(start.slice(0,2))+1).padStart(2,"0")+":00";
+      const selectedTitle = selectedDay+" · "+start+"–"+selectedEnd;
+      const slotHeading = card.getByRole("heading",{level:2,name:selectedTitle,exact:true});
+      const slotLabel = section==="play"
+        ? card.getByText(/^Корт 1 · 470\s*₽ за место$/)
+        : card.getByText(/^Корт 1 без тренера ·/);
+      await expect(slotHeading).toBeVisible();
+      await expect(slotLabel).toBeVisible();
       await send();
       await expect(status(p)).toContainText("Ответ не получен");
       await summary();
@@ -131,6 +140,8 @@ async function scenario(engine,width,hour) {
       await expect(button(p,"Повторить запрос")).toBeFocused();
       await p.keyboard.press("Enter");
       await expect(card).toContainText(confirmed);
+      await expect(slotHeading).toBeVisible();
+      await expect(slotLabel).toBeVisible();
       assert.equal(writes.length,3);
       assert.deepEqual(writes[2],writes[0]);
       assert.deepEqual(Object.keys(writes[2]).sort(),["actor","command","run"]);
@@ -141,6 +152,8 @@ async function scenario(engine,width,hour) {
       await ready("guest");
       await expect(button(p,"Повторить запрос")).toHaveCount(0);
       await expect(card).toContainText(confirmed);
+      await expect(slotHeading).toBeVisible();
+      await expect(slotLabel).toBeVisible();
       assert.equal(writes.length,3);
       assert.deepEqual(errors,[]);
       console.log(engine.name(),width,section,"lost acknowledgement, two profiles, one replay, reload and axe OK");
