@@ -39,7 +39,7 @@ internal static partial class JoinedDurableSessionProof
         {
             await using var table = new NpgsqlCommand("LOCK TABLE migo_c1_read.booking IN ACCESS EXCLUSIVE MODE", block, tx);
             await table.ExecuteNonQueryAsync(ct);
-            var pending = read.ReadListObservedAsync(b, A1, 1, null, cursor, ct).AsTask();
+            var pending = read.ReadListObservedAsync(b, A1, null, 1, null, cursor, ct).AsTask();
             await ObserveWaitAsync(observe, readPid, block.ProcessID, advisory: false, pending, ct);
             await SetEnabledAsync(tx, false);
             await tx.CommitAsync(ct);

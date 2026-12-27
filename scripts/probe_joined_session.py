@@ -127,6 +127,8 @@ D2_EVIDENCE = (
                      "read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering."),
     ("venue-calendar", "Joined session D2: venue calendar pages, scoped cursors, invalid projection, "
                        "concurrent disable and 256-row limit verified."),
+    ("calendar-window", "Joined session D2: calendar overlap before limit, window-bound cursors "
+                        "and 256/257 in-window candidates verified."),
     ("write-first", "Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; "
                     "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend."),
     ("post-write-expiry", "Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; "

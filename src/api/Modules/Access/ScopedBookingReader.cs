@@ -17,7 +17,7 @@ internal sealed record BookingReadAuthority(RoleContext Context, RoleAssignment 
     long AccessRevision, long DataRevision);
 
 internal readonly record struct BookingReadDemand(BookingSelection Selection, BookingReadView View,
-    long AccessRevision, long DataRevision, Guid? BookingId, int Take);
+    long AccessRevision, long DataRevision, Guid? BookingId, int Take, ScheduleWindow? Window);
 
 internal sealed record BookingReadFact(RoleScope Scope, Guid Id, Guid ClientId, Guid? CoachId, ScheduleWindow Window,
     ReadBookingState State, ReadFreshness Freshness, bool Deleted = false);
@@ -29,14 +29,14 @@ internal interface IBookingReadFacts
     // Только доверенный источник: свежий авторизационный срез и ревизия данных этой области.
     ValueTask<BookingReadAuthority?> ReadAuthorityAsync(BookingSelection selection, CancellationToken cancellation);
 
-    // Область и связь с субъектом ограничивают сам запрос, до лимита. Возвращаем до Take, включая маркер переполнения.
+    // Область, связь с субъектом и пересечение с окном ограничивают запрос до Take, включая маркер переполнения.
     // Нельзя подтверждать Current для кеша, другого запроса или усечённой выборки с неизвестным остатком.
     ValueTask<BookingReadBatch?> ReadBookingsAsync(BookingReadDemand demand, CancellationToken cancellation);
 }
 
 internal readonly record struct BookingReadRow(Guid Id, ScheduleWindow Window, ReadBookingState State);
 internal readonly record struct BookingCursor(BookingSelection Selection, BookingReadView View, long AccessRevision,
-    long DataRevision, ReadBookingState? Filter, DateTimeOffset AfterStart, Guid AfterId);
+    long DataRevision, ReadBookingState? Filter, DateTimeOffset AfterStart, Guid AfterId, ScheduleWindow? Window);
 // Курсор используют только доверенные внутренние вызовы; он не часть JSON страницы.
 internal sealed record BookingReadPage(IReadOnlyList<BookingReadRow> Rows, [property: JsonIgnore] BookingCursor? Next);
 internal readonly record struct BookingObjectRead(ScopedReadStatus Status, BookingReadRow? Row = null);
@@ -55,20 +55,35 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
         if (id == Guid.Empty)
             return new(ScopedReadStatus.Unavailable);
 
-        var result = await FetchAsync(selection, view, id, null, null, cancellation);
+        var result = await FetchAsync(selection, view, id, null, null, null, cancellation);
         return result?.Rows is { Length: 1 } rows
             ? new(ScopedReadStatus.Found, rows[0])
             : new(ScopedReadStatus.Unavailable);
     }
 
-    internal async ValueTask<BookingListRead> ReadListAsync(BookingSelection? selection, BookingReadView view,
-        int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation)
+    internal ValueTask<BookingListRead> ReadListAsync(BookingSelection? selection, BookingReadView view,
+        int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation) =>
+        ReadPageAsync(selection, view, null, pageSize, filter, cursor, cancellation);
+
+    internal ValueTask<BookingListRead> ReadWindowAsync(BookingSelection? selection, ScheduleWindow window,
+        int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation) =>
+        ReadPageAsync(selection, BookingReadView.VenueCalendar, window, pageSize, filter, cursor, cancellation);
+
+    // Нельзя незаметно сдвинуть границу при записи timestamptz или передать MinValue как -infinity.
+    internal static bool ValidWindow(ScheduleWindow window) =>
+        window.Valid && window.End - window.Start <= ScheduleReadLimits.WindowSpan &&
+        window.Start > DateTimeOffset.MinValue && window.Start.UtcTicks % TimeSpan.TicksPerMicrosecond == 0 &&
+        window.End.UtcTicks % TimeSpan.TicksPerMicrosecond == 0;
+
+    private async ValueTask<BookingListRead> ReadPageAsync(BookingSelection? selection, BookingReadView view,
+        ScheduleWindow? window, int pageSize, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (pageSize is < 1 or > MaxPage || filter is { } state && !ValidState(state))
+        if (pageSize is < 1 or > MaxPage || filter is { } state && !ValidState(state) ||
+            window is { } range && !ValidWindow(range))
             return new(ScopedReadStatus.Unavailable);
 
-        var result = await FetchAsync(selection, view, null, filter, cursor, cancellation);
+        var result = await FetchAsync(selection, view, null, window, filter, cursor, cancellation);
         if (result is null || selection is not { } selected)
             return new(ScopedReadStatus.Unavailable);
 
@@ -88,13 +103,13 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
         var page = ordered.Skip(from).Take(pageSize).ToArray();
         BookingCursor? next = from + page.Length < ordered.Length
             ? new(selected, view, result.Authority.AccessRevision, result.Authority.DataRevision, filter,
-                page[^1].Window.Start, page[^1].Id)
+                page[^1].Window.Start, page[^1].Id, window)
             : null;
         return new(ScopedReadStatus.Found, new(Array.AsReadOnly(page), next));
     }
 
     private async ValueTask<AuthorizedBatch?> FetchAsync(BookingSelection? selection, BookingReadView view, Guid? id,
-        ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation)
+        ScheduleWindow? window, ReadBookingState? filter, BookingCursor? cursor, CancellationToken cancellation)
     {
         if (selection is not { Valid: true } selected || ActionFor(view) is not { } action)
             return null;
@@ -106,14 +121,14 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
             if (!IsCoarseAllow(authority, selected, view, action) || authority is null ||
                 cursor is { } token && (token.Selection != selected || token.View != view || token.Filter != filter ||
                     token.AccessRevision != authority.AccessRevision || token.DataRevision != authority.DataRevision ||
-                    token.AfterId == Guid.Empty))
+                    token.Window != window || token.AfterId == Guid.Empty))
             {
                 return null;
             }
 
             // Авторизация области/субъекта до любого чтения объекта или списка, не по состоянию клиентской страницы.
             var demand = new BookingReadDemand(selected, view, authority.AccessRevision, authority.DataRevision,
-                id, id is null ? ListTake : 2);
+                id, id is null ? ListTake : 2, window);
             var batch = await facts.ReadBookingsAsync(demand, cancellation);
             cancellation.ThrowIfCancellationRequested();
             var maximum = id is null ? MaxCandidates : 1;
@@ -131,6 +146,7 @@ internal sealed class ScopedBookingReader(IBookingReadFacts facts)
                 if (row is not { Freshness: ReadFreshness.Current, Deleted: false } || row.Scope != selected.Scope ||
                     row.Id == Guid.Empty || row.ClientId == Guid.Empty || row.CoachId == Guid.Empty ||
                     (id is not null && row.Id != id) || !seen.Add(row.Id) || !row.Window.Valid || !ValidState(row.State) ||
+                    (window is { } range && !range.Overlaps(row.Window)) ||
                     !StandRolePolicy.Allows(authority.Context, authority.Assignment, action,
                         new(row.Scope, RelatedSubject(view, row.ClientId, row.CoachId))))
                 {

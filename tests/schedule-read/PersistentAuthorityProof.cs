@@ -69,6 +69,10 @@ internal static class PersistentAuthorityProof
             Require(await left.ReadListAsync(b1, Venue1, 1, null, null, ct) is
                     { Status: ScopedReadStatus.Unavailable, Rows: null, Next: null },
                 "Доступ к карточке через LegacyFixture не должен открывать список D2.");
+            var day = new DateTimeOffset(2030, 1, 2, 0, 0, 0, TimeSpan.Zero);
+            Require(await left.ReadWindowAsync(b1, Venue1, new(day, day.AddDays(1)), 1, null, null, ct) is
+                    { Status: ScopedReadStatus.Unavailable, Rows: null, Next: null },
+                "Доступ к карточке через LegacyFixture не должен открывать окно календаря D2.");
             await FoundAsync(right, a2, Venue2, 12, ct);
             await FoundAsync(right, a1, Venue1, 10, ct);
             await DeniedAsync(left, a1, Venue2, Booking, ct);

@@ -1,4 +1,5 @@
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Schedule;
 using MiGO.Stand;
 using Npgsql;
 
@@ -76,9 +77,17 @@ internal static partial class JoinedDurableSessionProof
             await ReadAsync(Scope(B, OldSession), A1, false);
             Require(await LegacyActiveAsync(observe, B, ct), "Legacy-only контроль B должен быть положительным.");
             await ReadAsync(a with { RegisteredPublicId = "fixture-b" }, A1, false);
-            var invalidPage = await read.ReadListObservedAsync(a, A1, 1, ReadBookingState.Held, null, ct);
+            var invalidPage = await read.ReadListObservedAsync(a, A1, null, 1, ReadBookingState.Held, null, ct);
             Require(invalidPage.Phase == PostgresReadPhase.InvalidProjection && Denied(invalidPage.Response),
                 "Непредставимая дата в A1 должна блокировать даже отфильтрованную страницу.");
+            var day = new DateTimeOffset(2030, 1, 2, 0, 0, 0, TimeSpan.Zero);
+            var week = new ScheduleWindow(day, day + ScheduleReadLimits.WindowSpan);
+            var a1Page = await read.ReadWindowAsync(a, A1, week, 2, null, null, ct);
+            Require(a1Page is { Status: ScopedReadStatus.Found, Rows: [var firstRow, var secondRow], Next: null } &&
+                    firstRow == new BookingReadRow(Id("40000000", 1), new(day.AddHours(10), day.AddHours(11)), ReadBookingState.Confirmed) &&
+                    secondRow == (firstRow with { Id = Booking }) &&
+                    Denied(await read.ReadWindowAsync(a, A2, week, 2, null, null, ct)),
+                "За неделю нужны только две брони A1, без чужих A2/B и непредставимой даты за пределами окна.");
             Require(Denied(await read.ReadListAsync(a, A2, 1, null, null, ct)) &&
                     Denied(await read.ReadListAsync(Scope(B, OldSession), A1, 1, null, null, ct)) &&
                     Denied(await read.ReadListAsync(a with { RegisteredPublicId = "fixture-b" }, A1, 1, null, null, ct)),
@@ -219,6 +228,7 @@ internal static partial class JoinedDurableSessionProof
                     await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
                 "Контекст/физическое соединение A не должно загрязнить B и следующие leases.");
             Console.WriteLine("Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.");
+            Console.WriteLine("Joined session D2: calendar overlap before limit, window-bound cursors and 256/257 in-window candidates verified.");
             Console.WriteLine("Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; " +
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +

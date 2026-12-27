@@ -13,6 +13,7 @@ import probe_joined_session as joined
 # The venue-calendar phase extends that receipt. Keep the fixture independent of the parser.
 GOLDEN = """Joined session D2: A1/A2/B and no legacy fallback, latest PostgreSQL snapshot denies read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering.
 Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.
+Joined session D2: calendar overlap before limit, window-bound cursors and 256/257 in-window candidates verified.
 Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.
 Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.""".splitlines()
 
