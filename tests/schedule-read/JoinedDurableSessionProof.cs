@@ -207,9 +207,9 @@ internal static partial class JoinedDurableSessionProof
                 "Запись перед отзывом должна создать ровно по одному durable эффекту, без replay DML.");
             Require(await SnapshotAsync(observe, A, A2, ct) == outsideA2 &&
                     await SnapshotAsync(observe, B, A1, ct) == outsideB, "Независимые A2/B изменены.");
-            await ReadAsync(b, A1, true);
             stage = "страницы календаря D2, смена полномочий и данных";
             var cursor = await CheckCalendarAsync(read, b, observe, block, readPid, ct);
+            await ReadAsync(b, A1, true);
             await MoveAsync(b, Command(Item5, 1, "d2-other-club"), VenueBookingMovePhase.Committed);
             Require(Denied(await read.ReadListAsync(b, A1, 1, null, cursor, ct)),
                 "После переноса нельзя продолжать выдачу из старой версии календаря.");
@@ -218,11 +218,11 @@ internal static partial class JoinedDurableSessionProof
                     await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
                     await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
                 "Контекст/физическое соединение A не должно загрязнить B и следующие leases.");
+            Console.WriteLine("Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.");
             Console.WriteLine("Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; " +
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +
                 "PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.");
-            Console.WriteLine("Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.");
             return 0;
 
             async Task ReadAsync(VerifiedVenueCalendarContext context, Guid venue, bool allowed)

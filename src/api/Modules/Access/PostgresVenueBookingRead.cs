@@ -1,5 +1,4 @@
 using System.Data;
-using System.Text.Json.Serialization;
 using MiGO.Api.Modules.Schedule;
 using Npgsql;
 
@@ -17,7 +16,7 @@ internal readonly record struct ObservedBookingRead<T>(T Response, PostgresReadP
 internal sealed record VenueCalendarCursor(VerifiedVenueCalendarContext Context,
     PostgresVenueAuthority.Stamp Authority, BookingCursor Position);
 internal readonly record struct VenueCalendarList(ScopedReadStatus Status, IReadOnlyList<BookingReadRow>? Rows = null,
-    [property: JsonIgnore] VenueCalendarCursor? Next = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] VenueCalendarCursor? Next = null);
 
 // Внутреннее чтение календаря. Не регистрируется в DI, не принимает DSN и не выдаёт права.
 internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, NpgsqlDataSource app, VenueSessionAuthority sessionAuthority)
@@ -28,9 +27,9 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
 
     internal ValueTask<ObservedBookingRead<BookingObjectRead>> ReadObservedAsync(VerifiedVenueCalendarContext context,
         Guid venue, Guid booking, CancellationToken cancellation) =>
-        ReadScopedAsync(context, venue, null, new BookingObjectRead(ScopedReadStatus.Unavailable),
+        ReadScopedAsync(context, venue, booking != Guid.Empty, null, new BookingObjectRead(ScopedReadStatus.Unavailable),
             (facts, selection, ct) => new ScopedBookingReader(facts).ReadObjectAsync(selection,
-                BookingReadView.VenueCalendar, booking, ct), cancellation, booking != Guid.Empty);
+                BookingReadView.VenueCalendar, booking, ct), cancellation);
 
     internal async ValueTask<VenueCalendarList> ReadListAsync(VerifiedVenueCalendarContext context, Guid venue,
         int pageSize, ReadBookingState? filter, VenueCalendarCursor? cursor, CancellationToken cancellation) =>
@@ -43,7 +42,7 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
             pageSize is >= 1 and <= ScopedBookingReader.MaxPage &&
             (cursor is null || cursor.Authority is not null && cursor.Context == context);
         var unavailable = new VenueCalendarList(ScopedReadStatus.Unavailable);
-        return ReadScopedAsync(context, venue, cursor?.Authority, unavailable, ReadPageAsync, cancellation, valid);
+        return ReadScopedAsync(context, venue, valid, cursor?.Authority, unavailable, ReadPageAsync, cancellation);
 
         async ValueTask<VenueCalendarList> ReadPageAsync(TransactionFacts facts, BookingSelection selection, CancellationToken ct)
         {
@@ -58,9 +57,9 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
     }
 
     private async ValueTask<ObservedBookingRead<T>> ReadScopedAsync<T>(VerifiedVenueCalendarContext context, Guid venue,
-        PostgresVenueAuthority.Stamp? expected, T unavailable,
+        bool valid, PostgresVenueAuthority.Stamp? expected, T unavailable,
         Func<TransactionFacts, BookingSelection, CancellationToken, ValueTask<T>> read,
-        CancellationToken cancellation, bool valid)
+        CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         var session = context.Session;

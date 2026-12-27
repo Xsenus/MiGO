@@ -8,12 +8,13 @@ from unittest.mock import patch
 
 import probe_joined_session as joined
 
-# Exact child protocol. Keep this fixture independent of the parser constants.
+# Child stdout as observed on successful PostgreSQL Stand 50105855185, job 154489462452.
 # Not the surrounding wrapper's own manifest/cleanup lines.
+# The venue-calendar phase extends that receipt. Keep the fixture independent of the parser.
 GOLDEN = """Joined session D2: A1/A2/B and no legacy fallback, latest PostgreSQL snapshot denies read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering.
+Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.
 Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.
-Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.
-Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.""".splitlines()
+Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set.""".splitlines()
 
 
 class JoinedSessionEvidenceTests(unittest.TestCase):
@@ -33,9 +34,9 @@ class JoinedSessionEvidenceTests(unittest.TestCase):
     def test_complete_receipt_with_unrelated_stdout(self):
         self.assertEqual(GOLDEN, self.run_child(["unrelated output", *GOLDEN]))
 
-    def test_duplicate_does_not_substitute_for_missing_phases(self):
+    def test_three_copies_do_not_substitute_for_missing_phases(self):
         with self.assertRaisesRegex(RuntimeError, "duplicate.*revoke-first"):
-            self.run_child([GOLDEN[0]] * len(GOLDEN))
+            self.run_child([GOLDEN[0]] * 3)
 
     def test_each_phase_required(self):
         for i in range(len(GOLDEN)):
@@ -46,6 +47,11 @@ class JoinedSessionEvidenceTests(unittest.TestCase):
         for rows in ([GOLDEN[1], GOLDEN[0], *GOLDEN[2:]], [*GOLDEN, GOLDEN[1]]):
             with self.subTest(count=len(rows)), self.assertRaises(RuntimeError):
                 self.run_child(rows)
+
+    def test_calendar_cannot_replace_another_phase(self):
+        calendar = next(line for line in GOLDEN if "venue calendar pages" in line)
+        with self.assertRaisesRegex(RuntimeError, "duplicate.*venue-calendar"):
+            self.run_child([calendar] * len(GOLDEN))
 
     def test_partial_or_unknown_evidence_does_not_echo_payload(self):
         marker = "private-fixture-sentinel"

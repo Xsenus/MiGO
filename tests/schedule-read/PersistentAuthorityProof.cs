@@ -66,6 +66,9 @@ internal static class PersistentAuthorityProof
             var b1 = Context("fixture-b", 1, B, Subject1);
             await FoundAsync(left, a1, Venue1, 10, ct);
             await FoundAsync(left, b1, Venue1, 14, ct);
+            Require(await left.ReadListAsync(b1, Venue1, 1, null, null, ct) is
+                    { Status: ScopedReadStatus.Unavailable, Rows: null, Next: null },
+                "Доступ к карточке через LegacyFixture не должен открывать список D2.");
             await FoundAsync(right, a2, Venue2, 12, ct);
             await FoundAsync(right, a1, Venue1, 10, ct);
             await DeniedAsync(left, a1, Venue2, Booking, ct);

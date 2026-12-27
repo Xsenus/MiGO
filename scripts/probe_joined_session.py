@@ -125,12 +125,12 @@ def setup(db):
 D2_EVIDENCE = (
     ("revoke-first", "Joined session D2: A1/A2/B and no legacy fallback, latest PostgreSQL snapshot denies "
                      "read/replay/reconcile/new Move after committed admission revoke; observed PostgreSQL advisory ordering."),
+    ("venue-calendar", "Joined session D2: venue calendar pages, scoped cursors, invalid projection, "
+                       "concurrent disable and 256-row limit verified."),
     ("write-first", "Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; "
                     "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend."),
     ("post-write-expiry", "Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; "
                           "PostgreSQL expiry before final authority rolls all back, then authorized commit produces a single effect set."),
-    ("venue-calendar", "Joined session D2: venue calendar pages, scoped cursors, invalid projection, "
-                       "concurrent disable and 256-row limit verified."),
 )
 
 
