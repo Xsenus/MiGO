@@ -32,6 +32,8 @@ function Owner({user}:{user:Staff}) {
   const [reconcile,setReconcile] = useState<{day:string; detail:string; terms?:Terms}>();
   const [logs,setLogs] = useState<Log[]>([]);
   const [history,setHistory] = useState<History[]>([]);
+  const [pageStart,setPageStart] = useState(0);
+  const firstAdded = useRef<HTMLElement>(null);
   const [more,setMore] = useState(false);
   const [correction,setCorrection] = useState("");
   const [reason,setReason] = useState("rate_error");
@@ -139,6 +141,10 @@ function Owner({user}:{user:Staff}) {
     if (feedback && !busy) message.current?.focus();
   },[feedback,busy]);
 
+  useLayoutEffect(()=>{
+    if (pageStart) firstAdded.current?.focus();
+  },[pageStart]);
+
   function open(next:Panel, trigger:HTMLButtonElement) {
     // A pointer click in WebKit need not focus the button that opened the dialog.
     opening.current = trigger;
@@ -148,7 +154,8 @@ function Owner({user}:{user:Staff}) {
     setCorrection("");
     setReason("rate_error");
     setLogs([]);
-    setMore(next.kind==="history" && data?.history.length===12);
+    setPageStart(0);
+    setMore(next.kind==="history" && (data?.history.at(-1)?.revision ?? 0)>1);
     if (next.kind==="lesson" && next.row.posted) void older(next);
   }
 
@@ -170,8 +177,9 @@ function Owner({user}:{user:Staff}) {
         const next = await readDay(view,data.day,data.run,history.at(-1)?.revision);
         if (latest.current!==index) return;
         if (next.revision!==data.revision) throw new Denial("stale");
+        setPageStart(history.length);
         setHistory(old=>[...old,...next.history]);
-        setMore(next.history.length===12 && next.history.at(-1)!.revision>1);
+        setMore((next.history.at(-1)?.revision ?? 0)>1);
       }
     } catch (e) {
       if (latest.current!==index) return;
@@ -374,7 +382,8 @@ function Owner({user}:{user:Staff}) {
             busy={busy} review={reviewChange} name={name}/>}
           {panel.kind==="history" && <>
             {!history.length && <p>Пока нет изменений.</p>}
-            {history.map(rule=><article className={s.rule} key={rule.revision}>
+            {history.map((rule,index)=><article className={s.rule} key={rule.revision}
+              ref={index===pageStart ? firstAdded : undefined} tabIndex={-1}>
               <h3>{name(rule.coachId)} · с {when(rule.from)}</h3>
               {rule.terms ? <TermsSummary terms={rule.terms}/> : <p>Правило остановлено</p>}
               <p className={s.note}>Редакция {rule.revision} · {rule.author} · {stamp(rule.at)}</p>
