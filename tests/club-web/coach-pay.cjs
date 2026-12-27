@@ -483,6 +483,56 @@ async function check(engine,width,index) {
     await expect(dateField).toHaveValue(date);
     await expect(row).toContainText("Аннулировано");
     console.log("Coach statement: bounds, limit, recovery, empty, roster, CSV, conflicting data and axe OK",engine.name(),width);
+    // Return from the statement using the keyboard. While the current day is
+    // being checked, do not bring back amounts from before the statement.
+    await p.keyboard.press("Shift+Tab");
+    await expect(button("Ведомость за период")).toBeFocused();
+    await p.keyboard.press("Enter");
+    await expect(p.getByRole("heading",{level:1,name:"Ведомость тренеров"})).toBeFocused();
+    await p.keyboard.press("Tab");
+    await expect(button("К начислениям за день")).toBeFocused();
+    const backReads=[];
+    const backGate=Promise.withResolvers();
+    const holdDay=async route=>{
+      const {action,day}=route.request().postDataJSON();
+      backReads.push({action,day});
+      if(backReads.length!==1)return route.continue();
+      await backGate.promise;
+      return route.fulfill({status:503,body:""});
+    };
+    await p.route(api,holdDay);
+    try {
+      await p.keyboard.press("Enter");
+      try {
+        await expect(status).toContainText("Обновляем начисления");
+        await expect(status.locator("time")).toHaveAttribute("datetime",date);
+        await expect.poll(()=>backReads.length).toBe(1);
+        assert.equal(await row.count(),0,"Old lesson visible during return");
+        await expect(button("Добавить правило")).toHaveCount(0);
+        await expect(exportButton).toHaveCount(0);
+        await expect(status).toBeFocused();
+        await expect(status).toBeInViewport();
+        if(process.env.CLUB_SCREENSHOTS)await p.screenshot({
+          path:path.join(process.env.CLUB_SCREENSHOTS,"return-pending-"+width+".png")});
+      } finally { backGate.resolve(); }
+      await expect(reportIssue).toBeFocused();
+      await expect(reportIssue).toContainText("Не удалось получить данные");
+      await expect(reportIssue.locator("time")).toHaveAttribute("datetime",date);
+      await expect(row).toHaveCount(0);
+      await expect(result).toHaveCount(0);
+      await p.keyboard.press("Tab");
+      await expect(button("Повторить загрузку")).toBeFocused();
+      await expect(button("Повторить загрузку")).toBeInViewport();
+      await audit("return-retry");
+      await p.keyboard.press("Enter");
+      await expect(status).toContainText("Данные обновлены.");
+      await expect(status).toBeFocused();
+      await expect(dateField).toHaveValue(date);
+      await expect(row).toContainText("Аннулировано");
+      assert.deepEqual(backReads,[{action:"read",day:date},{action:"read",day:date}]);
+      assert.equal(unexpected.length,0);
+      console.log("Coach return: hidden previous amounts, 503, keyboard retry on original day OK",engine.name(),width);
+    } finally { backGate.resolve();await p.unroute(api,holdDay); }
     await p.route(api,route=>route.fulfill({status:503,body:""}),{times:1});
     await press("Обновить");
     const warning=p.locator("[data-coach-pay]").getByRole("alert");
