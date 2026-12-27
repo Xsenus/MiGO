@@ -153,6 +153,7 @@ async function scenario(engine, width) {
     await expect(button("Сохранить график")).toHaveCount(0);
     await expect(dialog.locator("dt")).toHaveText(["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"]);
     await expect(dialog.locator("dd")).toHaveText(["Выходной","10:00–18:00",...Array(5).fill("09:00–21:00")]);
+    const savedWeekText=await dialog.locator("dd").allTextContents();
     await audit("week");
     await page.keyboard.press("Escape");
     await expect(saved).toBeFocused();
@@ -173,6 +174,45 @@ async function scenario(engine, width) {
     await expect(monday).toHaveValue("0");
     await expect(start).toHaveValue("10");
     await expect(end).toHaveValue("18");
+    // Escape discards the local draft and preserves the readable saved week.
+    const editorWeek=()=>dialog.locator("select").evaluateAll(controls=>{
+      const days=[];
+      for(const field of controls){
+        const label=field.selectedOptions[0]?.textContent;
+        if(field.name.startsWith("from-"))days.push(label);
+        else days[days.length-1]+="–"+label;
+      }
+      return days;
+    });
+    const beforeDraftCalls=calls.length;
+    let draftRequests=0;
+    const blockDraft=route=>{++draftRequests;return route.fulfill({status:503,body:""});};
+    await page.route("**/club/staff/data",blockDraft);
+    try {
+      assert.deepEqual(await editorWeek(),savedWeekText);
+      const mondayEnd=dialog.getByLabel("Понедельник · Конец");
+      await monday.selectOption("9");
+      await start.selectOption("0");
+      await expect(monday).toHaveValue("9");
+      await expect(mondayEnd).toBeVisible();
+      await expect(start).toHaveValue("0");
+      await expect(end).toHaveCount(0);
+      await expect(button("Сохранить график")).toBeEnabled();
+      assert.notDeepEqual(await editorWeek(),savedWeekText);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(edit).toBeFocused();
+      await edit.press("Enter");
+      await expect(dialog).toHaveAccessibleName("Рабочая неделя");
+      await expect(monday).toHaveValue("0");
+      await expect(mondayEnd).toHaveCount(0);
+      await expect(start).toHaveValue("10");
+      await expect(end).toHaveValue("18");
+      assert.deepEqual(await editorWeek(),savedWeekText);
+      await expect(button("Сохранить график")).toBeDisabled();
+    } finally { await page.unroute("**/club/staff/data",blockDraft); }
+    assert.equal(draftRequests,0);
+    assert.equal(calls.length,beforeDraftCalls);
     await monday.selectOption("9");
     await start.selectOption("9");
     await end.selectOption("21");
