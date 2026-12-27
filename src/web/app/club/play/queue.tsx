@@ -1,4 +1,4 @@
-import { useRef, type FormEvent } from "react";
+import { useId, useRef, type FormEvent } from "react";
 import { day, period, price } from "../club-schedule";
 import type { Calendar, Command } from "../contract";
 import { rememberCalendarRole } from "../use-calendar";
@@ -76,6 +76,8 @@ export function LineCard({ line: l, actor, apply }: {
   line: Line; actor: Actor; apply: (choice: Move | Accept) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const offerId = useId();
+  const offerContext = offerId + "-time " + offerId + "-rate " + offerId + "-until";
   const target = { date: l.date, start: l.start, court: l.court, coach: l.coach };
   const id = { id: l.id, revision: l.revision };
   const manual = l.policy.order === "manual";
@@ -83,8 +85,8 @@ export function LineCard({ line: l, actor, apply }: {
     l.reserved ? "Ждём ответа" : !l.free ? "Время занято" : "Время свободно";
   const subject = "Корт " + l.court + (l.coach ? " с тренером" : " без тренера");
   return <article className={s.game}>
-    <div className={c.line}><h2>{day(l.date)} · {period(l.start)}</h2><strong className={s.phase}>{label}</strong></div>
-    <p>{subject} · {price(l.price)} за час</p>
+    <div className={c.line}><h2 id={offerId+"-time"}>{day(l.date)} · {period(l.start)}</h2><strong className={s.phase}>{label}</strong></div>
+    <p id={offerId+"-rate"}>{subject} · {price(l.price)} за час</p>
     <div className={s.capacity}>
       <span>В очереди <b>{l.waitingCount}</b></span>
       <span>{manual ? "Приглашает администратор" : "По порядку заявки"}</span>
@@ -100,9 +102,9 @@ export function LineCard({ line: l, actor, apply }: {
       </div>}
     </> : <div className={s.actions}>
       {l.offer ? <>
-        <b>Ответьте до {stamp(l.offer.until)}</b>
-        <button className={s.primary} onClick={() => dialog.current?.showModal()}>Принять приглашение</button>
-        <button onClick={() => apply({ action: "decline", offer: l.offer!.id, ...id })}>Отказаться</button>
+        <b id={offerId+"-until"}>Ответьте до {stamp(l.offer.until)}</b>
+        <button aria-describedby={offerContext} className={s.primary} onClick={() => dialog.current?.showModal()}>Принять приглашение</button>
+        <button aria-describedby={offerContext} onClick={() => apply({ action: "decline", offer: l.offer!.id, ...id })}>Отказаться</button>
         <dialog ref={dialog} className={c.review} aria-label="Подтверждение брони">
           <h2>Забронировать корт?</h2>
           <p>{day(l.date)} · {period(l.start)} · {subject}</p>
