@@ -89,10 +89,56 @@ async function scenario(engine,width) {
     await expect(articles).toHaveCount(12);
     await expect(articles.first()).toContainText("Понедельник");
     await expect(articles.first().locator("dt")).toHaveCount(1);
+    const previous=await articles.allTextContents();
+    const cursor=engine===chromium ? 3 : 16;
+    const requests=[];
+    const brokenContinuation=async route=>{
+      const body=route.request().postDataJSON();
+      assert.equal(body.action,"hours");
+      assert.equal(body.role,"coach");
+      assert.equal(body.person,5);
+      requests.push(body.before);
+      const response=await route.fetch();
+      assert(response.ok());
+      const data=await response.json();
+      const page=data.history;
+      assert.equal(page.entries[0].revision,cursor-1);
+      if (requests.length===1) data.history={entries:[],more:false};
+      if (requests.length===2) data.history={...page,more:String(page.more)};
+      await route.fulfill({response,json:data});
+    };
+    await owner.route("**/club/staff/history",brokenContinuation);
     await button("Показать ещё").press("Enter");
+    for (let attempt=1;attempt<=2;attempt++) {
+      const alert=dialog.getByRole("alert");
+      await expect(alert).toBeFocused();
+      await expect(alert).toHaveText("Не удалось загрузить историю. Повторите запрос.");
+      assert.deepEqual(await articles.allTextContents(),previous);
+      assert.deepEqual(requests,Array(attempt).fill(cursor));
+      await expect(button("Показать ещё")).toHaveCount(0);
+      await owner.keyboard.press("Tab");
+      await expect(button("Повторить загрузку")).toBeFocused();
+      if (attempt===1) await audit(owner,"retry");
+      await owner.keyboard.press("Enter");
+    }
     await expect(articles.nth(12)).toBeFocused();
+    assert.deepEqual(requests,[cursor,cursor,cursor]);
+    await owner.unroute("**/club/staff/history",brokenContinuation);
+    assert.deepEqual((await articles.allTextContents()).slice(0,12),previous);
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await expect(articles).toHaveCount(engine===chromium ? 13 : 24);
     await expect(articles.nth(12)).toBeInViewport();
     await audit(owner,"more");
+    if (engine===webkit) {
+      await button("Показать ещё").press("Enter");
+      await expect(articles.nth(24)).toBeFocused();
+    }
+    await expect(button("Показать ещё")).toHaveCount(0);
+    const count=cursor+10;
+    await expect(articles).toHaveCount(count);
+    assert.deepEqual((await articles.allTextContents()).map(text=>Number(text.match(/Версия (\d+)/)[1])),
+      Array.from({length:count},(_,i)=>count+1-i));
+    await expect(articles.last()).toContainText("09:00–21:00");
     await owner.keyboard.press("Escape");
     await expect(view).toBeFocused();
 

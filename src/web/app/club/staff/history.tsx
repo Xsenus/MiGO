@@ -164,8 +164,12 @@ function HistoryDialog({user,member,close}:Props & {close:()=>void}) {
       if (signal.aborted) return;
       if (data.run!==current.run || data.revision!==current.revision) throw new Error("stale");
       const page=data.history;
-      if (!Array.isArray(page?.entries) || page.entries.length>12 || (page.more && page.entries.length!==12)
-          || page.entries.some((row,i)=>!Number.isSafeInteger(row.revision) ||
+      // A continuation was promised by an extra row in this same immutable log.
+      // An empty first page is valid. An empty continuation must keep the cursor for retry.
+      if (!Array.isArray(page?.entries) || typeof page.more!=="boolean" ||
+          page.entries.length>12 || (page.more && page.entries.length!==12) ||
+          (mode==="more" && page.entries.length===0)
+          || page.entries.some((row,i)=>!Number.isSafeInteger(row.revision) || row.revision<=1 ||
               row.revision>=(i===0 ? before ?? Infinity : page.entries[i-1].revision) ||
               !Number.isFinite(Date.parse(row.at)) ||
               (action==="access" ? !("enabled" in row) : !("hours" in row) || row.previous.length!==14 || row.hours.length!==14)))
