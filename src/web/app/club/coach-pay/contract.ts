@@ -1,4 +1,4 @@
-import { clubFetch, staffView } from "../contract";
+import { clubFetch, staffView, type Booking } from "../contract";
 import { price } from "../club-schedule";
 
 export type Rate = {kind: "fixed" | "percent"; value: number};
@@ -8,7 +8,7 @@ export type History = Policy & {author: string; at: string};
 export type Reason = keyof typeof reasons;
 export type Posted = {sequence: number; ruleRevision: number; amount: number; reason: Reason; outcome: Reason};
 export type Entry = {
-  id: string; number: string; coachId: number; version: number; status: string; payment: string; start: string;
+  id: string; number: string; coachId: number; version: number; status: string; payment: Booking["payment"]; start: string;
   court: number; quoteVersion: number; tariffRevision: number; canRecord: boolean; noShowAmount: number | null;
   estimate: {ruleRevision: number | null; fee: number; reason: Reason; amount: number | null};
   posted: Posted | null;
@@ -25,6 +25,10 @@ export type Trainer = {person: number; name: string; enabled: boolean};
 export type Write = {action: string; key: string; run: string; revision: number} & Record<string,unknown>;
 
 export const triggers = {paid_attended:"Оплата и посещение", paid:"Только оплата", attended:"Только посещение"};
+export const paymentLabels: Record<Booking["payment"],string> = {
+  paid:"Оплачено", unpaid:"Без оплаты", requested:"Запрошен полный возврат",
+  refunded:"Полный возврат подтверждён", review:"Возврат на проверке",
+};
 export const reasons = {
   awaiting_payment:"Ожидает оплаты", awaiting_attendance:"Нет отметки о посещении", lesson:"Занятие",
   cancelled:"Отмена", no_show:"Неявка", unconfigured:"Нет правила", void:"Аннулирование",
@@ -59,6 +63,24 @@ export async function request<T>(view: string, body: object, team = false): Prom
   const data = await reply.json();
   if (!reply.ok) throw new Denial(data.error);
   return data;
+}
+
+// The journal is immutable. Check the boundary with the previous page and
+// work back from the posted amount, all the way to zero before version 1.
+export function checkJournal(page: Log[], posted: Posted, last?: Log) {
+  const newest = last ? last.sequence-1 : posted.sequence;
+  if (!Number.isSafeInteger(newest) || newest<1 || !Array.isArray(page)) throw new Error();
+  // Another owner can add a correction between loading the day and opening the lesson.
+  if (!last && Number.isSafeInteger(page[0]?.sequence) && page[0].sequence!==newest) throw new Denial("stale");
+  if (page.length!==Math.min(newest,12)) throw new Error();
+  let amount = last ? last.amount-last.delta : posted.amount;
+  for (const [index,row] of page.entries()) {
+    if (row?.sequence!==newest-index || row.ruleRevision!==posted.ruleRevision ||
+        !Number.isSafeInteger(row.amount) || row.amount!==amount || !Number.isSafeInteger(row.delta))
+      throw new Error();
+    amount -= row.delta;
+    if (amount<0 || !Number.isSafeInteger(amount) || (row.sequence===1 && amount!==0)) throw new Error();
+  }
 }
 
 export async function readDay(view: string, day?: string, run?: string, before?: number) {

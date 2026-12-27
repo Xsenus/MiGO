@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { StaffHeader, useStaff, type Staff } from "../staff/access";
 import { usePendingNavigation } from "../use-calendar";
 import { price } from "../club-schedule";
-import { amountLabel, Denial, minor, plus, readDay, reasons, request, stamp, when,
+import { amountLabel, checkJournal, Denial, minor, paymentLabels, plus, readDay, reasons, request, stamp, when,
   type Entry, type History, type Log, type Policy, type Snapshot, type Terms, type Trainer, type Write } from "./contract";
 import { RuleForm, TermsSummary } from "./rule-form";
 import { CoachStatement } from "./statement";
@@ -13,7 +13,7 @@ import s from "./pay.module.css";
 
 type Review = {body: Write; title: string; detail: string; terms?: Terms};
 type Panel = {kind:"rule"; current?:Policy} | {kind:"lesson"; row:Entry} | {kind:"history"};
-type Feedback = {text:string; error?:boolean; reload?:boolean; terms?:Terms};
+type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms};
 
 export default function CoachPay() {
   const user = useStaff();
@@ -32,7 +32,7 @@ function Owner({user}:{user:Staff}) {
   const [reconcile,setReconcile] = useState<{day:string; detail:string; terms?:Terms}>();
   const [logs,setLogs] = useState<Log[]>([]);
   const [history,setHistory] = useState<History[]>([]);
-  const [pageStart,setPageStart] = useState(0);
+  const [pageStart,setPageStart] = useState(-1);
   const firstAdded = useRef<HTMLElement>(null);
   const [more,setMore] = useState(false);
   const [correction,setCorrection] = useState("");
@@ -142,7 +142,7 @@ function Owner({user}:{user:Staff}) {
   },[feedback,busy]);
 
   useLayoutEffect(()=>{
-    if (pageStart) firstAdded.current?.focus();
+    if (pageStart>=0) firstAdded.current?.focus();
   },[pageStart]);
 
   function open(next:Panel, trigger:HTMLButtonElement) {
@@ -154,7 +154,7 @@ function Owner({user}:{user:Staff}) {
     setCorrection("");
     setReason("rate_error");
     setLogs([]);
-    setPageStart(0);
+    setPageStart(-1);
     setMore(next.kind==="history" && (data?.history.at(-1)?.revision ?? 0)>1);
     if (next.kind==="lesson" && next.row.posted) void older(next);
   }
@@ -169,10 +169,11 @@ function Owner({user}:{user:Staff}) {
         const response = await request<{run:string; journal:Log[]}>(view,{action:"journal",run:data.run,
           entry:which.row.id,before:logs.at(-1)?.sequence});
         if (latest.current!==index) return;
-        if (response.run!==data.run || !Array.isArray(response.journal) ||
-            (!logs.length && response.journal[0]?.sequence!==which.row.posted?.sequence)) throw new Denial("stale");
+        if (response.run!==data.run || !which.row.posted) throw new Denial("stale");
+        checkJournal(response.journal,which.row.posted,logs.at(-1));
+        if (logs.length || feedback?.pageError) setPageStart(logs.length);
         setLogs(old=>[...old,...response.journal]);
-        setMore(response.journal.length===12 && response.journal.at(-1)!.sequence>1);
+        setMore(response.journal.at(-1)!.sequence>1);
       } else {
         const next = await readDay(view,data.day,data.run,history.at(-1)?.revision);
         if (latest.current!==index) return;
@@ -189,7 +190,7 @@ function Owner({user}:{user:Staff}) {
         say({text:"Данные изменились. Обновите день перед продолжением.",error:true,reload:true});
       } else {
         setMore(true);
-        say({text:"Не удалось загрузить историю. Повторите запрос.",error:true});
+        say({text:"Не удалось загрузить историю. Повторите запрос.",error:true,pageError:true});
       }
     } finally {
       if (latest.current===index) setBusy(false);
@@ -368,7 +369,7 @@ function Owner({user}:{user:Staff}) {
             panel.kind==="rule" ? "Правило начислений" : item ? "Расчёт "+item.number : "История правил"}</h2>
           <button disabled={busy} onClick={dismiss}>{review && !uncertain ? "Назад" : "Закрыть"}</button>
         </div>
-        {notice}
+        {!feedback?.pageError && notice}
         {busy && <p role="status" className={c.progress}>{review ? "Сохраняем…" : "Загружаем историю…"}</p>}
         {review && <div className={s.review}>
           <p>{review.detail}</p>
@@ -392,9 +393,8 @@ function Owner({user}:{user:Staff}) {
           {item && <div className={s.details}>
             <h3>{name(item.coachId)}</h3>
             <p>{when(data.day)} · {item.start} · Корт {item.court}</p>
-            <p>{item.payment==="paid" ? "Оплачено" : item.payment==="unpaid" ? "Без оплаты" :
-              item.payment==="requested" ? "Запрошен возврат" : "Возврат на проверке"} · {
-              item.status==="attended" ? "Посещение отмечено" : item.status==="cancelled" ? "Отменено" : "Запись подтверждена"}</p>
+            <p>{Object.hasOwn(paymentLabels,item.payment) ? paymentLabels[item.payment] : "Статус оплаты неизвестен"} · {
+              item.status==="attended" ? "Посещение отмечено" : item.status==="cancelled" ? "Занятие отменено" : "Запись подтверждена"}</p>
             <p>Работа тренера {price(item.estimate.fee)} · Тариф № {item.tariffRevision}</p>
             <p>{reasons[item.estimate.reason]} · По правилу {amountLabel(item.estimate.amount)}</p>
             {item.estimate.ruleRevision && <p className={s.note}>Редакция правила {item.estimate.ruleRevision}</p>}
@@ -428,7 +428,8 @@ function Owner({user}:{user:Staff}) {
                 <button disabled={busy || reason==="void" && item.posted.amount===0}>Проверить исправление</button>
               </form>
               <h3>Журнал начислений</h3>
-              {logs.map(log=><article className={s.rule} key={log.sequence}>
+              {logs.map((log,index)=><article className={s.rule} key={log.sequence}
+                ref={index===pageStart ? firstAdded : undefined} tabIndex={-1}>
                 <strong>{reasons[log.reason]} · {price(log.amount)}</strong>
                 <p>Изменение {log.delta>0 ? "+" : ""}{price(log.delta)}</p>
                 <p className={s.note}>{log.author} · {stamp(log.at)} · Версия {log.sequence}</p>
@@ -438,7 +439,8 @@ function Owner({user}:{user:Staff}) {
               </article>)}
             </>}
           </div>}
-          {more && <button disabled={busy} onClick={()=>void older(panel)}>{feedback?.error ? "Повторить загрузку" : "Показать ещё"}</button>}
+          {feedback?.pageError && notice}
+          {more && <button disabled={busy} onClick={()=>void older(panel)}>{feedback?.pageError ? "Повторить загрузку" : "Показать ещё"}</button>}
         </div>
       </dialog>}
     </main>
