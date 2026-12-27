@@ -133,6 +133,23 @@ def check():
             history = post(PATH, dict(shifts, action="access"), peer)["history"]["entries"]
             require([(e["enabled"],e["revision"],e["author"]) for e in history] == [(True,3,2),(False,2,1)]
                     and all(datetime.fromisoformat(e["at"]).utcoffset().total_seconds() == 7*3600 for e in history), "Lost access events")
+            # A second owner can read their own events even when both optional grants are off.
+            self_access = dict(action="access", actor="owner", run=run_id, revision=0)
+            pause = dict(action="access", person=2, role="owner", revision=1, enabled=False)
+            post("/staff", pause, owner)
+            post(PATH, self_access, peer, 403)
+            post("/staff", dict(pause, revision=2, enabled=True), owner)
+            post(PATH, self_access, peer, 403)
+            peer = login(1)
+            owner_events = post(PATH, self_access, peer)["history"]
+            require(not owner_events["more"] and
+                    [(e["revision"], e["enabled"], e["author"]) for e in owner_events["entries"]]
+                    == [(3, True, 1), (2, False, 1)], "Wrong personal owner events")
+            require(owner_events == post(PATH, dict(self_access, person=2, role="owner"), owner)["history"],
+                    "Owner's personal and explicit access histories differ")
+            require(post(PATH, self_access, owner)["history"] == dict(entries=[], more=False),
+                    "Events leaked to the author’s personal history")
+            saved["owner_events"] = owner_events
             # Two independent owners see version 0. Only one save may advance it.
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = list(pool.map(lambda who: post(PATH, change, who, (200, 409)), (owner, peer)))
@@ -182,6 +199,9 @@ def check():
             post(PATH, saved["shifts"], owner, 409)
             request = dict(saved["shifts"], run=policy["run"])
             require(not post(PATH, request, owner)["history"]["entries"], "Foreign shifts")
+            same_number = dict(action="access", actor="owner", run=policy["run"], revision=0)
+            require(post(PATH, same_number, login(1))["history"] == dict(entries=[], more=False),
+                    "Owner history from the other club")
             post("/staff", dict(action="hours", person=5, role="coach", revision=1, hours=[12, 19]*7), owner)
             event, = post(PATH, request, owner)["history"]["entries"]
             require(event["hours"] == [12, 19]*7, "Wrong club hours")
@@ -200,6 +220,9 @@ def check():
                             personal=False, adminShifts=False), owner)
             post(PATH, dict(query, actor="admin", before=3), admin, 403)
             post(PATH, dict(query, revision=4, actor="coach", person=None, role=None), login(4), 403)
+            own = dict(action="access", actor="owner", run=policy["run"], revision=4)
+            require(post(PATH, own, login(1))["history"] == saved["owner_events"],
+                    "Owner history changed across restart or revocation")
 
         run(first, clean, reopened)
         print("Staff history: two clubs with matching staff numbers, restart and revocation OK.")
