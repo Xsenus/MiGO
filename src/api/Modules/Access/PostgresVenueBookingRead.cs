@@ -1,4 +1,3 @@
-using System.Data;
 using MiGO.Api.Modules.Schedule;
 using Npgsql;
 
@@ -36,10 +35,11 @@ internal sealed class PostgresVenueBookingRead(NpgsqlDataSource resolver, Npgsql
 
             await using var connection = await app.OpenConnectionAsync(ct);
             // Вторая проверка видит коммиты других PostgreSQL сессий; не использовать RepeatableRead.
-            await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await using var attempt = await PostgresAccessAttempt.BeginAsync(connection, session.Scope, sessionAuthority, ct);
+            var tx = attempt.Transaction;
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx))
                 await readOnly.ExecuteNonQueryAsync(ct);
-            if (!await PostgresVenueAuthority.BindAccessScopeAsync(connection, tx, session.Scope, sessionAuthority, ct))
+            if (!await attempt.BindAsync(session.Scope, ct))
                 return Unavailable();
 
             var selection = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, venue), session.Scope.AccountId);

@@ -38,29 +38,39 @@ internal static class PostgresVenueAuthority
         return await route.ExecuteScalarAsync(ct) is Guid resolved && resolved == request.Session.Scope.TenantId;
     }
 
-    internal static async Task<bool> BindTenantAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
-        Guid tenant, CancellationToken ct)
-    {
-        var expected = tenant.ToString("D");
-        await using var bind = new NpgsqlCommand("SELECT set_config('migo.tenant_id', @tenant, true)", connection, tx);
-        bind.Parameters.AddWithValue("tenant", expected);
-        return await bind.ExecuteScalarAsync(ct) is string value && value == expected;
-    }
+    internal static Task<bool> BindTenantAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        Guid tenant, CancellationToken ct) => BindAsync(connection, tx, tenant, null, ct);
 
-    internal static async Task<bool> BindAccessScopeAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+    internal static Task<bool> BindAccessScopeAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
         StandAccountScope scope, VenueSessionAuthority authority, CancellationToken ct)
     {
-        if (!await BindTenantAsync(connection, tx, scope.TenantId, ct))
+        if (!scope.Valid || authority is not (VenueSessionAuthority.Durable or VenueSessionAuthority.LegacyFixture))
+            return Task.FromResult(false);
+        return BindAsync(connection, tx, scope.TenantId,
+            authority == VenueSessionAuthority.Durable ? scope.AccountId : null, ct);
+    }
+
+    private static async Task<bool> BindAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        Guid tenant, Guid? subject, CancellationToken ct)
+    {
+        if (tenant == Guid.Empty || tx.Connection != connection)
             return false;
-        if (authority == VenueSessionAuthority.LegacyFixture)
-            return true;
-        if (authority != VenueSessionAuthority.Durable)
-            return false;
-        var expected = scope.AccountId.ToString("D");
-        await using var bind = new NpgsqlCommand("SELECT pg_catalog.set_config('migo.session_subject_id', @subject, true)",
-            connection, tx);
-        bind.Parameters.AddWithValue("subject", expected);
-        return await bind.ExecuteScalarAsync(ct) is string value && value == expected;
+
+        // PostgreSQL may leave an empty custom setting after transaction rollback.
+        // Filter before either SET LOCAL so a different club cannot replace a live binding.
+        await using var bind = new NpgsqlCommand("""
+            SELECT pg_catalog.set_config('migo.tenant_id', @tenant, true),
+                   CASE WHEN @subject IS NOT NULL
+                        THEN pg_catalog.set_config('migo.session_subject_id', @subject, true) END
+            WHERE coalesce(nullif(pg_catalog.current_setting('migo.tenant_id', true), ''), @tenant) = @tenant
+            """, connection, tx);
+        var tenantText = tenant.ToString("D");
+        var subjectText = subject?.ToString("D");
+        bind.Parameters.AddWithValue("tenant", tenantText);
+        bind.Parameters.AddWithValue("subject", NpgsqlTypes.NpgsqlDbType.Text, (object?)subjectText ?? DBNull.Value);
+        await using var row = await bind.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct) && row.GetString(0) == tenantText &&
+            (subjectText is null || row.GetString(1) == subjectText);
     }
 
     internal static async Task<Stamp?> ObserveAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
