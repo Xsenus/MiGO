@@ -155,7 +155,9 @@ function ChangeRole({ user, onChange }: { user: Staff; onChange: (account: Staff
   const [opened, setOpened] = useState<Staff["roles"]>();
   const trigger = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  // Finish checking the previous render before the first click can open
+  // the dialog. A late mount effect would still see an empty role snapshot.
+  useLayoutEffect(() => {
     if (busy) return;
     if (uncertain) { confirm.current?.focus(); return; }
     // A changed roster invalidates an idle draft only. A submitted switch
