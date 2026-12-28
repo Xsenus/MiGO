@@ -75,10 +75,16 @@ internal static class EffectiveAvailabilityD5Proof
             await PublishAsync(publisher,siteB,1,Edition.Normal,ct);
             stage="D5 service selection";
             await services.CheckBeforeAsync(a,b,ct);
+            stage="D5 service offers before booking";
+            var offers = await services.Offers.BeforeAsync(a, b, ct);
+            Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"Offers must not create bookings.");
+            stage="D5 service confirmation";
             var accepted=await services.ConfirmAsync(a,ct);
             Require(accepted is {Phase:ConfirmBookingPhase.Committed,Result.Status:ConfirmBookingStatus.Confirmed,
                 Result.Receipt:not null},"Current complete policy и (пока) пустая D3 книга должны дать запись.");
             var existing=accepted.Result.Receipt!.Value;
+            stage="D5 service offers after booking";
+            await services.Offers.AfterAsync(a, b, offers, ct);
             var onlyPair=new Counts(1,1,2,2,1);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
 
