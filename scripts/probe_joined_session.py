@@ -1,5 +1,6 @@
 """D2: связанная D1/D2/C7 авторизация над собственным пустым PG18, без транспорта."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -238,12 +239,7 @@ def run_proof(db, dotnet, *, restored=False, profiles=False):
     if profiles:
         logins = (*LOGIN, *PROFILE_ROLES)
         mode = "--joined-profile-session"
-    identities = quoted_roles(logins)
-    passwords = [secrets.token_hex(24) for _ in logins]
-    try:
-        bootstrap(db, "одноразовые LOGIN только после сверки", "BEGIN;" + "".join(
-            f"ALTER ROLE {role} LOGIN PASSWORD '{password}'; GRANT CONNECT ON DATABASE migo_stand TO {role};"
-            for role,password in zip(logins,passwords,strict=True)) + "COMMIT;")
+    with temporary_logins(db, logins) as passwords:
         result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, mode, db.socket], cwd=ROOT, env=db.env,
                                 input="\n".join([*passwords, db.owner_password])+"\n",
                                 text=True, capture_output=True, timeout=26)
@@ -251,6 +247,17 @@ def run_proof(db, dotnet, *, restored=False, profiles=False):
                            and len(line)<=230), "без безопасного сообщения")
         require(result.returncode == 0, f"D2 не подтверждён (код {result.returncode}): {diagnostic}")
         print("\n".join(verified_evidence(result.stdout, restored=restored, profiles=profiles)), flush=True)
+
+
+@contextmanager
+def temporary_logins(db, logins):
+    identities = quoted_roles(logins)
+    passwords = [secrets.token_hex(24) for _ in logins]
+    try:
+        bootstrap(db, "одноразовые LOGIN только после сверки", "BEGIN;" + "".join(
+            f"ALTER ROLE {role} LOGIN PASSWORD '{password}'; GRANT CONNECT ON DATABASE migo_stand TO {role};"
+            for role,password in zip(logins,passwords,strict=True)) + "COMMIT;")
+        yield passwords
     finally:
         bootstrap(db, "закрытие временных D2 LOGIN", "BEGIN;" + "".join(
             f"ALTER ROLE {role} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {role};"
@@ -260,6 +267,28 @@ def run_proof(db, dotnet, *, restored=False, profiles=False):
                 AND (rolcanlogin OR rolpassword IS NOT NULL OR has_database_privilege(oid,'migo_stand','CONNECT')))
                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({identities}));
         """) == "t", "LOGIN или физическая сессия D2 осталась.")
+
+
+PROFILE_COPY_EVIDENCE = (
+    "Joined session D2: restored client reads A1 and B1 at distinct times after reissue, A2 and mismatched contexts denied.",
+    "Joined session D2: restored coach reads A1 only, A2 and both revoked B1 assignments denied.",
+    "Joined session D2: restored profile pools remain distinct and clean after A to B to A reuse.",
+)
+
+
+def read_restored_profiles(db, dotnet):
+    # The restored copy is already verified. Only these three read-only roles get a temporary login.
+    with temporary_logins(db, ("migo_probe_resolver", CLIENT, COACH_READER)) as passwords:
+        result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--joined-restored-profiles", db.socket],
+                                cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
+                                text=True, capture_output=True, timeout=26)
+        if result.returncode:
+            stage = next((name for name in ("connections", "client", "coach", "cleanup")
+                          if result.stderr.strip() == f"D2 restored profile failure: {name}"), "child")
+            raise RuntimeError(f"D2 restored profiles failed at {stage}.")
+        require(tuple(result.stdout.splitlines()) == PROFILE_COPY_EVIDENCE and not result.stderr,
+                "Invalid D2 restored profile evidence.")
+    print("\n".join(PROFILE_COPY_EVIDENCE), flush=True)
 
 
 def exercise(db, contract, dotnet):
@@ -301,7 +330,7 @@ def exercise_profiles(db, contract, dotnet):
     run_proof(db, dotnet, profiles=True)
     require(manifest_matches(db, contract), "Права профилей изменились после закрытия входа.")
     verify(db)
-    restore_profiles(db, contract, verify)
+    restore_profiles(db, contract, verify, lambda target: read_restored_profiles(target, dotnet))
 
 
 def run_stand_case(args, *, profiles):

@@ -152,7 +152,7 @@ class ProfileRestoreTests(unittest.TestCase):
             with self.subTest(table=table, index=index), patch.object(restore, "bootstrap", return_value=json.dumps(data)), \
                     patch.object(restore, "restored_copy") as copy:
                 with self.assertRaises(RuntimeError) as caught:
-                    restore.restore_profiles(None, profiles(), Mock())
+                    restore.restore_profiles(None, profiles(), Mock(), Mock())
                 self.assertNotIn("test-sentinel", str(caught.exception))
                 copy.assert_not_called()
 
@@ -203,25 +203,53 @@ class ProfileRestoreTests(unittest.TestCase):
         with patch.object(restore, "bootstrap", return_value=json.dumps(data)), self.assertRaises(RuntimeError):
             restore.verify_copy(None, expected, profiles=True)
 
-    def test_verify_both_clusters_without_runtime_probe(self):
+    def test_only_readers_run_on_verified_copy_and_both_clusters_are_compared(self):
         source, target = object(), object()
-        verify = Mock()
+        trace = Mock()
+        trace.snapshot.return_value = snapshot()
         with patch.object(restore, "restored_copy", return_value=nullcontext(target)), \
-                patch.object(restore, "snapshot", return_value=snapshot()) as read, \
+                patch.object(restore, "snapshot", trace.snapshot), \
                 patch.object(joined, "run_proof") as run, patch("builtins.print"):
-            restore.restore_profiles(source, profiles(), verify)
-        self.assertEqual([call(target, restored=True), call(source, restored=False)], verify.call_args_list)
-        self.assertEqual([call(source, profiles=True), call(target, profiles=True),
-                          call(source, profiles=True)], read.call_args_list)
+            restore.restore_profiles(source, profiles(), trace.verify, trace.read)
+        self.assertEqual([
+            call.snapshot(source, profiles=True),
+            call.verify(target, restored=True), call.snapshot(target, profiles=True),
+            call.read(target),
+            call.verify(target, restored=True), call.snapshot(target, profiles=True),
+            call.verify(source, restored=False), call.snapshot(source, profiles=True),
+        ], trace.mock_calls)
         run.assert_not_called()
+
+    def test_role_rejection_prevents_read_and_read_failure_still_checks_closure(self):
+        target = object()
+        for bad_roles in (True, False):
+            verify = Mock(side_effect=RuntimeError("contract") if bad_roles else None)
+            probe = Mock(side_effect=RuntimeError("read"))
+            with self.subTest(bad_roles=bad_roles), \
+                    patch.object(restore, "restored_copy", return_value=nullcontext(target)), \
+                    patch.object(restore, "snapshot", return_value=snapshot()) as read, \
+                    patch("builtins.print") as output:
+                with self.assertRaisesRegex(RuntimeError, "^contract$" if bad_roles else "^read$"):
+                    restore.restore_profiles(object(), profiles(), verify, probe)
+                if bad_roles:
+                    probe.assert_not_called()
+                    self.assertEqual(read.call_count, 1)
+                else:
+                    probe.assert_called_once_with(target)
+                    self.assertEqual([call(target, restored=True)] * 2, verify.call_args_list)
+                    self.assertEqual(read.call_count, 3)
+                output.assert_not_called()
 
     def test_drift_in_copy_or_source_fails_before_success(self):
         original = snapshot()
         changed = {**original, restore.PROFILE_SEQUENCES[1]: [3, True]}
-        for states in ([original, changed], [original, original, changed]):
+        for index in range(1, 4):
+            states = [original] * index + [changed]
+            probe = Mock()
             with self.subTest(count=len(states)), patch.object(restore, "snapshot", side_effect=states), \
                     patch.object(restore, "restored_copy", return_value=nullcontext(object())), \
                     patch("builtins.print") as output:
                 with self.assertRaisesRegex(RuntimeError, "^D2 recovery changed"):
-                    restore.restore_profiles(object(), profiles(), Mock())
+                    restore.restore_profiles(object(), profiles(), Mock(), probe)
+                self.assertEqual(probe.call_count, int(index > 1))
                 output.assert_not_called()

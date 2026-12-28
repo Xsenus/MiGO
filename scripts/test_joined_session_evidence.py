@@ -63,7 +63,7 @@ class JoinedSessionEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "duplicate evidence phase"):
             self.run_child([*base, base[1]], profiles=False)
 
-    def test_recovery_never_starts_profile_readers(self):
+    def test_base_recovery_cannot_run_the_full_profile_setup(self):
         with patch.object(joined, "bootstrap") as sql, patch.object(joined.subprocess, "run") as process:
             with self.assertRaises(RuntimeError):
                 joined.run_proof(None, "synthetic-dotnet", profiles=True, restored=True)

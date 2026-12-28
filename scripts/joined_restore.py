@@ -144,13 +144,19 @@ def restore_joined(source, contract, dotnet, verify_contract, run_proof):
           flush=True)
 
 
-def restore_profiles(source, contract, verify):
-    """Cold copy only. Do not grant LOGIN, call a reader or recreate fixture rows."""
+def restore_profiles(source, contract, verify, read_profiles):
+    """Verify the cold copy first, read with three temporary roles and verify closure."""
     expected = snapshot(source, profiles=True)
     with restored_copy(source, contract) as target:
         verify(target, restored=True)
         verify_copy(target, expected, profiles=True)
+        try:
+            read_profiles(target)
+        finally:
+            # Even a failed read must leave roles closed and persistent data intact.
+            verify(target, restored=True)
+            verify_copy(target, expected, profiles=True)
         verify(source, restored=False)
         verify_copy(source, expected, profiles=True)
     print("Joined profile recovery: client and coach bindings, assignments, sequences and policies "
-          "preserved in a separate PG18 copy without application logins. Copy removed.", flush=True)
+          "preserved after read-only requests. Logins closed and separate PG18 copy removed.", flush=True)
