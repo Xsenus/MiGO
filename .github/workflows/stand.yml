@@ -67,6 +67,8 @@ on:
       - 'scripts/test_joined_restore.py'
       - 'scripts/probe_booking_ledger.py'
       - 'scripts/probe_booking_confirm.py'
+      - 'scripts/confirm_effects.py'
+      - 'scripts/test_booking_confirm_restore.py'
       - 'scripts/probe_effective_availability.py'
       - 'scripts/probe_booking_hold.py'
       - 'scripts/probe_booking_promotion.py'
