@@ -269,6 +269,9 @@ async function scenario(engine,width,index) {
       assert(await confirm.evaluate(el=>el.clientHeight<parseFloat(getComputedStyle(el).lineHeight)*2+20));
       await p.evaluate(()=>document.documentElement.style.removeProperty("font-size"));
     }
+    // The filter must not replace the independently selected 12:00 court 2 slot.
+    await byCourt.selectOption("3");
+    await byHour.selectOption("10:00");
     await toggle.focus();
     await p.keyboard.press("Tab");
     await expect(byCourt).toBeFocused();
@@ -277,6 +280,41 @@ async function scenario(engine,width,index) {
     await p.keyboard.press("Shift+Tab");
     await expect(byCourt).toBeFocused();
     await p.keyboard.press("Shift+Tab");
+    await expect(toggle).toBeFocused();
+    // Exercise both native summary activation keys from the real Tab path.
+    for (const [closeKey, openKey] of [["Space","Enter"], ["Enter","Space"]]) {
+      await p.keyboard.press(closeKey);
+      await expect(week).toHaveJSProperty("open",false);
+      await expect(toggle).toBeFocused();
+      await expect(rows).toHaveCount(0);
+      await expect(byCourt).toHaveCount(0);
+      await expect(byHour).toHaveCount(0);
+      if (closeKey==="Space") await capture("folded");
+      await p.keyboard.press(openKey);
+      await expect(week).toHaveJSProperty("open",true);
+      await expect(toggle).toBeFocused();
+      await expect(rows).toHaveCount(dayCopy.length);
+      for (const [i,[iso]] of dayCopy.entries()) {
+        const time=rows.nth(i).locator("time");
+        await expect(time).toBeVisible();
+        await expect(time).toHaveAttribute("datetime",iso);
+      }
+      await expect(byCourt).toHaveValue("3");
+      await expect(byHour).toHaveValue("10:00");
+      await expect(rows.nth(3)).toContainText("10:00–11:00 · Корт 3");
+      await expect(dates.nth(3)).toBeChecked();
+      await expect(slot("12:00",2)).toBeChecked();
+      await expect(p.locator("select[name=record-court]")).toHaveValue("2");
+      assert.equal(requests.length,reads);
+      assert.deepEqual(writes,[]);
+      if (openKey==="Enter") await capture("reopened");
+      await p.keyboard.press("Tab");
+      await expect(byCourt).toBeFocused();
+      await p.keyboard.press("Shift+Tab");
+      await expect(toggle).toBeFocused();
+    }
+    await byCourt.selectOption("");
+    await byHour.selectOption("");
     await expect(toggle).toBeFocused();
     await p.keyboard.press("Tab");
     await expect(byCourt).toBeFocused();
