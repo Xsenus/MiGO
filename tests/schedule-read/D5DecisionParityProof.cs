@@ -18,7 +18,7 @@ internal static class D5DecisionParityProof
         NpgsqlConnection publisher,NpgsqlConnection observer,VerifiedVenueCalendarContext a,VerifiedVenueCalendarContext b,
         LocalDay a1,LocalDay a2,LocalDay b1,CancellationToken ct)
     {
-        await PublishAsync(publisher,a1,5,Edition.Normal,ct);
+        await PublishAsync(publisher,a1,6,Edition.Normal,ct);
         await PublishAsync(publisher,a2,5,Edition.SplitOpening,ct);
         await SeedCapacityAsync(publisher,b1,ct);
         var baseline=await ImageAsync(observer,ct);
@@ -48,7 +48,7 @@ internal static class D5DecisionParityProof
         await Match(a,a1,coachEdge,AvailabilityDecision.Eligible,"half-open coach edge with no buffer");
         await Match(a,a1,coachEdge with{Coach=new ConfirmResource(Coach,0,1)},
             AvailabilityDecision.Break,"second resource buffer denies full pair");
-        await PublishAsync(publisher,a1,6,Edition.IncompleteCoach,ct);
+        await PublishAsync(publisher,a1,7,Edition.IncompleteCoach,ct);
         await Match(a,a1,Demand(a1,Court,a1.Start.AddHours(9),a1.Start.AddHours(10),paired:true),
             AvailabilityDecision.Occupied,"ordinary D5 returns first blocking court before incomplete coach");
         await Match(a,a1,coachEdge,AvailabilityDecision.Unavailable,"incomplete coach when court is still eligible");

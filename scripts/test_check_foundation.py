@@ -41,6 +41,15 @@ class FoundationTest(unittest.TestCase):
     def test_valid_files(self):
         self.assertEqual("", self.errors())
 
+    def test_progress_entry_belongs_below_the_table_header(self):
+        heading = "# Журнал работы\n\n"
+        table = "| ID | Статус | Что сделано |\n|---|---|---|\n"
+        entry = "| MIGO-001 | на проверке | тест |\n"
+        self.write("docs/PROGRESS.md", heading + entry + "\n" + table)
+        self.assertIn("entry before progress table header", self.errors())
+        self.write("docs/PROGRESS.md", heading + table + entry)
+        self.assertEqual("", self.errors())
+
     def test_duplicate_id(self):
         self.write("docs/ROADMAP.md", "- [ ] **MIGO-001** a\n- [ ] **MIGO-001** b")
         self.assertIn("unique IDs", self.errors())

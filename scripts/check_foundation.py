@@ -115,6 +115,9 @@ def check(root, tracked):
     if (root / ROADMAP).is_file() and (root / PROGRESS).is_file():
         roadmap = (root / ROADMAP).read_text(encoding="utf-8")
         progress = (root / PROGRESS).read_text(encoding="utf-8")
+        header = re.search(r"^\|\s*ID\s*\|\s*Статус\s*\|", progress, re.M)
+        if header and re.search(r"^\|\s*MIGO-", progress[:header.start()], re.M):
+            errors.append("docs/PROGRESS.md: task entry before progress table header")
         errors.extend(check_roadmap(roadmap, progress))
     return errors
 

@@ -1,0 +1,113 @@
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.Pricing;
+
+namespace MiGO.Schedule.ReadProbe;
+
+internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBookingAvailability gate,
+    BookingSelectionRequest choice)
+{
+    private sealed class Clock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private readonly ServicePriceOffer.Reader reader = new(calendar, gate, new Clock(choice.Start.AddHours(-2)));
+    private readonly DateTimeOffset deadline = choice.Start.AddHours(-1);
+
+    internal async ValueTask<long?> PreviewAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
+        (await reader.IssueAsync(context, choice, Terms(context, true), deadline, ct))?.Price.MinorUnits;
+
+    internal async Task CheckPricesAsync(ServiceBooking booking, VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b, bool occupied, CancellationToken ct)
+    {
+        var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
+        var planA = Extended(a, true);
+        var planB = Extended(b, false);
+        var left = await prices.IssueAsync(a, choice, 5, 30, planA, deadline, ct);
+        var right = await prices.IssueAsync(b, choice, 5, 30, planB, deadline, ct);
+        long[] expected = occupied ? [1350] : [1100, 1350, 1350];
+        if (left is null || right is not { Length: 5 } ||
+            !left.Select(s => s.Offer.Price.MinorUnits).SequenceEqual(expected) ||
+            right.Any(s => s.Offer.Price.MinorUnits != 1800) ||
+            left.Concat(right).Select(s => s.Offer.Price.Id).Distinct().Count() != left.Length + right.Length ||
+            await prices.IssueAsync(a, choice, 5, 30, planB, deadline, ct) is not null ||
+            await prices.IssueAsync(b, choice, 5, 30, Terms(b, false), deadline, ct) is not null)
+            throw new ProofFailure("Prices were mixed across starts, missing rates or clubs.");
+
+        var picked = left[^1];
+        var selection = choice with { Start = picked.Slot.Start };
+        var claim = Claim(picked.Offer);
+        if (await picked.CheckAsync(reader, a, selection, planA, claim, ct) != picked.Offer ||
+            await picked.CheckAsync(reader, a, selection with { Start = selection.Start.ToUniversalTime() },
+                planA, claim, ct) is not null ||
+            await picked.CheckAsync(reader, b, selection, planB, claim, ct) is not null)
+            throw new ProofFailure("Displayed time, operator or offer failed verification.");
+        if (occupied)
+            Console.WriteLine("D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection.");
+
+        ServicePriceTerms Extended(VerifiedVenueCalendarContext context, bool split)
+        {
+            var terms = Terms(context, split);
+            var rates = terms.Version.Rates.ToArray();
+            var last = rates[^1];
+            rates[^1] = last with { Window = last.Window with { End = choice.Start.AddMinutes(165) } };
+            var tariff = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX", rates)
+                ?? throw new ProofFailure("Invalid page tariff.");
+            return terms with { Version = tariff };
+        }
+    }
+
+    internal async Task<(ServicePriceOffer A, ServicePriceOffer B)> BeforeAsync(VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b, CancellationToken ct)
+    {
+        var planA = Terms(a, true);
+        var planB = Terms(b, false);
+        var left = await reader.IssueAsync(a, choice, planA, deadline, ct);
+        var right = await reader.IssueAsync(b, choice, planB, deadline, ct);
+        if (left is not { Price.MinorUnits: 1100, Price.BasePrice.Slices.Count: 2 } ||
+            right is not { Price.MinorUnits: 1800, Price.BasePrice.Slices.Count: 1 } ||
+            left.Price.Id == right.Price.Id || left.Price.Window != right.Price.Window ||
+            left.Price.Window.End - left.Price.Window.Start != TimeSpan.FromMinutes(45) ||
+            await reader.CheckAsync(a, choice, planA, left, Claim(left), ct) != left ||
+            await reader.CheckAsync(b, choice, planB, left, Claim(left), ct) is not null ||
+            await reader.CheckAsync(a, choice, planA, left, Claim(right), ct) is not null ||
+            await reader.IssueAsync(a with { RegisteredPublicId = b.RegisteredPublicId },
+                choice, planA, deadline, ct) is not null ||
+            await reader.CheckAsync(a with { Session = a.Session with { SessionId = b.Session.SessionId } },
+                choice, planA, left, Claim(left), ct) is not null ||
+            await reader.IssueAsync(b, choice, planA, deadline, ct) is not null)
+            throw new ProofFailure("Service offer scope, pricing or claim mismatch.");
+        return (left, right);
+    }
+
+    internal async Task AfterAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        (ServicePriceOffer A, ServicePriceOffer B) offers, CancellationToken ct)
+    {
+        if (await reader.CheckAsync(a, choice, Terms(a, true), offers.A, Claim(offers.A), ct) is not null ||
+            await reader.IssueAsync(a, choice, Terms(a, true), deadline, ct) is not null ||
+            await reader.CheckAsync(b, choice, Terms(b, false), offers.B, Claim(offers.B), ct) != offers.B ||
+            offers.A.Price.MinorUnits != 1100)
+            throw new ProofFailure("A quote must not reserve resources, follow another club or be overwritten.");
+        Console.WriteLine("D5 service offers: 45 play minutes, A 1100, B 1800, foreign claim denied, occupied A declined, B still eligible, no write.");
+    }
+
+    private static QuoteClaim Claim(ServicePriceOffer offer) =>
+        new(offer.Price.Id, offer.Price.Window, offer.Price.Currency, offer.Price.MinorUnits);
+
+    private ServicePriceTerms Terms(VerifiedVenueCalendarContext context, bool split)
+    {
+        var session = context.Session.Scope;
+        var scope = new TariffScope(session.TenantId, choice.Venue, Guid.Parse("40000000-0000-0000-0000-000000000024"));
+        var start = choice.Start;
+        var edge = start.AddMinutes(25);
+        var end = start.AddMinutes(45);
+        // No rates exist for either preparation interval. Charging them would make both offers unavailable.
+        HourlyRate[] rates = split
+            ? [new(new(start, edge), 1200), new(new(edge, end), 1800)]
+            : [new(new(start, end), 2400)];
+        var tariff = TariffVersion.Create(scope, Guid.Parse("40000000-0000-0000-0000-000000000025"), "XXX", rates)
+            ?? throw new ProofFailure("Invalid fixture tariff.");
+        return new(new(scope, session.AccountId), choice.Service, choice.Court, choice.Coach, tariff);
+    }
+}

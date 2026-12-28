@@ -105,8 +105,8 @@ internal static partial class MoveReceiptProof
             await VerifyIndependentAsync(b1, expectsB);
 
             // Это новая команда под явным ключом, не автоматическая перепосылка неизвестного исхода.
-            var (applied, succeeded) = await ObserveNewAsync(command);
             var receipt = new VenueBookingMoveReceipt(Booking, B1Old, 5);
+            var (applied, succeeded) = await RaceAsync();
             Expect(applied, VenueBookingMoveStatus.Committed, VenueBookingMovePhase.Committed, receipt);
             Require(succeeded.Xid != aborted.Xid && succeeded.Xid != expired.Xid && succeeded.BackendPid == aborted.BackendPid,
                 "Новая команда не получила новый XID на том же физическом backend.");
@@ -122,7 +122,8 @@ internal static partial class MoveReceiptProof
             Console.WriteLine("Persistent receipt 105-05C7: four rows share one PostgreSQL PID/XID; " +
                 "pending invisible to independent scoped LOGIN, server rejected COMMIT rolls back all, " +
                 "actual session expiry after all four writes yields PostWriteAccessDenied and full rollback, " +
-                "one fresh COMMIT, no effect on replay/reconcile/stale/FK/revocation, RLS and durable dedup verified.");
+                "one fresh COMMIT, three concurrent writers waited; exact replay, intent conflict and stale revision verified, " +
+                "no extra effects, RLS and durable dedup verified.");
             return 0;
 
             async Task VerifyIndependentAsync(Snapshot expect, Transition[] transitions)
@@ -136,8 +137,85 @@ internal static partial class MoveReceiptProof
                 await RequireReaderScopeAsync(read, B, V1, transitions, ct);
             }
 
+            async Task<(ObservedVenueBookingMove, VenueBookingPendingAttempt)> RaceAsync()
+            {
+                // Один пул на участника. Иначе MaxPoolSize=1 сериализует запросы ещё до PostgreSQL.
+                await using var replayPool = NewPool();
+                await using var conflictPool = NewPool();
+                await using var stalePool = NewPool();
+                var replay = await PrepareAsync(replayPool);
+                var conflict = await PrepareAsync(conflictPool);
+                var rival = await PrepareAsync(stalePool);
+                int[] pids = [replay.Pid, conflict.Pid, rival.Pid];
+                Require(pids.Distinct().Count() == 3 && !pids.Contains(writePid),
+                    "Для четырёх команд нужны разные физические соединения.");
+                var otherSession = Context("fixture-b", B, Account, 7);
+                var changed = command with { Item = Item(6) };
+                var competing = changed with { Key = "fixture-c7-competing" };
+                // CAS с устаревшей версией не дойдёт до проверки FK. Подтверждаем цель независимо.
+                await using (var target = new NpgsqlCommand("""
+                    SELECT EXISTS (SELECT FROM migo_c1_read.booking_item
+                                   WHERE tenant_id=@tenant AND venue_id=@venue AND id=@item)
+                    """, observe))
+                {
+                    target.Parameters.AddWithValue("tenant", B);
+                    target.Parameters.AddWithValue("venue", V1);
+                    target.Parameters.AddWithValue("item", changed.Item);
+                    Require(changed.Item != b1.Item && changed.Item != command.Item &&
+                            await target.ExecuteScalarAsync(ct) is true,
+                        "Для конкурирующего переноса нужна другая допустимая цель в B1.");
+                }
+                Task<ObservedVenueBookingMove>[] waiting = [];
+                ObservedVenueBookingMove[] results;
+                (ObservedVenueBookingMove Applied, VenueBookingPendingAttempt Pending) winner;
+                try
+                {
+                    winner = await ObserveNewAsync(command, whilePending: async gateCt =>
+                    {
+                        // У ожидающих команд свой срок. Они должны пережить выход из callback победителя.
+                        waiting = [
+                            replay.Api.MoveObservedAsync(otherSession, command, ct).AsTask(),
+                            conflict.Api.MoveObservedAsync(b, changed, ct).AsTask(),
+                            rival.Api.MoveObservedAsync(b, competing, ct).AsTask(),
+                        ];
+                        await RequireMoveWaitersAsync(observe, writePid, pids, waiting, gateCt);
+                    });
+                }
+                finally
+                {
+                    // Владелец первым освобождает блокировку при COMMIT или откате. Закрываем пулы после всех запросов.
+                    results = await Task.WhenAll(waiting);
+                }
+
+                Require(results.Length == 3, "Не запущены все три конкурирующие команды.");
+                Expect(results[0], VenueBookingMoveStatus.Committed, VenueBookingMovePhase.Replayed, receipt);
+                Expect(results[1], VenueBookingMoveStatus.Unavailable, VenueBookingMovePhase.IntentConflict);
+                Expect(results[2], VenueBookingMoveStatus.Unavailable, VenueBookingMovePhase.ExpectedVersionRejected);
+                Require(replay.Ef.Started == 0 && conflict.Ef.Started == 0 && rival.Ef.Started == 1 &&
+                        rival.Ef.LastEvidence is { Affected: 0 } lost && lost.Server.BackendPid == rival.Pid &&
+                        lost.Server.Xid != winner.Pending.Xid,
+                    "Повтор и конфликт ключа не должны писать, а отдельный устаревший CAS должен затронуть ноль строк.");
+                Require(await PersistentBookingMoveProof.CleanWriterAsync(replayPool, socket.Run, ct) == replay.Pid &&
+                        await PersistentBookingMoveProof.CleanWriterAsync(conflictPool, socket.Run, ct) == conflict.Pid &&
+                        await PersistentBookingMoveProof.CleanWriterAsync(stalePool, socket.Run, ct) == rival.Pid,
+                    "После конкурентных команд нужны те же три соединения с пустым контекстом.");
+                await UnknownAsync(rival.Api, b, competing, ct);
+                return winner;
+
+                NpgsqlDataSource NewPool() =>
+                    PersistentBookingMoveProof.Source(socket, "migo_c2_writer", credentials[1]!, proveNoReset: true);
+
+                async Task<(PostgresVenueBookingMove Api, StandEfBookingCas Ef, int Pid)> PrepareAsync(NpgsqlDataSource pool)
+                {
+                    var cas = new StandEfBookingCas(collectEvidence: true);
+                    return (new(resolver, pool, cas, VenueSessionAuthority.LegacyFixture), cas,
+                        await PersistentBookingMoveProof.CleanWriterAsync(pool, socket.Run, ct));
+                }
+            }
+
             async Task<(ObservedVenueBookingMove, VenueBookingPendingAttempt)> ObserveNewAsync(
-                VenueBookingMoveCommand intent, VerifiedVenueCalendarContext? context = null, DateTime? expires = null)
+                VenueBookingMoveCommand intent, VerifiedVenueCalendarContext? context = null, DateTime? expires = null,
+                Func<CancellationToken, Task>? whilePending = null)
             {
                 VenueBookingPendingAttempt? observed = null;
                 var result = await move.MoveObservedAsync(context ?? b, intent, ct, async (pending, gateCt) =>
@@ -146,6 +224,8 @@ internal static partial class MoveReceiptProof
                             effect.LastEvidence is { Affected: 1 } ef && pending == ef.Server,
                         "EF CAS, receipt, audit и outbox не подтверждены в одном XID.");
                     observed = pending;
+                    if (whilePending is not null)
+                        await whilePending(gateCt);
                     await VerifyIndependentAsync(b1, expectsB);
                     if (expires is { } cutoff)
                         await ObserveActualExpiryAsync(observe, cutoff, gateCt);
@@ -165,6 +245,40 @@ internal static partial class MoveReceiptProof
             Console.Error.WriteLine($"Persistent receipt: {(error is ProofFailure failure ? failure.Message : error.GetType().Name)}.");
             return 1;
         }
+    }
+
+    private static async Task RequireMoveWaitersAsync(NpgsqlConnection observer, int holder, int[] pids,
+        Task[] commands, CancellationToken ct)
+    {
+        // Проверяем всех ожидающих в одном снимке, независимо от порядка их входа в очередь.
+        await using var q = new NpgsqlCommand("""
+            SELECT count(DISTINCT pid) = cardinality(@pids)
+            FROM pg_catalog.pg_locks
+            WHERE pid = ANY(@pids) AND NOT granted AND locktype='advisory' AND mode='ExclusiveLock'
+              AND classid=184161052 AND objsubid=2
+              AND objid::bigint=(pg_catalog.hashtext(@tenant)::bigint & 4294967295)
+              AND @holder=ANY(pg_catalog.pg_blocking_pids(pid))
+            """, observer);
+        q.Parameters.AddWithValue("pids", pids);
+        q.Parameters.AddWithValue("tenant", B.ToString("D"));
+        q.Parameters.AddWithValue("holder", holder);
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        watch.CancelAfter(TimeSpan.FromSeconds(2));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(16));
+        try
+        {
+            while (!commands.Any(task => task.IsCompleted))
+            {
+                if (await q.ExecuteScalarAsync(watch.Token) is true)
+                    return;
+                await timer.WaitForNextTickAsync(watch.Token);
+            }
+        }
+        catch (OperationCanceledException) when (watch.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new ProofFailure("Не подтверждено одновременное ожидание трёх команд на блокировке клуба B.");
+        }
+        throw new ProofFailure("Команда завершилась до подтверждения ожидания в PostgreSQL.");
     }
 
     private static async Task<DateTime> CreateExpiringSessionAsync(NpgsqlConnection observe, Guid session, CancellationToken ct)

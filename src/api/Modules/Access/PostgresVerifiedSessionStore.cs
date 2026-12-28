@@ -1,4 +1,3 @@
-using System.Data;
 using Npgsql;
 
 namespace MiGO.Api.Modules.Access;
@@ -33,17 +32,12 @@ internal sealed class PostgresVerifiedSessionStore(NpgsqlDataSource reader)
         try
         {
             await using var c = await reader.OpenConnectionAsync(token);
-            await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
+            await using var attempt = await PostgresAccessAttempt.BeginAsync(c, verified.Scope, VenueSessionAuthority.Durable, token);
+            var tx = attempt.Transaction;
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", c, tx))
                 await readOnly.ExecuteNonQueryAsync(token);
-            await using (var bind = new NpgsqlCommand("""
-                SELECT set_config('migo.tenant_id', @tenant, true), set_config('migo.session_subject_id', @subject, true)
-                """, c, tx))
-            {
-                bind.Parameters.AddWithValue("tenant", verified.Scope.TenantId.ToString("D"));
-                bind.Parameters.AddWithValue("subject", verified.Scope.AccountId.ToString("D"));
-                await bind.ExecuteNonQueryAsync(token);
-            }
+            if (!await attempt.BindAsync(verified.Scope, token))
+                return SessionVerification.Unavailable;
 
             await using var query = new NpgsqlCommand("SELECT EXISTS (" + CurrentRowsSql + ")", c, tx);
             query.Parameters.AddWithValue("tenant", verified.Scope.TenantId);

@@ -1,0 +1,59 @@
+.channels { max-width: 39rem; margin: clamp(24px, 4vw, 48px) auto; padding: 0 0 16px; }
+.channels .disclaimer { margin: 0 0 20px; color: var(--muted); }
+.channels .actions { margin-bottom: 20px; }
+.channels .field select { width: 100%; }
+.settings, .login { max-width: 62rem; margin: clamp(24px, 5vw, 72px) auto; }
+.login { max-width: 32rem; }
+.heading { margin-bottom: 32px; }
+.heading p, .note, .actions span { color: var(--muted); font-size: .938rem; }
+.heading h1 { font-size: clamp(2rem, 5vw, 3rem); margin-top: 6px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 20px; }
+.grid fieldset, .login fieldset, .panel {
+  margin: 0;
+  min-inline-size: 0;
+  padding: clamp(16px, 3vw, 32px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+}
+.grid legend, .login legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 0;
+  font: 730 1.5rem/1.2 var(--display);
+  letter-spacing: -.025em;
+}
+.grid fieldset > *, .login fieldset > * { clear: both; }
+.grid p, .login fieldset p, .panel p { color: var(--muted); margin-block: 10px; }
+.grid .alert { font-weight: 650; color: var(--warn); }
+.item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-weight: 630;
+  padding: 12px 0;
+  cursor: pointer;
+  min-height: 52px;
+  border-bottom: 1px solid var(--line);
+}
+.item input { margin: 0; width: 22px; height: 22px; accent-color: var(--ring); flex-shrink: 0; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-block: 24px 4px; }
+.actions a { border-radius: 12px; }
+.actions span { margin-left: auto; }
+.note { margin-top: 24px; }
+.field { display: grid; gap: 6px; font-weight: 620; margin: 16px 0; }
+.field input {
+  border-radius: 12px;
+  border: 1px solid var(--frame);
+  padding: 10px 12px;
+  font: 650 1.375rem/1.4 var(--display);
+  min-width: 0;
+  letter-spacing: .16em;
+}
+.inbox { padding: 16px; background: var(--selected); border-radius: 12px; }
+.inbox strong { display: inline-block; font-size: 1.25rem; letter-spacing: .1em; margin-left: 8px; }
+@media (max-width: 32rem) {
+  .actions > :is(button,a) { width: 100%; }
+  .actions span { margin-left: 0; }
+}
