@@ -8,6 +8,7 @@ internal sealed class ConfirmationProfile
 {
     internal bool CheckSchedule { get; }
     internal bool RequireEffects { get; }
+    internal bool RequirePlacement => ReferenceEquals(this, Persisted);
 
     private ConfirmationProfile(bool schedule, bool audit) =>
         (CheckSchedule, RequireEffects) = (schedule, audit);

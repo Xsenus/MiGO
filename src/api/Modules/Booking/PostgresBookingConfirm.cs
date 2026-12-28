@@ -128,12 +128,23 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             long policyRevision = 0;
             if (profile.CheckSchedule)
             {
+                // A receipt belongs to a past intent. Only a new command selects resources from today's catalog.
+                if (profile.RequirePlacement &&
+                    !await BookingPlacement.MatchesAsync(c, tx, command.Window, authority, session.SessionId, ct))
+                    return new(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.AvailabilityRejected,
+                        AvailabilityDecision.Unavailable);
                 policy = new(c, tx);
                 var admitted = await policy.EvaluateAsync(scope.Scope.TenantId, command, authority, session.SessionId, ct);
                 if (admitted.Decision != AvailabilityDecision.Eligible)
+                {
+                    if (profile.RequirePlacement &&
+                        (!await BookingPlacement.MatchesAsync(c, tx, command.Window, authority, session.SessionId, ct) ||
+                         await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority))
+                        return Denied(ConfirmBookingPhase.PreWriteAccessDenied);
                     return new(new(admitted.Decision == AvailabilityDecision.Occupied
                         ? ConfirmBookingStatus.Busy : ConfirmBookingStatus.Unavailable),
                         ConfirmBookingPhase.AvailabilityRejected, admitted.Decision);
+                }
                 policyRevision = admitted.Revision;
                 if (!await policy.StillCurrentAsync(scope.Scope.TenantId, command.Venue, policyRevision, ct))
                     return Denied(ConfirmBookingPhase.AvailabilityChanged);
@@ -158,6 +169,9 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
                 await ExecuteAsync(c, tx, "SET CONSTRAINTS ALL IMMEDIATE", ct);
             if (pending is not null)
                 await pending(await ObservePendingAsync(c, tx, scope, command, receipt, ct), ct);
+            if (profile.RequirePlacement &&
+                !await BookingPlacement.MatchesAsync(c, tx, command.Window, authority, session.SessionId, ct))
+                return Denied(ConfirmBookingPhase.AvailabilityChanged);
             if (policy is not null && !await policy.StillCurrentAsync(scope.Scope.TenantId, command.Venue, policyRevision, ct))
                 return Denied(ConfirmBookingPhase.AvailabilityChanged);
             if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)

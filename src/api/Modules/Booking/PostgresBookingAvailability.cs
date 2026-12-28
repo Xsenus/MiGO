@@ -45,10 +45,16 @@ internal sealed class PostgresBookingAvailability(NpgsqlDataSource resolver, Npg
                 || !await ConfirmationAccess.LockWindowAsync(c, tx, scope, session.SessionId, authority, window, ct))
                 return AvailabilityDecision.Unavailable;
 
+            // Check the entire pair before even the first resource can reveal its schedule.
+            if (!await BookingPlacement.MatchesAsync(c, tx, window, authority, session.SessionId, ct))
+                return AvailabilityDecision.Unavailable;
+
             var policy = new PostgresEffectiveAvailability(c, tx);
             var result = await policy.EvaluateWindowAsync(tenant, window, authority, session.SessionId, ct);
             // Even a negative answer can disclose occupancy. Recheck after all waits.
-            if (result.Revision <= 0 || !await policy.StillCurrentAsync(tenant, window.Venue, result.Revision, ct)
+            if (result.Revision <= 0 ||
+                !await BookingPlacement.MatchesAsync(c, tx, window, authority, session.SessionId, ct)
+                || !await policy.StillCurrentAsync(tenant, window.Venue, result.Revision, ct)
                 || await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return AvailabilityDecision.Unavailable;
             await tx.RollbackAsync(ct);

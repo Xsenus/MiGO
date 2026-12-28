@@ -9,16 +9,16 @@ public sealed class ConfirmationProfileTests
     public void PersistedConfirmationRequiresScheduleAndAudit()
     {
         var policy = ConfirmationProfile.Resolve(ConfirmAvailabilityMode.Persisted);
-        Assert.True(policy is { CheckSchedule: true, RequireEffects: true });
+        Assert.True(policy is { CheckSchedule: true, RequireEffects: true, RequirePlacement: true });
     }
 
     [Fact]
     public void StandProfilesAreExplicitAndNeverDisableBothChecks()
     {
         Assert.True(ConfirmationProfile.Resolve(ConfirmAvailabilityMode.D4FixtureOnly)
-            is { CheckSchedule: false, RequireEffects: true });
+            is { CheckSchedule: false, RequireEffects: true, RequirePlacement: false });
         Assert.True(ConfirmationProfile.Resolve(ConfirmAvailabilityMode.D6CompanionOnly)
-            is { CheckSchedule: true, RequireEffects: false });
+            is { CheckSchedule: true, RequireEffects: false, RequirePlacement: false });
         foreach (var mode in Enum.GetValues<ConfirmAvailabilityMode>())
         {
             var profile = ConfirmationProfile.Resolve(mode);

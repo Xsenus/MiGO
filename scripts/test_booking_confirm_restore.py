@@ -270,6 +270,44 @@ class ConfirmRecoveryTest(TestCase):
         self.message.assert_not_called()
 
 
+class TypedPlacementTest(TestCase):
+    def setUp(self):
+        self.base = json.loads(d5.MANIFEST.read_text(encoding="utf-8"))
+        self.env = self.enterContext(patch.dict(d5.os.environ, {
+            "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "Xsenus/MiGO",
+            "GITHUB_WORKFLOW": "Stand", "GITHUB_EVENT_NAME": "pull_request",
+        }))
+
+    def test_exact_overlay_preserves_enrolled_fixture(self):
+        expected = deepcopy(self.base)
+        signature = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
+        for role in ("readerGuard", "writerOverlay"):
+            expected[role]["execute"].append(signature)
+        expected["readerGuard"]["select"]["migo_catalog.resource_venue"] += " kind"
+        self.assertEqual(d5.typed_contract(self.base), expected)
+        self.assertEqual(self.base, json.loads(d5.MANIFEST.read_text(encoding="utf-8")))
+        self.assertNotIn("migo_catalog.resource_venue", expected["writerOverlay"]["select"])
+
+    def test_no_extra_grants_outside_ephemeral_stand(self):
+        for key in ("GITHUB_ACTIONS", "GITHUB_REPOSITORY", "GITHUB_WORKFLOW", "GITHUB_EVENT_NAME"):
+            with self.subTest(key=key), patch.dict(d5.os.environ, {key: "another"}), patch.object(d5, "bootstrap") as sql:
+                with self.assertRaises(RuntimeError):
+                    d5.install_placement(object())
+                sql.assert_not_called()
+
+    def test_only_the_two_existing_roles_participate(self):
+        with patch.object(d5, "bootstrap") as sql:
+            d5.install_placement(object())
+        sql.assert_called_once()
+        ddl = " ".join(sql.call_args.args[2].lower().split())
+        self.assertIn("grant select (kind) on migo_catalog.resource_venue to migo_d5_reader_guard", ddl)
+        self.assertIn("grant execute on function migo_d5_bridge.matches_placement", ddl)
+        self.assertIn("owner to migo_d5_reader_guard", ddl)
+        self.assertNotIn("grant select (kind) on migo_catalog.resource_venue to migo_d4_writer", ddl)
+        for forbidden in ("create role", "alter role", "grant connect", "grant insert", "grant update"):
+            self.assertNotIn(forbidden, ddl)
+
+
 class RestoredAvailabilityReadTest(TestCase):
     def setUp(self):
         self.env = self.enterContext(patch.dict(d5.os.environ, {
@@ -278,7 +316,7 @@ class RestoredAvailabilityReadTest(TestCase):
         }))
         self.db = SimpleNamespace(socket="fixture-socket", env={})
         self.run = self.enterContext(patch.object(d5.subprocess, "run",
-            return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 26 exact decisions on one clean backend.\n",
+            return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -343,7 +381,8 @@ class RestoredAvailabilityReadTest(TestCase):
         self.assert_closed()
 
     def test_reject_partial_or_noisy_proof_with_finally_cleanup(self):
-        for field, value in (("returncode", 2), ("stdout", ""), ("stderr", "private diagnostics")):
+        for field, value in (("returncode", 2), ("stdout", ""), ("stderr", "private diagnostics"),
+                             ("stdout", "D5 advisory: 26 exact decisions on one clean backend.\n")):
             with self.subTest(field=field), patch.object(self.run.return_value, field, value):
                 with self.assertRaises(RuntimeError) as error:
                     d5.read_restored(self.db, "dotnet")
