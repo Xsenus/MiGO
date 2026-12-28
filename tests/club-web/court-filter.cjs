@@ -201,6 +201,8 @@ async function scenario(engine, width, index) {
     await expect(warning).toBeFocused();
     await selections("1","confirmed","5");
     await expect(rows).toHaveCount(0);
+    const week = region.locator("[data-record-week]");
+    await expect(week.locator("summary")).toHaveText("Записи за неделю · 0");
     await expect(warning).toContainText("Эту запись уже отменили.");
     await expect(warning).toContainText(number);
     await expect(warning).toContainText("Отменена");
@@ -310,6 +312,23 @@ async function scenario(engine, width, index) {
     await expect(rows).toHaveAttribute("id",record);
     await expect(selectionSummary).toContainText("15:00–16:00");
     await expect(selectionSummary).toContainText("Корт 3");
+
+    // The 409 replaced our stale snapshot. From an empty date the weekly
+    // filter must now find the cancellation and return to that exact card.
+    await dates.nth(6).check();
+    await status.selectOption("cancelled");
+    await week.locator("summary").press("Enter");
+    const item = week.getByRole("listitem").nth(index);
+    const first = item.getByRole("link");
+    await expect(item).toContainText("Записей · 1");
+    await expect(first).toHaveAttribute("href","#"+record);
+    await expect(first).toHaveText("11:00 · Корт 1");
+    await first.press("Enter");
+    await expect(dates.nth(index)).toBeChecked();
+    await selections("1","cancelled","5");
+    await expect(rows).toHaveAttribute("id",record);
+    await expect(rows).toBeFocused();
+    await audit("record-week");
     assert.equal(requests,0);
     assert.equal(writes,5);
     assert.deepEqual(errors,[]);
