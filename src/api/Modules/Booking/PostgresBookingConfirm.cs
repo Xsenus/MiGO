@@ -36,12 +36,11 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
 }
 
 internal enum ConfirmBookingStatus { Confirmed, Unavailable, Busy, Indeterminate }
-internal enum ConfirmAvailabilityMode { Persisted = 1, D4FixtureOnly = 2 }
 internal enum ConfirmBookingPhase
 {
     NoAccess, FirstAccessDenied, ReceiptMismatch, PreWriteAccessDenied, PostWriteAccessDenied, Committed, Replayed,
     Reconciled, MissingReceipt, BusyBeforeCourt, BusyAfterCourt, StoreUnavailable, UnknownCommit,
-    AvailabilityRejected, AvailabilityChanged,
+    AvailabilityRejected, AvailabilityChanged, EffectsUnavailable,
 }
 internal readonly record struct ConfirmBookingReceipt(Guid Booking, Guid Snapshot, Guid Venue);
 internal readonly record struct ConfirmBookingResult(ConfirmBookingStatus Status, ConfirmBookingReceipt? Receipt = null);
@@ -50,7 +49,9 @@ internal readonly record struct ObservedConfirm(ConfirmBookingResult Result, Con
 internal readonly record struct ConfirmPendingAttempt(int BackendPid, string Xid);
 
 // Доверенный изолированный D4. Не регистрируется в DI, не принимает cookie/HTTP и не выдаёт реальных прав.
-internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDataSource writer, ConfirmAvailabilityMode availabilityMode)
+internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDataSource writer,
+    ConfirmAvailabilityMode availabilityMode = ConfirmAvailabilityMode.Persisted)
+    : IBookingConfirmationLookup
 {
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         ConfirmBookingCommand command, CancellationToken ct) =>
@@ -61,6 +62,10 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
         Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending = null) =>
         RunAsync(context, command, false, ct, pending);
 
+    async ValueTask<ConfirmationLookupResult> IBookingConfirmationLookup.LookupAsync(
+        VerifiedVenueCalendarContext context, ConfirmBookingCommand original, CancellationToken cancellation) =>
+        ConfirmationLookupResult.From(await ReconcileAsync(context, original, cancellation), original.Venue);
+
     internal ValueTask<ObservedConfirm> ReconcileAsync(VerifiedVenueCalendarContext context,
         ConfirmBookingCommand command, CancellationToken ct) => RunAsync(context, command, true, ct, null);
 
@@ -69,7 +74,7 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
     {
         cancellation.ThrowIfCancellationRequested();
         if (ReferenceEquals(resolver, writer) || !command.Valid || !PostgresVenueAuthority.ValidContext(context) ||
-            availabilityMode is not (ConfirmAvailabilityMode.Persisted or ConfirmAvailabilityMode.D4FixtureOnly))
+            ConfirmationProfile.Resolve(availabilityMode) is not { } profile)
             return Denied(ConfirmBookingPhase.NoAccess);
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -104,8 +109,16 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
                 await scopeVenue.ExecuteNonQueryAsync(ct);
             }
 
+            if (!await profile.MatchesDatabaseAsync(c, tx, ct))
+                return Denied(ConfirmBookingPhase.NoAccess);
             var fingerprint = command.Fingerprint();
             var previous = await FindReceiptAsync(c, tx, scope, command, reconcile, ct);
+            // The receipt SELECT has already acquired the relation lock. Never switch profiles
+            // when the required recorder is absent, even on an explicit replay.
+            if (profile.RequireEffects && !await ConfirmationProfile.EffectsReadyAsync(c, tx, ct))
+                return reconcile || previous is not null
+                    ? Unknown(ConfirmBookingPhase.EffectsUnavailable)
+                    : Denied(ConfirmBookingPhase.EffectsUnavailable);
             if (previous is { } known)
             {
                 if (!CryptographicOperations.FixedTimeEquals(known.Fingerprint, fingerprint))
@@ -126,7 +139,7 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
 
             PostgresEffectiveAvailability? policy = null;
             long policyRevision = 0;
-            if (availabilityMode == ConfirmAvailabilityMode.Persisted)
+            if (profile.CheckSchedule)
             {
                 policy = new(c, tx);
                 var admitted = await policy.EvaluateAsync(scope.Scope.TenantId, command, authority, session.SessionId, ct);
@@ -152,6 +165,10 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             if (command.Coach is { } promised)
                 await PostgresLedgerInsert.InsertAllocationAsync(c, tx, header, Allocation(promised), true, ct);
 
+            // Resolve the deferred receipt -> audit -> outbox obligations while rollback
+            // is still unambiguous. Recheck the schedule and the session after this wait.
+            if (profile.RequireEffects)
+                await ExecuteAsync(c, tx, "SET CONSTRAINTS ALL IMMEDIATE", ct);
             if (pending is not null)
                 await pending(await ObservePendingAsync(c, tx, scope, command, receipt, ct), ct);
             if (policy is not null && !await policy.StillCurrentAsync(scope.Scope.TenantId, command.Venue, policyRevision, ct))

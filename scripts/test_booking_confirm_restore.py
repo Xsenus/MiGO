@@ -1,0 +1,345 @@
+"""Cold-copy acceptance criteria for the closed synthetic D4 stand."""
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+import probe_booking_confirm as d4
+import probe_effective_availability as d5
+
+
+def uid(family, number):
+    return f"{family}0000000-0000-0000-0000-{number:012}"
+
+
+class ConfirmRecoveryTest(TestCase):
+    def setUp(self):
+        receipts = [
+            {"tenant_id": uid(1, tenant), "venue_id": uid(2, venue), "booking_id": uid(4, i),
+             "snapshot_id": uid(5, i), "fingerprint": str(i), "operation": "confirm_booking"}
+            for i, (tenant, venue) in enumerate(((1, 1), (1, 2), (2, 1)), 1)
+        ]
+        events = [
+            {**{k: row[k] for k in ("tenant_id", "venue_id", "booking_id", "snapshot_id")},
+             "event_kind": "booking.confirmed", "event_version": 1, "recorded_at": "2042-02-01T10:00:00+00:00"}
+            for row in receipts
+        ]
+        self.data = {
+            "migo_booking.booking": [{"id": i} for i in range(3)],
+            "migo_booking.booking_snapshot": [{"version": 1}] * 3,
+            "migo_booking.snapshot_requirement": [{"kind": "court"}] * 5,
+            "migo_booking.allocation": [{"id": i} for i in range(5)],
+            "migo_d4_confirm.receipt": receipts,
+            "migo_d4_effect.audit_transition": deepcopy(events),
+            "migo_d4_effect.outbox_event": deepcopy(events),
+            "migo_d4_confirm.venue_permission": [{"revoked_at": None}] * 3,
+            "migo_session_store.verified_session": [{"revoked_at": None}],
+            "migo_session_store.membership_admission": [{"admission_id": uid(7, 6)}],
+            "migo_d2_scope.venue_admission": [{"venue_id": uid(2, 1)}],
+            "migo_c1_read.tenant_state": [{"enabled": True}],
+            "migo_c1_read.venue_grant": [{"active": True}],
+            "guards": True,
+            "effects": [
+                [uid(1, tenant), uid(2, venue), key, kind, uid(3, resource), tenant == 1, venue == 2]
+                for tenant, venue, key, kind, resource in (
+                    (1, 1, "fixture-d4-shared-key", "court", 1),
+                    (1, 1, "fixture-d4-shared-key", "coach", 3),
+                    (1, 2, "fixture-d4-court-only", "court", 2),
+                    (2, 1, "fixture-d4-shared-key", "court", 1),
+                    (2, 1, "fixture-d4-shared-key", "coach", 3),
+                )
+            ],
+        }
+
+    def simulate_restart(self, *, code=0, suffix="", row=2, changed=False, connected=False, diagnostics=""):
+        self.source = SimpleNamespace(env={}, socket="source")
+        receipts = self.data["migo_d4_confirm.receipt"]
+        for i, receipt in enumerate(receipts):
+            receipt["command_key"] = "fixture-d4-court-only" if i == 1 else "fixture-d4-shared-key"
+            receipt["principal_id"] = uid(3, 6)
+        returned = receipts[row]
+        line = " ".join(returned[key] for key in ("venue_id", "booking_id", "snapshot_id")) + "\n"
+        self.proc = self.enterContext(patch.object(d4.subprocess, "run",
+            return_value=SimpleNamespace(returncode=code, stdout=line+suffix, stderr=diagnostics)))
+        after = deepcopy(self.data)
+        if changed:
+            after["migo_booking.allocation"][0]["id"] = 42
+        self.snapshot = self.enterContext(patch.object(d4, "recovery_snapshot", side_effect=[self.data, after]))
+        self.closed = self.enterContext(patch.object(d4, "bootstrap", return_value="f" if connected else "t"))
+        self.logged = self.enterContext(patch("builtins.print"))
+        d4.lookup_after_exit(self.source, "dotnet", "resolver-fixture", "writer-fixture")
+
+    def test_restart_passes_no_receipt_or_control_credentials(self):
+        self.simulate_restart()
+        self.assertEqual(self.closed.call_count, 2)
+        self.assertEqual(self.snapshot.call_count, 2)
+        self.proc.assert_called_once()
+        self.assertEqual(self.proc.call_args.args[0], ["dotnet", d4.SCHEDULE_READ_PROBE,
+                                                        "--lookup-durable-booking", "source"])
+        self.assertEqual(self.proc.call_args.kwargs["input"], "resolver-fixture\nwriter-fixture\n")
+        self.assertTrue(self.proc.call_args.kwargs["capture_output"])
+        self.assertNotIn(uid(4, 3), str(self.logged.call_args_list))
+
+    def test_restart_rejects_another_club_with_identical_key(self):
+        with self.assertRaises(RuntimeError):
+            self.simulate_restart(row=0)
+
+    def test_restart_requires_quiet_process_and_exact_success(self):
+        for case in ({"code": 1}, {"suffix": "other\n"}, {"diagnostics": "unexpected"}):
+            with self.subTest(case=case):
+                with self.assertRaises(RuntimeError) as error:
+                    self.simulate_restart(**case)
+                self.assertNotIn(uid(4, 3), str(error.exception))
+
+    def test_restart_rejects_any_change_even_with_matching_totals(self):
+        with self.assertRaises(RuntimeError):
+            self.simulate_restart(changed=True)
+
+    def test_restart_cannot_share_a_live_backend(self):
+        with self.assertRaises(RuntimeError):
+            self.simulate_restart(connected=True)
+        self.proc.assert_not_called()
+
+    def test_require_exact_audit_and_outbox_on_source_before_dump(self):
+        for table in ("migo_d4_effect.audit_transition", "migo_d4_effect.outbox_event"):
+            for name, value in (("booking_id", uid(4, 2)), ("snapshot_id", uid(5, 1)), ("tenant_id", uid(1, 1)),
+                                ("venue_id", uid(2, 2)), ("recorded_at", "2042-02-01T10:00:01+00:00"),
+                                ("event_kind", "booking.moved"), ("event_version", True), ("payload", "redacted")):
+                with self.subTest(table=table, field=name), self.assertRaises(RuntimeError):
+                    data = deepcopy(self.data)
+                    data[table][2][name] = value
+                    d4.verify_recovery(data)
+
+    def test_no_missing_or_duplicate_pair_even_with_matching_counts(self):
+        for table in ("migo_d4_confirm.receipt", "migo_d4_effect.audit_transition", "migo_d4_effect.outbox_event"):
+            with self.subTest(table=table), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data[table][0] = deepcopy(data[table][1])
+                d4.verify_recovery(data)
+
+    def test_pair_order_is_independent_of_receipt_order(self):
+        self.data["migo_d4_effect.audit_transition"].reverse()
+        d4.verify_recovery(self.data)
+
+    def test_another_operation_cannot_produce_a_confirmation(self):
+        self.data["migo_d4_confirm.receipt"][0]["operation"] = "promote_enrolled_hold"
+        with self.assertRaises(RuntimeError):
+            d4.verify_recovery(self.data)
+
+    def test_compare_every_persisted_field_even_with_matching_counts(self):
+        d4.verify_recovery(self.data, deepcopy(self.data))
+        for table in set(self.data) - {"guards", "effects"}:
+            with self.subTest(table=table), self.assertRaises(RuntimeError):
+                copy = deepcopy(self.data)
+                copy[table][0]["changed"] = True
+                d4.verify_recovery(self.data, copy)
+        for value in (True, 1.0, "1"):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                copy = deepcopy(self.data)
+                copy["migo_booking.booking_snapshot"][0]["version"] = value
+                d4.verify_recovery(self.data, copy)
+
+    def test_reject_incomplete_source_before_dump(self):
+        for name in self.data:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                if name == "guards":
+                    data[name] = False
+                else:
+                    data[name].pop()
+                d4.verify_recovery(data)
+
+    def test_reject_wrong_club_resource_or_revocation_on_source_itself(self):
+        for row, field, value in ((4, 0, uid(1, 1)), (2, 1, uid(2, 1)), (2, 2, "fixture-d4-second-resource"),
+                                  (2, 3, "coach"), (3, 4, uid(3, 2)), (0, 5, False), (2, 6, False), (1, 5, 1)):
+            with self.subTest(row=row, field=field), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data["effects"][row][field] = value
+                d4.verify_recovery(data)
+
+    def test_read_only_snapshot_uses_compiled_fixture_names(self):
+        with patch.object(d4, "bootstrap", return_value=json.dumps(self.data)) as sql:
+            self.assertEqual(self.data, d4.recovery_snapshot(object()))
+        query = sql.call_args.args[2].strip()
+        self.assertTrue(query.startswith("BEGIN READ ONLY;"))
+        self.assertTrue(query.endswith("ROLLBACK;"))
+        for name in self.data.keys() - {"guards", "effects"}:
+            self.assertIn("FROM " + name, query)
+
+    def test_reject_empty_row_even_with_matching_counts(self):
+        for row in (None, {}, []):
+            with self.subTest(row=row), self.assertRaises(RuntimeError):
+                self.data["migo_d4_confirm.receipt"][1] = row
+                d4.verify_recovery(self.data)
+
+    def test_require_private_regular_archive(self):
+        for mode, size in ((0o100644, 128), (0o120600, 128), (0o100600, 5)):
+            with self.subTest(mode=mode, size=size), self.assertRaises(RuntimeError):
+                d4.validate_archive(SimpleNamespace(lstat=lambda: SimpleNamespace(st_mode=mode, st_size=size)))
+        d4.validate_archive(SimpleNamespace(lstat=lambda: SimpleNamespace(st_mode=0o100600, st_size=128)))
+
+    def mock_recovery(self):
+        self.source = SimpleNamespace(bin=None, env={}, socket="source")
+        self.target = self.enterContext(patch.object(d4, "Database")).return_value
+        self.target.socket = "copy"
+        self.markers = self.enterContext(patch.object(d4, "cluster_marker", side_effect=["1", "2"]))
+        self.check = self.enterContext(patch.object(d4.c6, "check_roles"))
+        self.recorder = self.enterContext(patch.object(d4.confirm_effects, "check_recorder"))
+        self.closed = self.enterContext(patch.object(d4, "bootstrap", return_value="t"))
+        self.prepare = self.enterContext(patch.object(d4.c6, "prepare_target"))
+        self.d2 = self.enterContext(patch.object(d4, "manifest_matches", return_value=True))
+        self.d4 = self.enterContext(patch.object(d4, "check_manifest", return_value=True))
+        self.result = self.enterContext(patch.object(d4, "recovery_snapshot", return_value=self.data))
+        self.message = self.enterContext(patch("builtins.print"))
+        self.enterContext(patch.object(d4, "validate_archive"))
+
+        def dump_or_restore(db, label, command, *args):
+            if command == "pg_dump":
+                args[-1].write_bytes(b"fixture")
+                self.addCleanup(lambda: self.assertFalse(args[-1].parent.exists()))
+            else:
+                self.assertEqual(args[-1].read_bytes(), b"fixture")
+
+        self.archive = self.enterContext(patch.object(d4.c6, "archive_command", side_effect=dump_or_restore))
+
+    def test_closed_copy_and_source_verified_before_success(self):
+        self.mock_recovery()
+        d4.restore_confirm(self.source, {})
+        for check in (self.check, self.closed, self.d2, self.d4, self.recorder, self.result):
+            self.assertEqual([call.args[0] for call in check.call_args_list], [self.source, self.target, self.source])
+        self.assertEqual([call.args[2] for call in self.check.call_args_list], [["migo_api"], [], ["migo_api"]])
+        dump, restore = self.archive.call_args_list
+        self.assertEqual(dump.args[2:-1], ("pg_dump", "--format=custom", "--file"))
+        self.assertEqual(restore.args[2:-1], ("pg_restore", "--single-transaction", "--exit-on-error"))
+        self.message.assert_called_once()
+
+    def test_live_backend_blocks_dump(self):
+        self.mock_recovery()
+        self.closed.return_value = "f"
+        with self.assertRaisesRegex(RuntimeError, "live backend"):
+            d4.restore_confirm(self.source, {})
+        self.archive.assert_not_called()
+        self.message.assert_not_called()
+
+    def test_same_cluster_blocks_restore(self):
+        self.mock_recovery()
+        self.markers.side_effect = ["1", "1"]
+        with self.assertRaisesRegex(RuntimeError, "separate PostgreSQL"):
+            d4.restore_confirm(self.source, {})
+        self.prepare.assert_not_called()
+        self.archive.assert_called_once()
+        self.message.assert_not_called()
+
+    def test_copy_drift_and_interruption_never_report_success(self):
+        self.mock_recovery()
+        changed = deepcopy(self.data)
+        changed["migo_d4_confirm.receipt"][1]["fingerprint"] = "changed"
+        for error, results in ((RuntimeError, [self.data, changed]),
+                               (RuntimeError, [self.data, self.data, changed]),
+                               (KeyboardInterrupt, [self.data, KeyboardInterrupt()])):
+            self.markers.side_effect = ["1", "2"]
+            self.result.side_effect = results
+            with self.subTest(error=error, count=len(results)), self.assertRaises(error):
+                d4.restore_confirm(self.source, {})
+            self.message.assert_not_called()
+
+
+class AvailabilityRecoveryTest(TestCase):
+    def setUp(self):
+        self.data = {name: [{"version": 1}] * (total or 1) for name, total in d5.RECOVERY_TABLES.items()}
+        self.data["guards"] = True
+        self.data["migo_d5_availability.publication"] = [
+            {"tenant_id": uid(1, tenant), "venue_id": uid(2, site), "revision": revision}
+            for tenant, site, last in ((1, 1, 6), (1, 2, 12), (2, 1, 3)) for revision in range(1, last+1)
+        ]
+        rows = [
+            {"tenant_id": uid(1, i//2+1), "venue_id": uid(2, 1), "booking_id": uid(4, i), "snapshot_id": uid(5, i)}
+            for i in range(4)
+        ]
+        self.data["migo_d4_confirm.receipt"] = [
+            {**row, "operation": "confirm_booking", "command_key": key} for row, key in zip(rows, (
+                "fixture-d5-confirmed", "fixture-d5-pause", "fixture-d5-confirmed", "fixture-d5-hold-companion"
+            ), strict=True)
+        ]
+        for table in (d4.confirm_effects.AUDIT, d4.confirm_effects.OUTBOX):
+            self.data[table] = [{**row, "recorded_at": "2042-01-01T10:00:00+00:00",
+                                 "event_kind": "booking.confirmed", "event_version": 1} for row in rows]
+
+    def test_exact_snapshot_and_closed_observer(self):
+        with patch.object(d5, "bootstrap", return_value=json.dumps(self.data)) as sql:
+            snapshot = d5.recovery_snapshot(object())
+        d5.verify_recovery(snapshot, deepcopy(self.data))
+        query = sql.call_args.args[2].strip()
+        self.assertTrue(query.startswith("BEGIN READ ONLY;") and query.endswith("ROLLBACK;"))
+        self.assertNotIn("SET ROLE", query)
+        for name in self.data.keys() - {"guards"}:
+            self.assertIn("FROM " + name, query)
+
+    def test_reject_incomplete_source_and_missing_guards(self):
+        for name in self.data:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                if name == "guards":
+                    data[name] = 1
+                else:
+                    data[name].pop()
+                d5.verify_recovery(data)
+
+    def test_reject_replaced_revision_or_confirmation_even_before_dump(self):
+        for table, field, value in (
+                ("migo_d5_availability.publication", "revision", True),
+                ("migo_d5_availability.publication", "revision", 2),
+                ("migo_d5_availability.publication", "tenant_id", uid(1, 2)),
+                ("migo_d4_confirm.receipt", "command_key", "fixture-d5-hold-companion"),
+                (d4.confirm_effects.AUDIT, "booking_id", uid(4, 2)),
+                (d4.confirm_effects.OUTBOX, "recorded_at", "2042-01-01T10:00:00.000001+00:00")):
+            with self.subTest(table=table, field=field), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data[table][0][field] = value
+                d5.verify_recovery(data)
+
+    def test_equal_counts_cannot_hide_changes_in_any_table(self):
+        for name in self.data.keys() - {"guards"}:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data[name][0] = {**data[name][0], "changed": False}
+                d5.verify_recovery(data, self.data)
+
+    def test_compare_three_images_and_report_only_after_cleanup(self):
+        source, copy = object(), object()
+        snapshot = self.enterContext(patch.object(d5, "recovery_snapshot", return_value=self.data))
+        overlay = self.enterContext(patch.object(d5, "effective", return_value=True))
+        output = self.enterContext(patch("builtins.print"))
+
+        def check_copy(db, roles, d2, inspect):
+            before = inspect(source, None)
+            self.assertIs(before, self.data)
+            inspect(copy, before)
+            inspect(source, before)
+            output.assert_not_called()
+
+        with patch.object(d4, "restore_closed", side_effect=check_copy):
+            d5.restore_availability(source, {}, {})
+        for check in (overlay, snapshot):
+            self.assertEqual([call.args[0] for call in check.call_args_list], [source, copy, source])
+        output.assert_called_once()
+        self.assertNotIn("fixture-d5-confirmed", str(output.call_args_list))
+
+    def test_only_d5_bridge_added_as_offline_role_and_overlay_rechecked(self):
+        source, copy = object(), object()
+        snapshot = self.enterContext(patch.object(d5, "recovery_snapshot", return_value=self.data))
+        overlay = self.enterContext(patch.object(d5, "effective", side_effect=[True, False]))
+        output = self.enterContext(patch("builtins.print"))
+
+        def check_copy(db, roles, d2, inspect):
+            self.assertIs(db, source)
+            base = d4.recovery_roles(d2)
+            self.assertEqual(roles, {**base, "offlineRoles": [*base["offlineRoles"], "migo_d5_reader_guard"]})
+            inspect(copy, inspect(source, None))
+
+        with patch.object(d4, "restore_closed", side_effect=check_copy), self.assertRaises(RuntimeError):
+            d5.restore_availability(source, {}, {})
+        self.assertEqual([call.args[0] for call in overlay.call_args_list], [source, copy])
+        snapshot.assert_called_once_with(source)
+        output.assert_not_called()
