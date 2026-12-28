@@ -29,6 +29,15 @@ class MigratedCourtTests(unittest.TestCase):
                 with self.subTest(code=code):
                     self.assertNotIn("test-sentinel", message(raw, code))
 
+    def test_private_socket_diagnostics_exclude_server_paths(self):
+        def message(detail):
+            return linux.child_failure(subprocess.CompletedProcess(
+                [], 1, "", f"Busy court failed at temporary directory ({detail})\n"))
+
+        self.assertEqual("temporary directory (private socket directory)", message("private socket directory"))
+        self.assertEqual("temporary directory (check failed)", message("private socket directory /tmp/test-sentinel"))
+        self.assertEqual("temporary directory (42501/0)", message("42501/0"))
+
     def test_driver_teardown_is_distinct_from_cluster_cleanup(self):
         check_report(report(), migrated=True)
         with self.assertRaises(RuntimeError):

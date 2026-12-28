@@ -144,12 +144,11 @@ internal static partial class BusyCourtProof
                       AND current_database()=@db AND current_setting('server_version_num')::int/10000=18
                       AND CASE WHEN @unix THEN
                         inet_server_addr() IS NULL AND inet_client_addr() IS NULL
-                        AND current_setting('listen_addresses')='' AND current_setting('unix_socket_directories')=@host
+                        AND current_setting('listen_addresses')=''
                       ELSE inet_server_addr()='127.0.0.1'::inet AND inet_client_addr()='127.0.0.1'::inet
                         AND current_setting('listen_addresses')='127.0.0.1' END
                     """, c);
                 q.Parameters.AddWithValue("unix", socket is not null);
-                q.Parameters.AddWithValue("host", socket?.Path ?? "127.0.0.1");
                 q.Parameters.AddWithValue("run", run);
                 q.Parameters.AddWithValue("role", role);
                 q.Parameters.AddWithValue("db", database);
@@ -172,6 +171,9 @@ internal static partial class BusyCourtProof
 
         async Task CheckDirectory(NpgsqlConnection connection)
         {
+            // PostgreSQL restricts both directory settings. Only the bootstrap role checks them.
+            if (socket is not null)
+                Check(await Scalar<string>(connection, "SHOW unix_socket_directories", ct) == socket.Path, "private socket directory");
             var actual = await Scalar<string>(connection, "SHOW data_directory", ct);
             Check(string.Equals(Path.GetFullPath(actual), data, socket is null
                 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal), "temporary cluster");
@@ -182,6 +184,7 @@ internal static partial class BusyCourtProof
         stage = "temporary directory";
         await CheckDirectory(owner);
         await using var observer = await Open(bootstrap, secret);
+        await CheckDirectory(observer);
         if (socket is null) await SetupWindowsAsync(owner, ct);
         await SetupFixtureAsync(owner, ct);
         await VerifyAsync(owner, ct);
@@ -209,6 +212,8 @@ internal static partial class BusyCourtProof
                 var actor = await Open(name, password);
                 actors.Add(actor);
                 foreach (var denied in new[] {
+                    "SELECT current_setting('unix_socket_directories')",
+                    "SELECT current_setting('data_directory')",
                     "SELECT state FROM migo_booking.allocation LIMIT 0",
                     "SELECT booking_id FROM migo_d4_confirm.receipt LIMIT 0",
                     "SELECT migo_busy.admitted(clock_timestamp())" })
