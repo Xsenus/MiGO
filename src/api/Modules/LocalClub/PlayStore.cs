@@ -267,7 +267,9 @@ internal sealed partial class ClubStore
                 }
                 page.Rows[i] = item;
             }
-            if (changes.Count > 0) await SaveTransitions(c, changes, ct);
+            // Keep the point update for a single transition. Only a group needs array parameters.
+            if (changes.Count == 1) await SaveGame(c, changes[0], ct);
+            else if (changes.Count > 1) await SaveTransitions(c, changes, ct);
         }
         var board = page.Rows.Select(item => item.Row.Show(actor, item.Settled, item.CoachId)).ToArray();
         return (board, page.Previous, page.Next, page.Previous is null ? null : page.Rows[0].Row.Id);
