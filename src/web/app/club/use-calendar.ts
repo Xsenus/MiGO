@@ -34,7 +34,15 @@ export type Draft = {
   move?: Pick<Command, "id" | "version">;
 };
 export const initial: Draft = { coach: false, repair: false, customer: "player" };
-type Notice = { text: string; error?: boolean; id?: string; shifted?: boolean };
+type Notice = {
+  text: string;
+  error?: boolean;
+  id?: string;
+  shifted?: boolean;
+  previousPrice?: number;
+};
+
+export const amount = (slot: Slot, draft: Draft) => draft.coach ? slot.coachedPrice : slot.price;
 
 export function available(slot: Slot, draft: Draft, moving?: Booking) {
   const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start &&
@@ -48,6 +56,22 @@ export function selected(calendar: Calendar, draft: Draft) {
   const moving = draft.move && calendar.bookings.find(b => b.id === draft.move?.id);
   return calendar.slots.find(slot => slot.date === draft.date &&
     slot.start === draft.start && slot.court === draft.court && available(slot, draft, moving));
+}
+
+// A stale command can refer to a different choice after a receipt lookup.
+// Compare only the same lesson, using the total the player actually submitted.
+function changedPrice(updated: Calendar, draft: Draft, previous?: Calendar, command?: Command) {
+  const slot = selected(updated, draft);
+  if (!slot || slot.elapsed) return;
+  if (command) {
+    if (command.action !== (draft.move ? "move" : "book") ||
+        command.id !== draft.move?.id || command.version !== draft.move?.version ||
+        command.date !== slot.date || command.start !== slot.start || command.court !== slot.court ||
+        command.coach !== draft.coach || command.coachId !== draft.coachId) return;
+  }
+  const old = previous && selected(previous, draft);
+  const before = command ? command.price : old && amount(old, draft);
+  if (before != null && Number.isSafeInteger(before) && before >= 0 && before !== amount(slot, draft)) return before;
 }
 
 // Вкладки независимы. В хранилище только выбор и неподтверждённая команда
@@ -174,7 +198,9 @@ export function useCalendar() {
 
   function change(next: Draft, role = actor) {
     setDraft(next);
-    if (notice?.shifted) setNotice(current => current?.shifted ? undefined : current);
+    if (notice?.shifted || notice?.previousPrice != null) {
+      setNotice(current => current?.shifted || current?.previousPrice != null ? undefined : current);
+    }
     if (!save(role, role === "coach" ? { date: next.date } : next)) setVolatile(true);
   }
 
@@ -197,6 +223,7 @@ export function useCalendar() {
     try {
       const { calendar: updated, error, result, run: current, unresolved } = await requestClub(role, attempt, lookup);
       if (token !== seq.current) return;
+      const previous = role === actor && current === session.current ? calendar : undefined;
       if (unresolved) {
         setCalendar(undefined);
         session.current = undefined;
@@ -256,6 +283,13 @@ export function useCalendar() {
           setNotice({ text: warning, error: true, id });
         } else if (shifted && !result && !error) {
           setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
+        } else if (!warning && (role === "player" || role === "guest") &&
+            (error === "stale" || (!command && !error && previous))) {
+          const previousPrice = changedPrice(updated, checked, previous, command);
+          if (previousPrice != null) {
+            const outcome = !command ? "" : command.action === "move" ? " Перенос не выполнен." : " Бронь не создана.";
+            setNotice({ text: "Цена изменилась." + outcome, error: true, previousPrice });
+          }
         }
       }
     } catch {

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Booking, Calendar, Slot, Trainer } from "./contract";
-import { available, type Draft } from "./use-calendar";
+import { amount, available, type Draft } from "./use-calendar";
 import s from "./club.module.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", {
@@ -16,7 +16,6 @@ const fullDate = new Intl.DateTimeFormat("ru-RU", {
 export const day = (date: string) => dayLabel.format(new Date(date));
 export const price = (kopecks: number) => rubles.format(kopecks / 100);
 export const period = (start: string) => start + "–" + String(Number(start.slice(0, 2)) + 1).padStart(2, "0") + ":00";
-export const amount = (slot: Slot, draft: Draft) => draft.coach ? slot.coachedPrice : slot.price;
 
 export const clock = (value: number) => String(value).padStart(2, "0") + ":00";
 export function shift(trainer: Trainer, date: string) {
