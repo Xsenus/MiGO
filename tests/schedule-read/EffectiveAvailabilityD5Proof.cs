@@ -78,8 +78,17 @@ internal static class EffectiveAvailabilityD5Proof
             stage="D5 service offers before booking";
             var offers = await services.Offers.BeforeAsync(a, b, ct);
             Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"Offers must not create bookings.");
-            stage="D5 service confirmation";
-            var accepted=await services.ConfirmAsync(a,ct);
+            stage="D5 service confirmation during reload";
+            ObservedConfirm accepted;
+            await using (var barrier = await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher, barrier, A, ct);
+                var writing = services.ConfirmAsync(a, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, writing, ct);
+                Require(services.Reload() == ServiceReload.InUse, "A waiting confirmation lost its service edition.");
+                await barrier.RollbackAsync(ct);
+                accepted = await writing;
+            }
             Require(accepted is {Phase:ConfirmBookingPhase.Committed,Result.Status:ConfirmBookingStatus.Confirmed,
                 Result.Receipt:not null},"Current complete policy и (пока) пустая D3 книга должны дать запись.");
             var existing=accepted.Result.Receipt!.Value;
@@ -87,6 +96,27 @@ internal static class EffectiveAvailabilityD5Proof
             await services.Offers.AfterAsync(a, b, offers, ct);
             var onlyPair=new Counts(1,1,2,2,1);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
+
+            stage="D5 service edition changed while reading";
+            Require(await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Eligible,
+                "The control slot must be free under the original service edition.");
+            await using (var barrier = await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher, barrier, A, ct);
+                var reading = services.AfternoonAsync(a, false, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, reading, ct);
+                Require(services.Reload() == ServiceReload.Applied, "A preview cannot pin a service edition.");
+                await barrier.RollbackAsync(ct);
+                Require(await reading == AvailabilityDecision.Unavailable, "A stale preview survived the edition change.");
+            }
+            Require(services.Reload() == ServiceReload.Unchanged &&
+                await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible &&
+                await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Unavailable &&
+                await services.AfternoonAsync(b, false, ct) == AvailabilityDecision.Eligible &&
+                await AuditedSnapshotAsync(observe, ct) == onlyPair,
+                "Failed to isolate the service change or the preview affected the ledger.");
+            Console.WriteLine("D5 service reload: confirmation held its edition, same-process update accepted after commit, " +
+                "stale read suppressed, current A and unchanged B eligible.");
 
             stage="перерыв/исключение/сутки/целая пара";
             var pauseEdge=At(Venue1,Resource1,siteA1.Start.AddHours(10),siteA1.Start.AddHours(10.5),"fixture-d5-pause",false);

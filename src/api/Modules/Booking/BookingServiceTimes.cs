@@ -5,9 +5,9 @@ using MiGO.Api.Modules.Access;
 
 namespace MiGO.Api.Modules.Booking;
 
-// One immutable server configuration, including old editions needed to reconstruct a receipt.
+// Readers observe a complete immutable history, including old editions needed to reconstruct a receipt.
 // It is not a request DTO. No tenant, offset, duration or pad is inferred from machine settings.
-internal sealed class BookingServiceTimes
+internal sealed partial class BookingServiceTimes
 {
     private readonly record struct Scope(Guid Tenant, Guid Venue, Guid Service);
     private sealed record Pads(int BeforeSeconds, int AfterSeconds)
@@ -43,7 +43,7 @@ internal sealed class BookingServiceTimes
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 5
     };
-    private readonly Dictionary<Scope, Edition[]> history;
+    private volatile Dictionary<Scope, Edition[]> history;
 
     private BookingServiceTimes(Dictionary<Scope, Edition[]> history) => this.history = history;
 
@@ -67,6 +67,8 @@ internal sealed class BookingServiceTimes
                     CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
                     out var start) || start == default)
                 return null;
+            if (rule.Minutes is { } choices)
+                Array.Sort(choices); // The private parsed list is a set. Keep a canonical order across reloads.
             var scope = new Scope(rule.Tenant, rule.Venue, rule.Service);
             if (!versions.Add((scope, rule.Version)) || !beginnings.Add((scope, start)))
                 return null;

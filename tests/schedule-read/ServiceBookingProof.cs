@@ -12,8 +12,9 @@ internal sealed class ServiceBookingProof
     private static readonly Guid Changed = Guid.Parse("40000000-0000-0000-0000-000000000023");
     private const string Key = "fixture-d5-confirmed";
     private readonly BookingSelectionRequest choice;
-    private readonly BookingServiceTimes original, revised;
-    private readonly ServiceBooking booking, later;
+    private readonly BookingServiceTimes calendar;
+    private readonly string replacement;
+    private readonly ServiceBooking booking;
     private readonly ServiceConfirmationLookup recovery;
 
     internal ServicePriceOfferProof Offers { get; }
@@ -26,12 +27,11 @@ internal sealed class ServiceBookingProof
         var b = Rule(tenantB, Initial, "2044-01-01T00:00:00Z", "null", """{"min":30,"max":90,"step":15}""");
         // A later publication covering the same future game. The two editions deliberately agree on 45.
         var next = Rule(tenantA, Changed, "2044-01-15T11:00:00+03:00", "[45,60]", "null");
-        original = BookingServiceTimes.Parse($"[{a},{b}]") ?? throw new ProofFailure("Invalid service fixtures.");
-        revised = BookingServiceTimes.Parse($"[{b},{next},{a}]") ?? throw new ProofFailure("Invalid service history.");
-        Offers = new(original, new PostgresBookingAvailability(resolver, writer), choice);
-        booking = new(original,resolver,writer);
-        later = new(revised,resolver,writer);
-        recovery = new(revised,lookup);
+        calendar = BookingServiceTimes.Parse($"[{a},{b}]") ?? throw new ProofFailure("Invalid service fixtures.");
+        replacement = $"[{b},{next},{a}]";
+        Offers = new(calendar, new PostgresBookingAvailability(resolver, writer), choice);
+        booking = new(calendar,resolver,writer);
+        recovery = new(calendar,lookup);
 
         string Rule(Guid tenant,Guid edition,string from,string minutes,string range) => $$$"""
             {"tenant":"{{{tenant}}}", "venue":"{{{site}}}", "service":"{{{Service}}}", "version":"{{{edition}}}",
@@ -42,7 +42,7 @@ internal sealed class ServiceBookingProof
 
     internal ConfirmBookingCommand Intent(VerifiedVenueCalendarContext context)
     {
-        var window = original.Current(context,choice) ?? throw new ProofFailure("Service missing.");
+        var window = calendar.Current(context,choice) ?? throw new ProofFailure("Service missing.");
         if (window.Start.UtcDateTime != new DateTime(2044,1,15,8,5,0,DateTimeKind.Utc) ||
             window.End != choice.Start.AddMinutes(45) || window.Court is not { Before:300, After:600 } ||
             window.Coach is not { Before:120, After:180 })
@@ -66,15 +66,25 @@ internal sealed class ServiceBookingProof
     internal ValueTask<ObservedConfirm> ConfirmAsync(VerifiedVenueCalendarContext context,CancellationToken ct) =>
         booking.ConfirmObservedAsync(context,choice,Key,ct);
 
+    internal ServiceReload Reload() => calendar.TryReload(replacement);
+
+    internal ValueTask<AvailabilityDecision> AfternoonAsync(VerifiedVenueCalendarContext context,
+        bool changed, CancellationToken ct) =>
+        booking.ReadAsync(context, choice with
+        {
+            Start = choice.Start.AddHours(6),
+            Service = new(Service, changed ? Changed : Initial)
+        }, ct);
+
     internal async Task CheckReceiptsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, ConfirmBookingReceipt oldA, ConfirmBookingReceipt oldB,
         CancellationToken ct)
     {
         // Caller blocks even SELECT on current policies and writes to all receipt and ledger tables.
         var current = choice with { Service=new(Service,Changed) };
-        if (revised.Current(a,choice) is not null || revised.Current(a,current) is null ||
-            await later.ConfirmAsync(a,choice,Key,ct) is not { Status:ConfirmBookingStatus.Unavailable, Receipt:null } ||
-            await later.ConfirmObservedAsync(a,current,Key,ct) is not { Phase:ConfirmBookingPhase.ReceiptMismatch } ||
+        if (calendar.Current(a,choice) is not null || calendar.Current(a,current) is null ||
+            await booking.ConfirmAsync(a,choice,Key,ct) is not { Status:ConfirmBookingStatus.Unavailable, Receipt:null } ||
+            await booking.ConfirmObservedAsync(a,current,Key,ct) is not { Phase:ConfirmBookingPhase.ReceiptMismatch } ||
             (await recovery.LookupAsync(a,choice,Key,ct)).Receipt != oldA ||
             (await recovery.LookupAsync(b,choice,Key,ct)).Receipt != oldB ||
             await recovery.LookupAsync(a,current,Key,ct) is not { Status:ConfirmationLookupStatus.Indeterminate, Receipt:null } ||
