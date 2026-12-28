@@ -67,6 +67,15 @@ internal static class BookingAvailabilityReadProof
             (A with { Session = A.Session with { SessionId = RevokedLookup } }, Slot(8, 9), Unavailable),
             (A, Slot(8, 9), Occupied),
             (B, Slot(8, 9), Occupied),
+            // Both types must match before the first resource reveals a decision.
+            (B, last with { Coach = Coach }, Eligible),
+            (B, last with { Court = Coach }, Unavailable),
+            (B, last with { Court = Coach, Coach = last.Court }, Unavailable),
+            (B, Slot(8, 9) with { Court = Coach }, Unavailable),
+            (A, Slot(8, 9) with { Coach = new(OtherCourt, 0, 0) }, Unavailable),
+            (A, Slot(11, 11.25) with { Coach = new(OtherCourt, 0, 0) }, Unavailable),
+            (A, first with { Venue = OtherVenue }, Unavailable),
+            (A, first with { Court = new(Id(3, 4), 0, 0) }, Unavailable),
             (A, first, Eligible)
         ];
         for (var index = 0; index < cases.Length; index++)

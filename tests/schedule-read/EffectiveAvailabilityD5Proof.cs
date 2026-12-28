@@ -99,9 +99,21 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(b,malformed,AvailabilityDecision.Unavailable);
             await DenyAsync(a,At(Venue2,Resource2,gameStart,gameStart.AddHours(1),"fixture-d5-shared-coach",true),
                 AvailabilityDecision.Occupied);
+            stage="D5 typed placement";
+            // Different keys ensure these are new decisions, not a replay fingerprint mismatch.
+            await DenyAsync(a,first with { Key="d5-invalid-coach", Coach=new(Resource2,0,0) },
+                AvailabilityDecision.Unavailable);
+            await DenyAsync(a,first with { Key="d5-swapped", Court=new(Coach,0,0), Coach=new(Resource1,0,0) },
+                AvailabilityDecision.Unavailable);
+            await DenyAsync(b,first with { Key="d5-coach-as-court", Court=new(Coach,0,0), Coach=null },
+                AvailabilityDecision.Unavailable);
+            await DenyAsync(a,first with { Key="d5-unplaced", Venue=Venue2 }, AvailabilityDecision.Unavailable);
             await VerifyBoundedBridgeAsync(writer,publisher,siteA2,gameStart,a2Permit,ct);
             await BookingAvailabilityReadProof.CheckSharedCoachAsync(new PostgresBookingAvailability(resolver,writer),ct);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Отказ по политике/общему тренеру оставил книгу или receipt.");
+
+            Console.WriteLine("D5 placement: four invalid confirmations denied before occupancy and receipt, " +
+                "scoped pair accepted, wrong permission, admission, venue, type and revoked session denied.");
 
             // Без буфера тот же конец ровно на начале перерыва допустим; одинаковые ID клуба B отдельны.
             Require(await confirm.ConfirmObservedAsync(a,pauseEdge,ct) is {Phase:ConfirmBookingPhase.Committed},
@@ -550,11 +562,31 @@ internal static class EffectiveAvailabilityD5Proof
                     "Bridge должен вернуть canonical coach A1 из контекста A2, обрезав обе границы.");
             await tx.CommitAsync(ct);
         }
+        await VerifyPlacementAsync(true, Resource2, Coach, Original, permit);
+        await VerifyPlacementAsync(true, Resource2, null, Original, permit);
+        await VerifyPlacementAsync(false, Resource2, Coach, Original, Guid.NewGuid());
+        await VerifyPlacementAsync(false, Resource2, Coach, Guid.NewGuid(), permit);
+        await VerifyPlacementAsync(false, Resource1, Coach, Original, permit);
+        await VerifyPlacementAsync(false, Coach, Resource2, Original, permit);
+        await VerifyPlacementAsync(false, Resource2, Resource2, Original, permit);
+        await VerifyPlacementAsync(false, Resource2, BOnly, Original, permit);
         await ExpectBridgeDeniedAsync(BOnly,permit);
         await ExpectBridgeDeniedAsync(Coach,Guid.NewGuid());
         await BridgeSessionAsync(publisher,day.Tenant,session,true,ct);
         // Тот же разрешённый venue/resource/grant и существующая строка занятости, меняется только D1 revoke.
         await ExpectBridgeDeniedAsync(Coach,permit);
+        await VerifyPlacementAsync(false, Resource2, Coach, Original, permit);
+
+        async Task VerifyPlacementAsync(bool expected,Guid court,Guid? coach,Guid admission,Guid permission)
+        {
+            await using var tx=await c.BeginTransactionAsync(ct);
+            await BindBridgeAsync(c,tx,day,ct);
+            var pair=new BookingWindow(day.Venue,new(court,0,0),
+                coach is { } id ? new ConfirmResource(id,0,0) : null,lo,hi);
+            var allowed=await BookingPlacement.MatchesAsync(c,tx,pair,new(1,1,admission,permission),session,ct);
+            Require(allowed==expected,"D5 placement must independently validate current scope, session and both types.");
+            await tx.RollbackAsync(ct);
+        }
 
         async Task ExpectBridgeDeniedAsync(Guid resource,Guid permission)
         {

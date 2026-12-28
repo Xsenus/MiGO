@@ -1,5 +1,6 @@
 """D5: versioned effective windows и D4 запись на той же PostgreSQL D3 книге, без внешнего транспорта."""
 import argparse
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,28 @@ ACL = ROOT / "infra/stand/d5-availability-bridge.sql"
 MANIFEST = ROOT / "infra/stand/d5-permissions-v1.json"
 GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
+PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
+PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+PLACEMENT_RESULT = ("D5 placement: four invalid confirmations denied before occupancy and receipt, "
+                    "scoped pair accepted, wrong permission, admission, venue, type and revoked session denied.")
+
+
+def typed_contract(base):
+    # The shared D6 test fixture stays on the original manifest, with no kind grant.
+    contract = deepcopy(base)
+    contract["readerGuard"]["select"]["migo_catalog.resource_venue"] += " kind"
+    for role in ("readerGuard", "writerOverlay"):
+        contract[role]["execute"].append(PLACEMENT)
+    return contract
+
+
+def install_placement(db):
+    require(restored_read_enabled(), "D5 typed placement requires the disposable Stand workflow.")
+    bootstrap(db, "D5 typed placement", "BEGIN; SET LOCAL ROLE migo_owner;\n" +
+              PLACEMENT_SQL.read_text(encoding="utf-8") + f"""
+              RESET ROLE; ALTER FUNCTION {PLACEMENT} OWNER TO {GUARD};
+              GRANT EXECUTE ON FUNCTION {PLACEMENT} TO {WRITER}; COMMIT;
+              """)
 
 
 def migrate(db,dotnet,*,reject=False):
@@ -53,10 +76,15 @@ def effective(db,contract,d4,*,drift=""):
       ROLLBACK;
     """))
     ddl = contract["bridge"]
-    bridge = bootstrap(db,"единственный scoped bridge",f"""
-      SELECT count(*)=1 AND bool_and(pg_get_userbyid(p.proowner)='{ddl["owner"]}' AND p.prosecdef
+    typed = PLACEMENT in contract["writerOverlay"]["execute"]
+    bridge = bootstrap(db,"scoped D5 functions",f"""
+      SELECT count(*)={2 if typed else 1} AND bool_and(pg_get_userbyid(p.proowner)='{ddl["owner"]}' AND p.prosecdef
                  AND p.proconfig=ARRAY['search_path={ddl["searchPath"]}']
-                 AND NOT EXISTS (SELECT FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0))
+                 AND NOT EXISTS (SELECT FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0)
+                 AND (p.proname<>'matches_placement' OR (
+                     p.prorettype='boolean'::regtype AND NOT p.proretset AND NOT p.proisstrict
+                     AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+                         WHERE a.grantee NOT IN (p.proowner,'{WRITER}'::regrole::oid)))))
          FROM pg_proc p WHERE pronamespace='migo_d5_bridge'::regnamespace;
     """)
     return (set(map(tuple,actual["rights"]))==expected and actual["actors"]=={WRITER:True,GUARD:True}
@@ -95,9 +123,10 @@ def run(db,dotnet,contract,d4):
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
         require(got.returncode==0 and len(facts)==5 and len(parity)==1 and got.stdout.splitlines().count(DECISIONS)==1
+                and got.stdout.splitlines().count(PLACEMENT_RESULT)==1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts,*parity,DECISIONS]),flush=True)
+        print("\n".join([*facts,*parity,PLACEMENT_RESULT,DECISIONS]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -165,7 +194,7 @@ def verify_recovery(data, expected=None):
                 "D5: restored or original values changed.")
 
 
-DECISIONS = "D5 advisory: 26 exact decisions on one clean backend."
+DECISIONS = "D5 advisory: 34 exact decisions on one clean backend."
 
 
 def restored_read_enabled():
@@ -219,7 +248,7 @@ def restore_availability(source, contract, d4, *, dotnet=None):
 
     if dotnet and restored_read_enabled():
         confirmation.restore_closed(source, roles, d2, inspect, read_copy=lambda target: read_restored(target, dotnet))
-        result = "26 advisory decisions repeated in a new read-only process. Both logins closed, 22 tables unchanged."
+        result = "34 advisory decisions repeated in a new read-only process. Both logins closed, 22 tables unchanged."
     else:
         confirmation.restore_closed(source, roles, d2, inspect)
         result = "No application login on the restored PG18."
@@ -236,6 +265,9 @@ def main():
     if (os.name!="posix" or os.uname().sysname!="Linux" or os.geteuid()==0 or not MIGRATOR.is_file()
         or not SCHEDULE_READ_PROBE.is_file()):
         parser.error("Нужны непривилегированный Linux, PG18 и Release мигратора/пробы.")
+
+    if not restored_read_enabled():
+        parser.error("D5 с проверкой типов разрешён только на одноразовой PostgreSQL 18 в Stand GitHub Actions.")
 
     def interrupted(_signal,_frame):
         raise KeyboardInterrupt
@@ -289,6 +321,15 @@ def main():
                     "GRANT SELECT (booking_id) ON migo_booking.allocation TO migo_d5_reader_guard;")
                     and effective(db,contract,d4),"Точные D5 definer/overlay grants или fail-closed drift не подтверждены.")
                 print("Availability D5: exact D4 extension/NOLOGIN manifest, unwanted occupancy booking ID grant rejected.",flush=True)
+                install_placement(db)
+                contract = typed_contract(contract)
+                require(effective(db, contract, d4)
+                        and not effective(db, contract, d4, drift=
+                            f"REVOKE SELECT (kind) ON migo_catalog.resource_venue FROM {GUARD};")
+                        and not effective(db, contract, d4, drift=f"REVOKE EXECUTE ON FUNCTION {PLACEMENT} FROM {WRITER};")
+                        and effective(db, contract, d4), "D5: typed placement ACL mismatch.")
+                print("D5 placement ACL: kind for the NOLOGIN guard only, scoped boolean for D4, "
+                      "both missing privileges detected.", flush=True)
                 # Ordinary D4 confirmations only. Do not install this in any enrolled hold profile.
                 confirm_effects.install(db)
                 require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8")))
