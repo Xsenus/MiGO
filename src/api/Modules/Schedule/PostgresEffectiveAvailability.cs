@@ -34,7 +34,9 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
     internal async ValueTask<EffectiveAvailability> EvaluateWindowAsync(Guid tenant, BookingWindow command,
         PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
-        long? revision = null;
+        // Both preview and new confirmations arrive here after the D2, tenant and resource locks.
+        // On a lagging or early node reject the FIRST mismatch before inspecting occupancy.
+        long? revision = command.ExpectedPublication;
         foreach (var resource in command.Coach is { } coach ? new[] { command.Court, coach } : [command.Court])
         {
             var start = command.Start.ToUniversalTime();

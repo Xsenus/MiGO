@@ -20,11 +20,11 @@ internal sealed partial class BookingServiceTimes
         internal bool Valid => Min > 0 && Max >= Min && Step > 0 && (Max - Min) % Step == 0;
         internal bool Allows(int value) => value >= Min && value <= Max && (value - Min) % Step == 0;
     }
-    private sealed record Rule(Guid Tenant, Guid Venue, Guid Service, Guid Version, string From,
+    private sealed record Rule(Guid Tenant, Guid Venue, Guid Service, Guid Version, long ScheduleRevision, string From,
         int[]? Minutes, MinuteRange? Range, Pads Court, Pads? Coach)
     {
         internal bool Valid => Tenant != Guid.Empty && Venue != Guid.Empty && Service != Guid.Empty &&
-            Version != Guid.Empty && Court is { Valid: true } &&
+            Version != Guid.Empty && ScheduleRevision > 0 && Court is { Valid: true } &&
             Coach is not { Valid: false } && (Minutes is null
                 ? Range is { Valid: true }
                 : Range is null && Minutes.Length is > 0 and <= 256 && Minutes.All(m => m > 0) &&
@@ -58,6 +58,7 @@ internal sealed partial class BookingServiceTimes
             return null;
 
         var byService = new Dictionary<Scope, List<Edition>>();
+        var publications = new Dictionary<(Guid Tenant, Guid Venue), long>();
         var versions = new HashSet<(Scope, Guid)>();
         var beginnings = new HashSet<(Scope, DateTimeOffset)>();
         foreach (var rule in rules)
@@ -66,6 +67,9 @@ internal sealed partial class BookingServiceTimes
                 !DateTimeOffset.TryParseExact(rule.From, ["yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:sszzz"],
                     CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
                     out var start) || start == default)
+                return null;
+            var venue = (rule.Tenant, rule.Venue);
+            if (!publications.TryAdd(venue, rule.ScheduleRevision) && publications[venue] != rule.ScheduleRevision)
                 return null;
             if (rule.Minutes is { } choices)
                 Array.Sort(choices); // The private parsed list is a set. Keep a canonical order across reloads.
@@ -110,7 +114,7 @@ internal sealed partial class BookingServiceTimes
             return null;
 
         var window = new BookingWindow(request.Venue, court, coach, request.Start.ToUniversalTime(),
-            new DateTimeOffset(from + span, TimeSpan.Zero));
+            new DateTimeOffset(from + span, TimeSpan.Zero)) { ExpectedPublication = rule.ScheduleRevision };
         return window.Valid ? window : null;
     }
 }

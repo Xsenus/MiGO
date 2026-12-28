@@ -52,7 +52,7 @@ internal static class BookingAvailabilityReadProof
             (A, Slot(11, 11.25), ClosedException),
             (A, Slot(6, 7), OutsideHours),
             (A, Slot(22, 24), OutsideHorizon),
-            (A, free with { Coach = Coach }, Unavailable), // incomplete coach in A1 revision 6
+            (A, free with { Coach = Coach }, Unavailable), // incomplete coach in A1 revision 7
             (A, free with { Venue = OtherVenue, Court = new(OtherCourt, 0, 0) }, Unavailable), // 257 windows
             (B, Slot(0, 1) with { End = Day.AddMinutes(256) }, Occupied),
             (B, Slot(0, 1) with { End = Day.AddMinutes(257) }, Unavailable),

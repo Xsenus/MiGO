@@ -29,6 +29,8 @@ GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
 PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
 PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+PUBLICATION_RESULT = ("D5 service publication: early instance denied, stale confirmation rejected after tenant wait, "
+                      "free and busy hidden, current price accepted, B unchanged.")
 RELOAD_RESULT = ("D5 service reload: confirmation held its edition, same-process update accepted after commit, "
                  "stale read suppressed, current A and unchanged B eligible.")
 OFFER_RESULT = ("D5 service offers: 45 play minutes, A 1100, B 1800, foreign claim denied, "
@@ -131,11 +133,12 @@ def run(db,dotnet,contract,d4):
         require(got.returncode==0 and len(facts)==5 and len(parity)==1 and got.stdout.splitlines().count(DECISIONS)==1
                 and got.stdout.splitlines().count(PLACEMENT_RESULT)==1
                 and got.stdout.splitlines().count(RELOAD_RESULT)==1
+                and got.stdout.splitlines().count(PUBLICATION_RESULT)==1
                 and got.stdout.splitlines().count(OFFER_RESULT)==1
                 and got.stdout.splitlines().count(SERVICE_RESULT)==1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts,*parity,PLACEMENT_RESULT,SERVICE_RESULT,OFFER_RESULT,RELOAD_RESULT,DECISIONS]),flush=True)
+        print("\n".join([*facts,*parity,PLACEMENT_RESULT,SERVICE_RESULT,OFFER_RESULT,RELOAD_RESULT,PUBLICATION_RESULT,DECISIONS]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -162,10 +165,10 @@ RECOVERY_TABLES = {
     "migo_catalog.venue": None,
     "migo_catalog.resource": None,
     "migo_catalog.resource_venue": None,
-    "migo_d5_availability.edition": 21,
-    "migo_d5_availability.publication": 21,
-    "migo_d5_availability.resource_scope": 41,
-    "migo_d5_availability.effective_window": 327,
+    "migo_d5_availability.edition": 22,
+    "migo_d5_availability.publication": 22,
+    "migo_d5_availability.resource_scope": 43,
+    "migo_d5_availability.effective_window": 333,
     HISTORY: 1,
 }
 
@@ -187,7 +190,7 @@ def verify_recovery(data, expected=None):
                 and all(isinstance(row, dict) and row for row in rows), "D5: missing recovery rows.")
 
     revisions = {(uid(1, tenant), uid(2, site), revision)
-                 for tenant, site, last in ((1, 1, 6), (1, 2, 12), (2, 1, 3))
+                 for tenant, site, last in ((1, 1, 7), (1, 2, 12), (2, 1, 3))
                  for revision in range(1, last+1)}
     publications = data["migo_d5_availability.publication"]
     require(all(type(row.get("revision")) is int for row in publications)
@@ -261,7 +264,7 @@ def restore_availability(source, contract, d4, *, dotnet=None):
     else:
         confirmation.restore_closed(source, roles, d2, inspect)
         result = "No application login on the restored PG18."
-    print("Availability recovery D5: 21 editions, 41 resource scopes, 327 windows, 4 receipt/audit/outbox sets. "
+    print("Availability recovery D5: 22 editions, 43 resource scopes, 333 windows, 4 receipt/audit/outbox sets. "
           f"Two revoked sessions and one released allocation preserved. {result} "
           "Separate copy and archive removed.", flush=True)
 

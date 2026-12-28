@@ -25,8 +25,10 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
 {
     internal const string Operation = "confirm_booking";
     internal BookingServiceVersion? Service { get; init; }
-    internal BookingWindow Window => new(Venue, Court, Coach, Start, End);
+    internal long? ExpectedPublication { get; init; }
+    internal BookingWindow Window => new(Venue, Court, Coach, Start, End) { ExpectedPublication = ExpectedPublication };
     internal bool Valid => Window.Valid && Service is not { Valid: false } &&
+        Service.HasValue == ExpectedPublication.HasValue &&
         Key is { Length: >= 1 and <= 64 } && Key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
 
     internal byte[] Fingerprint()
@@ -35,7 +37,8 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
         var coach = Coach is { } c
             ? string.Create(CultureInfo.InvariantCulture, $"{c.Id:D}:{c.Before}:{c.After}")
             : "none";
-        // Keep the original bytes for existing D4 receipts. Service commands also bind the selected edition.
+        // Keep v1 and v2 receipts stable. D5 publication is a precondition for NEW writes,
+        // not part of the promised service edition or a reason to lose a committed receipt.
         var intent = Service is { } service
             ? $"confirm_booking:v2\nService={service.ServiceId:D}\nEdition={service.VersionId:D}"
             : "confirm_booking:v1";

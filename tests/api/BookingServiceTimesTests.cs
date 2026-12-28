@@ -20,7 +20,7 @@ public sealed class BookingServiceTimesTests
         string from = "2044-01-15T07:00:00Z", string choices = "[30,45,90]", string range = "null",
         string coach = """{"beforeSeconds":120,"afterSeconds":75}""") => $$$"""
         {"tenant":"{{{tenant ?? Tenant}}}","venue":"{{{site ?? Site}}}","service":"{{{Lesson}}}",
-         "version":"{{{edition ?? Edition}}}","from":"{{{from}}}","minutes":{{{choices}}},"range":{{{range}}},
+         "version":"{{{edition ?? Edition}}}","scheduleRevision":1,"from":"{{{from}}}","minutes":{{{choices}}},"range":{{{range}}},
          "court":{"beforeSeconds":10,"afterSeconds":35},"coach":{{{coach}}}}
         """;
 
@@ -182,7 +182,7 @@ public sealed class BookingServiceTimesTests
     {
         var original = new ConfirmBookingCommand(Site, new(Court, 30, 60), new ConfirmResource(Coach, 120, 0),
             Start, Start.AddMinutes(45), "one");
-        var selected = original with { Service = new(Lesson, Edition) };
+        var selected = original with { Service = new(Lesson, Edition), ExpectedPublication = 1 };
         Assert.True(original.Valid && selected.Valid);
         Assert.False((original with { Service = new(Lesson, Guid.Empty) }).Valid);
         Assert.False((original with { Service = new(Guid.Empty, Edition) }).Valid);

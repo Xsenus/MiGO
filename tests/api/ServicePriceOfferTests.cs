@@ -46,7 +46,7 @@ public sealed class ServicePriceOfferTests
         string pad = coach ? """{"beforeSeconds":120,"afterSeconds":180}""" : "null";
         var config = BookingServiceTimes.Parse($$$"""
           [{"tenant":"{{{Tenant}}}","venue":"{{{Site}}}","service":"{{{Lesson}}}",
-            "version":"{{{edition ?? Edition}}}","from":"2044-01-01T00:00:00Z","minutes":[30,60],"range":null,
+            "version":"{{{edition ?? Edition}}}","scheduleRevision":1,"from":"2044-01-01T00:00:00Z","minutes":[30,60],"range":null,
             "court":{"beforeSeconds":{{{padding}}},"afterSeconds":600},"coach":{{{pad}}}}]
           """);
         return new(config!, gate, clock);

@@ -404,7 +404,7 @@ class AvailabilityRecoveryTest(TestCase):
         self.data["guards"] = True
         self.data["migo_d5_availability.publication"] = [
             {"tenant_id": uid(1, tenant), "venue_id": uid(2, site), "revision": revision}
-            for tenant, site, last in ((1, 1, 6), (1, 2, 12), (2, 1, 3)) for revision in range(1, last+1)
+            for tenant, site, last in ((1, 1, 7), (1, 2, 12), (2, 1, 3)) for revision in range(1, last+1)
         ]
         rows = [
             {"tenant_id": uid(1, i//2+1), "venue_id": uid(2, 1), "booking_id": uid(4, i), "snapshot_id": uid(5, i)}

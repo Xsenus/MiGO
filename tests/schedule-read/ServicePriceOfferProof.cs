@@ -15,6 +15,9 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     private readonly ServicePriceOffer.Reader reader = new(calendar, gate, new Clock(choice.Start.AddHours(-2)));
     private readonly DateTimeOffset deadline = choice.Start.AddHours(-1);
 
+    internal async ValueTask<long?> PreviewAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
+        (await reader.IssueAsync(context, choice, Terms(context, true), deadline, ct))?.Price.MinorUnits;
+
     internal async Task<(ServicePriceOffer A, ServicePriceOffer B)> BeforeAsync(VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, CancellationToken ct)
     {
