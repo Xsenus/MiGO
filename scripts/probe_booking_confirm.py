@@ -5,15 +5,18 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import stat
 import subprocess
 import tempfile
 
+import confirm_effects
+import persistent_move_restore_proof as c6
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_ledger import install_extension, migrate as apply_ledger
-from probe_joined_session import CONTRACT as D2_CONTRACT, manifest_matches, metadata, setup as setup_d2
+from probe_joined_session import ACTORS as D2_ACTORS, CONTRACT as D2_CONTRACT, manifest_matches, metadata, setup as setup_d2
 from probe_resolver_acl import bootstrap, require, sql_result
-from probe_session_store import apply_sessions, fixture_roles
+from probe_session_store import READER, REVOKER, apply_sessions, fixture_roles
 from run_stand import Database, ROOT, clean_env
 
 VERSION = "20261217000200_ConfirmLedgerBaseline"
@@ -124,6 +127,121 @@ def setup_d4_writer(db):
         ACL.read_text(encoding="utf-8")+"\nCOMMIT;")
 
 
+# Fixed source names only. This small snapshot never leaves the disposable runner.
+RECOVERY_TABLES = {
+    "migo_booking.booking": 3,
+    "migo_booking.booking_snapshot": 3,
+    "migo_booking.snapshot_requirement": 5,
+    "migo_booking.allocation": 5,
+    "migo_d4_confirm.receipt": 3,
+    confirm_effects.AUDIT: 3,
+    confirm_effects.OUTBOX: 3,
+    "migo_d4_confirm.venue_permission": 3,
+    "migo_session_store.verified_session": None,
+    "migo_session_store.membership_admission": None,
+    "migo_d2_scope.venue_admission": None,
+    "migo_c1_read.tenant_state": None,
+    "migo_c1_read.venue_grant": None,
+}
+
+
+def recovery_snapshot(db):
+    graph = (ROOT / "infra/stand/d4-recovery.sql").read_text(encoding="utf-8")
+    fields = ",\n".join(
+        f"'{name}', (SELECT jsonb_agg(to_jsonb(row_data) ORDER BY to_jsonb(row_data)) FROM {name} row_data)"
+        for name in RECOVERY_TABLES)
+    return json.loads(bootstrap(db, "D4 snapshot", f"""
+        BEGIN READ ONLY;
+        SET LOCAL TIME ZONE 'UTC';
+        SELECT ({graph}) || jsonb_build_object({fields});
+        ROLLBACK;
+        """))
+
+
+def verify_recovery(actual, expected=None):
+    def uid(family, number):
+        return f"{family}0000000-0000-0000-0000-{number:012}"
+
+    # Independent of the archive and of database-generated booking identifiers.
+    effects = []
+    for tenant, venue in ((1, 1), (1, 2), (2, 1)):
+        pair = venue == 1
+        key = "fixture-d4-shared-key" if pair else "fixture-d4-court-only"
+        for kind, resource in ([("court", venue), ("coach", 3)] if pair else [("court", venue)]):
+            effects.append([uid(1, tenant), uid(2, venue), key, kind, uid(3, resource), tenant == 1, not pair])
+
+    require(isinstance(actual, dict) and actual.keys() == RECOVERY_TABLES.keys() | {"effects", "guards"}
+            and actual["guards"] is True and json.dumps(actual["effects"]) == json.dumps(effects),
+            "D4: unexpected booking, revoked access, resource window or constraint.")
+    for name, count in RECOVERY_TABLES.items():
+        rows = actual[name]
+        require(isinstance(rows, list) and rows and (count is None or len(rows) == count)
+                and all(isinstance(row, dict) and row for row in rows),
+                "D4: incomplete recovery data.")
+    confirm_effects.verify_pairs(actual)
+    if expected is not None:
+        # Keep JSON types distinct, including false vs 0 and true vs 1.
+        require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                "D4: attempted recovery changed a stored value.")
+
+
+def recovery_roles(d2):
+    base = json.loads(c6.MANIFEST.read_text(encoding="utf-8"))
+    require(base["version"] == 2 and base["database"] == "migo_stand" and base["postgresMajor"] == 18
+            and base["databaseOwner"] == "migo_owner", "D4: unexpected restore contract.")
+    offline = [*base["offlineRoles"], *(role for role in base["standActors"] if role != "migo_api"),
+               READER, REVOKER, *d2["roles"], WRITER, confirm_effects.RECORDER]
+    require(set(d2["roles"]) == set(D2_ACTORS) and len(offline) == len(set(offline)) and "migo_api" not in offline,
+            "D4: unexpected role set.")
+    # C6 retains the database CONNECT privilege of migo_api, but no role can log in.
+    return {**base, "offlineRoles": offline, "standActors": {"migo_api": base["standActors"]["migo_api"]}}
+
+
+def validate_archive(archive):
+    info = archive.lstat()
+    require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size > 5,
+            "Invalid D4 archive.")
+
+
+def restore_confirm(source, contract):
+    marker = cluster_marker(source)
+    d2 = json.loads(D2_CONTRACT.read_text(encoding="utf-8"))
+    roles = recovery_roles(d2)
+
+    def verify(db, *, restored, expected=None):
+        c6.check_roles(db, roles, [] if restored else ["migo_api"])
+        names = quoted_roles([*roles["offlineRoles"], *roles["standActors"]])
+        require(bootstrap(db, "D4 closed connections", f"""
+            SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({names}))
+                AND NOT EXISTS (SELECT FROM pg_authid WHERE rolname NOT IN ('migo_bootstrap',{names})
+                                AND left(rolname,3)<>'pg_');
+            """, database="postgres") == "t", "D4: unexpected role or live backend.")
+        require(manifest_matches(db, d2) and check_manifest(db, contract), "D4: unexpected D2 or D4 permissions.")
+        confirm_effects.check_recorder(db)
+        data = recovery_snapshot(db)
+        verify_recovery(data, expected)
+        return data
+
+    before = verify(source, restored=False)
+    with tempfile.TemporaryDirectory(prefix="migo-stand-") as directory:
+        root = Path(directory)
+        archive = root / "confirm.dump"
+        c6.archive_command(source, "D4 dump", "pg_dump", "--format=custom", "--file", archive)
+        validate_archive(archive)
+        target = Database(source.bin, root, source.env)
+        target.initialize()
+        with target.start():
+            require(target.socket != source.socket and cluster_marker(target) != marker,
+                    "D4: expected a separate PostgreSQL 18 cluster.")
+            c6.prepare_target(target, roles)
+            c6.archive_command(target, "D4 restore", "pg_restore", "--single-transaction", "--exit-on-error", archive)
+            verify(target, restored=True, expected=before)
+        verify(source, restored=False, expected=before)
+    require(not root.exists(), "D4: archive or copy remained.")
+    print("Confirm recovery D4: 3 receipts, 5 allocations, 3 audit/outbox pairs, A1/A2/B1, revoked session and permission preserved. "
+          "No application login on the restored PG18. Separate copy and archive removed.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
@@ -158,7 +276,12 @@ def main():
                 require(not check_manifest(db,contract,drift="GRANT SELECT (account_id) ON migo_c1_read.session TO migo_d4_writer;")
                         and check_manifest(db,contract), "D4 manifest не отклонил legacy grant до LOGIN.")
                 print("Confirm D4: exact D4 writer manifest; D2 fixture unchanged and legacy ACL drift denied before LOGIN.",flush=True)
+                confirm_effects.install(db)
+                require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8")))
+                        and check_manifest(db,contract), "D4 effects changed D2 or D4 permissions.")
                 run(db,args.dotnet,contract)
+                confirm_effects.check_source(db)
+                restore_confirm(db, contract)
         require(not location.exists(),"Временный standalone D4 кластер не удалён.")
         print("Confirm D4: unused LOGIN/backends closed and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:
