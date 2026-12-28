@@ -101,6 +101,7 @@ internal sealed partial class BookingRlsReadProof(NpgsqlDataSource source, strin
 
         // Один и тот же локальный venue и booking в двух клубах, но разная строка и время.
         await CheckAsync(identity, SessionA1, A1, ct, expected: a, rowsRead: 2);
+        await CheckAsync(identity, SessionA1, A1, ct, unsupportedWindow: true);
         await CheckAsync(identity, SessionB1, B1, ct, expected: b, rowsRead: 2, end: End.Rollback);
         await CheckAsync(identity, SessionA1, A1, ct, id: Common, expected: [a[0]], rowsRead: 1);
         await CheckAsync(identity, SessionB1, B1, ct, id: Common, expected: [b[0]], rowsRead: 1);
@@ -146,7 +147,7 @@ internal sealed partial class BookingRlsReadProof(NpgsqlDataSource source, strin
 
     private async Task CheckAsync(StandIdentityBoundary identity, StandSessionSelection? session, RoleScope requested,
         CancellationToken ct, Guid? id = null, BookingReadRow[]? expected = null, int? rowsRead = null,
-        End end = End.Commit, Action? afterRows = null)
+        End end = End.Commit, Action? afterRows = null, bool unsupportedWindow = false)
     {
         await using var connection = await source.OpenConnectionAsync(ct);
         await RequireCleanAsync(connection, ct);
@@ -184,7 +185,9 @@ internal sealed partial class BookingRlsReadProof(NpgsqlDataSource source, strin
                 }
                 else
                 {
-                    var response = await reader.ReadListAsync(selection, BookingReadView.VenueCalendar, 2, null, null, ct);
+                    var response = unsupportedWindow
+                        ? await reader.ReadWindowAsync(selection, new(Start, Start.AddDays(1)), 2, null, null, ct)
+                        : await reader.ReadListAsync(selection, BookingReadView.VenueCalendar, 2, null, null, ct);
                     Require((response.Status == ScopedReadStatus.Found) == (response.Page is not null) &&
                             response.Page?.Next is null, "Несогласован ответ списка.");
                     actual = response.Page?.Rows.ToArray();
@@ -296,7 +299,8 @@ internal sealed partial class BookingRlsReadProof(NpgsqlDataSource source, strin
         public async ValueTask<BookingReadBatch?> ReadBookingsAsync(BookingReadDemand demand, CancellationToken ct)
         {
             // Не доверяем параметрам снаружи: tenant и venue берём из уже проверенной области назначения.
-            if (lastAuthority is not { } allow ||
+            // B1 не поддерживает периоды. Отказ до SQL вместо чтения всего календаря.
+            if (lastAuthority is not { } allow || demand.Window is not null ||
                 allow.Context.Scope != demand.Selection.Scope || allow.Context.SubjectId != demand.Selection.SubjectId ||
                 demand.View != BookingReadView.VenueCalendar || demand.AccessRevision != allow.AccessRevision ||
                 demand.DataRevision != allow.DataRevision || demand.Take is < 1 or > 257 ||
