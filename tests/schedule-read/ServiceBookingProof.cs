@@ -16,6 +16,8 @@ internal sealed class ServiceBookingProof
     private readonly ServiceBooking booking, later;
     private readonly ServiceConfirmationLookup recovery;
 
+    internal ServicePriceOfferProof Offers { get; }
+
     internal ServiceBookingProof(NpgsqlDataSource resolver, NpgsqlDataSource writer, IBookingConfirmationLookup lookup,
         Guid tenantA, Guid tenantB, Guid site, Guid court, Guid coach, DateTimeOffset occupiedFrom)
     {
@@ -26,6 +28,7 @@ internal sealed class ServiceBookingProof
         var next = Rule(tenantA, Changed, "2044-01-15T11:00:00+03:00", "[45,60]", "null");
         original = BookingServiceTimes.Parse($"[{a},{b}]") ?? throw new ProofFailure("Invalid service fixtures.");
         revised = BookingServiceTimes.Parse($"[{b},{next},{a}]") ?? throw new ProofFailure("Invalid service history.");
+        Offers = new(original, new PostgresBookingAvailability(resolver, writer), choice);
         booking = new(original,resolver,writer);
         later = new(revised,resolver,writer);
         recovery = new(revised,lookup);
