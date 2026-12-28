@@ -29,6 +29,8 @@ GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
 PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
 PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+SERVICE_RESULT = ("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, "
+                  "new edition denied old key, original receipts recovered with writes blocked.")
 PLACEMENT_RESULT = ("D5 placement: four invalid confirmations denied before occupancy and receipt, "
                     "scoped pair accepted, wrong permission, admission, venue, type and revoked session denied.")
 
@@ -124,9 +126,10 @@ def run(db,dotnet,contract,d4):
                    and len(line)<=230),"без безопасного сообщения")
         require(got.returncode==0 and len(facts)==5 and len(parity)==1 and got.stdout.splitlines().count(DECISIONS)==1
                 and got.stdout.splitlines().count(PLACEMENT_RESULT)==1
+                and got.stdout.splitlines().count(SERVICE_RESULT)==1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts,*parity,PLACEMENT_RESULT,DECISIONS]),flush=True)
+        print("\n".join([*facts,*parity,PLACEMENT_RESULT,SERVICE_RESULT,DECISIONS]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"

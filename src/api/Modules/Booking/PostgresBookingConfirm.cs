@@ -9,7 +9,14 @@ namespace MiGO.Api.Modules.Booking;
 
 internal readonly record struct ConfirmResource(Guid Id, int Before, int After)
 {
-    internal bool Valid => Id != Guid.Empty && Before is >= 0 and <= 86400 && After is >= 0 and <= 86400;
+    internal bool Valid => Id != Guid.Empty && ValidBuffers(Before, After);
+    internal static bool ValidBuffers(int before, int after) =>
+        before is >= 0 and <= 86400 && after is >= 0 and <= 86400;
+}
+
+internal readonly record struct BookingServiceVersion(Guid ServiceId, Guid VersionId)
+{
+    internal bool Valid => ServiceId != Guid.Empty && VersionId != Guid.Empty;
 }
 
 internal readonly record struct ConfirmWindow(Guid Id, ScheduleWindow Time);
@@ -18,8 +25,9 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
     DateTimeOffset Start, DateTimeOffset End, string Key)
 {
     internal const string Operation = "confirm_booking";
+    internal BookingServiceVersion? Service { get; init; }
     internal BookingWindow Window => new(Venue, Court, Coach, Start, End);
-    internal bool Valid => Window.Valid &&
+    internal bool Valid => Window.Valid && Service is not { Valid: false } &&
         Key is { Length: >= 1 and <= 64 } && Key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
 
     // Receipt replay still checks the original intent before evaluating today's padded windows.
@@ -31,8 +39,12 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
         var coach = Coach is { } c
             ? string.Create(CultureInfo.InvariantCulture, $"{c.Id:D}:{c.Before}:{c.After}")
             : "none";
+        // Keep the original bytes for existing D4 receipts. Service commands also bind the selected edition.
+        var intent = Service is { } service
+            ? $"confirm_booking:v2\nService={service.ServiceId:D}\nEdition={service.VersionId:D}"
+            : "confirm_booking:v1";
         var canonical = string.Create(CultureInfo.InvariantCulture,
-            $"confirm_booking:v1\nVenue={Venue:D}\nCourt={Court.Id:D}:{Court.Before}:{Court.After}\nCoach={coach}\nFrom={Start.UtcTicks / 10}\nTo={End.UtcTicks / 10}\n");
+            $"{intent}\nVenue={Venue:D}\nCourt={Court.Id:D}:{Court.Before}:{Court.After}\nCoach={coach}\nFrom={Start.UtcTicks / 10}\nTo={End.UtcTicks / 10}\n");
         return SHA256.HashData(Encoding.ASCII.GetBytes(canonical));
     }
 }
@@ -76,7 +88,8 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
     {
         cancellation.ThrowIfCancellationRequested();
         if (ReferenceEquals(resolver, writer) || !command.Valid || !PostgresVenueAuthority.ValidContext(context) ||
-            ConfirmationProfile.Resolve(availabilityMode) is not { } profile)
+            ConfirmationProfile.Resolve(availabilityMode) is not { } profile ||
+            command.Service is not null && !profile.RequirePlacement)
             return Denied(ConfirmBookingPhase.NoAccess);
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
