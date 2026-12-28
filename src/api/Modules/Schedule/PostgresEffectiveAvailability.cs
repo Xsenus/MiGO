@@ -26,15 +26,26 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
     internal async ValueTask<EffectiveAvailability> EvaluateAsync(Guid tenant, ConfirmBookingCommand command,
         PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
-        long? revision = null;
-        foreach (var resource in command.Coach is { } coach ? new[] { command.Court, coach } : [command.Court])
+        ct.ThrowIfCancellationRequested();
+        if (!command.Valid)
+            return new(AvailabilityDecision.Unavailable);
+        var result = await EvaluateWindowAsync(tenant, command.Window, authority, session, ct);
+        // Keep the command's previous contract: only a complete positive result can pin a revision.
+        return result.Decision == AvailabilityDecision.Eligible ? result : new(result.Decision);
+    }
+
+    internal async ValueTask<EffectiveAvailability> EvaluateWindowAsync(Guid tenant, BookingWindow command,
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (command.PaddedWindows() is not { } windows)
+            return new(AvailabilityDecision.Unavailable);
+
+        // Both preview and new confirmations arrive here after the D2, tenant and resource locks.
+        // On a lagging or early node reject the FIRST mismatch before inspecting occupancy.
+        long? revision = command.ExpectedPublication;
+        foreach (var resource in windows.Coach is { } coach ? new[] { windows.Court, coach } : [windows.Court])
         {
-            var start = command.Start.ToUniversalTime();
-            var end = command.End.ToUniversalTime();
-            if (start.Ticks < resource.Before * TimeSpan.TicksPerSecond ||
-                end.Ticks > DateTime.MaxValue.Ticks - resource.After * TimeSpan.TicksPerSecond)
-                return new(AvailabilityDecision.Unavailable);
-            var window = new ScheduleWindow(start.AddSeconds(-resource.Before), end.AddSeconds(resource.After));
             var scoped = new CanonicalResource(tenant, resource.Id);
             var loaded = await LoadAsync(tenant, command.Venue, resource.Id, ct);
             if (loaded is not { } facts || revision is long previous && previous != facts.Revision)
@@ -43,9 +54,9 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
 
             // Движок, приоритеты и [) 102-02 неизменны. Для пары должны пройти оба полных padded окна.
             var gate = new AvailabilityGate(new BookingLedger(c, tx, facts.Revision, authority, session));
-            var result = await gate.EvaluateAsync(facts.Policy, scoped, window, ct);
+            var result = await gate.EvaluateAsync(facts.Policy, scoped, resource.Time, ct);
             if (result != AvailabilityDecision.Eligible)
-                return new(result);
+                return new(result, facts.Revision);
         }
         return revision is long version ? new(AvailabilityDecision.Eligible, version) : new(AvailabilityDecision.Unavailable);
     }
@@ -56,6 +67,56 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         await using var q = new NpgsqlCommand(Latest + " SELECT e.revision " + EditionScope + " WHERE " + Current, c, tx);
         BindScope(q, tenant, venue);
         return await q.ExecuteScalarAsync(ct) is long current && current == revision;
+    }
+
+    internal async ValueTask<BookingWindow[]?> EligibleGamesAsync(Guid tenant, ServiceStarts page,
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
+    {
+        var first = page.First;
+        if (first.ExpectedPublication is not long revision ||
+            await LoadAsync(tenant, first.Venue, first.Court.Id, ct) is not { } court || court.Revision != revision)
+            return null;
+        Loaded? coach = null;
+        if (first.Coach is { } trainer)
+        {
+            coach = await LoadAsync(tenant, first.Venue, trainer.Id, ct);
+            if (coach?.Revision != revision)
+                return null;
+        }
+        return await page.EligibleAsync(tenant, court.Policy, coach?.Policy,
+            new BookingLedger(c, tx, revision, authority, session), ct);
+    }
+
+    // Project the complete page against one current catalog zone. The session and caller offsets
+    // never enter the calculation. PostgreSQL resolves each endpoint independently across DST.
+    internal async ValueTask<ServiceSlot[]?> ReadCurrentSlotsAsync(Guid tenant, BookingWindow[] games,
+        long revision, CancellationToken ct)
+    {
+        if (games.Length == 0 || games.Any(g => g.ExpectedPublication != revision || g.Venue != games[0].Venue))
+            return null;
+        await using var q = new NpgsqlCommand(Latest + """
+             SELECT e.zone_name, g.ordinal,
+                    extract(epoch FROM ((g.lo AT TIME ZONE e.zone_name) - (g.lo AT TIME ZONE 'UTC')))::integer,
+                    extract(epoch FROM ((g.hi AT TIME ZONE e.zone_name) - (g.hi AT TIME ZONE 'UTC')))::integer
+            """ + " " + EditionScope + """
+
+            CROSS JOIN unnest(@starts, @ends) WITH ORDINALITY AS g(lo,hi,ordinal)
+            WHERE e.revision=@revision AND
+            """ + " " + Current + " ORDER BY g.ordinal", c, tx);
+        BindScope(q, tenant, games[0].Venue);
+        q.Parameters.AddWithValue("revision", revision);
+        q.Parameters.AddWithValue("starts", games.Select(g => g.Start.UtcDateTime).ToArray());
+        q.Parameters.AddWithValue("ends", games.Select(g => g.End.UtcDateTime).ToArray());
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        var slots = new ServiceSlot[games.Length];
+        for (int i = 0; i < games.Length; i++)
+        {
+            if (!await rows.ReadAsync(ct) || rows.GetInt64(1) != i + 1 ||
+                ServiceSlot.Project(games[i], rows.GetString(0), rows.GetInt32(2), rows.GetInt32(3)) is not { } slot)
+                return null;
+            slots[i] = slot;
+        }
+        return await rows.ReadAsync(ct) ? null : slots;
     }
 
     internal async ValueTask<Loaded?> LoadAsync(Guid tenant, Guid venue, Guid resource, CancellationToken ct)

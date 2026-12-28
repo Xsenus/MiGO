@@ -1,4 +1,3 @@
-using System.Data;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -84,11 +83,12 @@ internal sealed class PostgresVenueBookingMove(NpgsqlDataSource resolver, Npgsql
             var selected = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, command.Venue), session.Scope.AccountId);
 
             await using var c = await writer.OpenConnectionAsync(ct);
-            await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await using var attempt = await PostgresAccessAttempt.BeginAsync(c, session.Scope, sessionAuthority, ct);
+            var tx = attempt.Transaction;
             if (reconcile)
                 await ExecuteAsync(c, tx, "SET TRANSACTION READ ONLY", ct);
             await ExecuteAsync(c, tx, "SET LOCAL lock_timeout = '2500ms'", ct);
-            if (!await PostgresVenueAuthority.BindAccessScopeAsync(c, tx, session.Scope, sessionAuthority, ct))
+            if (!await attempt.BindAsync(session.Scope, ct))
                 return Denied(VenueBookingMovePhase.NoAccess);
 
             // Серверный revoke берёт тот же xact-lock до DML. Auth — отдельный SQL после ожидания.

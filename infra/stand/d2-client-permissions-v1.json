@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "postgresMajor": 18,
+  "standOnly": true,
+  "roles": {
+    "migo_d2_client_reader": {
+      "usage": ["migo_d2_scope", "migo_session_store", "migo_catalog", "migo_c1_read"],
+      "execute": ["migo_catalog.tenant_scope()", "migo_session_store.scope_uuid(text)"],
+      "select": {
+        "migo_session_store.membership_admission": "tenant_id account_id admission_id admitted_at revoked_at",
+        "migo_session_store.verified_session": "tenant_id account_id admission_id session_id starts_at expires_at revoked_at",
+        "migo_c1_read.tenant_state": "tenant_id enabled revision",
+        "migo_d2_scope.client_admission": "tenant_id account_id admission_id venue_id client_id grant_id revoked_at",
+        "migo_c1_read.venue_calendar_projection": "tenant_id venue_id data_revision",
+        "migo_c1_read.booking": "tenant_id venue_id id client_id starts_at ends_at state"
+      }
+    }
+  }
+}

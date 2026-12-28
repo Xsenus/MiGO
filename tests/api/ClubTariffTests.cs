@@ -1,0 +1,101 @@
+using System.Text.Json;
+using MiGO.Api.Modules.LocalClub;
+using Xunit;
+
+namespace MiGO.Api.Tests;
+
+public sealed class ClubTariffTests
+{
+    private static readonly DateOnly Monday = new(2027,1,4);
+    private static readonly RateBand Work = new(Monday,Monday.AddDays(6),[1,2,3,4,5],9,17,1,123456,20000);
+    private static readonly TariffPlan Initial = new(new(1,[]),new(false,false));
+
+    [Theory]
+    [InlineData(0,16,19,1,true)]
+    [InlineData(1,17,20,1,false)]
+    [InlineData(2,9,17,3,false)]
+    [InlineData(1,9,17,6,false)]
+    [InlineData(1,9,10,5,true)]
+    public void OverlapRequiresCommonCourtDateWeekdayAndHour(int court, int start, int end, int weekday, bool overlap)
+    {
+        var b = Work with { Court=court, Start=start, End=end, Days=[weekday] };
+        Assert.Equal(overlap,Work.Overlaps(b));
+        Assert.Equal(overlap,b.Overlaps(Work));
+    }
+
+    [Fact]
+    public void IntersectingDatesCanHaveNoCommonOccurrence()
+    {
+        var first = Work with { Days=[1], Through=Monday.AddDays(4) };
+        var second = first with { From=Monday.AddDays(1), Through=Monday.AddDays(7) };
+        Assert.False(first.Overlaps(second));
+        Assert.True((first with { Through=Monday.AddDays(7) }).Overlaps(second));
+        Assert.Throws<ClubFailure>(()=>(second with { Through=Monday.AddDays(5) }).Validate(Monday,Monday.AddYears(1)));
+    }
+
+    [Fact]
+    public void StopKeepsTodayWhenChangesMustStartTomorrow()
+    {
+        var key = Guid.NewGuid();
+        var add = new TariffRequest("owner","add",null,1,key,null,Work,null);
+        var plan = Initial.Change(add,Monday.AddDays(-1));
+        var stop = add with { Action="stop", Key=Guid.NewGuid(), Id=plan.Sheet.Rules.Single().Id, Band=null, Revision=2 };
+        var stopped = plan.Change(stop,Monday);
+        var time = new DateTimeOffset(2027,1,4,16,0,0,TimeSpan.FromHours(7));
+        Assert.Equal(143456,stopped.Sheet.Total(time,1,true));
+        Assert.Equal(200000,stopped.Sheet.Total(time.AddDays(1),1,true));
+        Assert.Equal(143456,plan.Sheet.Total(time.AddDays(1),1,true));
+        Assert.Equal(180000,plan.Sheet.Total(time.AddHours(1),1,false));
+        Assert.Equal(120000,plan.Sheet.Total(time,2,false));
+        Assert.Equal("stale",Assert.Throws<ClubFailure>(()=>stopped.Change(stop,Monday)).Code);
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Initial.Change(add,Monday)).Code);
+    }
+
+    [Fact]
+    public void StopDoesNotLeaveAnInactiveDayBehind()
+    {
+        var add = new TariffRequest("owner","add",null,1,Guid.NewGuid(),null,Work with { Days=[2] },null);
+        var plan = Initial.Change(add,Monday.AddDays(-1));
+        var stop = add with { Action="stop", Key=Guid.NewGuid(), Id=plan.Sheet.Rules.Single().Id, Band=null, Revision=2 };
+        Assert.Empty(plan.Change(stop,Monday).Sheet.Rules);
+    }
+
+    [Fact]
+    public void PriceCutoverPreservesEarlierSlotsAndRejectsOtherEdits()
+    {
+        var add = new TariffRequest("owner","add",null,1,Guid.NewGuid(),null,Work,null);
+        var plan = Initial.Change(add,Monday.AddDays(-1));
+        var newPrice = Work with { From=Monday.AddDays(2), Price=90000, Coach=0 };
+        var update = add with { Action="reprice", Id=plan.Sheet.Rules.Single().Id, Revision=2,
+            Key=Guid.NewGuid(), Band=newPrice };
+        var next = plan.Change(update,Monday);
+        var time = new DateTimeOffset(2027,1,4,16,0,0,TimeSpan.FromHours(7));
+        Assert.Equal(3,next.Sheet.Revision);
+        Assert.Equal(2,next.Sheet.Rules.Length);
+        Assert.Equal(143456,next.Sheet.Total(time.AddDays(1),1,true));
+        Assert.Equal(90000,next.Sheet.Total(time.AddDays(2),1,true));
+        Assert.Equal(143456,plan.Sheet.Total(time.AddDays(2),1,true));
+        foreach (var bad in new[] { newPrice with { Court=2 }, newPrice with { Start=12 },
+            newPrice with { Days=[3] }, newPrice with { From=Monday }, newPrice with { Through=Monday.AddDays(4) } })
+            Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>plan.Change(update with { Band=bad },Monday)).Code);
+    }
+
+    [Fact]
+    public void AdminCannotSelfDelegateOrChangePolicy()
+    {
+        var grant = new TariffRequest("admin","policy",null,1,Guid.NewGuid(),new(true,true),null,null);
+        Assert.Equal("denied",Assert.Throws<ClubFailure>(()=>Initial.Change(grant,Monday)).Code);
+        var delegated = Initial.Change(grant with { Actor="owner" },Monday);
+        Assert.Equal("denied",Assert.Throws<ClubFailure>(()=>delegated.Change(grant with { Revision=2 },Monday)).Code);
+        Assert.Equal(3,delegated.Change(grant with { Revision=2,Action="add",Policy=null,Band=Work },Monday).Sheet.Revision);
+        Assert.False(delegated.CanEdit("finance"));
+    }
+
+    [Fact]
+    public void MissingCourtCannotImplicitlySelectAllCourts()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        Assert.Throws<JsonException>(()=>JsonSerializer.Deserialize<RateBand>(
+            """{"from":"2027-01-04","through":"2027-01-05","days":[1],"start":10,"end":11,"price":2000,"coach":0}""",options));
+    }
+}
