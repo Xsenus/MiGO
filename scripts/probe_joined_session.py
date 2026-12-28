@@ -271,7 +271,8 @@ def temporary_logins(db, logins):
 
 PROFILE_COPY_EVIDENCE = (
     "Joined session D2: restored client reads A1 and B1 at distinct times after reissue, A2 and mismatched contexts denied.",
-    "Joined session D2: restored coach reads A1 only, A2 and both revoked B1 assignments denied.",
+    "Joined session D2: restored coach reads A1 only, A2 and both revoked B1 grants denied.",
+    "Joined session D2: both B1 coach sessions remain current around denial, no visible grants, assignments or bookings.",
     "Joined session D2: restored profile pools remain distinct and clean after A to B to A reuse.",
 )
 
@@ -283,7 +284,7 @@ def read_restored_profiles(db, dotnet):
                                 cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                                 text=True, capture_output=True, timeout=26)
         if result.returncode:
-            stage = next((name for name in ("connections", "client", "coach", "cleanup")
+            stage = next((name for name in ("connections", "client", "coach", "coach-scope", "cleanup")
                           if result.stderr.strip() == f"D2 restored profile failure: {name}"), "child")
             raise RuntimeError(f"D2 restored profiles failed at {stage}.")
         require(tuple(result.stdout.splitlines()) == PROFILE_COPY_EVIDENCE and not result.stderr,

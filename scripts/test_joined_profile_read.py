@@ -12,7 +12,8 @@ import probe_joined_session as joined
 
 EXPECTED = (
     "Joined session D2: restored client reads A1 and B1 at distinct times after reissue, A2 and mismatched contexts denied.",
-    "Joined session D2: restored coach reads A1 only, A2 and both revoked B1 assignments denied.",
+    "Joined session D2: restored coach reads A1 only, A2 and both revoked B1 grants denied.",
+    "Joined session D2: both B1 coach sessions remain current around denial, no visible grants, assignments or bookings.",
     "Joined session D2: restored profile pools remain distinct and clean after A to B to A reuse.",
 )
 ROLES = ["migo_probe_resolver", "migo_d2_client_reader", "migo_d2_coach_reader"]
@@ -60,6 +61,12 @@ class ProfileCopyReadTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 joined.verified_evidence("\n".join(EXPECTED), **options)
 
+    def test_denial_without_live_coach_sessions_does_not_prove_revocation(self):
+        for incomplete in ((EXPECTED[0], EXPECTED[1], EXPECTED[-1]),
+                           (EXPECTED[0], "Joined session D2: restored coach reads A1 only, A2 and both revoked B1 assignments denied.", EXPECTED[-1])):
+            with self.assertRaisesRegex(RuntimeError, "^Invalid D2 restored profile evidence"):
+                self.invoke(transcript=incomplete)
+
     def test_partial_or_mixed_transcript_does_not_count_and_closes_roles(self):
         for rows in ((), EXPECTED[:2], EXPECTED[1:], EXPECTED[::-1], (*EXPECTED, EXPECTED[1]),
                      (*EXPECTED, "test-sentinel"), tuple(text for _, text in joined.RESTORED_EVIDENCE),
@@ -74,8 +81,9 @@ class ProfileCopyReadTests(unittest.TestCase):
         for error in ("test-sentinel", "D2 restored profile failure: coach\ntest-sentinel"):
             with self.assertRaisesRegex(RuntimeError, r"^D2 restored profiles failed at child\.$"):
                 self.invoke(error=error, code=1)
-        with self.assertRaisesRegex(RuntimeError, r"^D2 restored profiles failed at coach\.$"):
-            self.invoke(error="D2 restored profile failure: coach\n", code=1)
+        for stage in ("coach", "coach-scope"):
+            with self.assertRaisesRegex(RuntimeError, rf"^D2 restored profiles failed at {stage}\.$"):
+                self.invoke(error=f"D2 restored profile failure: {stage}\n", code=1)
         with self.assertRaisesRegex(RuntimeError, "^Invalid D2 restored profile evidence"):
             self.invoke(error="test-sentinel")
 

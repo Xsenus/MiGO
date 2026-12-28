@@ -66,10 +66,11 @@ internal static partial class JoinedDurableSessionProof
             await AssignedAsync();
             await DenyCoachAsync(coachA, A2);
             await DenyCoachAsync(clientA, A1);
-            await DenyCoachAsync(coachB, A1);
-            await DenyCoachAsync(secondB, A1);
+            await CheckRevokedAsync(coachB, 10);
+            await CheckRevokedAsync(secondB, 11);
             await AssignedAsync();
-            Console.WriteLine("Joined session D2: restored coach reads A1 only, A2 and both revoked B1 assignments denied.");
+            Console.WriteLine("Joined session D2: restored coach reads A1 only, A2 and both revoked B1 grants denied.");
+            Console.WriteLine("Joined session D2: both B1 coach sessions remain current around denial, no visible grants, assignments or bookings.");
 
             stage = "cleanup";
             Require(await RoutePidAsync() == routePid &&
@@ -106,6 +107,52 @@ internal static partial class JoinedDurableSessionProof
                         await coach.ReadCoachAsync(coachA, A1, Booking, ct) == denied,
                     "Unexpected coach result.");
                 Require(await CleanAsync(coaches, socket.Run, coachRole, ct) == coachPid, "Coach reuse failed.");
+                await CheckCoachScopeAsync(coachA, 10, 1);
+            }
+
+            async Task CheckRevokedAsync(VerifiedVenueCalendarContext context, int admission)
+            {
+                await CheckCoachScopeAsync(context, admission, 0);
+                await DenyCoachAsync(context, A1);
+                await CheckCoachScopeAsync(context, admission, 0);
+            }
+
+            // An absent or expired session could otherwise account for both denials.
+            // Count all rows visible to the reader, without an application-side venue filter.
+            async Task CheckCoachScopeAsync(VerifiedVenueCalendarContext context, int admission, long visible)
+            {
+                stage = "coach-scope";
+                var session = context.Session;
+                await using var c = await coaches.OpenConnectionAsync(ct);
+                Require(c.ProcessID == coachPid, "Changed coach connection.");
+                await using var tx = await c.BeginTransactionAsync(ct);
+                await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", c, tx))
+                    await readOnly.ExecuteNonQueryAsync(ct);
+                Require(await PostgresVenueAuthority.BindAccessScopeAsync(c, tx, session.Scope,
+                    VenueSessionAuthority.Durable, ct), "Coach scope unavailable.");
+                await using (var bind = new NpgsqlCommand("SELECT pg_catalog.set_config('migo.d2_session_id', @id, true)", c, tx))
+                {
+                    var id = session.SessionId.ToString("D");
+                    bind.Parameters.AddWithValue("id", id);
+                    Require(await bind.ExecuteScalarAsync(ct) is string bound && bound == id, "Coach session unavailable.");
+                }
+
+                await using var query = new NpgsqlCommand("WITH live AS (" + PostgresVerifiedSessionStore.CurrentRowsSql + ") " + """
+                    SELECT count(*) = 1 AND bool_and(t.enabled AND live.admission_id = @admission)
+                        AND (SELECT count(grant_id) FROM migo_d2_scope.coach_admission) = @visible
+                        AND (SELECT count(id) FROM migo_d2_scope.booking_coach) = @visible
+                        AND (SELECT count(id) FROM migo_c1_read.booking) = @visible
+                    FROM live JOIN migo_c1_read.tenant_state t USING (tenant_id)
+                    """, c, tx);
+                query.Parameters.AddWithValue("tenant", session.Scope.TenantId);
+                query.Parameters.AddWithValue("subject", session.Scope.AccountId);
+                query.Parameters.AddWithValue("session", session.SessionId);
+                query.Parameters.AddWithValue("admission", Id("70000000", admission));
+                query.Parameters.AddWithValue("visible", visible);
+                Require(await query.ExecuteScalarAsync(ct) is true, "Unverified session or visible rows.");
+                await tx.RollbackAsync(ct);
+                await RequireCleanScopeAsync(c, null, ct);
+                stage = "coach";
             }
 
             async Task DenyClientAsync(VerifiedVenueCalendarContext context, Guid venue)
