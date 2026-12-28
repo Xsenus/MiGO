@@ -124,8 +124,33 @@ internal sealed partial class ClubStore
         r.GetBoolean(3), JsonSerializer.Deserialize<PlayEvent>(r.GetString(4)) ?? throw new ClubFailure("invalid"));
 
     private const int GamePageSize = 100;
-    private sealed record GameItem(GameRow Game, HashSet<Guid> Settled, int? CoachId);
+    private sealed record GameItem(GameRow Row, HashSet<Guid> Settled, int? CoachId);
     private sealed record GamePage(List<GameItem> Rows, Guid? Previous, Guid? Next);
+
+    private const string GameFields = """
+            SELECT id,revision,court,coach,roster,ARRAY(
+                SELECT a.seat_id FROM club.game_refund_ack a
+                WHERE (a.tenant,a.venue,a.game_id)=(g.tenant,g.venue,g.id)
+                  AND g.roster->'Terms' @> jsonb_build_object('Fee',a.amount)
+                  AND g.roster->'Seats' @> jsonb_build_array(jsonb_build_object(
+                    'Id',a.seat_id,'Actor',a.customer,'Amount',a.amount,'State','refund_requested'))
+            ), CASE WHEN club.actor()='admin' AND g.coach THEN (
+                SELECT e.coach_id FROM club.entry e
+                WHERE (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
+            ) END
+            """;
+
+    private static GameItem ReadItem(NpgsqlDataReader reader) =>
+        new(ReadGame(reader), reader.GetFieldValue<Guid[]>(5).ToHashSet(),
+            reader.IsDBNull(6) ? null : reader.GetInt32(6));
+
+    private static bool Advance(PlayEvent game, DateTimeOffset now)
+    {
+        var phase = game.Phase;
+        var offer = game.Queue.Offer;
+        game.Evaluate(now);
+        return phase != game.Phase || offer != game.Queue.Offer;
+    }
 
     // From is inclusive. Resolve the game only inside the same authorized list. Time alone
     // cannot identify a boundary when several games start at once on different courts.
@@ -155,16 +180,7 @@ internal sealed partial class ClubStore
             ), anchor AS (
                 {(locateChange ? containingPage : cursor)}
             )
-            SELECT id,revision,court,coach,roster,ARRAY(
-                SELECT a.seat_id FROM club.game_refund_ack a
-                WHERE (a.tenant,a.venue,a.game_id)=(g.tenant,g.venue,g.id)
-                  AND g.roster->'Terms' @> jsonb_build_object('Fee',a.amount)
-                  AND g.roster->'Seats' @> jsonb_build_array(jsonb_build_object(
-                    'Id',a.seat_id,'Actor',a.customer,'Amount',a.amount,'State','refund_requested'))
-            ), CASE WHEN club.actor()='admin' AND g.coach THEN (
-                SELECT e.coach_id FROM club.entry e
-                WHERE (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
-            ) END, (
+            {GameFields}, (
                 SELECT id FROM (
                     SELECT starts,id FROM eligible
                     WHERE (starts,id) < (SELECT starts,id FROM anchor)
@@ -181,8 +197,7 @@ internal sealed partial class ClubStore
         {
             if (rows.Count == GamePageSize) { next = reader.GetGuid(0); break; }
             if (rows.Count == 0 && !reader.IsDBNull(7)) previous = reader.GetGuid(7);
-            rows.Add(new(ReadGame(reader), reader.GetFieldValue<Guid[]>(5).ToHashSet(),
-                reader.IsDBNull(6) ? null : reader.GetInt32(6)));
+            rows.Add(ReadItem(reader));
         }
         return new(rows, previous, next);
     }
@@ -198,28 +213,50 @@ internal sealed partial class ClubStore
         // Keep the command fingerprint independent of navigation. A creation or replay
         // outside the displayed slice must still return its own confirmation.
         if (changed is not null && (page.Next != null || page.Previous != null)
-            && !page.Rows.Any(item => item.Game.Id == changed))
+            && !page.Rows.Any(item => item.Row.Id == changed))
         {
             var target = await GameSlice(c, first, changed, ct, locateChange: true);
             if (target.Rows.Count > 0) page = target;
         }
-        // On refresh, materialize only elapsed deadlines/expirations. Concurrent writers win the CAS.
-        // Never expose an invitation that was not actually persisted.
-        var board = new List<object>();
-        foreach (var (row, settled, assignedCoach) in page.Rows)
+        // Probe only this bounded page. Do not expose a speculative invitation or write a stale roster.
+        var transitions = new List<Guid>();
+        foreach (var item in page.Rows)
+            if (Advance(item.Row.Game, now)) transitions.Add(item.Row.Id);
+        if (transitions.Count != 0)
         {
-            var g = row.Game;
-            var phase = g.Phase;
-            var offer = g.Queue.Offer;
-            g.Evaluate(now);
-            var current = row;
-            if (phase != g.Phase || offer != g.Queue.Offer)
+            var due = transitions.ToArray();
+            // HTTP and the worker lock the same subset in calendar order. A competing command can
+            // have changed the roster, assigned coach or refund evidence since the first read.
+            await using (var gate = Query(c, """
+                SELECT id FROM club.game WHERE tenant=1 AND venue=1 AND id=ANY($1)
+                ORDER BY starts,id FOR UPDATE
+                """, due))
+                await gate.ExecuteNonQueryAsync(ct);
+
+            // READ COMMITTED gives this statement a fresh snapshot after all waits. Discard every
+            // speculative row, including generated offer IDs. No command is retried.
+            var latest = new Dictionary<Guid, GameItem>();
+            await using (var refresh = Query(c, GameFields + " FROM club.game g WHERE tenant=1 AND venue=1 AND id=ANY($1)", due))
+            await using (var reader = await refresh.ExecuteReaderAsync(ct))
             {
-                current = await SaveGame(c, row, ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var item = ReadItem(reader);
+                    latest.Add(item.Row.Id, item);
+                }
             }
-            board.Add(current.Show(actor, settled, assignedCoach));
+            if (latest.Count != due.Length) throw new ClubFailure("denied");
+            now = await Now(c, ct);
+            for (int i = 0; i < page.Rows.Count; i++)
+            {
+                if (!latest.TryGetValue(page.Rows[i].Row.Id, out var item)) continue;
+                if (Advance(item.Row.Game, now))
+                    item = item with { Row = await SaveGame(c, item.Row, ct) };
+                page.Rows[i] = item;
+            }
         }
-        return (board.ToArray(), page.Previous, page.Next, page.Previous is null ? null : page.Rows[0].Game.Id);
+        var board = page.Rows.Select(item => item.Row.Show(actor, item.Settled, item.CoachId)).ToArray();
+        return (board, page.Previous, page.Next, page.Previous is null ? null : page.Rows[0].Row.Id);
     }
 
     private static async Task<GameRow> SaveGame(NpgsqlConnection c, GameRow row, CancellationToken ct)
