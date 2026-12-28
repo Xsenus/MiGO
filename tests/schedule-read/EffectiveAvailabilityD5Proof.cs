@@ -92,6 +92,7 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(a,At(Venue2,Resource2,gameStart,gameStart.AddHours(1),"fixture-d5-shared-coach",true),
                 AvailabilityDecision.Occupied);
             await VerifyBoundedBridgeAsync(writer,publisher,siteA2,gameStart,a2Permit,ct);
+            await BookingAvailabilityReadProof.CheckSharedCoachAsync(new PostgresBookingAvailability(resolver,writer),ct);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Отказ по политике/общему тренеру оставил книгу или receipt.");
 
             // Без буфера тот же конец ровно на начале перерыва допустим; одинаковые ID клуба B отдельны.
@@ -140,7 +141,7 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(a,pending,AvailabilityDecision.Unavailable);
             stage="D2, повтор и сверка после смены расписания";
             IBookingConfirmationLookup lookup=confirm;
-            var anotherSession=Guid.NewGuid();
+            var anotherSession=BookingAvailabilityReadProof.RevokedLookup;
             var another=new VerifiedVenueCalendarContext("fixture-a",new(anotherSession,new(A,Account)));
             await BridgeSessionAsync(publisher,A,anotherSession,false,ct);
             var active=await lookup.LookupAsync(another,first,ct);
@@ -288,6 +289,8 @@ internal static class EffectiveAvailabilityD5Proof
                 "one microsecond change inconclusive, expired policy rolled back all effects.");
             stage="D6C3B2A same-lease availability decision parity";
             await D5DecisionParityProof.RunAsync(socket.Run,resolver,writer,publisher,observe,a,b,siteA1,siteA2,siteB,ct);
+            stage="D5 advisory before archive";
+            await BookingAvailabilityReadProof.CompareAsync(resolver,writer,socket.Run,ct);
             return 0;
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)
@@ -523,7 +526,7 @@ internal static class EffectiveAvailabilityD5Proof
         Guid permit,CancellationToken ct)
     {
         // Доверенные тестовые реквизиты. Проверяем только урезанный интерфейс, не внешний прямой SQL доступ.
-        var session=Guid.NewGuid();
+        var session=BookingAvailabilityReadProof.RevokedBridge;
         await BridgeSessionAsync(publisher,day.Tenant,session,false,ct);
         var lo=start.AddMinutes(10);
         var hi=start.AddMinutes(20);
@@ -682,7 +685,7 @@ internal static class EffectiveAvailabilityD5Proof
         return new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2),rows.GetInt64(3),rows.GetInt64(4));
     }
 
-    private static async Task<int> CleanAsync(NpgsqlDataSource writer,string run,CancellationToken ct)
+    internal static async Task<int> CleanAsync(NpgsqlDataSource writer,string run,CancellationToken ct)
     {
         await using var c=await writer.OpenConnectionAsync(ct);
         await PersistentBookingMoveProof.IdentityAsync(c,run,"migo_d4_writer",ct);

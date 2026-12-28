@@ -240,7 +240,7 @@ def validate_archive(archive):
             "Invalid D4 archive.")
 
 
-def restore_closed(source, roles, d2, inspect):
+def restore_closed(source, roles, d2, inspect, *, read_copy=None):
     """Same offline restore procedure for ordinary D4 alone and D4 with D5."""
     marker = cluster_marker(source)
 
@@ -270,6 +270,11 @@ def restore_closed(source, roles, d2, inspect):
             c6.prepare_target(target, roles)
             c6.archive_command(target, "D4 restore", "pg_restore", "--single-transaction", "--exit-on-error", archive)
             verify(target, restored=True, expected=before)
+            if read_copy is not None:
+                try:
+                    read_copy(target)
+                finally:
+                    verify(target, restored=True, expected=before)
         verify(source, restored=False, expected=before)
     require(not root.exists(), "D4: archive or copy remained.")
 
