@@ -2,6 +2,18 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--joined-restored-profiles", var profileSocket])
+    return await JoinedDurableSessionProof.RunRestoredProfilesAsync(profileSocket);
+
+if (args is ["--channel-d2"])
+    return await ChannelLinkProof.RunAsync();
+
+if (args is ["--busy-court-migrated", var busySocket])
+    return await BusyCourtProof.RunMigratedAsync(busySocket);
+
+if (args is ["--busy-court"])
+    return await BusyCourtProof.RunAsync();
+
 if (args.Length == 2 && args[0] is "--booking-rls-write" or "--booking-rls-write-lifecycle")
     return await BookingRlsWriteProof.RunAsync(args[1], withLifecycle: args[0] == "--booking-rls-write-lifecycle");
 
@@ -24,6 +36,9 @@ if (args.Length == 2 && args[0] is "--commit-move-receipt" or "--reconcile-move-
 
 if (args.Length == 2 && args[0] == "--persistent-booking-move")
     return await PersistentBookingMoveProof.RunAsync(args[1]);
+
+if (args is ["--read-restored-availability", var restoredAvailabilitySocket])
+    return await BookingAvailabilityReadProof.RestoredAsync(restoredAvailabilitySocket);
 
 if (args is ["--confirm-effective-availability", var availabilitySocket])
     return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
@@ -97,8 +112,12 @@ if (args is ["--enrolled-hold-holder", var holderSocket])
 if (args is ["--confirm-durable-booking", var confirmSocket])
     return await DurableBookingConfirmProof.RunAsync(confirmSocket);
 
-if (args.Length == 2 && args[0] == "--joined-durable-session")
-    return await JoinedDurableSessionProof.RunAsync(args[1]);
+if (args is ["--lookup-durable-booking", var lookupSocket])
+    return await DurableBookingConfirmProof.LookupAfterExitAsync(lookupSocket);
+
+if (args.Length == 2 && args[0] is "--joined-durable-session" or "--joined-restored-session" or "--joined-profile-session")
+    return await JoinedDurableSessionProof.RunAsync(args[1],
+        restored: args[0] == "--joined-restored-session", profiles: args[0] == "--joined-profile-session");
 
 if (args.Length == 2 && args[0] is "--session-store-live" or "--session-store-restored")
     return await DurableSessionStoreProof.RunAsync(args[1], restored: args[0] == "--session-store-restored");

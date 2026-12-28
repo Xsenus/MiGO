@@ -1,0 +1,159 @@
+// The per-page nonce is public. Only the server can pair it with the HttpOnly cookie.
+export function staffView() {
+  return document.querySelector<HTMLElement>("[data-staff-view]")?.dataset.staffView;
+}
+
+export function clubFetch(path: string, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  const view = staffView();
+  if (view) headers.set("X-Club-View", view);
+  return fetch(path, { ...init, headers });
+}
+
+export type Actor = "player" | "guest" | "admin" | "coach";
+export type Slot = {
+  date: string; // YYYY-MM-DD
+  start: string; // HH:mm, club time
+  court: number; // 1, 2, 3
+  available: boolean;
+  elapsed: boolean;
+  availableCoaches?: number[] | null;
+  withCoach: boolean; // can book WITH the coach
+  price: number; // kopecks
+  coachedPrice: number;
+};
+export type Provider = "local" | "yookassa" | "tbank";
+export type Booking = {
+  provider?: Provider | null;
+  game: boolean;
+  id: string;
+  number: string;
+  date: string;
+  start: string;
+  court: number;
+  coach: boolean;
+  coachId?: number | null;
+  player: string;
+  price: number;
+  version: number;
+  status: "confirmed" | "cancelled" | "attended" | "maintenance";
+  canChange: boolean;
+  canAttend: boolean;
+  payment: "unpaid" | "paid" | "requested" | "refunded" | "review";
+  fullRefund: boolean;
+};
+export type ClubNotice = {
+  deliveries?: { channel: "telegram" | "max"; outcome: "delivered" | "failed" | "unknown" }[];
+  kind: "book" | "move" | "cancel" | "pay" | "seat_offer" | "court_offer" | "decision" |
+    "hold" | "game_cancelled" | "refund_requested";
+  date: string;
+  start: string;
+  court: number;
+  created: string;
+};
+export type Trainer = { id: number; name: string; enabled: boolean; hours: number[] };
+export type Calendar = {
+  coaches?: Trainer[] | null;
+  players?: ("player" | "guest")[] | null;
+  coachAvailable?: boolean;
+  providers: Provider[];
+  notices?: ClubNotice[];
+  days: string[];
+  slots: Slot[];
+  bookings: Booking[];
+  coachName: string;
+  zone: string;
+};
+export type Command = {
+  provider?: Provider;
+  key: string; // crypto.randomUUID(), keep across retries
+  action: "book" | "move" | "cancel" | "repair" | "attend" | "pay";
+  id?: string;
+  version?: number;
+  date?: string;
+  start?: string;
+  court?: number;
+  coach?: boolean;
+  coachId?: number;
+  price?: number;
+  customer?: "player" | "guest";
+  invitation?: string;
+};
+export type Pending = { run: string; command: Command };
+type Reply = {
+  unresolved?: boolean;
+  run?: string;
+  key?: string | null;
+  lookup?: boolean;
+  calendar?: Calendar;
+  result?: { id: string; number: string; version: number } | null;
+  error?: "busy" | "stale" | "invalid" | "denied" | "reset";
+};
+
+const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+const money = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const flags = (...values: boolean[]) => values.every(value => typeof value === "boolean");
+
+function validCalendar(c: Calendar | undefined) {
+  if (!c || !Array.isArray(c.days) || !c.days.length || !Array.isArray(c.slots) || !Array.isArray(c.bookings) ||
+      typeof c.coachName !== "string" || typeof c.zone !== "string") return false;
+  if (c.coaches != null && (!Array.isArray(c.coaches) || !c.coaches.every(t =>
+    Number.isInteger(t.id) && t.id > 0 && typeof t.name === "string" && typeof t.enabled === "boolean" &&
+    Array.isArray(t.hours) && t.hours.length === 14 && t.hours.every(Number.isInteger)))) return false;
+  const coaches = new Set(c.coaches?.filter(t => t.enabled).map(t => t.id));
+  const days = new Set(c.days);
+  const slot = (s: Slot | Booking) => days.has(s.date) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s.start) &&
+    Number.isInteger(s.court) && s.court > 0 && money(s.price);
+  return c.days.every(d => typeof d === "string" && /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d))) &&
+    c.slots.every(s => slot(s) && money(s.coachedPrice) && flags(s.available, s.elapsed, s.withCoach) &&
+      (c.coaches == null || Array.isArray(s.availableCoaches) && s.availableCoaches.every((id: number) => coaches.has(id)))) &&
+    c.bookings.every(b => slot(b) && uuid.test(b.id) && /^MG-\d+$/.test(b.number) &&
+      Number.isSafeInteger(b.version) && b.version > 0 && typeof b.player === "string" &&
+      flags(b.coach, b.canAttend, b.canChange, b.fullRefund) &&
+      ["confirmed", "cancelled", "attended", "maintenance"].includes(b.status) &&
+      ["unpaid", "paid", "requested", "refunded", "review"].includes(b.payment));
+}
+
+// An ambiguous response must leave the saved request intact. A lookup never sends a write.
+export function checkedReply(status: number, reply: Reply, pending?: Pending, lookup = false): Reply {
+  const { calendar, result, error, key, run } = reply;
+  const cmd = pending?.command;
+  if ((status === 400 && error === "invalid" || status === 403 && error === "denied") &&
+      !calendar && !result) return pending ? { error, unresolved: true } : { error };
+  if (!run || !uuid.test(run) || !validCalendar(calendar) || key !== (cmd?.key ?? null) ||
+      reply.lookup !== lookup) throw new Error("unverified response");
+  if (status === 409 && pending && !result && (run !== pending.run
+    ? error === "reset" : !lookup && (error === "busy" || error === "stale"))) return reply;
+  if (status !== 200 || error !== undefined || (pending && run !== pending.run)) throw new Error("unexpected status");
+  if (result === null && (!cmd || lookup)) return reply;
+  if (!cmd || !result || !uuid.test(result.id) || !/^MG-\d+$/.test(result.number) ||
+      (cmd.id && cmd.id !== result.id) || result.version !== (cmd.version ?? 0) + 1)
+    throw new Error("wrong receipt");
+  const row = calendar!.bookings.find(b => b.id === result.id);
+  if (row && (row.number !== result.number || row.version < result.version)) throw new Error("stale calendar");
+  if (row && row.version === result.version) {
+    const differentSlot = cmd.date && (row.date !== cmd.date || row.start !== cmd.start || row.court !== cmd.court);
+    const differentQuote = cmd.price != null && (row.price !== cmd.price || row.coach !== cmd.coach ||
+      cmd.coachId != null && row.coachId !== cmd.coachId);
+    const expected = { book: "confirmed", move: "confirmed", repair: "maintenance", cancel: "cancelled",
+      attend: "attended", pay: "confirmed" }[cmd.action];
+    if (differentSlot || differentQuote || row.status !== expected || (cmd.action === "pay" && row.payment !== "paid"))
+      throw new Error("inconsistent result");
+  }
+  return reply;
+}
+
+export async function requestClub(actor: Actor, pending?: Pending, lookup = false): Promise<Reply> {
+  const response = await clubFetch("/club/gateway", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(pending
+      ? { actor, run: pending.run, [lookup ? "lookup" : "command"]: pending.command }
+      : { actor }),
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (response.status >= 500) throw new Error("unavailable");
+  return checkedReply(response.status, await response.json(), pending, lookup);
+}
