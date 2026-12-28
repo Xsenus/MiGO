@@ -244,6 +244,120 @@ class ConfirmRecoveryTest(TestCase):
                 d4.restore_confirm(self.source, {})
             self.message.assert_not_called()
 
+    def test_scoped_copy_read_is_between_closed_image_checks(self):
+        self.mock_recovery()
+        roles = d4.recovery_roles(json.loads(d4.D2_CONTRACT.read_text(encoding="utf-8")))
+        checked = []
+
+        def observe(db, expected):
+            checked.append(db)
+            return self.data
+
+        d4.restore_closed(self.source, roles, {}, observe, read_copy=lambda db: checked.append(("read", db)))
+        self.assertEqual(checked, [self.source, self.target, ("read", self.target), self.target, self.source])
+        self.assertEqual([call.args[2] for call in self.check.call_args_list], [["migo_api"], [], [], ["migo_api"]])
+
+    def test_failed_reader_still_checks_closed_copy(self):
+        self.mock_recovery()
+        roles = d4.recovery_roles(json.loads(d4.D2_CONTRACT.read_text(encoding="utf-8")))
+
+        def stop(db):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            d4.restore_closed(self.source, roles, {}, lambda db, expected: self.data, read_copy=stop)
+        self.assertEqual([call.args[0] for call in self.check.call_args_list], [self.source, self.target, self.target])
+        self.message.assert_not_called()
+
+
+class RestoredAvailabilityReadTest(TestCase):
+    def setUp(self):
+        self.env = self.enterContext(patch.dict(d5.os.environ, {
+            "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "Xsenus/MiGO",
+            "GITHUB_WORKFLOW": "Stand", "GITHUB_EVENT_NAME": "pull_request",
+        }))
+        self.db = SimpleNamespace(socket="fixture-socket", env={})
+        self.run = self.enterContext(patch.object(d5.subprocess, "run",
+            return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 26 exact decisions on one clean backend.\n",
+                                         stderr="")))
+        self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
+        self.logged = self.enterContext(patch("builtins.print"))
+
+    def test_closed_outside_approved_stand(self):
+        for key in ("GITHUB_ACTIONS", "GITHUB_REPOSITORY", "GITHUB_WORKFLOW", "GITHUB_EVENT_NAME"):
+            with self.subTest(key=key), patch.dict(d5.os.environ, {key: "another"}):
+                self.assertFalse(d5.restored_read_enabled())
+                with self.assertRaises(RuntimeError):
+                    d5.read_restored(self.db, "dotnet")
+        self.run.assert_not_called()
+        self.sql.assert_not_called()
+
+    def test_only_two_read_only_sessions_no_table_grants_or_owner(self):
+        d5.read_restored(self.db, "dotnet")
+        self.run.assert_called_once()
+        invocation = self.run.call_args
+        self.assertEqual(invocation.args[0], ["dotnet", d5.SCHEDULE_READ_PROBE,
+                                               "--read-restored-availability", "fixture-socket"])
+        self.assertTrue(invocation.kwargs["capture_output"])
+        values = invocation.kwargs["input"].splitlines()
+        self.assertEqual(len(set(values)), 2)
+        self.assertEqual(len(values), 2)
+        opened = self.sql.call_args_list[1].args[2]
+        self.assertEqual(opened.count("GRANT "), 2)
+        self.assertEqual(opened.count("SET default_transaction_read_only"), 2)
+        for actor, secret in zip(("migo_probe_resolver", "migo_d4_writer"), values, strict=True):
+            self.assertIn(f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'", opened)
+            self.assertIn(f"GRANT CONNECT ON DATABASE migo_stand TO {actor}", opened)
+            self.assertNotIn(secret, str(invocation.args[0]))
+        self.assert_closed()
+        self.logged.assert_not_called()
+
+    def assert_closed(self):
+        closed = self.sql.call_args_list[-2].args[2]
+        for actor in ("migo_probe_resolver", "migo_d4_writer"):
+            self.assertIn(f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL", closed)
+            self.assertIn(f"REVOKE CONNECT ON DATABASE migo_stand FROM {actor}", closed)
+            self.assertIn(f"ALTER ROLE {actor} IN DATABASE migo_stand RESET default_transaction_read_only", closed)
+        for field in ("pg_stat_activity", "pg_db_role_setting", "rolpassword", "rolcanlogin"):
+            self.assertIn(field, self.sql.call_args_list[-1].args[2])
+
+    def test_caller_opens_only_the_verified_copy_in_stand(self):
+        source, copy = object(), object()
+        with patch.object(d4, "restore_closed") as restore, patch.object(d5, "read_restored") as read:
+            with patch.dict(d5.os.environ, {"GITHUB_ACTIONS": ""}):
+                d5.restore_availability(source, {}, {}, dotnet="dotnet")
+                self.assertNotIn("read_copy", restore.call_args.kwargs)
+            d5.restore_availability(source, {}, {}, dotnet="dotnet")
+            read.assert_not_called()
+            restore.call_args.kwargs["read_copy"](copy)
+            read.assert_called_once_with(copy, "dotnet")
+
+    def test_read_requires_clean_start_and_cleanup(self):
+        self.sql.return_value = "f"
+        with self.assertRaises(RuntimeError):
+            d5.read_restored(self.db, "dotnet")
+        self.run.assert_not_called()
+        self.sql.side_effect = ["t", "", "", "f"]
+        with self.assertRaises(RuntimeError):
+            d5.read_restored(self.db, "dotnet")
+        self.assert_closed()
+
+    def test_reject_partial_or_noisy_proof_with_finally_cleanup(self):
+        for field, value in (("returncode", 2), ("stdout", ""), ("stderr", "private diagnostics")):
+            with self.subTest(field=field), patch.object(self.run.return_value, field, value):
+                with self.assertRaises(RuntimeError) as error:
+                    d5.read_restored(self.db, "dotnet")
+                self.assertNotIn("private diagnostics", str(error.exception))
+                self.assert_closed()
+        self.logged.assert_not_called()
+
+    def test_interrupt_revokes_both_roles(self):
+        self.run.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            d5.read_restored(self.db, "dotnet")
+        self.assert_closed()
+        self.logged.assert_not_called()
+
 
 class AvailabilityRecoveryTest(TestCase):
     def setUp(self):

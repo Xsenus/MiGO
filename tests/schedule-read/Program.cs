@@ -37,6 +37,9 @@ if (args.Length == 2 && args[0] is "--commit-move-receipt" or "--reconcile-move-
 if (args.Length == 2 && args[0] == "--persistent-booking-move")
     return await PersistentBookingMoveProof.RunAsync(args[1]);
 
+if (args is ["--read-restored-availability", var restoredAvailabilitySocket])
+    return await BookingAvailabilityReadProof.RestoredAsync(restoredAvailabilitySocket);
+
 if (args is ["--confirm-effective-availability", var availabilitySocket])
     return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
 

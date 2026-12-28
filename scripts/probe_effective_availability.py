@@ -94,10 +94,10 @@ def run(db,dotnet,contract,d4):
         parity=[line for line in got.stdout.splitlines() if line.startswith("D5 parity C3B2A: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)==5 and len(parity)==1
+        require(got.returncode==0 and len(facts)==5 and len(parity)==1 and got.stdout.splitlines().count(DECISIONS)==1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts,*parity]),flush=True)
+        print("\n".join([*facts,*parity,DECISIONS]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -165,7 +165,47 @@ def verify_recovery(data, expected=None):
                 "D5: restored or original values changed.")
 
 
-def restore_availability(source, contract, d4):
+DECISIONS = "D5 advisory: 26 exact decisions on one clean backend."
+
+
+def restored_read_enabled():
+    return (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_REPOSITORY") == "Xsenus/MiGO"
+            and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and os.environ.get("GITHUB_WORKFLOW") == "Stand")
+
+
+def read_restored(db, dotnet):
+    # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
+    require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
+    names = quoted_roles(LOGIN)
+    closed = f"""
+        SELECT (SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL
+                    AND NOT has_database_privilege(oid,'migo_stand','CONNECT'))
+                FROM pg_authid WHERE rolname IN ({names}))
+           AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({names}))
+           AND NOT EXISTS (SELECT FROM pg_db_role_setting s JOIN pg_roles r ON r.oid=s.setrole
+                           WHERE r.rolname IN ({names}));
+    """
+    require(bootstrap(db, "D5 closed before read", closed) == "t", "D5: expected clean roles before read.")
+    passwords = [secrets.token_hex(24) for _ in LOGIN]
+    try:
+        bootstrap(db, "temporary read-only D5 login", "BEGIN;" + "".join(
+            f"ALTER ROLE {actor} IN DATABASE migo_stand SET default_transaction_read_only = on;"
+            f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {actor};"
+            for actor, secret in zip(LOGIN, passwords, strict=True)) + "COMMIT;")
+        got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
+                             cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
+                             text=True, capture_output=True, timeout=20)
+        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS] and not got.stderr,
+                "D5: restored availability not confirmed.")
+    finally:
+        bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
+            f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
+            f"ALTER ROLE {actor} IN DATABASE migo_stand RESET default_transaction_read_only;"
+            for actor in LOGIN) + "COMMIT;")
+        require(bootstrap(db, "D5 closed after read", closed) == "t", "D5: leftover copy session or settings.")
+
+
+def restore_availability(source, contract, d4, *, dotnet=None):
     d2 = json.loads(D2_CONTRACT.read_text(encoding="utf-8"))
     roles = confirmation.recovery_roles(d2)
     roles["offlineRoles"].append(GUARD)
@@ -177,9 +217,14 @@ def restore_availability(source, contract, d4):
         verify_recovery(data, expected)
         return data
 
-    confirmation.restore_closed(source, roles, d2, inspect)
+    if dotnet and restored_read_enabled():
+        confirmation.restore_closed(source, roles, d2, inspect, read_copy=lambda target: read_restored(target, dotnet))
+        result = "26 advisory decisions repeated in a new read-only process. Both logins closed, 22 tables unchanged."
+    else:
+        confirmation.restore_closed(source, roles, d2, inspect)
+        result = "No application login on the restored PG18."
     print("Availability recovery D5: 21 editions, 41 resource scopes, 327 windows, 4 receipt/audit/outbox sets. "
-          "Two revoked sessions and one released allocation preserved. No application login on the restored PG18. "
+          f"Two revoked sessions and one released allocation preserved. {result} "
           "Separate copy and archive removed.", flush=True)
 
 
@@ -251,7 +296,7 @@ def main():
                 run(db,args.dotnet,contract,d4)
                 confirm_effects.check_recorder(db)
                 confirm_effects.check_source(db, with_availability=True)
-                restore_availability(db,contract,d4)
+                restore_availability(db,contract,d4,dotnet=args.dotnet)
         require(not location.exists(),"Временный D5 кластер не удалён.")
         print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:

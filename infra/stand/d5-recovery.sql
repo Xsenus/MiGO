@@ -33,7 +33,9 @@ SELECT jsonb_build_object('guards',
          FROM migo_booking.allocation x JOIN migo_booking.booking h
            ON (h.tenant_id,h.id,h.current_snapshot_id)=(x.tenant_id,x.booking_id,x.snapshot_id)
          CROSS JOIN ids i WHERE x.state='released')
-    AND (SELECT count(*)=4 AND count(*) FILTER (WHERE v.tenant_id=i.a AND v.revoked_at IS NOT NULL)=2
+    AND (SELECT count(*)=4 AND count(*) FILTER (WHERE v.tenant_id=i.a AND v.revoked_at IS NOT NULL
+                                 AND v.session_id IN ('50000000-0000-0000-0000-000000000706',
+                                                      '50000000-0000-0000-0000-000000000716'))=2
             AND count(*) FILTER (WHERE v.tenant_id=i.a AND v.revoked_at IS NULL
                                  AND v.session_id='50000000-0000-0000-0000-000000000006')=1
             AND count(*) FILTER (WHERE v.tenant_id=i.b AND v.revoked_at IS NULL

@@ -18,32 +18,12 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
     DateTimeOffset Start, DateTimeOffset End, string Key)
 {
     internal const string Operation = "confirm_booking";
-    internal bool Valid => Venue != Guid.Empty && Court.Valid &&
-        (Coach is not { } c || c.Valid && c.Id != Court.Id) &&
-        Start.UtcTicks > 0 && End.UtcTicks < DateTime.MaxValue.Ticks &&
-        Start.UtcTicks < End.UtcTicks && Start.UtcTicks % 10 == 0 && End.UtcTicks % 10 == 0 &&
+    internal BookingWindow Window => new(Venue, Court, Coach, Start, End);
+    internal bool Valid => Window.Valid &&
         Key is { Length: >= 1 and <= 64 } && Key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
 
-    // A replay looks up the original intent even if its padded intervals cannot be allocated today.
-    // Always validate the whole pair before taking a resource lock or reading any resource policy.
-    internal (ConfirmWindow Court, ConfirmWindow? Coach)? PaddedWindows()
-    {
-        if (!Valid || Expand(Court, Start.UtcTicks, End.UtcTicks) is not { } court)
-            return null;
-        if (Coach is not { } trainer)
-            return (court, null);
-        return Expand(trainer, Start.UtcTicks, End.UtcTicks) is { } coach ? (court, coach) : null;
-
-        static ConfirmWindow? Expand(ConfirmResource resource, long start, long end)
-        {
-            // Valid bounds each buffer at 86400 seconds. Never round to a different PostgreSQL microsecond.
-            long lo = start - resource.Before * TimeSpan.TicksPerSecond;
-            long hi = end + resource.After * TimeSpan.TicksPerSecond;
-            if (lo <= DateTime.MinValue.Ticks || hi >= DateTime.MaxValue.Ticks)
-                return null;
-            return new(resource.Id, new(new DateTimeOffset(lo, TimeSpan.Zero), new DateTimeOffset(hi, TimeSpan.Zero)));
-        }
-    }
+    // Receipt replay still checks the original intent before evaluating today's padded windows.
+    internal (ConfirmWindow Court, ConfirmWindow? Coach)? PaddedWindows() => Valid ? Window.PaddedWindows() : null;
 
     internal byte[] Fingerprint()
     {
@@ -115,23 +95,14 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             if (reconcile)
                 await ExecuteAsync(c, tx, "SET TRANSACTION READ ONLY", ct);
             await ExecuteAsync(c, tx, "SET LOCAL lock_timeout='2500ms'", ct);
-            if (!await attempt.BindAsync(session.Scope, ct))
+            if (!await ConfirmationAccess.EnterTenantAsync(c, attempt, session.Scope, ct))
                 return Denied(ConfirmBookingPhase.NoAccess);
-
-            // Только доверенные участники: tenant gate → actual sorted resource keys → booking rows.
-            await using (var gate = new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()", c, tx))
-                if (await gate.ExecuteScalarAsync(ct) is not true)
-                    return Denied(ConfirmBookingPhase.NoAccess);
             var authority = await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct);
             if (authority is null)
                 return Denied(ConfirmBookingPhase.FirstAccessDenied); // До любого обращения к receipt.
 
-            await using (var scopeVenue = new NpgsqlCommand("SELECT pg_catalog.set_config('migo.d4_venue_id',@venue,true)", c, tx))
-            {
-                scopeVenue.Parameters.AddWithValue("venue", command.Venue.ToString("D"));
-                await scopeVenue.ExecuteNonQueryAsync(ct);
-            }
-
+            if (!await ConfirmationAccess.BindVenueAsync(c, tx, command.Venue, ct))
+                return Denied(ConfirmBookingPhase.NoAccess);
             if (!await profile.MatchesDatabaseAsync(c, tx, ct))
                 return Denied(ConfirmBookingPhase.NoAccess);
             var fingerprint = command.Fingerprint();
@@ -155,12 +126,10 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             if (reconcile)
                 return Unknown(ConfirmBookingPhase.MissingReceipt); // Не разрешает вызвать INSERT после неопределённого COMMIT.
 
-            if (command.PaddedWindows() is not { } windows)
+            if (command.PaddedWindows() is null)
                 return new(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.AvailabilityRejected,
                     AvailabilityDecision.Unavailable);
-            Guid[] resources = windows.Coach is { } coach ? [windows.Court.Id, coach.Id] : [windows.Court.Id];
-            await PostgresLedgerInsert.LockAsync(c, tx, scope.Scope.TenantId, resources, ct);
-            if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
+            if (!await ConfirmationAccess.LockWindowAsync(c, tx, scope, session.SessionId, authority, command.Window, ct))
                 return Denied(ConfirmBookingPhase.PreWriteAccessDenied); // TTL проверен после ожидания всех ресурсов.
 
             PostgresEffectiveAvailability? policy = null;

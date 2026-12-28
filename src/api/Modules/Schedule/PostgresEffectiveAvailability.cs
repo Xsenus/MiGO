@@ -27,6 +27,17 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (!command.Valid)
+            return new(AvailabilityDecision.Unavailable);
+        var result = await EvaluateWindowAsync(tenant, command.Window, authority, session, ct);
+        // Keep the command's previous contract: only a complete positive result can pin a revision.
+        return result.Decision == AvailabilityDecision.Eligible ? result : new(result.Decision);
+    }
+
+    internal async ValueTask<EffectiveAvailability> EvaluateWindowAsync(Guid tenant, BookingWindow command,
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         if (command.PaddedWindows() is not { } windows)
             return new(AvailabilityDecision.Unavailable);
 
@@ -43,7 +54,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
             var gate = new AvailabilityGate(new BookingLedger(c, tx, facts.Revision, authority, session));
             var result = await gate.EvaluateAsync(facts.Policy, scoped, resource.Time, ct);
             if (result != AvailabilityDecision.Eligible)
-                return new(result);
+                return new(result, facts.Revision);
         }
         return revision is long version ? new(AvailabilityDecision.Eligible, version) : new(AvailabilityDecision.Unavailable);
     }
