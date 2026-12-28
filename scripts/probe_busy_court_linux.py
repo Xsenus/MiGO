@@ -1,6 +1,7 @@
 """Read the same synthetic court matrix on a private PG18 Stand after the EF migrations."""
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -32,6 +33,35 @@ def migrate(db):
     db.assert_migrator_revoked()
 
 
+def child_failure(result):
+    # Only a fixed stage, one allow-listed check name or a PostgreSQL error code can leave this process.
+    if result.returncode == 2:
+        return "invalid Stand input"
+    if result.returncode != 1:
+        return "child process"
+    match = re.fullmatch(r"Busy court failed at ([^()\n]+) \(([^()\n]+)\)\n?", result.stderr)
+    if not match:
+        return "unclassified observation"
+    stage, reason = match.groups()
+    if stage not in {
+            "start", "private socket", "temporary directory", "exact schema versions", "temporary roles",
+            "catalog", "c1-persistent-read", "c1-persistent-read-fixture", "c2-persistent-write",
+            "c2-persistent-write-fixture", "c3-receipt", "c7-move-effects", "d2-joined-session",
+            "d6b2-holder-enrollment", "read profile", "ACL and native constraints",
+            "rollback-only drift controls before enabling LOGIN", "separate physical actors",
+            "bind synthetic scopes"}:
+        stage = "measurement"
+    if reason not in {
+            "cluster identity", "temporary cluster", "migration history", "invalid grants",
+            "undetected profile change", "unexpected direct permission", "read-only scope",
+            "backend identity", "initial lease", "scalar", "unexpected decision", "assigned XID",
+            "live locks", "LOCAL residue", "post-rollback state", "TimeoutException",
+            "OperationCanceledException", "NpgsqlException", "InvalidOperationException",
+            "FileNotFoundException", "InvalidCastException"} and not re.fullmatch(r"[0-9A-Z]{5}/[0-9]{1,6}", reason):
+        reason = "check failed"
+    return stage + " (" + reason + ")"
+
+
 def observe(db):
     marker = cluster_marker(db)
     migrate(db)
@@ -41,7 +71,9 @@ def observe(db):
         ["dotnet", SCHEDULE_READ_PROBE, "--busy-court-migrated", db.socket],
         cwd=ROOT, env=db.env, input=db.owner_password + "\n",
         capture_output=True, text=True, timeout=55)
-    require(result.returncode == 0, "Busy observation failed on migrated Stand.")
+    if result.returncode:
+        print("Busy court PG18: " + child_failure(result), file=sys.stderr, flush=True)
+        raise RuntimeError("Busy observation failed on migrated Stand.")
     check_report(result.stdout, migrated=True)
     print("Busy court PG18: read profile closed. Checking teardown.", flush=True)
     require(cluster_marker(db) == marker, "Busy cluster changed during observation.")

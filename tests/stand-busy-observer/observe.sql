@@ -1,4 +1,4 @@
--- Only in the Windows fixture's own ephemeral cluster, before enabling any test LOGIN.
+-- Only in the fixture's own ephemeral cluster, before enabling any test LOGIN.
 CREATE SCHEMA migo_busy;
 REVOKE ALL ON SCHEMA migo_busy FROM PUBLIC;
 GRANT USAGE ON SCHEMA migo_busy,migo_session_store,migo_c1_read,migo_d2_scope,migo_d6b2_fixture,
