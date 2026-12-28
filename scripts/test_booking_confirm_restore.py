@@ -14,12 +14,24 @@ def uid(family, number):
 
 class ConfirmRecoveryTest(TestCase):
     def setUp(self):
+        receipts = [
+            {"tenant_id": uid(1, tenant), "venue_id": uid(2, venue), "booking_id": uid(4, i),
+             "snapshot_id": uid(5, i), "fingerprint": str(i), "operation": "confirm_booking"}
+            for i, (tenant, venue) in enumerate(((1, 1), (1, 2), (2, 1)), 1)
+        ]
+        events = [
+            {**{k: row[k] for k in ("tenant_id", "venue_id", "booking_id", "snapshot_id")},
+             "event_kind": "booking.confirmed", "event_version": 1, "recorded_at": "2042-02-01T10:00:00+00:00"}
+            for row in receipts
+        ]
         self.data = {
             "migo_booking.booking": [{"id": i} for i in range(3)],
             "migo_booking.booking_snapshot": [{"version": 1}] * 3,
             "migo_booking.snapshot_requirement": [{"kind": "court"}] * 5,
             "migo_booking.allocation": [{"id": i} for i in range(5)],
-            "migo_d4_confirm.receipt": [{"fingerprint": str(i)} for i in range(3)],
+            "migo_d4_confirm.receipt": receipts,
+            "migo_d4_effect.audit_transition": deepcopy(events),
+            "migo_d4_effect.outbox_event": deepcopy(events),
             "migo_d4_confirm.venue_permission": [{"revoked_at": None}] * 3,
             "migo_session_store.verified_session": [{"revoked_at": None}],
             "migo_session_store.membership_admission": [{"admission_id": uid(7, 6)}],
@@ -38,6 +50,32 @@ class ConfirmRecoveryTest(TestCase):
                 )
             ],
         }
+
+    def test_require_exact_audit_and_outbox_on_source_before_dump(self):
+        for table in ("migo_d4_effect.audit_transition", "migo_d4_effect.outbox_event"):
+            for name, value in (("booking_id", uid(4, 2)), ("snapshot_id", uid(5, 1)), ("tenant_id", uid(1, 1)),
+                                ("venue_id", uid(2, 2)), ("recorded_at", "2042-02-01T10:00:01+00:00"),
+                                ("event_kind", "booking.moved"), ("event_version", True), ("payload", "redacted")):
+                with self.subTest(table=table, field=name), self.assertRaises(RuntimeError):
+                    data = deepcopy(self.data)
+                    data[table][2][name] = value
+                    d4.verify_recovery(data)
+
+    def test_no_missing_or_duplicate_pair_even_with_matching_counts(self):
+        for table in ("migo_d4_confirm.receipt", "migo_d4_effect.audit_transition", "migo_d4_effect.outbox_event"):
+            with self.subTest(table=table), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data[table][0] = deepcopy(data[table][1])
+                d4.verify_recovery(data)
+
+    def test_pair_order_is_independent_of_receipt_order(self):
+        self.data["migo_d4_effect.audit_transition"].reverse()
+        d4.verify_recovery(self.data)
+
+    def test_another_operation_cannot_produce_a_confirmation(self):
+        self.data["migo_d4_confirm.receipt"][0]["operation"] = "promote_enrolled_hold"
+        with self.assertRaises(RuntimeError):
+            d4.verify_recovery(self.data)
 
     def test_compare_every_persisted_field_even_with_matching_counts(self):
         d4.verify_recovery(self.data, deepcopy(self.data))
@@ -97,6 +135,7 @@ class ConfirmRecoveryTest(TestCase):
         self.target.socket = "copy"
         self.markers = self.enterContext(patch.object(d4, "cluster_marker", side_effect=["1", "2"]))
         self.check = self.enterContext(patch.object(d4.c6, "check_roles"))
+        self.recorder = self.enterContext(patch.object(d4.confirm_effects, "check_recorder"))
         self.closed = self.enterContext(patch.object(d4, "bootstrap", return_value="t"))
         self.prepare = self.enterContext(patch.object(d4.c6, "prepare_target"))
         self.d2 = self.enterContext(patch.object(d4, "manifest_matches", return_value=True))
@@ -117,7 +156,7 @@ class ConfirmRecoveryTest(TestCase):
     def test_closed_copy_and_source_verified_before_success(self):
         self.mock_recovery()
         d4.restore_confirm(self.source, {})
-        for check in (self.check, self.closed, self.d2, self.d4, self.result):
+        for check in (self.check, self.closed, self.d2, self.d4, self.recorder, self.result):
             self.assertEqual([call.args[0] for call in check.call_args_list], [self.source, self.target, self.source])
         self.assertEqual([call.args[2] for call in self.check.call_args_list], [["migo_api"], [], ["migo_api"]])
         dump, restore = self.archive.call_args_list

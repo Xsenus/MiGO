@@ -9,6 +9,7 @@ import stat
 import subprocess
 import tempfile
 
+import confirm_effects
 import persistent_move_restore_proof as c6
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
@@ -133,6 +134,8 @@ RECOVERY_TABLES = {
     "migo_booking.snapshot_requirement": 5,
     "migo_booking.allocation": 5,
     "migo_d4_confirm.receipt": 3,
+    confirm_effects.AUDIT: 3,
+    confirm_effects.OUTBOX: 3,
     "migo_d4_confirm.venue_permission": 3,
     "migo_session_store.verified_session": None,
     "migo_session_store.membership_admission": None,
@@ -175,6 +178,7 @@ def verify_recovery(actual, expected=None):
         require(isinstance(rows, list) and rows and (count is None or len(rows) == count)
                 and all(isinstance(row, dict) and row for row in rows),
                 "D4: incomplete recovery data.")
+    confirm_effects.verify_pairs(actual)
     if expected is not None:
         # Keep JSON types distinct, including false vs 0 and true vs 1.
         require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True),
@@ -186,7 +190,7 @@ def recovery_roles(d2):
     require(base["version"] == 2 and base["database"] == "migo_stand" and base["postgresMajor"] == 18
             and base["databaseOwner"] == "migo_owner", "D4: unexpected restore contract.")
     offline = [*base["offlineRoles"], *(role for role in base["standActors"] if role != "migo_api"),
-               READER, REVOKER, *d2["roles"], WRITER]
+               READER, REVOKER, *d2["roles"], WRITER, confirm_effects.RECORDER]
     require(set(d2["roles"]) == set(D2_ACTORS) and len(offline) == len(set(offline)) and "migo_api" not in offline,
             "D4: unexpected role set.")
     # C6 retains the database CONNECT privilege of migo_api, but no role can log in.
@@ -213,6 +217,7 @@ def restore_confirm(source, contract):
                                 AND left(rolname,3)<>'pg_');
             """, database="postgres") == "t", "D4: unexpected role or live backend.")
         require(manifest_matches(db, d2) and check_manifest(db, contract), "D4: unexpected D2 or D4 permissions.")
+        confirm_effects.check_recorder(db)
         data = recovery_snapshot(db)
         verify_recovery(data, expected)
         return data
@@ -233,7 +238,7 @@ def restore_confirm(source, contract):
             verify(target, restored=True, expected=before)
         verify(source, restored=False, expected=before)
     require(not root.exists(), "D4: archive or copy remained.")
-    print("Confirm recovery D4: 3 receipts, 5 allocations, A1/A2/B1, revoked session and permission preserved. "
+    print("Confirm recovery D4: 3 receipts, 5 allocations, 3 audit/outbox pairs, A1/A2/B1, revoked session and permission preserved. "
           "No application login on the restored PG18. Separate copy and archive removed.", flush=True)
 
 
@@ -271,7 +276,11 @@ def main():
                 require(not check_manifest(db,contract,drift="GRANT SELECT (account_id) ON migo_c1_read.session TO migo_d4_writer;")
                         and check_manifest(db,contract), "D4 manifest не отклонил legacy grant до LOGIN.")
                 print("Confirm D4: exact D4 writer manifest; D2 fixture unchanged and legacy ACL drift denied before LOGIN.",flush=True)
+                confirm_effects.install(db)
+                require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8")))
+                        and check_manifest(db,contract), "D4 effects changed D2 or D4 permissions.")
                 run(db,args.dotnet,contract)
+                confirm_effects.check_source(db)
                 restore_confirm(db, contract)
         require(not location.exists(),"Временный standalone D4 кластер не удалён.")
         print("Confirm D4: unused LOGIN/backends closed and disposable cluster removed.",flush=True)
