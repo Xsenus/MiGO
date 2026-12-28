@@ -26,7 +26,17 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
     internal async ValueTask<EffectiveAvailability> EvaluateAsync(Guid tenant, ConfirmBookingCommand command,
         PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
-        long? revision = null;
+        var result = await EvaluateWindowAsync(tenant, command.Window, authority, session, ct);
+        // Keep the command's previous contract: only a complete positive result can pin a revision.
+        return result.Decision == AvailabilityDecision.Eligible ? result : new(result.Decision);
+    }
+
+    internal async ValueTask<EffectiveAvailability> EvaluateWindowAsync(Guid tenant, BookingWindow command,
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
+    {
+        // Both preview and new confirmations arrive here after the D2, tenant and resource locks.
+        // On a lagging or early node reject the FIRST mismatch before inspecting occupancy.
+        long? revision = command.ExpectedPublication;
         foreach (var resource in command.Coach is { } coach ? new[] { command.Court, coach } : [command.Court])
         {
             var start = command.Start.ToUniversalTime();
@@ -45,7 +55,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
             var gate = new AvailabilityGate(new BookingLedger(c, tx, facts.Revision, authority, session));
             var result = await gate.EvaluateAsync(facts.Policy, scoped, window, ct);
             if (result != AvailabilityDecision.Eligible)
-                return new(result);
+                return new(result, facts.Revision);
         }
         return revision is long version ? new(AvailabilityDecision.Eligible, version) : new(AvailabilityDecision.Unavailable);
     }
