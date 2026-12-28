@@ -1,0 +1,86 @@
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Schedule;
+using Npgsql;
+
+namespace MiGO.Api.Modules.Booking;
+
+// End, tenant, account, preparation and clean-up always come from the server.
+internal readonly record struct BookingSelectionRequest(Guid Venue, BookingServiceVersion Service,
+    Guid Court, Guid? Coach, DateTimeOffset Start, int Minutes);
+
+// This entry point always uses the persisted D5 profile. A preview grants no right to confirm.
+internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSource resolver, NpgsqlDataSource writer)
+{
+    private readonly PostgresBookingAvailability availability = new(resolver, writer);
+    private readonly PostgresBookingConfirm confirm = new(resolver, writer);
+
+    internal async ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (calendar.Current(context, request) is not { } window)
+            return AvailabilityDecision.Unavailable;
+        var result = await availability.ReadAsync(context, window, ct);
+        return calendar.Current(context, request) == window ? result : AvailabilityDecision.Unavailable;
+    }
+
+    // Start identifies an absolute candidate. Display the returned venue time, never the incoming offset.
+    internal async ValueTask<ServiceSlot?> ReadSlotAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, CancellationToken ct)
+    {
+        var slots = await ReadStartsAsync(context, request, 1, 1, ct);
+        return slots?.SingleOrDefault();
+    }
+
+    // Empty means no games. Null means no complete answer (including invalid or stale input).
+    internal async ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, int count, int stepMinutes, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (ServiceStarts.Create(calendar, context, request, count, stepMinutes) is not { } page)
+            return null;
+        var slots = await availability.ReadStartsAsync(context, page, ct);
+        ct.ThrowIfCancellationRequested();
+        var last = request with { Start = page[page.Count - 1].Start };
+        return calendar.Current(context, last) == page[page.Count - 1] ? slots : null;
+    }
+
+    internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, string key, CancellationToken ct) =>
+        (await ConfirmObservedAsync(context, request, key, ct)).Result;
+
+    internal async ValueTask<ObservedConfirm> ConfirmObservedAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, string key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var selection = calendar.BeginConfirmation(context, request);
+        if (selection is null)
+            return new(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.NoAccess);
+        return await confirm.ConfirmObservedAsync(context, Command(selection.Window, request.Service, key), ct);
+    }
+
+    internal static ConfirmBookingCommand Command(BookingWindow window, BookingServiceVersion version, string key) =>
+        new(window.Venue, window.Court, window.Coach, window.Start, window.End, key)
+        {
+            Service = version, ExpectedPublication = window.ExpectedPublication
+        };
+}
+
+// Rebuild the original intent from server history. Never use a new version or a write as a fallback.
+internal sealed class ServiceConfirmationLookup(BookingServiceTimes calendar, IBookingConfirmationLookup reader)
+{
+    internal ValueTask<ConfirmationLookupResult> LookupAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest original, string key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (calendar.Historical(context, original) is { } window)
+        {
+            var command = ServiceBooking.Command(window, original.Service, key);
+            if (command.Valid)
+                return reader.LookupAsync(context, command, ct);
+        }
+
+        return ValueTask.FromResult(ConfirmationLookupResult.From(new(
+            new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.NoAccess), original.Venue));
+    }
+}

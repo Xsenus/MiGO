@@ -33,9 +33,16 @@ internal static class EnrolledRecheckReadProof
         await using(var tx=await c.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct))
         {
             await ReadOnlyAsync(c,tx,ct);
-            Require(!await StandHoldEnrollment.ObservePermitReadOnlyOnLeaseAsync(c,tx,candidate.Session,request.Venue,ct) &&
+            Require(!await StandHoldEnrollment.ObservePermitReadOnlyOnLeaseAsync(c,tx,candidate.Session,request.Venue,ct),
+                "Current Confirm не заменяет отсутствующий Hold permit.");
+        }
+        // Start without the first club's binding so this exercises the Hold role's own tenant check.
+        await using(var tx=await c.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct))
+        {
+            await ReadOnlyAsync(c,tx,ct);
+            Require(await PostgresVenueAuthority.BindAccessScopeAsync(c,tx,foreign.Session.Scope,VenueSessionAuthority.Durable,ct) &&
                     !await StandHoldEnrollment.ObservePermitReadOnlyOnLeaseAsync(c,tx,foreign.Session,request.Venue,ct),
-                "Current Confirm не заменяет отсутствующий Hold permit, другой tenant не доступен.");
+                "Роль Hold не должна получать доступ к другому клубу.");
         }
         Console.WriteLine("Enrolled recheck D6C1: independent READ ONLY D5 returned Busy for the existing expired-but-held pair; Confirm alone is not a Hold permit, a different tenant is denied; no shared D5/Hold transaction.");
 

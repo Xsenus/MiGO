@@ -8,14 +8,24 @@ internal enum VenueSessionAuthority { Durable = 1, LegacyFixture = 2 }
 // Общая SQL-граница авторитета для карточки и узкой команды. Нет cookie/route adapter или подключения DI.
 internal static class PostgresVenueAuthority
 {
-    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove, Guid? Admission)
+    internal sealed record Stamp(long Tenant, long Membership, long Session, long Grant, long Data, bool MayMove,
+        Guid? Admission, BookingReadView View, Guid? ProfileId)
     {
         internal RoleContext RoleContext(BookingSelection selected) => new(selected.Scope, selected.SubjectId, true);
-        internal RoleAssignment Assignment(BookingSelection selected) => new(selected.Scope, selected.SubjectId,
-            StandRole.VenueAdmin, true, MayMove ? StandPermit.MoveVenueBooking : StandPermit.None);
+        internal RoleAssignment Assignment(BookingSelection selected) => (View, ProfileId) switch
+        {
+            (BookingReadView.ClientOwn, Guid id) when id != Guid.Empty =>
+                new(selected.Scope, selected.SubjectId, StandRole.Client, true),
+            (BookingReadView.CoachOwn, Guid id) when id != Guid.Empty =>
+                new(selected.Scope, selected.SubjectId, StandRole.Coach, true),
+            (BookingReadView.VenueCalendar, null) => new(selected.Scope, selected.SubjectId, StandRole.VenueAdmin, true,
+                MayMove ? StandPermit.MoveVenueBooking : StandPermit.None),
+            _ => default
+        };
         internal bool SameAccess(Stamp next) =>
             Tenant == next.Tenant && Membership == next.Membership && Session == next.Session &&
-            Grant == next.Grant && MayMove == next.MayMove && Admission == next.Admission;
+            Grant == next.Grant && MayMove == next.MayMove && Admission == next.Admission &&
+            View == next.View && ProfileId == next.ProfileId;
     }
 
     internal static bool Valid(VerifiedVenueCalendarContext context, Guid venue, Guid booking) =>
@@ -38,29 +48,39 @@ internal static class PostgresVenueAuthority
         return await route.ExecuteScalarAsync(ct) is Guid resolved && resolved == request.Session.Scope.TenantId;
     }
 
-    internal static async Task<bool> BindTenantAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
-        Guid tenant, CancellationToken ct)
-    {
-        var expected = tenant.ToString("D");
-        await using var bind = new NpgsqlCommand("SELECT set_config('migo.tenant_id', @tenant, true)", connection, tx);
-        bind.Parameters.AddWithValue("tenant", expected);
-        return await bind.ExecuteScalarAsync(ct) is string value && value == expected;
-    }
+    internal static Task<bool> BindTenantAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        Guid tenant, CancellationToken ct) => BindAsync(connection, tx, tenant, null, ct);
 
-    internal static async Task<bool> BindAccessScopeAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+    internal static Task<bool> BindAccessScopeAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
         StandAccountScope scope, VenueSessionAuthority authority, CancellationToken ct)
     {
-        if (!await BindTenantAsync(connection, tx, scope.TenantId, ct))
+        if (!scope.Valid || authority is not (VenueSessionAuthority.Durable or VenueSessionAuthority.LegacyFixture))
+            return Task.FromResult(false);
+        return BindAsync(connection, tx, scope.TenantId,
+            authority == VenueSessionAuthority.Durable ? scope.AccountId : null, ct);
+    }
+
+    private static async Task<bool> BindAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        Guid tenant, Guid? subject, CancellationToken ct)
+    {
+        if (tenant == Guid.Empty || tx.Connection != connection)
             return false;
-        if (authority == VenueSessionAuthority.LegacyFixture)
-            return true;
-        if (authority != VenueSessionAuthority.Durable)
-            return false;
-        var expected = scope.AccountId.ToString("D");
-        await using var bind = new NpgsqlCommand("SELECT pg_catalog.set_config('migo.session_subject_id', @subject, true)",
-            connection, tx);
-        bind.Parameters.AddWithValue("subject", expected);
-        return await bind.ExecuteScalarAsync(ct) is string value && value == expected;
+
+        // PostgreSQL may leave an empty custom setting after transaction rollback.
+        // Filter before either SET LOCAL so a different club cannot replace a live binding.
+        await using var bind = new NpgsqlCommand("""
+            SELECT pg_catalog.set_config('migo.tenant_id', @tenant, true),
+                   CASE WHEN @subject IS NOT NULL
+                        THEN pg_catalog.set_config('migo.session_subject_id', @subject, true) END
+            WHERE coalesce(nullif(pg_catalog.current_setting('migo.tenant_id', true), ''), @tenant) = @tenant
+            """, connection, tx);
+        var tenantText = tenant.ToString("D");
+        var subjectText = subject?.ToString("D");
+        bind.Parameters.AddWithValue("tenant", tenantText);
+        bind.Parameters.AddWithValue("subject", NpgsqlTypes.NpgsqlDbType.Text, (object?)subjectText ?? DBNull.Value);
+        await using var row = await bind.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct) && row.GetString(0) == tenantText &&
+            (subjectText is null || row.GetString(1) == subjectText);
     }
 
     internal static async Task<Stamp?> ObserveAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
@@ -81,7 +101,7 @@ internal static class PostgresVenueAuthority
         if (!await r.ReadAsync(ct))
             return null;
         var observed = new Stamp(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetBoolean(5),
-            r.IsDBNull(6) ? null : r.GetGuid(6));
+            r.IsDBNull(6) ? null : r.GetGuid(6), BookingReadView.VenueCalendar, null);
         return await r.ReadAsync(ct) ? null : observed;
     }
 
@@ -101,6 +121,37 @@ internal static class PostgresVenueAuthority
 
     private const string CurrentSessionCte = "WITH current_session AS MATERIALIZED (" + PostgresVerifiedSessionStore.CurrentRowsSql + ") ";
 
+    internal static async Task<Stamp?> ObserveProfileAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        BookingSelection selection, Guid sessionId, BookingReadView view, CancellationToken ct)
+    {
+        // Два закрытых SQL-профиля. Идентификатор ресурса или клиента задаёт только текущий допуск D1.
+        var profiles = view switch
+        {
+            BookingReadView.ClientOwn => "SELECT tenant_id,account_id,admission_id,venue_id,grant_id,client_id AS profile_id " +
+                "FROM migo_d2_scope.client_admission WHERE revoked_at IS NULL",
+            BookingReadView.CoachOwn => "SELECT tenant_id,account_id,admission_id,venue_id,grant_id,coach_id AS profile_id " +
+                "FROM migo_d2_scope.coach_admission WHERE revoked_at IS NULL",
+            _ => throw new ArgumentOutOfRangeException(nameof(view))
+        };
+        await using var command = new NpgsqlCommand(CurrentSessionCte + ", profiles AS (" + profiles + ") " + """
+            SELECT t.revision,p.grant_id,v.data_revision,s.admission_id,p.profile_id
+            FROM current_session s
+            JOIN migo_c1_read.tenant_state t ON t.tenant_id=s.tenant_id
+            JOIN profiles p ON (p.tenant_id,p.account_id,p.admission_id)=(s.tenant_id,s.account_id,s.admission_id)
+            JOIN migo_c1_read.venue_calendar_projection v ON (v.tenant_id,v.venue_id)=(p.tenant_id,p.venue_id)
+            WHERE p.venue_id=@venue AND t.enabled
+            """, connection, tx);
+        AddScope(command, selection);
+        command.Parameters.AddWithValue("subject", selection.SubjectId);
+        command.Parameters.AddWithValue("session", sessionId);
+        await using var rows = await command.ExecuteReaderAsync(ct);
+        if (!await rows.ReadAsync(ct))
+            return null;
+        var observed = new Stamp(rows.GetInt64(0), 0, 0, rows.GetInt64(1), rows.GetInt64(2), false,
+            rows.GetGuid(3), view, rows.GetGuid(4));
+        return await rows.ReadAsync(ct) ? null : observed;
+    }
+
     // Общие текущие D2 факты. Projection относится к карточке C1, а не к подтверждению новой D3 книги.
     private const string DurableVenueFacts = """
 
@@ -117,6 +168,28 @@ internal static class PostgresVenueAuthority
         JOIN migo_c1_read.venue_calendar_projection AS v ON (v.tenant_id,v.venue_id)=(a.tenant_id,a.venue_id)
         WHERE a.venue_id=@venue AND t.enabled AND g.active
         """;
+
+    // Only the shared venue boundary. Each caller still needs its own action
+    // policy. In particular a staff member is not implicitly a venue admin.
+    internal sealed record VenueStamp(long TenantRevision, long GrantRevision, Guid Admission);
+
+    internal const string VenueSql = CurrentSessionCte +
+        "SELECT t.revision,g.revision,s.admission_id " + DurableVenueFacts +
+        "WHERE a.venue_id=@venue AND t.enabled AND g.active";
+
+    internal static async Task<VenueStamp?> ObserveVenueAsync(NpgsqlTransaction tx, BookingSelection scope,
+        Guid session, CancellationToken ct)
+    {
+        if (!scope.Valid || session == Guid.Empty) return null;
+        await using var q = new NpgsqlCommand(VenueSql, tx.Connection, tx);
+        AddScope(q, scope);
+        q.Parameters.AddWithValue("session", session);
+        q.Parameters.AddWithValue("subject", scope.SubjectId);
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        if (!await rows.ReadAsync(ct)) return null;
+        var found = new VenueStamp(rows.GetInt64(0), rows.GetInt64(1), rows.GetGuid(2));
+        return await rows.ReadAsync(ct) ? null : found;
+    }
 
     internal sealed record ConfirmStamp(long TenantRevision, long VenueGrantRevision, Guid Admission, Guid Permission);
 

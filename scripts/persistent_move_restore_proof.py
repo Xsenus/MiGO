@@ -33,10 +33,9 @@ def cluster_marker(db):
     return marker
 
 
-def check_roles(db, contract, enabled):
-    known = [*contract["offlineRoles"], *contract["standActors"]]
+def role_sql(known):
     roles = quoted_roles(known)
-    raw = bootstrap(db, "роли и членства C6", f"""
+    return f"""
         SELECT jsonb_build_object(
           'roles', (SELECT jsonb_object_agg(rolname, jsonb_build_array(rolcanlogin,rolinherit,rolpassword IS NOT NULL))
                     FROM pg_authid WHERE rolname IN ({roles})),
@@ -45,8 +44,12 @@ def check_roles(db, contract, enabled):
           'membership', (SELECT jsonb_agg(jsonb_build_array(g.rolname,m.rolname,a.admin_option,a.inherit_option,a.set_option))
                          FROM pg_auth_members a JOIN pg_roles g ON g.oid=a.roleid JOIN pg_roles m ON m.oid=a.member
                          WHERE g.rolname IN ({roles}) OR m.rolname IN ({roles})));
-        """, database="postgres")
-    state = json.loads(raw)
+        """
+
+
+def check_roles(db, contract, enabled):
+    known = [*contract["offlineRoles"], *contract["standActors"]]
+    state = json.loads(bootstrap(db, "роли и членства C6", role_sql(known), database="postgres"))
     expect = {role: [role in enabled, role in contract["inheritingRoles"], role in enabled] for role in known}
     require(state == {"roles": expect, "privileged": False, "membership": contract["membership"]},
             "C6 не подтвердил точный граф / LOGIN / отсутствие привилегированных ролей из manifest.")
@@ -70,7 +73,12 @@ def metadata_sql():
           'wrongOwner', EXISTS (
               SELECT FROM pg_class c JOIN schemas n ON n.oid=c.relnamespace
               WHERE c.relkind IN ('r','p','v','m','S','f') AND c.relowner<>n.nspowner
-          ) OR EXISTS (SELECT FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace WHERE p.proowner<>n.nspowner),
+          ),
+          'routineOwners', COALESCE((
+              SELECT jsonb_agg(jsonb_build_array(n.nspname || '.' || p.proname || '(' ||
+                         oidvectortypes(p.proargtypes) || ')',pg_get_userbyid(p.proowner)))
+              FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace WHERE p.proowner<>n.nspowner
+          ),'[]'),
           'rls', (SELECT jsonb_agg(n.nspname || '.' || c.relname ORDER BY n.nspname,c.relname)
                   FROM pg_class c JOIN schemas n ON n.oid=c.relnamespace
                   WHERE c.relrowsecurity AND c.relforcerowsecurity
@@ -107,7 +115,7 @@ def metadata_sql():
         """
 
 
-def validate_metadata(actual, contract):
+def expected_metadata(contract):
     policies = []
     for relation in sorted(contract["rlsRelations"]):
         policy = "tenant_scope"
@@ -126,11 +134,20 @@ def validate_metadata(actual, contract):
         expression = contract["policyExpressions"][variant]
         policies.append([relation, policy, "*", True, sorted(members), expression, expression])
     expected = {
-        "owner": contract["databaseOwner"], "schemas": contract["schemaOwners"], "wrongOwner": False,
+        "owner": contract["databaseOwner"], "schemas": dict(contract["schemaOwners"]), "wrongOwner": False,
+        "routineOwners": [],
         "rls": sorted(contract["rlsRelations"]), "policies": policies, "extends": contract["extensions"],
         "effectColumns": contract["effectColumns"],
         "defaults": sorted(contract["defaultAcl"]), "definers": sorted(contract["securityDefiners"]),
     }
+    return expected
+
+
+def validate_metadata(actual, contract):
+    check_metadata(actual, expected_metadata(contract))
+
+
+def check_metadata(actual, expected):
     for key in ("defaults", "definers"):
         actual[key] = sorted(actual[key] or [], key=lambda row: json.dumps(row))
         expected[key] = sorted(expected[key], key=lambda row: json.dumps(row))

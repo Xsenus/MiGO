@@ -1,0 +1,311 @@
+"""Two disposable D2 clubs: seat, court, underfill and confirmed refund across restart."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+from threading import Barrier
+import time
+from types import SimpleNamespace
+from uuid import uuid4
+
+import run_local_club as launcher
+from check_club_staff import staff_client
+from check_local_club import Club, choice, command, require, slot
+from club_state import installation
+
+
+def action(name, row, **fields):
+    return command(name, id=row["id"], revision=row["revision"], **fields)
+
+
+def usage(post, owner, days, day, booked, cancelled, *, week=False):
+    """Seats, holds and invitations never count as additional court hours."""
+    selected = None if week else day
+    data = post("/report", dict(actor="owner", date=selected), owner)
+    dates = days if week else [day]
+    expected = []
+    lines = ["Дата игры;Корт;Часы брони;Посещения;Часы ремонта;Отмены;Часы без ремонта"]
+    for date in dates:
+        for court in range(1, 4):
+            hours, lost = (booked, cancelled) if date == day and court == 2 else (0, 0)
+            expected.append(dict(date=date, court=court, booked=hours, attended=0,
+                                 maintenance=0, cancelled=lost, capacity=12))
+            lines.append(f"{date};{court};{hours};0;0;{lost};12")
+    require(data["actor"] == "owner" and data["date"] == selected and data["days"] == days,
+            "Wrong court report period")
+    require(data["rows"] == expected and data["csv"].splitlines() == lines,
+            f"Court rows or export disagree with {booked} bookings and {cancelled} cancellations")
+    require(data["total"] == dict(booked=booked, attended=0, maintenance=0, cancelled=cancelled,
+                                  capacity=36*len(dates)), "Wrong court summary")
+    return data
+
+
+def check_court_ownership(api, post, admin, day):
+    """Court and coaching must come from the same reservation, even at the same hour."""
+    calendar = api.read("guest")
+    moment = dict(date=day, start="11:00")
+    plain = choice(calendar, day, "11:00", 2)
+    coached = choice(calendar, day, "11:00", 2, True)
+    lesson = choice(calendar, day, "11:00", 1, True)
+    first = api.write("guest", command("book", **plain))
+    coached_elsewhere = api.write("guest", command("book", **lesson, coachId=5))
+
+    def lines(actor, cmd=None, status=200):
+        return post("/lines", dict(actor=actor, run=api.run, command=cmd), admin if actor == "admin" else None, status)
+
+    def targets(actor):
+        return {(r["court"], r["coach"]): r for r in lines(actor)["board"]}
+
+    for court in (1, 2):
+        for coach in (False, True):
+            lines("admin", command("create", **moment, court=court, coach=coach,
+                                   policy=dict(order="fifo", minutes=10, rejoin=True)))
+    mine = targets("guest")
+    require(len(mine) == 4 and {k for k, r in mine.items() if r["booked"]} == {(1, True), (1, False), (2, False)},
+            "A lesson on another court was combined with the plain booking")
+    require(not any(r["booked"] for r in targets("player").values()), "Another player inherited court ownership")
+    for covered in ((1, True), (1, False), (2, False)):
+        require(lines("guest", action("wait", mine[covered]), 409) == {"error": "stale"},
+                "A player could queue for their own reservation")
+    lines("guest", action("wait", mine[2, True]))
+    queued = targets("guest")[2, True]
+    require(queued["waiting"] and not queued["booked"] and not queued["offer"], "Missing bundle wait")
+    api.write("guest", command("cancel", first))
+    offer = targets("guest")[2, True]["offer"]
+    require(offer and not targets("player")[2, True]["offer"], "Second trainer failed to release a private offer")
+    api.post("player", command("book", **plain), statuses=(409,))
+    accept = command("book", **coached, invitation=offer["id"])
+    api.post("guest", dict(accept, key=str(uuid4()), coachId=5), statuses=(400,))
+    api.post("guest", dict(accept, key=str(uuid4()), price=coached["price"] + 1), statuses=(409,))
+    require(targets("guest")[2, True]["offer"] == offer, "Rejected command consumed the coached invitation")
+    booking = api.write("guest", accept)
+    require(booking["coachId"] == 6 and booking["payment"] == "unpaid" and
+            api.write("guest", accept)["id"] == booking["id"], "Wrong trainer or duplicate acceptance")
+    lessons = {r["id"]: r["coachId"] for r in api.read("guest")["bookings"] if r["status"] == "confirmed"}
+    require(lessons == {coached_elsewhere["id"]: 5, booking["id"]: 6}, "Another court's lesson changed")
+    require(all(r["booked"] and not r["waiting"] and not r["reserved"] for r in targets("guest").values()),
+            "Accepted bundle did not cover its own court")
+    print("D2 court lines: split bookings, own bundle, second coach, private offer and replay OK.")
+    return accept
+
+
+def check():
+    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(
+        ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
+    with TemporaryDirectory(prefix="migo-queues-") as root:
+        club = Path(root).resolve()/"club"
+        file = club.with_suffix(".txt")
+        saved = {}
+
+        def exercise(port, key):
+            codes = re.findall(r"^[0-9a-f]{24}$", file.read_text(encoding="utf-8"), re.MULTILINE)
+            require(len(codes) == 8, "Unexpected demo roster")
+            api = Club(port, key)
+            calendar = api.read("player")
+            day = calendar["days"][3]
+            post, login = staff_client(api, codes)
+            owner, admin, peer, coach, other, finance = (login(i) for i in (0,2,3,5,4,6))
+
+            def hours(booked, cancelled, *, week=False):
+                return usage(post, owner, calendar["days"], day, booked, cancelled, week=week)
+
+            def send(path, actor, cmd=None, status=200, who=None):
+                user = (who or admin) if actor == "admin" else None
+                return post(path, dict(actor=actor, run=api.run, command=cmd), user, status)
+
+            def play(actor="admin", cmd=None, status=200, who=None):
+                return send("/play", actor, cmd, status, who)
+
+            def lines(actor="admin", cmd=None):
+                return send("/lines", actor, cmd)["board"]
+
+            def at(rows, hour):
+                row, = [r for r in rows if r["date"] == day and r["start"] == f"{hour}:00"]
+                return row
+
+            def report():
+                return post("/report", dict(actor="finance", date=day), finance)
+
+            def timetable(who):
+                return post("", dict(actor="coach"), who)["calendar"]["bookings"]
+
+            def check_settled():
+                data = report()
+                require(data["total"] == dict(collected=47000, requested=0, refunded=47000, net=0,
+                                             review=0, discrepancies=0), "Refund not reconciled")
+                paid = [r for r in data["rows"] if r["seat"] and r["payment"] == "refunded"]
+                require(len(paid) == 1 and paid[0]["matched"] and data["csv"].count(paid[0]["number"]) == 1,
+                        "Missing or duplicate refund")
+                return data
+
+            if saved:
+                require(day == saved["day"], "Club day changed during test")
+                post("/staff", dict(action="current"), saved["admin"], 403)
+                require(play()["board"] == saved["board"], "Game changed on restart")
+                before = play("guest")["board"]
+                require(play("guest", saved["seat"])["board"] == before and at(before, 10)["registered"],
+                        "Seat replay changed the game after restart")
+                require(play("admin", saved["cancel"])["board"] == saved["board"], "Cancellation replay changed game")
+                require(api.post("guest", saved["accept"], lookup=True)["result"] == saved["receipt"],
+                        "Missing original court receipt")
+                require(check_settled() == saved["report"], "Settlement changed after restart")
+                require(hours(4, 1, week=True) == saved["week"], "Court usage changed after restart")
+                require(timetable(coach) == saved["schedule"] and not timetable(other), "Wrong coach after restart")
+                require(lines("guest") == saved["lines"], "Queue changed after restart")
+                require(api.post("guest", saved["other_bundle"], lookup=True)["result"] is None,
+                        "Another club's coached receipt crossed the restart")
+                return
+
+            post("/report", dict(actor="owner", date=day), finance, 403)
+            post("/report", dict(actor="finance", date=day), owner, 403)
+            hours(0, 0)
+            fifo = dict(order="fifo", minutes=10, rejoin=True)
+            for hour, minimum, capacity, fee in ((10,1,1,0),(11,2,2,47000),(12,2,2,0),(13,1,2,0)):
+                moment = dict(date=day, start=f"{hour}:00", court=2)
+                terms = dict(minimum=minimum, capacity=capacity, cutoffMinutes=60, fee=fee, seats=fifo)
+                cmd = command("create", **moment, coach=True, coachId=6, shortWindow=True, terms=terms)
+                game = at(play("admin", cmd)["board"], hour)
+                require(game["coachId"] == 6 and game["phase"] == "open", "Wrong coach or game phase")
+                play("player", action("join", game, fee=fee))
+                if hour in (10, 11):
+                    lines("admin", command("create", **moment, coach=False, policy=fifo))
+                    target = at(lines(), hour)
+                    require(game["id"] != target["id"], "Game and court line share an identity")
+                    lines("guest", action("wait", target))
+
+            def join(hour):
+                return action("join", at(play("guest")["board"], hour), fee=0)
+
+            play("guest", join(13))
+            full = at(play()["board"], 10)
+            play("guest", action("wait", full))
+            play("player", action("leave", at(play()["board"], 10)))
+            offer = at(play("guest")["board"], 10)
+            require(offer["offer"] and not at(lines("guest"),10)["offer"], "Seat released the court")
+            require(not slot(api.read("player"), day, "10:00", 2)["available"], "Offered seat freed the court")
+            hours(4, 0)
+            accept_seat = action("accept", offer, offer=offer["offer"]["id"], fee=0)
+            for actor in ("player", "admin"):
+                private = at(play(actor)["board"], 10)
+                require(private["reserved"] and private["offer"] is None, "Seat invitation visible to another actor")
+            require(play("player", dict(accept_seat, key=str(uuid4())), 409) == {"error": "stale"},
+                    "Former player used another player's invitation")
+            require(play("guest", dict(accept_seat, key=str(uuid4()), offer=str(uuid4())), 409) == {"error": "stale"},
+                    "Mismatched invitation accepted")
+            gate = Barrier(2)
+
+            def claim_seat(_):
+                attempt = dict(accept_seat, key=str(uuid4()))
+                gate.wait(timeout=5)
+                return attempt, play("guest", attempt, (200, 409))
+
+            with ThreadPoolExecutor(2) as pool:
+                claims = list(pool.map(claim_seat, range(2)))
+            (accept_seat, won), = [(cmd, result) for cmd, result in claims if "board" in result]
+            (lost, conflict), = [(cmd, result) for cmd, result in claims if "error" in result]
+            confirmed = at(won["board"], 10)
+            require(won["key"] == accept_seat["key"] and confirmed["registered"] and confirmed["count"] == 1
+                    and confirmed["revision"] == offer["revision"] + 1 and not confirmed["reserved"]
+                    and confirmed["offer"] is None, "Competing claims changed more than one place")
+            require(conflict == play("guest", lost, 409) == {"error": "stale"}, "Losing seat claim was replayed")
+            require(at(play("guest", accept_seat)["board"], 10) == confirmed, "Seat replay changed the game")
+            hours(4, 0)
+            print("D2 queues: private seat offer, one of two claims, stale loser and stable winner replay OK.")
+            require(not timetable(other) and len(timetable(coach)) == 4, "Expected four named games")
+            require(at(play()["board"],11)["phase"] == "open", "Missed the setup window")
+            print("D2 queues: seat offer kept the court occupied. Waiting for the one-minute club deadline.")
+
+            deadline = time.monotonic()+70
+            while True:
+                board = play()["board"]
+                if all(row["phase"] != "open" for row in board):
+                    break
+                require(time.monotonic() < deadline, "Missing deadline transition")
+                time.sleep(0.5)
+            require([(at(board,h)["count"], at(board,h)["phase"]) for h in range(10,14)] ==
+                    [(1,"running"),(1,"decision"),(1,"decision"),(2,"running")], "Wrong N-1, N or N+1 outcome")
+            for hour in (11, 12):
+                play("guest", join(hour), 409)
+            require(not at(lines("guest"),11)["offer"], "Pending decision released court")
+            require(report()["total"]["requested"] == 0, "Early refund")
+            hours(4, 0, week=True)
+            hold = action("hold", at(board,12))
+            play("admin", hold)
+            play("admin", hold)
+            held = at(play("guest", join(12))["board"],12)
+            require(held["count"] == 2 and held["phase"] == "running", "Holding failed to reopen registration")
+            hours(4, 0)
+            cancel = action("cancel", at(board,11))
+            play("admin", cancel, 403, coach)
+            cancelled = at(play("admin", cancel)["board"],11)
+            require(cancelled["phase"] == "cancelled" and cancelled["count"] == 0 and
+                    cancelled["refunds"] == 47000 and cancelled["refunded"] == 0, "Missing refund request")
+            play("admin", action("hold", at(board,11)), 409, peer)
+            play("guest", join(11), 409)
+            require(at(play("admin", cancel)["board"],11)["revision"] == cancelled["revision"], "Duplicate cancel")
+            require(report()["total"] == dict(collected=47000, requested=47000, refunded=0, net=47000,
+                                              review=0, discrepancies=0), "Request counted as settled")
+            require(slot(api.read("player"), day, "11:00", 1)["availableCoaches"] == [5,6],
+                    "Cancelled game did not release its coach")
+            target = at(lines("guest"),11)
+            require(target["offer"] and not at(lines("guest"),10)["offer"], "Wrong court invitation")
+            hours(3, 1)
+            court = choice(calendar, day, "11:00", 2)
+            accept = command("book", invitation=target["offer"]["id"], **court)
+            api.post("player", dict(accept, key=str(uuid4())), statuses=(409,))
+            gate = Barrier(2)
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(lambda _: api.post("guest", dict(accept, key=str(uuid4())),
+                                                           statuses=(200,409), gate=gate), range(2)))
+            winner, = [r for r in results if r.get("result")]
+            accept["key"] = winner["key"]
+            receipt = winner["result"]
+            require(api.write("guest", accept)["payment"] == "unpaid", "Court invitation caused a payment")
+            hours(4, 1)
+            deadline = time.monotonic()+26
+            while at(play("player")["board"],11)["refunded"] != 47000:
+                require(time.monotonic() < deadline, "Missing simulated refund acknowledgement")
+                time.sleep(0.5)
+            require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
+            saved.update(admin=admin, day=day, cancel=cancel, board=play()["board"], seat=accept_seat,
+                         accept=accept, receipt=receipt,
+                         report=check_settled(), schedule=timetable(coach), lines=lines("guest"),
+                         week=hours(4, 1, week=True))
+
+        def independent(port, key):
+            codes = re.findall(r"^[0-9a-f]{24}$", other_file.read_text(encoding="utf-8"), re.MULTILINE)
+            api = Club(port, key)
+            before = api.read("guest")
+            post, login = staff_client(api, codes)
+            admin, finance = login(2), login(6)
+            board = dict(actor="admin", run=api.run)
+            require(not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
+                    "Foreign roster, court or seat in new club")
+            post("/play", dict(board, command=saved["cancel"]), admin, 403)
+            post("/play", dict(board, actor="guest", command=saved["seat"]), None, 403)
+            require(api.post("guest", saved["accept"], lookup=True)["result"] is None,
+                    "Foreign court receipt in new club")
+            require(not post("/report", dict(actor="finance", date=saved["day"]), finance)["rows"],
+                    "Foreign payment or refund in new club")
+            usage(post, login(0), before["days"], saved["day"], 0, 0, week=True)
+            after = api.read("guest")
+            target = slot(before, saved["day"], "11:00", 2)
+            require(target["available"] and slot(after, saved["day"], "11:00", 2) == target and
+                    before["bookings"] == after["bookings"] == [] and
+                    not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
+                    "Foreign request changed new club")
+            saved["other_bundle"] = check_court_ownership(api, post, admin, saved["day"])
+
+        other_file = file.with_name("second.txt")
+        for folder, codes, callback in ((club, file, exercise), (club.with_name("second"), other_file, independent),
+                                        (club, None, exercise)):
+            args = SimpleNamespace(append_staff=None, staff_codes=codes, staff_roster=None,
+                                   database_only=False, port=launcher.port())
+            with installation(folder, codes, launcher.ROOT) as state:
+                launcher.run(args, clean, folder, state=state, verify=callback)
+        print("D2 queues: N-1/N/N+1, hold, cancel, seat vs court, competing claims, refund, second club and restart OK.")
+
+
+if __name__ == "__main__":
+    check()

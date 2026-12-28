@@ -85,6 +85,53 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
             return AvailabilityDecision.Unavailable;
         }
 
+        var preliminary = CheckPolicy(policy, window);
+        if (preliminary != AvailabilityDecision.Eligible)
+            return preliminary;
+
+        ResourceLedgerSnapshot? snapshot;
+        try
+        {
+            snapshot = await ledger.ReadAsync(resource, window, ScheduleReadLimits.LedgerEntries + 1, cancellation);
+        }
+        catch (TimeoutException)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return AvailabilityDecision.Unavailable;
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        if (snapshot?.IsCompleteFor(resource, window) != true)
+        {
+            return AvailabilityDecision.Unavailable;
+        }
+
+        return FromEntries(snapshot.Entries);
+    }
+
+    // Read once for the hull of in-policy games. An incomplete hull invalidates the whole
+    // answer, even if the missing ledger rows might concern just one candidate.
+    internal async ValueTask<int[]?> EligibleAsync(AvailabilityPolicy policy, CanonicalResource resource,
+        ScheduleWindow[] candidates, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!policy.IsValidFor(resource) || candidates.Any(w => !w.Valid))
+            return null;
+        var indices = Enumerable.Range(0, candidates.Length)
+            .Where(i => CheckPolicy(policy, candidates[i]) == AvailabilityDecision.Eligible).ToArray();
+        if (indices.Length == 0)
+            return [];
+        var hull = new ScheduleWindow(indices.Min(i => candidates[i].Start), indices.Max(i => candidates[i].End));
+        var snapshot = await ledger.ReadAsync(resource, hull, ScheduleReadLimits.LedgerEntries + 1, ct);
+        ct.ThrowIfCancellationRequested();
+        if (snapshot?.IsCompleteFor(resource, hull) != true)
+            return null;
+        return indices.Where(i => FromEntries(snapshot.Entries.Where(e => e.Window.Overlaps(candidates[i])))
+            == AvailabilityDecision.Eligible).ToArray();
+    }
+
+    private static AvailabilityDecision CheckPolicy(AvailabilityPolicy policy, ScheduleWindow window)
+    {
         if (!policy.Horizon.Covers(window))
         {
             return AvailabilityDecision.OutsideHorizon;
@@ -106,25 +153,13 @@ internal sealed class AvailabilityGate(ICanonicalLedgerReader ledger)
             return AvailabilityDecision.Break;
         }
 
-        ResourceLedgerSnapshot? snapshot;
-        try
-        {
-            snapshot = await ledger.ReadAsync(resource, window, ScheduleReadLimits.LedgerEntries + 1, cancellation);
-        }
-        catch (TimeoutException)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            return AvailabilityDecision.Unavailable;
-        }
+        return AvailabilityDecision.Eligible;
+    }
 
-        cancellation.ThrowIfCancellationRequested();
-        if (snapshot?.IsCompleteFor(resource, window) != true)
-        {
-            return AvailabilityDecision.Unavailable;
-        }
-
+    private static AvailabilityDecision FromEntries(IEnumerable<LedgerEntry> entries)
+    {
         var decision = AvailabilityDecision.Eligible;
-        foreach (var entry in snapshot.Entries)
+        foreach (var entry in entries)
         {
             if (entry.State == LedgerState.Released)
             {
