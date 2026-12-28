@@ -1,6 +1,7 @@
 // Read-only exercise on a disposable open club. Hold actual responses until
 // the loading/refresh views are checked. No sleeps, no simulated client dates.
-const {chromium,webkit,expect}=require("@playwright/test");
+const {expect}=require("@playwright/test");
+const {launch,selectedBrowser}=require("./calendar-browser.cjs");
 const {AxeBuilder}=require("@axe-core/playwright");
 const assert=require("node:assert/strict");
 const path=require("node:path");
@@ -10,7 +11,7 @@ const base="http://127.0.0.1:"+port+"/club";
 const gateway=base+"/gateway";
 
 async function check(engine,width) {
-  const b=await engine.launch(engine===chromium ? {channel:"chrome"} : {});
+  const b=await launch(engine);
   const errors=[];
   try {
     const context=await b.newContext({locale:"ru-RU",viewport:{width,height:width<=390?844:940},
@@ -90,6 +91,60 @@ async function check(engine,width) {
       assert.deepEqual((await new AxeBuilder({page:p}).analyze()).violations.map(v=>v.id),[]);
     assert.equal(reads,2);
 
+    // Failure of an ordinary refresh must not create an unresolved booking or lose the current choice.
+    const dateInputs=calendar.locator('input[name=date]');
+    const selectedDay=calendar.locator('input[name=date]:checked');
+    const selectedSlot=calendar.locator('input[name=slot]:checked');
+    const baselineDay=await selectedDay.inputValue();
+    await expect(selectedSlot).toHaveCount(0);
+    await dateInputs.last().check();
+    const draftDay=await selectedDay.inputValue();
+    const freeSlot=calendar.locator('input[name=slot]').first();
+    await expect(freeSlot).toBeVisible();
+    const draftSlot=await freeSlot.inputValue();
+    await freeSlot.press("Space");
+    await expect(selectedSlot).toHaveValue(draftSlot);
+    const summary=p.getByRole("group",{name:"Выбор",exact:true});
+    await expect(summary).toBeVisible();
+    const [start,court]=draftSlot.split("-");
+    const end=String(Number(start.slice(0,2))+1).padStart(2,"0")+":00";
+    await expect(summary).toContainText(start+"–"+end);
+    await expect(summary).toContainText("Корт "+court);
+    const summaryText=await summary.innerText();
+    const sameDraft=async()=>{
+      await expect(calendar).toHaveAttribute("aria-busy","false");
+      await expect(selectedDay).toHaveValue(draftDay);
+      await expect(selectedSlot).toHaveValue(draftSlot);
+      await expect(panel.locator('select[name=week-court]')).toHaveValue("2");
+      await expect(summary).toHaveText(summaryText,{useInnerText:true});
+      await expect(p.getByRole("button",{name:"Проверить результат",exact:true})).toHaveCount(0);
+      await expect(p.getByRole("button",{name:"Повторить запрос",exact:true})).toHaveCount(0);
+    };
+    const plainReads=[];
+    const observeRead=r=>{
+      if(r.url()===gateway && r.method()==="POST") plainReads.push(r.postDataJSON());
+    };
+    p.on("request",observeRead);
+    await p.route(gateway,r=>r.fulfill({status:503}),{times:1});
+    await refresh.press("Enter");
+    const readWarning=p.getByRole("status").filter({hasText:"Не удалось обновить"});
+    await expect(readWarning).toBeFocused();
+    await sameDraft();
+    assert.deepEqual(plainReads,[{actor:"player"}]);
+    await snapshot("draft-error");
+    await readWarning.getByRole("button",{name:"Обновить расписание"}).press("Enter");
+    await expect(readWarning).toHaveCount(0);
+    await sameDraft();
+    await snapshot("draft-recovered");
+    if(baselineDay===draftDay) await dateInputs.first().check();
+    await calendar.locator(`input[name=date][value="${baselineDay}"]`).check();
+    await expect(selectedDay).toHaveValue(baselineDay);
+    await expect(selectedSlot).toHaveCount(0);
+    p.off("request",observeRead);
+    assert.deepEqual(plainReads,[{actor:"player"},{actor:"player"}]);
+    assert.deepEqual(writes,[]);
+    assert.equal(reads,4);
+
     await p.route(gateway,r=>r.fulfill({status:503}),{times:1});
     await p.reload();
     const warning=p.getByRole("status").filter({hasText:"Не удалось обновить"});
@@ -103,7 +158,7 @@ async function check(engine,width) {
     await expect(link).toBeVisible();
     await expect(calendar.locator('input[name=date]:checked')).toBeFocused();
     await expect(progress).toHaveCount(0);
-    assert.equal(reads,4);
+    assert.equal(reads,6);
 
     // Keep an explicit focus change made while the retry is in flight.
     await p.route(gateway,r=>r.fulfill({status:503}),{times:1});
@@ -125,10 +180,12 @@ async function check(engine,width) {
     await expect(link).toBeFocused();
     assert.deepEqual(writes,[]);
     assert.deepEqual(errors,[]);
-    assert.equal(reads,6);
-    console.log("Calendar navigation, initial and refresh geometry, keyboard, 503 and retry OK",engine.name(),width);
+    assert.equal(reads,8);
+    console.log("Calendar navigation, initial and refresh geometry, keyboard, 503 and retry OK",engine,width);
   } finally {await b.close();}
 }
 (async()=>{
-  for (const width of [390,320,768,1440]) await check(width===320?webkit:chromium,width);
+  const browser=selectedBrowser();
+  for (const width of browser ? [390,1440] : [390,320,768,1440])
+    await check(browser || (width===320 ? "webkit" : "chrome"),width);
 })().catch(e=>{console.error(e.stack.replace(/[a-f0-9]{24,}/gi,"[redacted]"));process.exitCode=1;});

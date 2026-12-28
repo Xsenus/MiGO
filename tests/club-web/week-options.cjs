@@ -1,5 +1,6 @@
 // Disposable D2 club with two people per role. No writes in the fixed-date fixture.
-const {chromium,webkit,expect}=require("@playwright/test");
+const {expect}=require("@playwright/test");
+const {launch,selectedBrowser}=require("./calendar-browser.cjs");
 const {AxeBuilder}=require("@axe-core/playwright");
 const assert=require("node:assert/strict");
 const path=require("node:path");
@@ -12,7 +13,7 @@ const codes=source.match(/^[a-f0-9]{24}$/gm);
 assert.equal(codes?.length,8);
 
 async function scenario(engine,width,index) {
-  const browser=await engine.launch(engine===chromium ? {channel:"chrome"} : {});
+  const browser=await launch(engine);
   const errors=[];
   try {
     async function open(employee) {
@@ -111,6 +112,49 @@ async function scenario(engine,width,index) {
       await expect(card.locator(":scope > b")).toHaveText(number);
       await expect(card.locator(":scope > small")).toHaveText(new RegExp("^"+shortMonth+"$","i"));
     }
+    {
+      const viewport=p.viewportSize();
+      const saved=await p.evaluate(()=>{const s=document.documentElement.style;return [s.getPropertyValue('font-size'),s.getPropertyPriority('font-size')];});
+      try {
+        await p.evaluate(()=>document.documentElement.style.setProperty('font-size','200%'));
+        for (const w of [320,390]) {
+          await p.setViewportSize({...viewport,width:w});
+          await p.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
+          assert.equal(await p.evaluate(()=>getComputedStyle(document.documentElement).fontSize),'32px');
+          const errors=await dateGroup.evaluate(g=>{
+            const eps=1, out=[], cards=[...g.querySelectorAll(':scope > label')];
+            const inside=(a,b)=>a.left>=b.left-eps&&a.top>=b.top-eps&&a.right<=b.right+eps&&a.bottom<=b.bottom+eps;
+            const overlap=(a,b)=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>eps&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>eps;
+            const boxes=cards.map(c=>c.getBoundingClientRect());
+            if(cards.length!==7)out.push(`cards=${cards.length}`);
+            for(const [i,c] of cards.entries()){
+              const box=boxes[i], prev=[];
+              if(!box.width||!box.height||!inside(box,g.getBoundingClientRect()))out.push(`card ${i} bounds`);
+              if(boxes.slice(0,i).some(b=>overlap(box,b)))out.push(`card ${i} overlaps sibling`);
+              for(const tag of ['span','b','small']){
+                const part=c.querySelector(':scope > '+tag), rects=[];
+                if(part&&getComputedStyle(part).visibility==='visible'){
+                  const it=document.createTreeWalker(part,NodeFilter.SHOW_TEXT);
+                  while(it.nextNode())if(it.currentNode.textContent.trim()){
+                    const r=document.createRange();r.selectNodeContents(it.currentNode);
+                    rects.push(...[...r.getClientRects()].filter(x=>x.width>0&&x.height>0));
+                  }
+                }
+                if(!rects.length||rects.some(r=>!inside(r,box)))out.push(`${i}/${tag} empty or clipped`);
+                if(rects.some(r=>prev.some(v=>overlap(r,v))))out.push(`${i}/${tag} overlaps another label`);
+                prev.push(...rects);
+              }
+            }
+            return out;
+          });
+          assert.deepEqual(errors,[],`Dates ${w}px, 200% root text: ${errors.join('; ')}`);
+        }
+      } finally {
+        try {await p.setViewportSize(viewport);} finally {
+          await p.evaluate(([value,priority])=>{const s=document.documentElement.style;if(value)s.setProperty('font-size',value,priority);else s.removeProperty('font-size');},saved);
+        }
+      }
+    }
     await expect(dates.nth(3)).toHaveAccessibleName(/1 января 2027/);
     await expect(dates.nth(3).locator("..")).toContainText(/янв/i);
     const heading=p.locator("#days").locator("..");
@@ -146,6 +190,46 @@ async function scenario(engine,width,index) {
     const byHour=week.getByRole("combobox",{name:"Начало",exact:true});
     await expect(byCourt).toHaveValue("");
     await expect(byHour).toHaveValue("");
+    // The 13:00 slot is occupied on court 1, regardless of coach selection.
+    const occupancyReads=requests.length;
+    const daily=p.getByRole("region",{name:"Записи на день"}).getByRole("article");
+    await expect(daily).toHaveCount(0);
+    await p.locator("select[name=coach]").selectOption("none");
+    await byHour.selectOption("13:00");
+    await byCourt.selectOption("1");
+    await expect(week).toContainText("На этой неделе нет подходящего времени");
+    await expect(rows.nth(1)).toContainText("Нет свободных часов");
+    await expect(week.getByRole("button")).toHaveCount(0);
+    await expect(slot("12:00",2)).toBeChecked();
+    for (const filter of ["2", ""]) {
+      await byCourt.selectOption(filter);
+      await expect(week.getByRole("button")).toHaveCount(1);
+      await expect(rows.nth(1)).toContainText("13:00–14:00 · Корт 2");
+      await expect(rows.nth(1)).toContainText("Вариантов · 1");
+      await expect(week).not.toContainText("13:00–14:00 · Корт 1");
+      await expect(dates.nth(3)).toBeChecked();
+      await expect(slot("12:00",2)).toBeChecked();
+    }
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText("12:00–13:00");
+    await expect(summary).toContainText("Корт 2");
+    await expect(p.locator("select[name=record-court]")).toHaveValue("2");
+    await expect(daily).toHaveCount(0);
+    await byHour.selectOption("");
+    await p.locator("select[name=coach]").selectOption("5");
+    await expect(p.locator("select[name=coach]")).toHaveValue("5");
+    // Open <details> can still lose its rendered contents after the shift note is reinserted.
+    await expect(toggle).toBeVisible();
+    await expect(byCourt).toBeVisible();
+    await expect(byHour).toBeVisible();
+    await expect(rows).toHaveCount(7);
+    await toggle.scrollIntoViewIfNeeded();
+    await capture("return-filter");
+    await expect(byCourt).toHaveValue("");
+    await expect(byHour).toHaveValue("");
+    await expect(slot("12:00",2)).toBeChecked();
+    assert.equal(requests.length,occupancyReads);
+    assert.deepEqual(writes,[]);
     await byCourt.selectOption("2");
     await expect(rows.nth(3)).toContainText("12:00–13:00 · Корт 2");
     await expect(rows.nth(3)).toContainText("Вариантов · 1");
@@ -287,6 +371,11 @@ async function scenario(engine,width,index) {
     await expect(chosen).toHaveValue(time+"-"+court);
     await panel.locator("summary").press("Enter");
     await panel.locator("select[name=week-hour]").selectOption(time);
+    const exactCourt=panel.locator("select[name=week-court]");
+    const row=panel.getByRole("listitem").nth(index);
+    await exactCourt.selectOption(court);
+    await expect(dayChoice).toContainText("Корт "+court);
+    await expect(dayChoice).toContainText("Вариантов · 1");
     const beforeRefresh=requests.length;
     assert.deepEqual(writes,[]);
     await admin.getByRole("button",{name:/К проверке/}).press("Enter");
@@ -301,6 +390,17 @@ async function scenario(engine,width,index) {
     await expect(chosen).toHaveCount(0);
     await expect(other.getByRole("button",{name:/К проверке/})).toBeDisabled();
     await expect(panel.locator("select[name=week-hour]")).toHaveValue(time);
+    await expect(exactCourt).toHaveValue(court);
+    await expect(row.getByText("Нет свободных часов",{exact:true})).toBeVisible();
+    await expect(dayChoice).toHaveCount(0);
+    await expect(row.locator("time")).toHaveAttribute("datetime",date);
+    await expect(panel.getByRole("button").first()).toBeVisible();
+    if (process.env.CLUB_SCREENSHOTS)
+      await other.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"busy-"+width+".png")});
+    await exactCourt.selectOption("");
+    await expect(dayChoice).toContainText("Вариантов · 2");
+    await expect(dayChoice).not.toContainText("Корт "+court);
+    await expect(chosen).toHaveCount(0);
     await dayChoice.press("Enter");
     await expect(chosen).toBeFocused();
     const alternative=await chosen.inputValue();
@@ -327,8 +427,12 @@ async function scenario(engine,width,index) {
     await expect(player.locator("input[name=slot]:checked")).toHaveValue(alternative);
     assert.deepEqual(writes,["book"]);
     assert.deepEqual(errors,[]);
-    console.log("Club week, year and leap day, filters, paid move, repair, retry, real admin booking, second admin refresh, player and axe OK",engine.name(),width);
+    console.log("Club week, year and leap day, filters, paid move, repair, retry, real admin booking, second admin refresh, player and axe OK",engine,width);
   } finally {await browser.close();}
 }
-(async()=>{await scenario(chromium,1440,3);await scenario(webkit,320,4)})()
+(async()=>{
+  const browser=selectedBrowser();
+  await scenario(browser || "chrome",1440,3);
+  await scenario(browser || "webkit",320,4);
+})()
   .catch(e=>{console.error(e.stack.replace(/[a-f0-9]{24,}/gi,"[redacted]"));process.exitCode=1;});

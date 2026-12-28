@@ -208,6 +208,8 @@
 }
 
 .schedule {
+  /* Keep the width query off <details>. Changing the coach can otherwise hide its open contents in Yandex Browser. */
+  container: calendar-schedule / inline-size;
   grid-area: schedule;
   margin: 0;
   padding: 0;
@@ -273,7 +275,7 @@
 .options button[aria-pressed="true"] { color: var(--strong-ink); background: var(--strong); }
 .filters label { min-width: 0; display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: 8px; font-size: .875rem; font-weight: 600; }
 .shiftNote { margin-bottom: 16px; color: var(--strong); font-weight: 600; }
-.weekOptions { container-type: inline-size; margin-bottom: 16px; border-block: 1px solid var(--line); }
+.weekOptions { margin-bottom: 16px; border-block: 1px solid var(--line); }
 .weekOptions summary {
   padding-block: 12px;
   min-height: 44px;
@@ -320,7 +322,7 @@
 .weekOptions li span { grid-area: count; }
 .weekOptions b { grid-area: time; color: var(--ring); }
 .weekOptions strong { grid-area: price; text-align: right; }
-@container (max-width: 32rem) {
+@container calendar-schedule (max-width: 32rem) {
   .weekOptions li div { grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "date count"; }
   .club .weekOptions button {
     grid-template-columns: minmax(0,1fr) auto;
@@ -330,7 +332,7 @@
   }
   .weekOptions li span { text-align: right; }
 }
-@container (max-width: 17rem) {
+@container calendar-schedule (max-width: 17rem) {
   .weekFilters label { grid-template-columns: minmax(0,1fr); }
   .club .weekOptions button, .weekOptions li div {
     grid-template-columns: minmax(0,1fr);
