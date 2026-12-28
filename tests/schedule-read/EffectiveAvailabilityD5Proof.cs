@@ -80,6 +80,14 @@ internal static class EffectiveAvailabilityD5Proof
             var coachPause=At(Venue1,Resource1,siteA1.Start.AddHours(13),siteA1.Start.AddHours(14),
                 "fixture-d5-whole-pair",true);
             await DenyAsync(a,coachPause with { Coach=coachPause.Coach!.Value with { After=1 } },AvailabilityDecision.Break);
+            // The court ends before 14:00. Only the coach's four-minute buffer reaches the break.
+            var micro=coachPause with { Key="fixture-d5-coach-edge", End=coachPause.End.AddMinutes(-4).AddTicks(10),
+                Court=new ConfirmResource(Resource1,60,120), Coach=new ConfirmResource(Coach,180,240) };
+            await DenyAsync(a,micro,AvailabilityDecision.Break);
+            var edge=DateTimeOffset.MinValue.AddSeconds(180);
+            var malformed=micro with { Start=edge, End=edge.AddHours(1), Key="fixture-d5-invalid-pair" };
+            await DenyAsync(a,malformed,AvailabilityDecision.Unavailable);
+            await DenyAsync(b,malformed,AvailabilityDecision.Unavailable);
             await DenyAsync(a,At(Venue2,Resource2,gameStart,gameStart.AddHours(1),"fixture-d5-shared-coach",true),
                 AvailabilityDecision.Occupied);
             await VerifyBoundedBridgeAsync(writer,publisher,siteA2,gameStart,a2Permit,ct);
@@ -92,7 +100,7 @@ internal static class EffectiveAvailabilityD5Proof
             var baseline=new Counts(3,3,5,5,3);
             Require(await SnapshotAsync(observe,ct)==baseline,"Неверное число подтверждений/квитанций.");
             Console.WriteLine("Availability D5: catalog IANA midnight/UTC horizons, Current empty D3 permits one pair; exact buffer adjacency " +
-                "accepted, break/closed/outside bounds/whole-pair denied before receipt, shared coach A1/A2 and B isolated.");
+                "accepted, 1 us coach break and malformed A/B pairs denied before receipt, closed/outside bounds and shared coach A1/A2 isolated.");
 
             stage="полнота, отсутствующая будущая область и immutable публикация";
             var a2Demand=At(Venue2,Resource2,siteA1.Start.AddHours(15),siteA1.Start.AddHours(15.5),

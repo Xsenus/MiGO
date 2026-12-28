@@ -13,6 +13,8 @@ internal readonly record struct ConfirmResource(Guid Id, int Before, int After)
     internal bool Valid => Id != Guid.Empty && Before is >= 0 and <= 86400 && After is >= 0 and <= 86400;
 }
 
+internal readonly record struct ConfirmWindow(Guid Id, ScheduleWindow Time);
+
 internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResource Court, ConfirmResource? Coach,
     DateTimeOffset Start, DateTimeOffset End, string Key)
 {
@@ -22,6 +24,27 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
         Start.UtcTicks > 0 && End.UtcTicks < DateTime.MaxValue.Ticks &&
         Start.UtcTicks < End.UtcTicks && Start.UtcTicks % 10 == 0 && End.UtcTicks % 10 == 0 &&
         Key is { Length: >= 1 and <= 64 } && Key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
+
+    // A replay looks up the original intent even if its padded intervals cannot be allocated today.
+    // Always validate the whole pair before taking a resource lock or reading any resource policy.
+    internal (ConfirmWindow Court, ConfirmWindow? Coach)? PaddedWindows()
+    {
+        if (!Valid || Expand(Court, Start.UtcTicks, End.UtcTicks) is not { } court)
+            return null;
+        if (Coach is not { } trainer)
+            return (court, null);
+        return Expand(trainer, Start.UtcTicks, End.UtcTicks) is { } coach ? (court, coach) : null;
+
+        static ConfirmWindow? Expand(ConfirmResource resource, long start, long end)
+        {
+            // Valid bounds each buffer at 86400 seconds. Never round to a different PostgreSQL microsecond.
+            long lo = start - resource.Before * TimeSpan.TicksPerSecond;
+            long hi = end + resource.After * TimeSpan.TicksPerSecond;
+            if (lo <= DateTime.MinValue.Ticks || hi >= DateTime.MaxValue.Ticks)
+                return null;
+            return new(resource.Id, new(new DateTimeOffset(lo, TimeSpan.Zero), new DateTimeOffset(hi, TimeSpan.Zero)));
+        }
+    }
 
     internal byte[] Fingerprint()
     {
@@ -119,7 +142,10 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             if (reconcile)
                 return Unknown(ConfirmBookingPhase.MissingReceipt); // Не разрешает вызвать INSERT после неопределённого COMMIT.
 
-            Guid[] resources = command.Coach is { } coach ? [command.Court.Id, coach.Id] : [command.Court.Id];
+            if (command.PaddedWindows() is not { } windows)
+                return new(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.AvailabilityRejected,
+                    AvailabilityDecision.Unavailable);
+            Guid[] resources = windows.Coach is { } coach ? [windows.Court.Id, coach.Id] : [windows.Court.Id];
             await PostgresLedgerInsert.LockAsync(c, tx, scope.Scope.TenantId, resources, ct);
             if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return Denied(ConfirmBookingPhase.PreWriteAccessDenied); // TTL проверен после ожидания всех ресурсов.
