@@ -169,6 +169,10 @@ internal static class EffectiveAvailabilityD5Proof
                 AvailabilityDecision.Unavailable);
             await DenyAsync(a,first with { Key="d5-unplaced", Venue=Venue2 }, AvailabilityDecision.Unavailable);
             await VerifyBoundedBridgeAsync(writer,publisher,siteA2,gameStart,a2Permit,ct);
+            await services.CheckRevokedSlotAsync(a with
+            {
+                Session = a.Session with { SessionId = BookingAvailabilityReadProof.RevokedBridge }
+            }, ct);
             await BookingAvailabilityReadProof.CheckSharedCoachAsync(new PostgresBookingAvailability(resolver,writer),ct);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Отказ по политике/общему тренеру оставил книгу или receipt.");
 

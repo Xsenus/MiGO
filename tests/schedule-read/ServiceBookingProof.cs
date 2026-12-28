@@ -64,6 +64,23 @@ internal sealed class ServiceBookingProof
     internal async Task CheckBeforeAsync(VerifiedVenueCalendarContext a,VerifiedVenueCalendarContext b,
         CancellationToken ct)
     {
+        // Same instant and resource IDs, two venue clocks. Neither the client's offset nor the
+        // padded reservation may determine the local display.
+        var shifted = choice with { Start = choice.Start.ToOffset(TimeSpan.FromMinutes(345)) };
+        var berlin = await booking.ReadSlotAsync(a, shifted, ct);
+        var utc = await booking.ReadSlotAsync(b, shifted, ct);
+        if (berlin is not { Zone: "Europe/Berlin" } || utc is not { Zone: "UTC" } ||
+            !berlin.Start.EqualsExact(choice.Start.ToOffset(TimeSpan.FromHours(1))) ||
+            !berlin.End.EqualsExact(choice.Start.AddMinutes(45).ToOffset(TimeSpan.FromHours(1))) ||
+            !utc.Start.EqualsExact(choice.Start.ToUniversalTime()) ||
+            !utc.End.EqualsExact(choice.Start.AddMinutes(45).ToUniversalTime()) ||
+            !berlin.Matches(new DateTime(2044, 1, 15, 9, 5, 0), TimeSpan.FromHours(1)) ||
+            berlin.Matches(shifted.Start.DateTime, shifted.Start.Offset) ||
+            await booking.ReadSlotAsync(a with { RegisteredPublicId = b.RegisteredPublicId }, shifted, ct) is not null ||
+            await booking.ReadSlotAsync(a, shifted with { Minutes = 60 }, ct) is not null ||
+            await booking.ReadSlotAsync(a, shifted with { Start = choice.Start.AddHours(-2) }, ct) is not null)
+            throw new ProofFailure("Local service slot disclosed without authority or used the wrong clock.");
+
         var hour = choice with { Minutes=60 };
         if (await booking.ReadAsync(a,choice,ct) != AvailabilityDecision.Eligible ||
             await booking.ReadAsync(a,hour,ct) != AvailabilityDecision.Unavailable ||
@@ -98,6 +115,7 @@ internal sealed class ServiceBookingProof
             await laggingOffers.PreviewAsync(a, ct) != 1100 ||
             await AfternoonAsync(a, true, ct) != AvailabilityDecision.Unavailable ||
             await currentOffers.PreviewAsync(a, ct) is not null ||
+            await booking.ReadSlotAsync(a, CurrentAfternoon, ct) is not null ||
             await booking.ConfirmObservedAsync(a, CurrentAfternoon, "fixture-d5-early-publication", ct) is not
                 { Phase: ConfirmBookingPhase.AvailabilityRejected, Availability: AvailabilityDecision.Unavailable,
                   Result.Receipt: null })
@@ -112,9 +130,20 @@ internal sealed class ServiceBookingProof
         if (await lagging.ReadAsync(a, afternoon, ct) != AvailabilityDecision.Unavailable ||
             await lagging.ReadAsync(a, choice, ct) != AvailabilityDecision.Unavailable ||
             await laggingOffers.PreviewAsync(a, ct) is not null ||
+            await lagging.ReadSlotAsync(a, afternoon, ct) is not null ||
+            await booking.ReadSlotAsync(a, CurrentAfternoon, ct) is not { Zone: "Europe/Berlin" } ||
+            await booking.ReadSlotAsync(a, choice with { Service = new(Service, Changed) }, ct) is not null ||
             await currentOffers.PreviewAsync(a, ct) != 1100 ||
             await booking.ReadAsync(a, choice with { Service = new(Service, Changed) }, ct) != AvailabilityDecision.Occupied)
             throw new ProofFailure("Stale instance returned availability or price, or current instance lost its slot.");
+    }
+
+    internal async Task CheckRevokedSlotAsync(VerifiedVenueCalendarContext revoked, CancellationToken ct)
+    {
+        if (await booking.ReadSlotAsync(revoked, CurrentAfternoon, ct) is not null)
+            throw new ProofFailure("A revoked session saw a venue slot.");
+        Console.WriteLine("D5 service slots: Berlin 09:05-09:50 +01:00, UTC 08:05-08:50, " +
+            "input offset ignored, occupied, stale and revoked denied.");
     }
 
     internal async Task CheckReceiptsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,

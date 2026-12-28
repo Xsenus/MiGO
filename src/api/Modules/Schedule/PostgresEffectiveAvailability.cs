@@ -69,6 +69,27 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         return await q.ExecuteScalarAsync(ct) is long current && current == revision;
     }
 
+    // Same final revision/lease check as StillCurrentAsync. Use the catalog zone for each instant
+    // separately, on this connection. The session zone and the caller's offset never enter the calculation.
+    internal async ValueTask<ServiceSlot?> ReadCurrentSlotAsync(Guid tenant, BookingWindow game, long revision,
+        CancellationToken ct)
+    {
+        if (game.ExpectedPublication != revision)
+            return null;
+        await using var q = new NpgsqlCommand(Latest + """
+             SELECT e.zone_name,
+                    extract(epoch FROM ((@lo AT TIME ZONE e.zone_name) - (@lo AT TIME ZONE 'UTC')))::integer,
+                    extract(epoch FROM ((@hi AT TIME ZONE e.zone_name) - (@hi AT TIME ZONE 'UTC')))::integer
+            """ + " " + EditionScope + " WHERE e.revision=@revision AND " + Current, c, tx);
+        BindScope(q, tenant, game.Venue);
+        q.Parameters.AddWithValue("revision", revision);
+        q.Parameters.AddWithValue("lo", game.Start.ToUniversalTime());
+        q.Parameters.AddWithValue("hi", game.End.ToUniversalTime());
+        await using var row = await q.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct)
+            ? ServiceSlot.Project(game, row.GetString(0), row.GetInt32(1), row.GetInt32(2)) : null;
+    }
+
     internal async ValueTask<Loaded?> LoadAsync(Guid tenant, Guid venue, Guid resource, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand(Latest + """
