@@ -39,7 +39,10 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
     }
 
     internal static ConfirmBookingCommand Command(BookingWindow window, BookingServiceVersion version, string key) =>
-        new(window.Venue, window.Court, window.Coach, window.Start, window.End, key) { Service = version };
+        new(window.Venue, window.Court, window.Coach, window.Start, window.End, key)
+        {
+            Service = version, ExpectedPublication = window.ExpectedPublication
+        };
 }
 
 // Rebuild the original intent from server history. Never use a new version or a write as a fallback.

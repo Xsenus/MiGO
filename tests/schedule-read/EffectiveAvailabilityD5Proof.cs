@@ -58,7 +58,7 @@ internal static class EffectiveAvailabilityD5Proof
             var services=new ServiceBookingProof(resolver,writer,confirm,A,B,Venue1,Resource1,Coach,gameStart);
             var first=services.Intent(a);
             Require(first==services.Intent(b),"The two clubs should share an identical test intent.");
-            var legacy=first with { Service=null };
+            var legacy=first with { Service=null, ExpectedPublication=null };
             foreach (var mode in new[] { ConfirmAvailabilityMode.D4FixtureOnly, ConfirmAvailabilityMode.D6CompanionOnly })
             {
                 var wrong = new PostgresBookingConfirm(resolver,writer,mode);
@@ -109,12 +109,30 @@ internal static class EffectiveAvailabilityD5Proof
                 await barrier.RollbackAsync(ct);
                 Require(await reading == AvailabilityDecision.Unavailable, "A stale preview survived the edition change.");
             }
+            stage="D5 service schedule revision";
+            await services.CheckAheadAsync(a, ct);
+            await using (var publication = await publisher.BeginTransactionAsync(ct))
+            {
+                // Identical open windows. Only the publication number can invalidate the free afternoon.
+                await WriteEditionAsync(publisher, publication, siteA1, 2, Edition.Normal, ct);
+                Require(await LatestAsync(observe, siteA1, ct) == 1, "Uncommitted publication became visible.");
+                var blocked = services.StaleWriteAsync(a, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, blocked, ct);
+                await publication.CommitAsync(ct);
+                Require(await blocked is { Phase: ConfirmBookingPhase.AvailabilityRejected,
+                    Availability: AvailabilityDecision.Unavailable, Result.Receipt: null },
+                    "Waiting confirmation used a stale service publication.");
+            }
+            Require(await LatestAsync(observe, siteA1, ct) == 2, "New service publication missing.");
+            await services.CheckLaggingAsync(a, ct);
             Require(services.Reload() == ServiceReload.Unchanged &&
                 await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible &&
                 await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Unavailable &&
                 await services.AfternoonAsync(b, false, ct) == AvailabilityDecision.Eligible &&
                 await AuditedSnapshotAsync(observe, ct) == onlyPair,
                 "Failed to isolate the service change or the preview affected the ledger.");
+            Console.WriteLine("D5 service publication: early instance denied, stale confirmation rejected after tenant wait, " +
+                "free and busy hidden, current price accepted, B unchanged.");
             Console.WriteLine("D5 service reload: confirmation held its edition, same-process update accepted after commit, " +
                 "stale read suppressed, current A and unchanged B eligible.");
 
@@ -141,10 +159,11 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(a,At(Venue2,Resource2,gameStart,gameStart.AddHours(1),"fixture-d5-shared-coach",true),
                 AvailabilityDecision.Occupied);
             stage="D5 typed placement";
+            var currentPair = services.CurrentIntent(a);
             // Different keys ensure these are new decisions, not a replay fingerprint mismatch.
-            await DenyAsync(a,first with { Key="d5-invalid-coach", Coach=new(Resource2,0,0) },
+            await DenyAsync(a,currentPair with { Key="d5-invalid-coach", Coach=new(Resource2,0,0) },
                 AvailabilityDecision.Unavailable);
-            await DenyAsync(a,first with { Key="d5-swapped", Court=new(Coach,0,0), Coach=new(Resource1,0,0) },
+            await DenyAsync(a,currentPair with { Key="d5-swapped", Court=new(Coach,0,0), Coach=new(Resource1,0,0) },
                 AvailabilityDecision.Unavailable);
             await DenyAsync(b,first with { Key="d5-coach-as-court", Court=new(Coach,0,0), Coach=null },
                 AvailabilityDecision.Unavailable);
@@ -186,8 +205,8 @@ internal static class EffectiveAvailabilityD5Proof
                 "fixture-d5-publication-race",false);
             await using (var publication=await publisher.BeginTransactionAsync(ct))
             {
-                await WriteEditionAsync(publisher,publication,siteA1,2,Edition.Closed,ct);
-                Require(await LatestAsync(observe,siteA1,ct)==1,"Незавершённая publication не видна наблюдателю.");
+                await WriteEditionAsync(publisher,publication,siteA1,3,Edition.Closed,ct);
+                Require(await LatestAsync(observe,siteA1,ct)==2,"Незавершённая publication не видна наблюдателю.");
                 var blocked=confirm.ConfirmObservedAsync(a,pending,ct).AsTask();
                 await ObserveTenantWaitAsync(observe,writerPid,publisher.ProcessID,blocked,ct);
                 await publication.CommitAsync(ct);
@@ -195,10 +214,10 @@ internal static class EffectiveAvailabilityD5Proof
                     Availability:AvailabilityDecision.ClosedException,Result.Receipt:null},
                     "После ожидания нельзя опираться на старое открытое расписание.");
             }
-            Require(await LatestAsync(observe,siteA1,ct)==2,"Новая версия должна сохраниться.");
-            await PublishAsync(publisher,siteA1,3,Edition.Stale,ct);
+            Require(await LatestAsync(observe,siteA1,ct)==3,"Новая версия должна сохраниться.");
+            await PublishAsync(publisher,siteA1,4,Edition.Stale,ct);
             await DenyAsync(a,pending,AvailabilityDecision.Unavailable);
-            await PublishAsync(publisher,siteA1,4,Edition.Future,ct);
+            await PublishAsync(publisher,siteA1,5,Edition.Future,ct);
             await DenyAsync(a,pending,AvailabilityDecision.Unavailable);
             stage="D2, повтор и сверка после смены расписания";
             IBookingConfirmationLookup lookup=confirm;

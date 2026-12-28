@@ -15,6 +15,10 @@ internal sealed class ServiceBookingProof
     private readonly BookingServiceTimes calendar;
     private readonly string replacement;
     private readonly ServiceBooking booking;
+    private readonly ServiceBooking lagging;
+    private readonly BookingSelectionRequest afternoon;
+    private readonly ServicePriceOfferProof currentOffers;
+    private readonly ServicePriceOfferProof laggingOffers;
     private readonly ServiceConfirmationLookup recovery;
 
     internal ServicePriceOfferProof Offers { get; }
@@ -26,16 +30,23 @@ internal sealed class ServiceBookingProof
         var a = Rule(tenantA, Initial, "2044-01-01T00:00:00Z", "[45,90]", "null");
         var b = Rule(tenantB, Initial, "2044-01-01T00:00:00Z", "null", """{"min":30,"max":90,"step":15}""");
         // A later publication covering the same future game. The two editions deliberately agree on 45.
-        var next = Rule(tenantA, Changed, "2044-01-15T11:00:00+03:00", "[45,60]", "null");
+        var next = Rule(tenantA, Changed, "2044-01-15T11:00:00+03:00", "[45,60]", "null", 2);
+        var rebased = Rule(tenantA, Initial, "2044-01-01T00:00:00Z", "[45,90]", "null", 2);
         calendar = BookingServiceTimes.Parse($"[{a},{b}]") ?? throw new ProofFailure("Invalid service fixtures.");
-        replacement = $"[{b},{next},{a}]";
+        replacement = $"[{b},{next},{rebased}]";
+        // Separate application state and the same PostgreSQL. Reuse pools to keep the backend wait observable.
+        var previous = BookingServiceTimes.Parse($"[{a},{b}]") ?? throw new ProofFailure("Invalid previous service.");
+        lagging = new(previous, resolver, writer);
+        afternoon = choice with { Start = choice.Start.AddHours(6) };
+        laggingOffers = new(previous, new PostgresBookingAvailability(resolver, writer), afternoon);
+        currentOffers = new(calendar, new PostgresBookingAvailability(resolver, writer), CurrentAfternoon);
         Offers = new(calendar, new PostgresBookingAvailability(resolver, writer), choice);
         booking = new(calendar,resolver,writer);
         recovery = new(calendar,lookup);
 
-        string Rule(Guid tenant,Guid edition,string from,string minutes,string range) => $$$"""
+        string Rule(Guid tenant,Guid edition,string from,string minutes,string range,long revision=1) => $$$"""
             {"tenant":"{{{tenant}}}", "venue":"{{{site}}}", "service":"{{{Service}}}", "version":"{{{edition}}}",
-             "from":"{{{from}}}", "minutes":{{{minutes}}}, "range":{{{range}}},
+             "scheduleRevision":{{{revision}}}, "from":"{{{from}}}", "minutes":{{{minutes}}}, "range":{{{range}}},
              "court":{"beforeSeconds":300,"afterSeconds":600}, "coach":{"beforeSeconds":120,"afterSeconds":180}}
             """;
     }
@@ -70,11 +81,41 @@ internal sealed class ServiceBookingProof
 
     internal ValueTask<AvailabilityDecision> AfternoonAsync(VerifiedVenueCalendarContext context,
         bool changed, CancellationToken ct) =>
-        booking.ReadAsync(context, choice with
-        {
-            Start = choice.Start.AddHours(6),
-            Service = new(Service, changed ? Changed : Initial)
-        }, ct);
+        booking.ReadAsync(context, changed ? CurrentAfternoon : afternoon, ct);
+
+    private BookingSelectionRequest CurrentAfternoon => afternoon with { Service = new(Service, Changed) };
+
+    internal ConfirmBookingCommand CurrentIntent(VerifiedVenueCalendarContext context)
+    {
+        var request = choice with { Service = new(Service, Changed) };
+        var window = calendar.Current(context, request) ?? throw new ProofFailure("Current service missing.");
+        return ServiceBooking.Command(window, request.Service, Key);
+    }
+
+    internal async Task CheckAheadAsync(VerifiedVenueCalendarContext a, CancellationToken ct)
+    {
+        if (await lagging.ReadAsync(a, afternoon, ct) != AvailabilityDecision.Eligible ||
+            await laggingOffers.PreviewAsync(a, ct) != 1100 ||
+            await AfternoonAsync(a, true, ct) != AvailabilityDecision.Unavailable ||
+            await currentOffers.PreviewAsync(a, ct) is not null ||
+            await booking.ConfirmObservedAsync(a, CurrentAfternoon, "fixture-d5-early-publication", ct) is not
+                { Phase: ConfirmBookingPhase.AvailabilityRejected, Availability: AvailabilityDecision.Unavailable,
+                  Result.Receipt: null })
+            throw new ProofFailure("New service used before its schedule publication.");
+    }
+
+    internal ValueTask<ObservedConfirm> StaleWriteAsync(VerifiedVenueCalendarContext a, CancellationToken ct) =>
+        lagging.ConfirmObservedAsync(a, afternoon, "fixture-d5-stale-publication", ct);
+
+    internal async Task CheckLaggingAsync(VerifiedVenueCalendarContext a, CancellationToken ct)
+    {
+        if (await lagging.ReadAsync(a, afternoon, ct) != AvailabilityDecision.Unavailable ||
+            await lagging.ReadAsync(a, choice, ct) != AvailabilityDecision.Unavailable ||
+            await laggingOffers.PreviewAsync(a, ct) is not null ||
+            await currentOffers.PreviewAsync(a, ct) != 1100 ||
+            await booking.ReadAsync(a, choice with { Service = new(Service, Changed) }, ct) != AvailabilityDecision.Occupied)
+            throw new ProofFailure("Stale instance returned availability or price, or current instance lost its slot.");
+    }
 
     internal async Task CheckReceiptsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, ConfirmBookingReceipt oldA, ConfirmBookingReceipt oldB,

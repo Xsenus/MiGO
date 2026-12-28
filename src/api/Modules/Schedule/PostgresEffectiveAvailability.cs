@@ -41,7 +41,9 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         if (command.PaddedWindows() is not { } windows)
             return new(AvailabilityDecision.Unavailable);
 
-        long? revision = null;
+        // Both preview and new confirmations arrive here after the D2, tenant and resource locks.
+        // On a lagging or early node reject the FIRST mismatch before inspecting occupancy.
+        long? revision = command.ExpectedPublication;
         foreach (var resource in windows.Coach is { } coach ? new[] { windows.Court, coach } : [windows.Court])
         {
             var scoped = new CanonicalResource(tenant, resource.Id);

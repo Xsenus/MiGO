@@ -8,7 +8,9 @@ namespace MiGO.Api.Modules.Booking;
 internal readonly record struct BookingWindow(Guid Venue, ConfirmResource Court, ConfirmResource? Coach,
     DateTimeOffset Start, DateTimeOffset End)
 {
-    internal bool Valid => Venue != Guid.Empty && Court.Valid &&
+    // Only the trusted service configuration supplies a publication. Plain D4 windows keep their old path.
+    internal long? ExpectedPublication { get; init; }
+    internal bool Valid => ExpectedPublication is not <= 0 && Venue != Guid.Empty && Court.Valid &&
         (Coach is not { } c || c.Valid && c.Id != Court.Id) &&
         Start.UtcTicks > 0 && End.UtcTicks < DateTime.MaxValue.Ticks &&
         Start.UtcTicks < End.UtcTicks && Start.UtcTicks % 10 == 0 && End.UtcTicks % 10 == 0;

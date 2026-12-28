@@ -2,7 +2,7 @@ using MiGO.Api.Modules.Access;
 
 namespace MiGO.Api.Modules.Booking;
 
-internal enum ServiceReload { Invalid, HistoryChanged, Unchanged, Conflict, InUse, Applied }
+internal enum ServiceReload { Invalid, HistoryChanged, RevisionConflict, Unchanged, Conflict, InUse, Applied }
 
 internal sealed partial class BookingServiceTimes
 {
@@ -32,11 +32,28 @@ internal sealed partial class BookingServiceTimes
                 changes.Add(scope, updated[added - 1].EffectiveFrom);
         }
 
+        // The entire venue is released together. A new service on an existing venue also
+        // changes its manifest. A schedule-only publication can keep every service edition.
+        var previous = new Dictionary<(Guid Tenant, Guid Venue), long>();
+        foreach (var (scope, editions) in before)
+            previous.TryAdd((scope.Tenant, scope.Venue), editions[0].Rule.ScheduleRevision);
+        bool advanced = false;
+        foreach (var (scope, editions) in next)
+        {
+            if (!previous.TryGetValue((scope.Tenant, scope.Venue), out long current))
+                continue;
+            long target = editions[0].Rule.ScheduleRevision;
+            if (target < current ||
+                target == current && (changes.ContainsKey(scope) || !before.ContainsKey(scope)))
+                return ServiceReload.RevisionConflict;
+            advanced |= target > current;
+        }
+
         lock (publication)
         {
             if (!ReferenceEquals(history, before))
                 return ServiceReload.Conflict;
-            if (changes.Count == 0 && before.Count == next.Count)
+            if (!advanced && changes.Count == 0 && before.Count == next.Count)
                 return ServiceReload.Unchanged;
             foreach (var (scope, start) in pending.Values)
                 if (changes.TryGetValue(scope, out var from) && from <= start)

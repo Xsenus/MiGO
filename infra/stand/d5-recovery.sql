@@ -4,6 +4,11 @@ WITH ids AS (
            '20000000-0000-0000-0000-000000000001'::uuid site1, '20000000-0000-0000-0000-000000000002'::uuid site2,
            '30000000-0000-0000-0000-000000000001'::uuid court, '30000000-0000-0000-0000-000000000003'::uuid coach,
            '30000000-0000-0000-0000-000000000006'::uuid actor, '70000000-0000-0000-0000-000000000006'::uuid admission
+), service_windows AS (
+    -- The second A1 release changes the service only. Its windows must be identical on both databases.
+    SELECT w.revision, to_jsonb(w) - 'revision' AS fact
+    FROM migo_d5_availability.effective_window w CROSS JOIN ids i
+    WHERE w.tenant_id=i.a AND w.venue_id=i.site1 AND w.revision IN (1,2)
 ), guarded AS (
     SELECT oid, relowner, relrowsecurity, relforcerowsecurity, relnamespace
     FROM pg_class WHERE relkind='r' AND relnamespace IN
@@ -51,7 +56,12 @@ SELECT jsonb_build_object('guards',
          WHERE v.account_id=i.actor AND v.admission_id=i.admission)
     AND EXISTS (SELECT FROM migo_meta."__AvailabilityPolicyMigrationsHistory"
                 WHERE "MigrationId"='20261217000300_AvailabilityPolicyBaseline')
-    AND (SELECT count(*)=21 AND bool_and(e.zone_name = CASE
+    AND (SELECT count(*)=12 FROM service_windows)
+    AND NOT EXISTS (SELECT fact FROM service_windows WHERE revision=1
+                    EXCEPT ALL SELECT fact FROM service_windows WHERE revision=2)
+    AND NOT EXISTS (SELECT fact FROM service_windows WHERE revision=2
+                    EXCEPT ALL SELECT fact FROM service_windows WHERE revision=1)
+    AND (SELECT count(*)=22 AND bool_and(e.zone_name = CASE
               WHEN e.tenant_id=i.a AND e.venue_id=i.site2 AND e.revision=7 THEN 'UTC' ELSE v.timezone_name END
               AND e.horizon=tstzrange(timestamp '2044-01-15' AT TIME ZONE v.timezone_name,
                                      timestamp '2044-01-16' AT TIME ZONE v.timezone_name,'[)'))
