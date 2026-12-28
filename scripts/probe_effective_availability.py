@@ -29,6 +29,7 @@ GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
 PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
 PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+STARTS_RESULT = "D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked."
 SLOT_RESULT = ("D5 service slots: Berlin 09:05-09:50 +01:00, UTC 08:05-08:50, "
                "input offset ignored, occupied, stale and revoked denied.")
 PUBLICATION_RESULT = ("D5 service publication: early instance denied, stale confirmation rejected after tenant wait, "
@@ -137,11 +138,12 @@ def run(db,dotnet,contract,d4):
                 and got.stdout.splitlines().count(RELOAD_RESULT)==1
                 and got.stdout.splitlines().count(PUBLICATION_RESULT)==1
                 and got.stdout.splitlines().count(SLOT_RESULT)==1
+                and got.stdout.splitlines().count(STARTS_RESULT)==1
                 and got.stdout.splitlines().count(OFFER_RESULT)==1
                 and got.stdout.splitlines().count(SERVICE_RESULT)==1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts,*parity,PLACEMENT_RESULT,SERVICE_RESULT,OFFER_RESULT,RELOAD_RESULT,PUBLICATION_RESULT,SLOT_RESULT,DECISIONS]),flush=True)
+        print("\n".join([*facts,*parity,PLACEMENT_RESULT,SERVICE_RESULT,OFFER_RESULT,RELOAD_RESULT,PUBLICATION_RESULT,SLOT_RESULT,STARTS_RESULT,DECISIONS]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"

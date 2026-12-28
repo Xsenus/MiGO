@@ -69,25 +69,54 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         return await q.ExecuteScalarAsync(ct) is long current && current == revision;
     }
 
-    // Same final revision/lease check as StillCurrentAsync. Use the catalog zone for each instant
-    // separately, on this connection. The session zone and the caller's offset never enter the calculation.
-    internal async ValueTask<ServiceSlot?> ReadCurrentSlotAsync(Guid tenant, BookingWindow game, long revision,
-        CancellationToken ct)
+    internal async ValueTask<BookingWindow[]?> EligibleGamesAsync(Guid tenant, ServiceStarts page,
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
-        if (game.ExpectedPublication != revision)
+        var first = page.First;
+        if (first.ExpectedPublication is not long revision ||
+            await LoadAsync(tenant, first.Venue, first.Court.Id, ct) is not { } court || court.Revision != revision)
+            return null;
+        Loaded? coach = null;
+        if (first.Coach is { } trainer)
+        {
+            coach = await LoadAsync(tenant, first.Venue, trainer.Id, ct);
+            if (coach?.Revision != revision)
+                return null;
+        }
+        return await page.EligibleAsync(tenant, court.Policy, coach?.Policy,
+            new BookingLedger(c, tx, revision, authority, session), ct);
+    }
+
+    // Project the complete page against one current catalog zone. The session and caller offsets
+    // never enter the calculation. PostgreSQL resolves each endpoint independently across DST.
+    internal async ValueTask<ServiceSlot[]?> ReadCurrentSlotsAsync(Guid tenant, BookingWindow[] games,
+        long revision, CancellationToken ct)
+    {
+        if (games.Length == 0 || games.Any(g => g.ExpectedPublication != revision || g.Venue != games[0].Venue))
             return null;
         await using var q = new NpgsqlCommand(Latest + """
-             SELECT e.zone_name,
-                    extract(epoch FROM ((@lo AT TIME ZONE e.zone_name) - (@lo AT TIME ZONE 'UTC')))::integer,
-                    extract(epoch FROM ((@hi AT TIME ZONE e.zone_name) - (@hi AT TIME ZONE 'UTC')))::integer
-            """ + " " + EditionScope + " WHERE e.revision=@revision AND " + Current, c, tx);
-        BindScope(q, tenant, game.Venue);
+             SELECT e.zone_name, g.ordinal,
+                    extract(epoch FROM ((g.lo AT TIME ZONE e.zone_name) - (g.lo AT TIME ZONE 'UTC')))::integer,
+                    extract(epoch FROM ((g.hi AT TIME ZONE e.zone_name) - (g.hi AT TIME ZONE 'UTC')))::integer
+            """ + " " + EditionScope + """
+
+            CROSS JOIN unnest(@starts, @ends) WITH ORDINALITY AS g(lo,hi,ordinal)
+            WHERE e.revision=@revision AND
+            """ + " " + Current + " ORDER BY g.ordinal", c, tx);
+        BindScope(q, tenant, games[0].Venue);
         q.Parameters.AddWithValue("revision", revision);
-        q.Parameters.AddWithValue("lo", game.Start.ToUniversalTime());
-        q.Parameters.AddWithValue("hi", game.End.ToUniversalTime());
-        await using var row = await q.ExecuteReaderAsync(ct);
-        return await row.ReadAsync(ct)
-            ? ServiceSlot.Project(game, row.GetString(0), row.GetInt32(1), row.GetInt32(2)) : null;
+        q.Parameters.AddWithValue("starts", games.Select(g => g.Start.UtcDateTime).ToArray());
+        q.Parameters.AddWithValue("ends", games.Select(g => g.End.UtcDateTime).ToArray());
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        var slots = new ServiceSlot[games.Length];
+        for (int i = 0; i < games.Length; i++)
+        {
+            if (!await rows.ReadAsync(ct) || rows.GetInt64(1) != i + 1 ||
+                ServiceSlot.Project(games[i], rows.GetString(0), rows.GetInt32(2), rows.GetInt32(3)) is not { } slot)
+                return null;
+            slots[i] = slot;
+        }
+        return await rows.ReadAsync(ct) ? null : slots;
     }
 
     internal async ValueTask<Loaded?> LoadAsync(Guid tenant, Guid venue, Guid resource, CancellationToken ct)

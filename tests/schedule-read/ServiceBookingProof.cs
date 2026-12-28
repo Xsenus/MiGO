@@ -91,6 +91,27 @@ internal sealed class ServiceBookingProof
             throw new ProofFailure("Service rules, scope or padded opening edge did not hold.");
     }
 
+    internal async Task CheckStartsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        bool occupied, CancellationToken ct)
+    {
+        var shifted = choice with { Start = choice.Start.ToOffset(TimeSpan.FromMinutes(345)) };
+        var berlin = await booking.ReadStartsAsync(a, shifted, 5, 30, ct);
+        var utc = await booking.ReadStartsAsync(b, shifted, 5, 30, ct);
+        // 09:35 finishes cleanup exactly at 10:30. 10:05 and 10:35 hit the break.
+        int[] expected = occupied ? [120] : [0, 30, 120];
+        if (berlin is null || utc is null ||
+            !berlin.Select(s => s.Start).SequenceEqual(expected.Select(m => choice.Start.AddMinutes(m))) ||
+            !utc.Select(s => s.Start).SequenceEqual(Enumerable.Range(0, 5).Select(i => choice.Start.AddMinutes(i * 30))) ||
+            berlin.Any(s => s.Zone != "Europe/Berlin" || s.Start.Offset != TimeSpan.FromHours(1)) ||
+            utc.Any(s => s.Zone != "UTC" || s.Start.Offset != TimeSpan.Zero) ||
+            berlin.Concat(utc).Any(s => s.End - s.Start != TimeSpan.FromMinutes(45)) ||
+            await booking.ReadStartsAsync(a with { RegisteredPublicId = b.RegisteredPublicId }, shifted, 5, 30, ct) is not null ||
+            await booking.ReadStartsAsync(a, shifted with { Start = choice.Start.AddHours(1) }, 2, 30, ct) is not [])
+            throw new ProofFailure("Service start search lost an edge, scope or occupancy.");
+        if (occupied)
+            Console.WriteLine("D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked.");
+    }
+
     internal ValueTask<ObservedConfirm> ConfirmAsync(VerifiedVenueCalendarContext context,CancellationToken ct) =>
         booking.ConfirmObservedAsync(context,choice,Key,ct);
 
@@ -131,6 +152,7 @@ internal sealed class ServiceBookingProof
             await lagging.ReadAsync(a, choice, ct) != AvailabilityDecision.Unavailable ||
             await laggingOffers.PreviewAsync(a, ct) is not null ||
             await lagging.ReadSlotAsync(a, afternoon, ct) is not null ||
+            await lagging.ReadStartsAsync(a, afternoon, 3, 15, ct) is not null ||
             await booking.ReadSlotAsync(a, CurrentAfternoon, ct) is not { Zone: "Europe/Berlin" } ||
             await booking.ReadSlotAsync(a, choice with { Service = new(Service, Changed) }, ct) is not null ||
             await currentOffers.PreviewAsync(a, ct) != 1100 ||
@@ -140,7 +162,8 @@ internal sealed class ServiceBookingProof
 
     internal async Task CheckRevokedSlotAsync(VerifiedVenueCalendarContext revoked, CancellationToken ct)
     {
-        if (await booking.ReadSlotAsync(revoked, CurrentAfternoon, ct) is not null)
+        if (await booking.ReadSlotAsync(revoked, CurrentAfternoon, ct) is not null ||
+            await booking.ReadStartsAsync(revoked, CurrentAfternoon, 3, 15, ct) is not null)
             throw new ProofFailure("A revoked session saw a venue slot.");
         Console.WriteLine("D5 service slots: Berlin 09:05-09:50 +01:00, UTC 08:05-08:50, " +
             "input offset ignored, occupied, stale and revoked denied.");

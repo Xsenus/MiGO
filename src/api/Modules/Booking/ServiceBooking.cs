@@ -28,11 +28,21 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
     internal async ValueTask<ServiceSlot?> ReadSlotAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, CancellationToken ct)
     {
+        var slots = await ReadStartsAsync(context, request, 1, 1, ct);
+        return slots?.SingleOrDefault();
+    }
+
+    // Empty means no games. Null means no complete answer (including invalid or stale input).
+    internal async ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, int count, int stepMinutes, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
-        if (calendar.Current(context, request) is not { } window)
+        if (ServiceStarts.Create(calendar, context, request, count, stepMinutes) is not { } page)
             return null;
-        var slot = await availability.ReadSlotAsync(context, window, ct);
-        return calendar.Current(context, request) == window ? slot : null;
+        var slots = await availability.ReadStartsAsync(context, page, ct);
+        ct.ThrowIfCancellationRequested();
+        var last = request with { Start = page[page.Count - 1].Start };
+        return calendar.Current(context, last) == page[page.Count - 1] ? slots : null;
     }
 
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,

@@ -75,6 +75,7 @@ internal static class EffectiveAvailabilityD5Proof
             await PublishAsync(publisher,siteB,1,Edition.Normal,ct);
             stage="D5 service selection";
             await services.CheckBeforeAsync(a,b,ct);
+            await services.CheckStartsAsync(a, b, false, ct);
             stage="D5 service offers before booking";
             var offers = await services.Offers.BeforeAsync(a, b, ct);
             Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"Offers must not create bookings.");
@@ -94,6 +95,7 @@ internal static class EffectiveAvailabilityD5Proof
             var existing=accepted.Result.Receipt!.Value;
             stage="D5 service offers after booking";
             await services.Offers.AfterAsync(a, b, offers, ct);
+            await services.CheckStartsAsync(a, b, true, ct);
             var onlyPair=new Counts(1,1,2,2,1);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
 

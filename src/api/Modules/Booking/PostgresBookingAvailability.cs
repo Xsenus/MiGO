@@ -16,19 +16,20 @@ internal sealed class PostgresBookingAvailability(NpgsqlDataSource resolver, Npg
 {
     public async ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context, BookingWindow window,
         CancellationToken cancellation) =>
-        (await ReadCoreAsync(context, window, false, cancellation)).Decision;
+        (await ReadCoreAsync(context, window, null, cancellation)).Decision;
 
-    internal async ValueTask<ServiceSlot?> ReadSlotAsync(VerifiedVenueCalendarContext context, BookingWindow window,
+    internal async ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context, ServiceStarts page,
         CancellationToken cancellation) =>
-        (await ReadCoreAsync(context, window, true, cancellation)).Slot;
+        (await ReadCoreAsync(context, page.First, page, cancellation)).Slots;
 
-    private readonly record struct Reading(AvailabilityDecision Decision, ServiceSlot? Slot = null);
+    private readonly record struct Reading(AvailabilityDecision Decision, ServiceSlot[]? Slots = null);
 
     private async ValueTask<Reading> ReadCoreAsync(VerifiedVenueCalendarContext context, BookingWindow window,
-        bool project, CancellationToken cancellation)
+        ServiceStarts? page, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (ReferenceEquals(resolver, reader) || window.PaddedWindows() is null || !PostgresVenueAuthority.ValidContext(context))
+        if (ReferenceEquals(resolver, reader) || window.PaddedWindows() is null || !PostgresVenueAuthority.ValidContext(context) ||
+            page is not null && page.Tenant != context.Session.Scope.TenantId)
             return new(AvailabilityDecision.Unavailable);
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -60,27 +61,40 @@ internal sealed class PostgresBookingAvailability(NpgsqlDataSource resolver, Npg
                 return new(AvailabilityDecision.Unavailable);
 
             var policy = new PostgresEffectiveAvailability(c, tx);
-            var result = await policy.EvaluateWindowAsync(tenant, window, authority, session.SessionId, ct);
+            BookingWindow[]? games = null;
+            EffectiveAvailability result;
+            if (page is null)
+                result = await policy.EvaluateWindowAsync(tenant, window, authority, session.SessionId, ct);
+            else
+            {
+                games = await policy.EligibleGamesAsync(tenant, page, authority, session.SessionId, ct);
+                if (games is null)
+                    return new(AvailabilityDecision.Unavailable);
+                result = new(games.Length == 0 ? AvailabilityDecision.Unavailable : AvailabilityDecision.Eligible,
+                    window.ExpectedPublication!.Value);
+            }
             // Even a negative answer can disclose occupancy. Recheck after all waits.
             if (result.Revision <= 0 ||
                 !await BookingPlacement.MatchesAsync(c, tx, window, authority, session.SessionId, ct))
                 return new(AvailabilityDecision.Unavailable);
 
-            ServiceSlot? slot = null;
-            if (project && result.Decision == AvailabilityDecision.Eligible)
+            ServiceSlot[]? slots = null;
+            if (games is { Length: > 0 })
             {
-                slot = await policy.ReadCurrentSlotAsync(tenant, window, result.Revision, ct);
-                if (slot is null)
+                slots = await policy.ReadCurrentSlotsAsync(tenant, games, result.Revision, ct);
+                if (slots is null)
                     return new(AvailabilityDecision.Unavailable);
             }
             else if (!await policy.StillCurrentAsync(tenant, window.Venue, result.Revision, ct))
                 return new(AvailabilityDecision.Unavailable);
+            else if (games is not null)
+                slots = [];
 
             if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return new(AvailabilityDecision.Unavailable);
             await tx.RollbackAsync(ct);
             cancellation.ThrowIfCancellationRequested();
-            return new(result.Decision, slot);
+            return new(result.Decision, slots);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
         {
