@@ -2,12 +2,12 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using MiGO.Stand;
 using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
-// Separate, opt-in Windows fixture. No connection string, external DB or port accepted.
-// The Linux StandSocket contract and the EF migrator remain unchanged.
+// Windows owns a loopback cluster. Linux shares only the fixture over a private Stand socket.
 internal static partial class BusyCourtProof
 {
     private static readonly string[] Readers = ["migo_busy_a1", "migo_busy_a2", "migo_busy_b", "migo_busy_short"];
@@ -94,14 +94,38 @@ internal static partial class BusyCourtProof
         }
         catch (Exception e)
         {
-            // Diagnostics never include a command, connection string, result or server message.
-            var detail = e is PostgresException pg ? $"{pg.SqlState}/{pg.Position}" : e is CheckFailure ? e.Message : e.GetType().Name;
-            Console.Error.WriteLine($"Busy court failed at {stage} ({detail})");
-            return 1;
+            return Failed(e);
         }
     }
 
-    private static async Task ExerciseAsync(int port, string run, string secret, string data)
+    private static int Failed(Exception e)
+    {
+        // Diagnostics never include a command, connection string, result or server message.
+        var detail = e is PostgresException pg ? $"{pg.SqlState}/{pg.Position}" : e is CheckFailure ? e.Message : e.GetType().Name;
+        Console.Error.WriteLine($"Busy court failed at {stage} ({detail})");
+        return 1;
+    }
+
+    // Only the Stand controller may supply a path and ephemeral bootstrap password.
+    internal static async Task<int> RunMigratedAsync(string path)
+    {
+        var socket = StandSocket.Find(path);
+        if (socket is null || !Console.IsInputRedirected || !File.Exists(Fixture + "observe.sql")) return 2;
+        try
+        {
+            string? secret = await Console.In.ReadLineAsync();
+            if (!StandSocket.IsPassword(secret) || await Console.In.ReadLineAsync() != null) return 2;
+            await ExerciseAsync(StandSocket.Port, socket.Run, secret!, Path.Combine(socket.Path, "pg"), socket);
+            Console.WriteLine("Busy court: profile closed");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            return Failed(e);
+        }
+    }
+
+    private static async Task ExerciseAsync(int port, string run, string secret, string data, StandSocket? socket = null)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = budget.Token;
@@ -109,7 +133,7 @@ internal static partial class BusyCourtProof
         {
             var c = new NpgsqlConnection(new NpgsqlConnectionStringBuilder
             {
-                Host = "127.0.0.1", Port = port, Database = database, Username = role, Password = password,
+                Host = socket?.Path ?? "127.0.0.1", Port = port, Database = database, Username = role, Password = password,
                 Pooling = false, SslMode = SslMode.Disable, Timeout = 3, CommandTimeout = 5, IncludeErrorDetail = false
             }.ConnectionString);
             try
@@ -118,9 +142,14 @@ internal static partial class BusyCourtProof
                 await using var q = new NpgsqlCommand("""
                     SELECT current_setting('migo.stand_run',true)=@run AND session_user=@role AND current_user=session_user
                       AND current_database()=@db AND current_setting('server_version_num')::int/10000=18
-                      AND inet_server_addr()='127.0.0.1'::inet AND inet_client_addr()='127.0.0.1'::inet
-                      AND current_setting('listen_addresses')='127.0.0.1'
+                      AND CASE WHEN @unix THEN
+                        inet_server_addr() IS NULL AND inet_client_addr() IS NULL
+                        AND current_setting('listen_addresses')='' AND current_setting('unix_socket_directories')=@host
+                      ELSE inet_server_addr()='127.0.0.1'::inet AND inet_client_addr()='127.0.0.1'::inet
+                        AND current_setting('listen_addresses')='127.0.0.1' END
                     """, c);
+                q.Parameters.AddWithValue("unix", socket is not null);
+                q.Parameters.AddWithValue("host", socket?.Path ?? "127.0.0.1");
                 q.Parameters.AddWithValue("run", run);
                 q.Parameters.AddWithValue("role", role);
                 q.Parameters.AddWithValue("db", database);
@@ -130,19 +159,29 @@ internal static partial class BusyCourtProof
             catch { await c.DisposeAsync(); throw; }
         }
 
-        stage = "isolated bootstrap";
-        await using (var boot = await Open("migo_bootstrap", secret, "postgres"))
+        const string bootstrap = "migo_bootstrap";
+        if (socket is null)
         {
-            var location = await Scalar<string>(boot, "SHOW data_directory", ct);
-            Check(string.Equals(Path.GetFullPath(location), data, StringComparison.OrdinalIgnoreCase), "temporary cluster");
+            stage = "isolated bootstrap";
+            await using var boot = await Open(bootstrap, secret, "postgres");
+            await CheckDirectory(boot);
             await Exec(boot, "CREATE ROLE migo_owner NOLOGIN; CREATE ROLE migo_api NOLOGIN NOINHERIT", ct);
             await Exec(boot, "CREATE DATABASE migo_stand OWNER migo_owner", ct);
             await Exec(boot, "REVOKE ALL ON DATABASE postgres,template1,migo_stand FROM PUBLIC", ct);
         }
 
-        await using var owner = await Open("migo_bootstrap", secret);
-        await using var observer = await Open("migo_bootstrap", secret);
-        await SetupAsync(owner, ct);
+        async Task CheckDirectory(NpgsqlConnection connection)
+        {
+            var actual = await Scalar<string>(connection, "SHOW data_directory", ct);
+            Check(string.Equals(Path.GetFullPath(actual), data, socket is null
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal), "temporary cluster");
+        }
+
+        await using var owner = await Open(bootstrap, secret);
+        await CheckDirectory(owner);
+        await using var observer = await Open(bootstrap, secret);
+        if (socket is null) await SetupWindowsAsync(owner, ct);
+        await SetupFixtureAsync(owner, ct);
         await VerifyAsync(owner, ct);
         stage = "rollback-only drift controls before enabling LOGIN";
         foreach (var drift in new[] {
@@ -202,7 +241,18 @@ internal static partial class BusyCourtProof
         return (T)(await q.ExecuteScalarAsync(ct) ?? throw new InvalidOperationException("missing scalar"));
     }
 
-    private static async Task SetupAsync(NpgsqlConnection c, CancellationToken ct)
+    private static readonly (string Resource, string Journal, string Timestamp)[] Resources = [
+        ("CatalogBaseline", "Catalog", "20261216000200"),
+        ("SessionStoreBaseline", "SessionStore", "20261216000300"),
+        ("BookingLedgerBaseline", "BookingLedger", "20261217000100"),
+        ("ConfirmLedgerBaseline", "ConfirmLedger", "20261217000200"),
+        ("AvailabilityPolicyBaseline", "AvailabilityPolicy", "20261217000300"),
+        ("BookingHoldBaseline", "BookingHold", "20261217000400"),
+        ("BookingHoldPromotion", "BookingHoldPromotion", "20261217000500"),
+        ("BookingHoldHolder", "BookingHoldHolder", "20261217000600")
+    ];
+
+    private static async Task SetupWindowsAsync(NpgsqlConnection c, CancellationToken ct)
     {
         stage = "roles";
         await Exec(c, """
@@ -215,24 +265,10 @@ internal static partial class BusyCourtProof
             REVOKE ALL ON ALL FUNCTIONS IN SCHEMA migo_extensions FROM PUBLIC;
             GRANT USAGE ON SCHEMA migo_extensions TO migo_owner;
             """, ct);
-        string[] dependencies = ["migo_session_probe_reader", "migo_c1_reader", "migo_c2_writer", "migo_c2_revoker_a",
-            "migo_c2_revoker_b", "migo_c7_reader", "migo_d2_reader", "migo_d2_writer", "migo_d2_revoke_guard",
-            "migo_d6b2_holder_a", "migo_d6b2_holder_b", "migo_busy_guard"];
-        foreach (var role in dependencies.Concat(Readers))
-            await Exec(c, $"CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION", ct);
+        await Exec(c, "CREATE ROLE migo_session_probe_reader NOLOGIN NOINHERIT", ct);
 
-        // Apply the original SQL resources, including their constraints. This is not an EF migration test.
-        (string Resource, string Journal, string Timestamp)[] resources = [
-            ("CatalogBaseline", "Catalog", "20261216000200"),
-            ("SessionStoreBaseline", "SessionStore", "20261216000300"),
-            ("BookingLedgerBaseline", "BookingLedger", "20261217000100"),
-            ("ConfirmLedgerBaseline", "ConfirmLedger", "20261217000200"),
-            ("AvailabilityPolicyBaseline", "AvailabilityPolicy", "20261217000300"),
-            ("BookingHoldBaseline", "BookingHold", "20261217000400"),
-            ("BookingHoldPromotion", "BookingHoldPromotion", "20261217000500"),
-            ("BookingHoldHolder", "BookingHoldHolder", "20261217000600")
-        ];
-        foreach (var (resource, journal, timestamp) in resources)
+        // Only Windows needs synthetic version rows. Linux runs the standard EF migrator first.
+        foreach (var (resource, journal, timestamp) in Resources)
         {
             stage = resource;
             var history = $"__{journal}MigrationsHistory";
@@ -246,6 +282,26 @@ internal static partial class BusyCourtProof
                 COMMIT;
                 """, ct);
         }
+    }
+
+    private static async Task SetupFixtureAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        stage = "exact schema versions";
+        foreach (var (resource, journal, timestamp) in Resources)
+        {
+            var match = $"""
+                SELECT count(*)=1 AND bool_and("MigrationId"='{timestamp}_{resource}')
+                  FROM migo_meta."__{journal}MigrationsHistory"
+                """;
+            Check(await Scalar<bool>(c, match, ct), "migration history");
+        }
+        stage = "temporary roles";
+        string[] dependencies = ["migo_c1_reader", "migo_c2_writer", "migo_c2_revoker_a",
+            "migo_c2_revoker_b", "migo_c7_reader", "migo_d2_reader", "migo_d2_writer", "migo_d2_revoke_guard",
+            "migo_d6b2_holder_a", "migo_d6b2_holder_b", "migo_busy_guard"];
+        foreach (var role in dependencies.Concat(Readers))
+            await Exec(c, $"CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION", ct);
+
         stage = "catalog";
         await Exec(c, File.ReadAllText(Fixture + "catalog.sql"), ct);
         await using var tx = await c.BeginTransactionAsync(ct);

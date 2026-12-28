@@ -8,10 +8,11 @@ from check_catalog import SCHEDULE_READ_PROBE
 from run_stand import ROOT, clean_env
 
 
-def check_report(stdout):
+def check_report(stdout, *, migrated=False):
     """Validate the complete fixture transcript without including input fields in diagnostics."""
     lines = stdout.replace("\r\n", "\n").removesuffix("\n").split("\n")
-    if len(lines) != 14 or lines[-1] != "Busy court: closed":
+    footer = "Busy court: profile closed" if migrated else "Busy court: closed"
+    if len(lines) != 14 or lines[-1] != footer:
         raise RuntimeError("Missing complete report or teardown evidence")
     if lines[-2] != "Measured 54 46 3 5":
         raise RuntimeError("Incomplete measured reads or wait evidence")

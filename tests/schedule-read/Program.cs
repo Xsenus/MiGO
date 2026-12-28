@@ -2,6 +2,9 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--busy-court-migrated", var busySocket])
+    return await BusyCourtProof.RunMigratedAsync(busySocket);
+
 if (args is ["--busy-court"])
     return await BusyCourtProof.RunAsync();
 

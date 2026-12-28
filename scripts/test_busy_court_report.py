@@ -1,4 +1,4 @@
-"""Protocol between the Windows fixture and the offline Busy observer, with no server."""
+"""Protocol between the court fixture and the offline Busy observer, with no server."""
 
 import unittest
 
