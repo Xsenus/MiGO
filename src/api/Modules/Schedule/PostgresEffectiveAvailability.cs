@@ -26,7 +26,17 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
     internal async ValueTask<EffectiveAvailability> EvaluateAsync(Guid tenant, ConfirmBookingCommand command,
         PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
-        long? revision = null;
+        var result = await EvaluateWindowAsync(tenant, command.Window, authority, session, ct);
+        // Keep the command's previous contract: only a complete positive result can pin a revision.
+        return result.Decision == AvailabilityDecision.Eligible ? result : new(result.Decision);
+    }
+
+    internal async ValueTask<EffectiveAvailability> EvaluateWindowAsync(Guid tenant, BookingWindow command,
+        PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
+    {
+        // Both preview and new confirmations arrive here after the D2, tenant and resource locks.
+        // On a lagging or early node reject the FIRST mismatch before inspecting occupancy.
+        long? revision = command.ExpectedPublication;
         foreach (var resource in command.Coach is { } coach ? new[] { command.Court, coach } : [command.Court])
         {
             var start = command.Start.ToUniversalTime();
@@ -45,7 +55,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
             var gate = new AvailabilityGate(new BookingLedger(c, tx, facts.Revision, authority, session));
             var result = await gate.EvaluateAsync(facts.Policy, scoped, window, ct);
             if (result != AvailabilityDecision.Eligible)
-                return new(result);
+                return new(result, facts.Revision);
         }
         return revision is long version ? new(AvailabilityDecision.Eligible, version) : new(AvailabilityDecision.Unavailable);
     }
@@ -56,6 +66,27 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
         await using var q = new NpgsqlCommand(Latest + " SELECT e.revision " + EditionScope + " WHERE " + Current, c, tx);
         BindScope(q, tenant, venue);
         return await q.ExecuteScalarAsync(ct) is long current && current == revision;
+    }
+
+    // Same final revision/lease check as StillCurrentAsync. Use the catalog zone for each instant
+    // separately, on this connection. The session zone and the caller's offset never enter the calculation.
+    internal async ValueTask<ServiceSlot?> ReadCurrentSlotAsync(Guid tenant, BookingWindow game, long revision,
+        CancellationToken ct)
+    {
+        if (game.ExpectedPublication != revision)
+            return null;
+        await using var q = new NpgsqlCommand(Latest + """
+             SELECT e.zone_name,
+                    extract(epoch FROM ((@lo AT TIME ZONE e.zone_name) - (@lo AT TIME ZONE 'UTC')))::integer,
+                    extract(epoch FROM ((@hi AT TIME ZONE e.zone_name) - (@hi AT TIME ZONE 'UTC')))::integer
+            """ + " " + EditionScope + " WHERE e.revision=@revision AND " + Current, c, tx);
+        BindScope(q, tenant, game.Venue);
+        q.Parameters.AddWithValue("revision", revision);
+        q.Parameters.AddWithValue("lo", game.Start.ToUniversalTime());
+        q.Parameters.AddWithValue("hi", game.End.ToUniversalTime());
+        await using var row = await q.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct)
+            ? ServiceSlot.Project(game, row.GetString(0), row.GetInt32(1), row.GetInt32(2)) : null;
     }
 
     internal async ValueTask<Loaded?> LoadAsync(Guid tenant, Guid venue, Guid resource, CancellationToken ct)

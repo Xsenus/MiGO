@@ -61,7 +61,7 @@ internal static class EnrolledHoldPrepareProof
             var prepare=new StandEnrolledAvailability(resolver,aSource,prepare:true);
             var prepareB=new StandEnrolledAvailability(resolver,bSource,prepare:true);
             var old=new StandEnrolledAvailability(resolver,oldSource);
-            var d4=new PostgresBookingConfirm(resolver,d4Source,ConfirmAvailabilityMode.Persisted);
+            var d4=new PostgresBookingConfirm(resolver,d4Source,ConfirmAvailabilityMode.D6CompanionOnly);
 
             stage="old READ ONLY, new row lock but no write";
             Require(await old.EvaluateAsync(a,target,ct) is {Phase:EnrolledAvailabilityPhase.Eligible,Revision:1},
