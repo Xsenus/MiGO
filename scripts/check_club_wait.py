@@ -64,6 +64,11 @@ def check_wait(api):
     api.write("admin", command("cancel", repair))
     require(send("guest")[0]["offer"] is None, "A court by itself cannot fulfil the bundle")
     require(slot(api.read("player"), day, "12:00", 1)["available"], "Incomplete bundle locked the court")
+    separate = api.write("player", command("book", **plain))
+    mixed, = send("player")
+    require(mixed["waiting"] and not mixed["booked"] and not mixed["offer"],
+            "A lesson on another court made this queue look booked")
+    api.write("player", command("cancel", separate))
     api.write("player", command("cancel", lesson))
     # A direct booking in the interval before the next refresh must not bypass FIFO.
     api.post("player", command("book", **plain), statuses=(409,))

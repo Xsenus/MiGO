@@ -41,6 +41,55 @@ def usage(post, owner, days, day, booked, cancelled, *, week=False):
     return data
 
 
+def check_court_ownership(api, post, admin, day):
+    """Court and coaching must come from the same reservation, even at the same hour."""
+    calendar = api.read("guest")
+    moment = dict(date=day, start="11:00")
+    plain = choice(calendar, day, "11:00", 2)
+    coached = choice(calendar, day, "11:00", 2, True)
+    lesson = choice(calendar, day, "11:00", 1, True)
+    first = api.write("guest", command("book", **plain))
+    coached_elsewhere = api.write("guest", command("book", **lesson, coachId=5))
+
+    def lines(actor, cmd=None, status=200):
+        return post("/lines", dict(actor=actor, run=api.run, command=cmd), admin if actor == "admin" else None, status)
+
+    def targets(actor):
+        return {(r["court"], r["coach"]): r for r in lines(actor)["board"]}
+
+    for court in (1, 2):
+        for coach in (False, True):
+            lines("admin", command("create", **moment, court=court, coach=coach,
+                                   policy=dict(order="fifo", minutes=10, rejoin=True)))
+    mine = targets("guest")
+    require(len(mine) == 4 and {k for k, r in mine.items() if r["booked"]} == {(1, True), (1, False), (2, False)},
+            "A lesson on another court was combined with the plain booking")
+    require(not any(r["booked"] for r in targets("player").values()), "Another player inherited court ownership")
+    for covered in ((1, True), (1, False), (2, False)):
+        require(lines("guest", action("wait", mine[covered]), 409) == {"error": "stale"},
+                "A player could queue for their own reservation")
+    lines("guest", action("wait", mine[2, True]))
+    queued = targets("guest")[2, True]
+    require(queued["waiting"] and not queued["booked"] and not queued["offer"], "Missing bundle wait")
+    api.write("guest", command("cancel", first))
+    offer = targets("guest")[2, True]["offer"]
+    require(offer and not targets("player")[2, True]["offer"], "Second trainer failed to release a private offer")
+    api.post("player", command("book", **plain), statuses=(409,))
+    accept = command("book", **coached, invitation=offer["id"])
+    api.post("guest", dict(accept, key=str(uuid4()), coachId=5), statuses=(400,))
+    api.post("guest", dict(accept, key=str(uuid4()), price=coached["price"] + 1), statuses=(409,))
+    require(targets("guest")[2, True]["offer"] == offer, "Rejected command consumed the coached invitation")
+    booking = api.write("guest", accept)
+    require(booking["coachId"] == 6 and booking["payment"] == "unpaid" and
+            api.write("guest", accept)["id"] == booking["id"], "Wrong trainer or duplicate acceptance")
+    lessons = {r["id"]: r["coachId"] for r in api.read("guest")["bookings"] if r["status"] == "confirmed"}
+    require(lessons == {coached_elsewhere["id"]: 5, booking["id"]: 6}, "Another court's lesson changed")
+    require(all(r["booked"] and not r["waiting"] and not r["reserved"] for r in targets("guest").values()),
+            "Accepted bundle did not cover its own court")
+    print("D2 court lines: split bookings, own bundle, second coach, private offer and replay OK.")
+    return accept
+
+
 def check():
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
@@ -104,6 +153,8 @@ def check():
                 require(hours(4, 1, week=True) == saved["week"], "Court usage changed after restart")
                 require(timetable(coach) == saved["schedule"] and not timetable(other), "Wrong coach after restart")
                 require(lines("guest") == saved["lines"], "Queue changed after restart")
+                require(api.post("guest", saved["other_bundle"], lookup=True)["result"] is None,
+                        "Another club's coached receipt crossed the restart")
                 return
 
             post("/report", dict(actor="owner", date=day), finance, 403)
@@ -244,6 +295,7 @@ def check():
                     before["bookings"] == after["bookings"] == [] and
                     not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
                     "Foreign request changed new club")
+            saved["other_bundle"] = check_court_ownership(api, post, admin, saved["day"])
 
         other_file = file.with_name("second.txt")
         for folder, codes, callback in ((club, file, exercise), (club.with_name("second"), other_file, independent),

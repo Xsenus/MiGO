@@ -10,6 +10,27 @@ public sealed class PlayRulesTests
     private static readonly PlayTerms Rules = new(2, 3, 50000, 60, new("fifo", 15, true));
 
     [Fact]
+    public void CourtLineMatchesOneReservationAtTheSameInstant()
+    {
+        var line = new CourtLine(Guid.NewGuid(), 1, Start, 2, true, Rules.Seats, new());
+        var utc = Start.ToUniversalTime();
+        var own = new Dictionary<(DateTimeOffset, int), bool>
+        {
+            [(utc, 1)] = true,
+            [(utc, 2)] = false,
+            [(utc.AddHours(1), 2)] = true,
+            [(utc.AddDays(1), 2)] = true
+        };
+        Assert.False(line.BookedBy(own));
+        Assert.True((line with { Coach = false }).BookedBy(own));
+        Assert.True((line with { Court = 1 }).BookedBy(own));
+        Assert.False((line with { Court = 3, Coach = false }).BookedBy(own));
+        Assert.False((line with { Starts = Start.AddHours(-1) }).BookedBy(own));
+        own[(utc, 2)] = true;
+        Assert.True(line.BookedBy(own));
+    }
+
+    [Fact]
     public void CoachSelectionKeepsOriginalPlayCommandFingerprintWhenOmitted()
     {
         var original = new PlayCommand(Guid.NewGuid(), "create", null, null, "2027-01-01", "16:00",

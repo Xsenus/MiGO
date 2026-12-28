@@ -35,6 +35,10 @@ internal sealed record CourtLine(Guid Id, int Revision, DateTimeOffset Starts, i
 {
     internal int[] Keys() => ClubStore.SlotKeys(Starts, Court, Coach);
 
+    // A coached booking covers the plain court too. A lesson elsewhere cannot upgrade it.
+    internal bool BookedBy(IReadOnlyDictionary<(DateTimeOffset Starts, int Court), bool> bookings) =>
+        bookings.TryGetValue((Starts, Court), out var coached) && (!Coach || coached);
+
     internal object Show(string actor, bool free, bool booked, TariffSheet sheet)
     {
         var local = ClubRules.Local(Starts);
@@ -114,10 +118,10 @@ internal sealed partial class ClubStore
     }
 
     private static async Task<HashSet<int>> TakenKeys(NpgsqlConnection c, DateTimeOffset from,
-        DateTimeOffset until, CancellationToken ct, bool own = false)
+        DateTimeOffset until, CancellationToken ct)
     {
         var busy = new HashSet<int>();
-        await using var q = Query(c, own ? "SELECT * FROM club.mine($1,$2)" : "SELECT * FROM club.occupied(1,1,$1,$2)",
+        await using var q = Query(c, "SELECT * FROM club.occupied(1,1,$1,$2)",
             from.UtcDateTime, until.UtcDateTime);
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
@@ -125,6 +129,20 @@ internal sealed partial class ClubStore
             busy.UnionWith(SlotKeys(new(r.GetDateTime(0)), r.GetInt32(1), r.GetBoolean(2)));
         }
         return busy;
+    }
+
+    // Resource lock keys deliberately share one coaching flag per hour. Ownership instead
+    // comes from one confirmed reservation of this profile on this court and at this time.
+    private static async Task<Dictionary<(DateTimeOffset Starts, int Court), bool>> OwnBookings(
+        NpgsqlConnection c, DateTimeOffset from, DateTimeOffset until, CancellationToken ct)
+    {
+        var bookings = new Dictionary<(DateTimeOffset, int), bool>();
+        await using var q = Query(c, "SELECT slot,court_no,coached FROM club.mine($1,$2)",
+            from.UtcDateTime, until.UtcDateTime);
+        await using var r = await q.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            bookings.Add((new DateTimeOffset(r.GetDateTime(0)), r.GetInt32(1)), r.GetBoolean(2));
+        return bookings;
     }
 
     private static async Task<object[]> LineBoard(NpgsqlConnection c, string actor, bool coachAvailable, CancellationToken ct)
@@ -138,7 +156,7 @@ internal sealed partial class ClubStore
         var rows = await LoadLines(c, targets.Select(t => t.Id).ToArray(), ct);
         var now = await Now(c, ct);
         var busy = await TakenKeys(c, targets[0].Starts, targets[^1].Starts.AddHours(1), ct);
-        var own = await TakenKeys(c, targets[0].Starts, targets[^1].Starts.AddHours(1), ct, own: true);
+        var own = await OwnBookings(c, targets[0].Starts, targets[^1].Starts.AddHours(1), ct);
         var current = new List<CourtLine>();
         foreach (var row in rows.Where(l => l.Starts > now))
         {
@@ -153,7 +171,7 @@ internal sealed partial class ClubStore
             current.Add(offer == row.Queue.Offer ? row : await SaveLine(c, row, ct));
         }
         var sheet = await Prices(c,ClubSite.Home,ct);
-        return current.Select(l => l.Show(actor, !busy.Overlaps(l.Keys()), own.IsSupersetOf(l.Keys()), sheet)).ToArray();
+        return current.Select(l => l.Show(actor, !busy.Overlaps(l.Keys()), l.BookedBy(own), sheet)).ToArray();
     }
 
     private static async Task<CourtLine> SaveLine(NpgsqlConnection c, CourtLine row, CancellationToken ct)
@@ -226,8 +244,8 @@ internal sealed partial class ClubStore
             {
                 case "wait":
                     if (!busy && queue.Waiting.Count == 0) throw new ClubFailure("stale");
-                    var own = await TakenKeys(c, target.Starts, target.Starts.AddHours(1), ct, own: true);
-                    if (own.IsSupersetOf(target.Keys())) throw new ClubFailure("stale");
+                    var own = await OwnBookings(c, target.Starts, target.Starts.AddHours(1), ct);
+                    if (target.BookedBy(own)) throw new ClubFailure("stale");
                     queue.Enqueue(target.Policy, actor);
                     break;
                 case "withdraw": queue.Withdraw(actor); break;
