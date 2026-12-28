@@ -5,7 +5,7 @@ using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
-internal static class DurableBookingConfirmProof
+internal static partial class DurableBookingConfirmProof
 {
     private static readonly Guid A = Id('1', 1), B = Id('1', 2), A1 = Id('2', 1), A2 = Id('2', 2);
     private static readonly Guid Account = Id('3', 6), ASession = Id('5', 6), BSession = Id('5', 16),
@@ -212,11 +212,35 @@ internal static class DurableBookingConfirmProof
             }
             Require(await SnapshotAsync(observe,ct)==two,"Отозванная D2 сессия изменила книгу/receipt.");
             await GrantAsync(act,B,A1,ct);
-            var independent = await contender.ConfirmObservedAsync(b,first,ct);
-            Require(independent is { Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null } &&
-                    independent.Result.Receipt!=existing && await SnapshotAsync(observe,ct)==new Counts(3,3,5,5,3,3,3),
-                "Клуб B с тем же ключом и теми же локальными resource ID должен независимо записаться.");
-            await CheckExactAsync(observe,B,independent.Result.Receipt!.Value,first,ct);
+            stage = "B, обрыв HTTP после фактического COMMIT";
+            var independent = await LoseReplyAsync(contender, b, first, observe, rightPid, ct);
+            Require(independent != existing, "Одинаковый ключ в двух клубах выдал общую квитанцию.");
+
+            stage = "B, сверка после обрыва через новый HTTP host и новые пулы";
+            await using var newResolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", passwords[0]);
+            await using var newWriter = PersistentBookingMoveProof.Source(socket, "migo_d4_writer", passwords[1], proveNoReset:true);
+            var freshPid = await CleanAsync(newWriter, socket.Run, ct);
+            Require(freshPid != rightPid && freshPid != leftPid, "Для сверки D4 нужен новый backend.");
+            var reopened = new PostgresBookingConfirm(newResolver, newWriter, ConfirmAvailabilityMode.D4FixtureOnly);
+            await using (var guard = await act.BeginTransactionAsync(ct))
+            {
+                await using var fence = new NpgsqlCommand("""
+                    LOCK TABLE migo_booking.booking,migo_booking.booking_snapshot,migo_booking.snapshot_requirement,
+                        migo_booking.allocation,migo_d4_confirm.receipt,migo_d4_effect.audit_transition,
+                        migo_d4_effect.outbox_event IN SHARE MODE
+                    """, act, guard);
+                await fence.ExecuteNonQueryAsync(ct);
+                await RecoverOverHttpAsync(reopened, b, a, first, independent, ct);
+                Require(await reopened.ConfirmObservedAsync(b, first, ct) is { Phase: ConfirmBookingPhase.Replayed,
+                            Result.Status: ConfirmBookingStatus.Confirmed } replayed && replayed.Result.Receipt == independent,
+                    "Явный повтор после сверки D4 должен вернуть прежнюю квитанцию без записи.");
+                await guard.CommitAsync(ct);
+            }
+            await RequireCommittedPairAsync(observe, independent, first, ct);
+            Require(await CleanAsync(newWriter, socket.Run, ct) == freshPid, "D4 сверка загрязнила новый backend.");
+            Console.WriteLine("Confirm D4: independent COMMIT before TCP RST, native RequestAborted and no HTTP bytes. " +
+                "New host and pools, exact B receipt twice under no-write locks, revoked A and wrong venue denied, " +
+                "unknown key and changed intent inconclusive, explicit replay preserves all seven tables.");
             Require(await CleanAsync(left,socket.Run,ct)==leftPid && await CleanAsync(right,socket.Run,ct)==rightPid,
                 "Новые операции не должны загрязнять физические leases.");
             Console.WriteLine("Confirm D4: explicit Confirm revocation and real D2 session revoke-first deny new calls/replay/reconcile; " +
@@ -231,7 +255,8 @@ internal static class DurableBookingConfirmProof
                     $"Неожиданный этап команды: {got.Phase}, ожидался {phase}.");
             }
         }
-        catch (Exception error) when (error is NpgsqlException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        catch (Exception error) when (error is NpgsqlException or TimeoutException or InvalidOperationException or OperationCanceledException
+                                      or IOException or System.Net.Sockets.SocketException or HttpRequestException)
         {
             var why = error switch
             {

@@ -106,7 +106,9 @@ def run(db, dotnet, contract):
         facts = [line for line in got.stdout.splitlines() if line.startswith("Confirm D4: ")]
         info = next((line for line in got.stderr.splitlines() if line.startswith("Booking confirm:")
                      and len(line)<=235), "без безопасного сообщения")
-        require(got.returncode == 0 and len(facts)==3, f"D4 runtime не подтверждён (код {got.returncode}): {info}")
+        require(got.returncode == 0 and len(facts)==4
+                and sum(line.startswith("Confirm D4: independent COMMIT before TCP RST,") for line in facts)==1,
+                f"D4 runtime не подтверждён (код {got.returncode}): {info}")
         print("\n".join(facts), flush=True)
     finally:
         bootstrap(db, "закрытие только временных D4 LOGIN", "BEGIN;"+"".join(

@@ -73,6 +73,7 @@ internal readonly record struct ConfirmPendingAttempt(int BackendPid, string Xid
 
 // Доверенный изолированный D4. Не регистрируется в DI, не принимает cookie/HTTP и не выдаёт реальных прав.
 internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDataSource writer, ConfirmAvailabilityMode availabilityMode)
+    : IBookingConfirmationLookup
 {
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         ConfirmBookingCommand command, CancellationToken ct) =>
@@ -82,6 +83,10 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
         ConfirmBookingCommand command, CancellationToken ct,
         Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending = null) =>
         RunAsync(context, command, false, ct, pending);
+
+    async ValueTask<ConfirmationLookupResult> IBookingConfirmationLookup.LookupAsync(
+        VerifiedVenueCalendarContext context, ConfirmBookingCommand original, CancellationToken cancellation) =>
+        ConfirmationLookupResult.From(await ReconcileAsync(context, original, cancellation), original.Venue);
 
     internal ValueTask<ObservedConfirm> ReconcileAsync(VerifiedVenueCalendarContext context,
         ConfirmBookingCommand command, CancellationToken ct) => RunAsync(context, command, true, ct, null);
