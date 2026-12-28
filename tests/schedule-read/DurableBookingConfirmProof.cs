@@ -100,6 +100,16 @@ internal static class DurableBookingConfirmProof
                         migo_booking.allocation,migo_d4_confirm.receipt IN SHARE MODE
                     """,act,writesForbidden);
                 await guard.ExecuteNonQueryAsync(ct);
+                // Hold both resource keys. Invalid new intervals must not even wait on these locks.
+                await PostgresLedgerInsert.LockAsync(act,writesForbidden,A,[ResourceCourt1,ResourceCoach],ct);
+                var edge = DateTimeOffset.MinValue.AddSeconds(180);
+                var invalid = first with { Start=edge, End=edge.AddHours(1), Key="fixture-d4-padding",
+                    Coach=new ConfirmResource(ResourceCoach,180,240) };
+                await DeniedAsync(confirm,a,invalid,ConfirmBookingPhase.AvailabilityRejected);
+                await DeniedAsync(confirm,a,invalid with { Key=first.Key },ConfirmBookingPhase.ReceiptMismatch);
+                Require(await confirm.ReconcileAsync(a,invalid,ct) is { Phase:ConfirmBookingPhase.MissingReceipt,
+                        Result.Status:ConfirmBookingStatus.Indeterminate,Result.Receipt:null },
+                    "Сверка отсутствующей квитанции не должна начинать выделение ресурсов.");
                 var equivalent = first with { Start=first.Start.ToOffset(TimeSpan.FromHours(7)),
                                               End=first.End.ToOffset(TimeSpan.FromHours(-4)) };
                 Require(await contender.ConfirmObservedAsync(a,equivalent,ct) is { Phase:ConfirmBookingPhase.Replayed } replay
@@ -115,7 +125,7 @@ internal static class DurableBookingConfirmProof
             }
             Require(await SnapshotAsync(observe,ct)==saved,"Replay/сверка создали второй эффект.");
             Console.WriteLine("Confirm D4: exact D2+Confirm permission, same-key real tenant wait, one D3 pair+receipt; " +
-                "canonical UTC replay and read-only reconciliation work under actual no-INSERT table locks, changed intent denied.");
+                "invalid pair rejected before resource locks; canonical UTC replay and read-only reconciliation under no-INSERT locks, changed intent denied.");
 
             stage = "A2, межплощадочный тренер и скрытый ключ";
             await GrantAsync(act,A,A2,ct);
