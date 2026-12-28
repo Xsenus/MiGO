@@ -431,7 +431,7 @@
 .transfer button { margin-top: 8px; }
 .records { grid-area: records; }
 .finder { margin-bottom: 12px; }
-.finder summary {
+.finder summary, .recordWeek summary {
   min-height: 44px;
   padding-block: 10px;
   color: var(--ring);
@@ -460,6 +460,23 @@
 }
 .finder [aria-live]:not(:empty) { margin-top: 12px; }
 .finder a { margin-top: 8px; }
+.recordWeek { margin-block: 8px; border-block: 1px solid var(--line); }
+.recordWeek p, .recordWeek li span { font-size: .875rem; color: var(--muted); }
+.recordWeek p { margin-block: 8px; }
+.recordWeek ol { margin: 0 0 12px; padding: 0; list-style: none; }
+.recordWeek li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+.recordWeek li[aria-current] { background: var(--selected); }
+.recordWeek li time { font-weight: 650; }
+.recordWeek li span { display: block; }
+.recordWeek a { color: var(--ring); }
 .records .filters {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));

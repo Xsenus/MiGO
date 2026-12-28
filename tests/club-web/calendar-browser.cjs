@@ -12,14 +12,20 @@ const engines = {
 
 function selectedBrowser(args = process.argv.slice(2)) {
   if (!args.length) return null;
-  if (args.length === 2 && args[0] === "--browser" && ["chrome","edge","firefox","yandex"].includes(args[1]))
+  if (args.length === 2 && args[0] === "--browser" && ["chrome","chromium","edge","firefox","yandex"].includes(args[1]))
     return args[1];
-  throw new Error("Expected --browser chrome|edge|firefox|yandex or no arguments");
+  throw new Error("Expected --browser chrome|chromium|edge|firefox|yandex or no arguments");
 }
 
 async function launch(name) {
   let type, options;
-  if (name === "yandex") {
+  if (name === "chromium") {
+    const executablePath = process.env.CLUB_TEST_CHROMIUM;
+    if (!executablePath || !path.isAbsolute(executablePath))
+      throw new Error("Chromium requires an absolute CLUB_TEST_CHROMIUM path");
+    type = chromium;
+    options = {executablePath};
+  } else if (name === "yandex") {
     const local = process.env.LOCALAPPDATA;
     if (process.platform !== "win32" || !local || !path.isAbsolute(local))
       throw new Error("Yandex Browser requires a local Windows installation");

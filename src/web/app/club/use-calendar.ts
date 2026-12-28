@@ -34,7 +34,7 @@ export type Draft = {
   move?: Pick<Command, "id" | "version">;
 };
 export const initial: Draft = { coach: false, repair: false, customer: "player" };
-type Notice = { text: string; error?: boolean; id?: string; shifted?: boolean };
+type Notice = { text: string; error?: boolean; id?: string; receiptVersion?: number; shifted?: boolean };
 
 export function available(slot: Slot, draft: Draft, moving?: Booking) {
   const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start &&
@@ -222,13 +222,13 @@ export function useCalendar() {
       let next = choice;
       if (command && result) {
         const row = updated?.bookings.find(b => b.id === result.id);
-        const outcome = row?.version !== result.version ? "Запрос уже обработан. Статус записи изменился" :
+        const outcome = !row ? "Запрос выполнен" : row.version !== result.version ? "Запрос уже обработан" :
           command.action === "cancel" && row.payment === "review" ? "Запись отменена. Возврат на проверке" :
           command.action === "cancel" && row.payment === "requested" ?
             "Запись отменена. Возврат запрошен. Обновите расписание через несколько секунд" :
           command.action === "cancel" && row.payment === "refunded" ? "Запись отменена. Тестовая сумма возвращена" :
           outcomes[command.action];
-        setNotice({ text: outcome + " · № " + result.number, id: result.id });
+        setNotice({ text: outcome + " · № " + result.number, id: result.id, receiptVersion: result.version });
         if (command.date) next = { ...initial, date: command.date };
       } else if (error) {
         const row = error === "stale" ? changedBooking(role, updated, command) : undefined;

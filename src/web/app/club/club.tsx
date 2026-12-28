@@ -177,6 +177,49 @@ function BookingFinder({ bookings, reveal, chosenDay, blocked }: {
   </details>;
 }
 
+function RecordWeek({ days, bookings, date, chosen, blocked, reveal }: {
+  days: string[]; bookings: Booking[]; date?: string; chosen: boolean; blocked: boolean;
+  reveal: (booking: Booking) => void;
+}) {
+  const byDay = new Map<string, { first: Booking; count: number }>();
+  for (const booking of bookings) {
+    const entry = byDay.get(booking.date);
+    if (!entry) {
+      byDay.set(booking.date, { first: booking, count: 1 });
+      continue;
+    }
+    entry.count++;
+    const { first } = entry;
+    if (booking.start < first.start || (booking.start === first.start && booking.court < first.court))
+      entry.first = booking;
+  }
+  const otherDays = bookings.some(b => b.date !== date);
+  return <details className={s.recordWeek} data-record-week="">
+    <summary>Записи за неделю · {bookings.length}</summary>
+    {!bookings.length ? <p>За неделю нет записей по этим условиям.</p> : <>
+      <p>{blocked ? "Переход к записям временно недоступен." :
+        "Время ведёт к первой записи дня по выбранным фильтрам."}</p>
+      {!blocked && chosen && otherDays && <p>При переходе на другой день понадобится заново выбрать время.</p>}
+      <ol>
+        {days.map(value => {
+          const entry = byDay.get(value);
+          const first = entry?.first;
+          const label = first && first.start + " · Корт " + first.court;
+          return <li key={value} aria-current={date === value ? "true" : undefined}>
+            <div>
+              <time dateTime={value}>{day(value)}</time>{date === value && " · Выбран"}
+              <span>{entry ? "Записей · " + entry.count : "Нет записей"}</span>
+            </div>
+            {first && (blocked ? <span>{label}</span> :
+              <a tabIndex={0} href={"#booking-" + first.id} aria-label={day(value) + " · " + label}
+                onClick={() => reveal(first)}>{label}</a>)}
+          </li>;
+        })}
+      </ol>
+    </>}
+  </details>;
+}
+
 function Reservation({ booking, actor, blocked, move, review, coachName }: {
   coachName?: string;
   booking: Booking; actor: Actor; blocked: boolean; move: () => void; review: (item: Review) => void;
@@ -241,13 +284,15 @@ export default function Club() {
   const total = slot && !draft.repair ? amount(slot, draft) : undefined;
   const wrongPrice = slot && moving?.payment === "paid" && total !== moving.price;
   const coachName = (id?: number | null) => calendar?.coaches?.find(t => t.id === id)?.name;
-  const dayRecords = calendar?.bookings.filter(b => player || b.date === draft.date) ?? [];
+  const bookings = calendar?.bookings ?? [];
+  const dayRecords = player ? bookings : bookings.filter(b => b.date === draft.date);
   const courts = admin && calendar ? [...new Set(calendar.slots.map(slot => slot.court))].sort((a, b) => a - b) : [];
   const selectedCourt = courts.includes(Number(court)) ? Number(court) : undefined;
   const selectedCoach = admin ? calendar?.coaches?.find(t => t.id === Number(person)) : undefined;
   const filtering = admin && !!(selectedCourt || selectedCoach || status);
-  const records = filtering ? dayRecords.filter(b => (!selectedCourt || b.court === selectedCourt) &&
-    (!selectedCoach || b.coachId === selectedCoach.id) && (!status || b.status === status)) : dayRecords;
+  const weekRecords = filtering ? bookings.filter(b => (!selectedCourt || b.court === selectedCourt) &&
+    (!selectedCoach || b.coachId === selectedCoach.id) && (!status || b.status === status)) : bookings;
+  const records = filtering ? weekRecords.filter(b => b.date === draft.date) : dayRecords;
   const heading = player ? "Мои брони" : trainer ? "Мои тренировки" : "Записи на день";
   const target = notice?.id && calendar?.bookings.find(b => b.id === notice.id);
 
@@ -326,6 +371,13 @@ export default function Club() {
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
                     <p>№ {target.number} · {statuses[target.status]}</p>
+                    <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
+                  </div>
+                ) : target && notice?.receiptVersion != null && target.version !== notice.receiptVersion ? (
+                  <div className={s.request}>
+                    <strong>{notice.text}</strong>
+                    <p>После этого запись изменили.</p>
+                    <p>Сейчас · {statuses[target.status]}</p>
                     <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
                   </div>
                 ) : <p>{notice?.text}</p>}
@@ -410,6 +462,8 @@ export default function Club() {
                   courtFilter.current?.focus();
                 }}>Сбросить фильтры</button>}
               </div>}
+              {admin && <RecordWeek days={calendar.days} bookings={weekRecords} date={draft.date}
+                chosen={!!draft.start} blocked={locked} reveal={reveal}/>}
               {records.length === 0 ?
                 <p className={s.empty}>{player ? "У вас пока нет броней. Выберите корт и время." : filtering && dayRecords.length ? "Нет записей по выбранным условиям." : "На этот день записей нет."}</p> :
                 <div className={s.list}>
