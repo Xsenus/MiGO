@@ -13,6 +13,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     }
 
     private readonly ServicePriceOffer.Reader reader = new(calendar, gate, new Clock(choice.Start.AddHours(-2)));
+    private ServiceOfferBook? book;
+    private ServiceStartView[]? saved;
     private readonly DateTimeOffset deadline = choice.Start.AddHours(-1);
 
     internal async ValueTask<long?> PreviewAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
@@ -21,6 +23,23 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal async Task CheckPricesAsync(ServiceBooking booking, VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, bool occupied, CancellationToken ct)
     {
+        book ??= booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)));
+        if (!occupied)
+        {
+            saved = await book.SearchAsync(a, choice, 1, 1, Terms(a, true), deadline, ct);
+            if (saved is not [{ MinorUnits: 1100, Zone: "Europe/Berlin" }])
+                throw new ProofFailure("Expected one stored offer.");
+        }
+        var view = saved![0];
+        var selected = choice with { Start = view.Start };
+        var submitted = new QuoteClaim(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
+        var match = await book.CheckAsync(a, selected, Terms(a, true), submitted, ct);
+        if ((occupied ? match is not null : match?.Price.Id != view.QuoteId) ||
+            await book.CheckAsync(b, selected, Terms(b, false), submitted, ct) is not null ||
+            await booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)))
+                .CheckAsync(a, selected, Terms(a, true), submitted, ct) is not null)
+            throw new ProofFailure("Stored selection survived occupation, a club switch or process state loss.");
+
         var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
         var planA = Extended(a, true);
         var planB = Extended(b, false);

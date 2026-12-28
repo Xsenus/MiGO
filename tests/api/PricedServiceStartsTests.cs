@@ -40,16 +40,17 @@ public sealed class PricedServiceStartsTests
     {
         internal Action? Wait;
         internal int[] Indices = [0, 2];
+        internal bool RepeatedHour;
         internal int Searches, Checks;
         internal AvailabilityDecision Decision = AvailabilityDecision.Eligible;
 
         public ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context,
             ServiceStarts page, CancellationToken ct)
         {
-            Searches++;
+            Interlocked.Increment(ref Searches);
             Wait?.Invoke();
             return ValueTask.FromResult<ServiceSlot[]?>(Indices.Select(i =>
-                ServiceSlot.Project(page[i], "Europe/Berlin", 3600, 3600)!).ToArray());
+                ServiceSlot.Project(page[i], "Europe/Berlin", RepeatedHour && i == 0 ? 7200 : 3600, 3600)!).ToArray());
         }
 
         public ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context,
@@ -170,5 +171,96 @@ public sealed class PricedServiceStartsTests
         using var cancelled = new CancellationTokenSource();
         source.Wait = cancelled.Cancel;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Issue(Terms(), cancelled.Token).AsTask());
+    }
+
+    private static QuoteClaim Claim(ServiceStartView view) =>
+        new(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
+
+    private ServiceOfferBook Book() => new(calendar, source, source, clock);
+
+    [Fact]
+    public async Task OnlyTheOriginalSessionAndOriginalTermsCanRecheckASelection()
+    {
+        var book = Book();
+        var terms = Terms();
+        var page = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))!;
+        var view = page[0];
+        var selected = First with { Start = view.Start };
+        var claim = Claim(view);
+        page[0] = default; // Mutating the display copy cannot mutate the stored price.
+        var otherClub = Context with { Session = Context.Session with { Scope = new(Guid.NewGuid(), Account) } };
+        var otherSession = Context with { Session = Context.Session with { SessionId = Guid.NewGuid() } };
+        foreach (var other in new[] { otherClub, otherSession, Context with { RegisteredPublicId = "fixture-b" } })
+            Assert.Null(await book.CheckAsync(other, selected, terms, claim, default));
+        Assert.Null(await Book().CheckAsync(Context, selected, terms, claim, default));
+        Assert.Null(await book.CheckAsync(Context, selected, Terms(), claim, default));
+        Assert.Null(await book.CheckAsync(Context, selected, terms, claim with { MinorUnits = 0 }, default));
+        Assert.Null(await book.CheckAsync(Context, selected, terms, claim with
+            { Window = new(view.Start, view.End.ToUniversalTime()) }, default));
+        Assert.Equal(0, source.Checks);
+        var original = await book.CheckAsync(Context, selected, terms, claim, default);
+        Assert.NotNull(original);
+        Assert.Equal(view.QuoteId, original.Price.Id);
+        Assert.Same(original, await book.CheckAsync(Context, selected, terms, claim, default));
+        source.Decision = AvailabilityDecision.Unavailable;
+        Assert.Null(await book.CheckAsync(Context, selected, terms, claim, default));
+        Assert.Equal(3, source.Checks);
+    }
+
+    [Fact]
+    public async Task TwoEqualLocalTimesAtTheSamePriceStillRequireDistinctSelections()
+    {
+        var instant = new DateTimeOffset(2044, 10, 30, 0, 30, 0, TimeSpan.Zero);
+        var first = First with { Start = instant };
+        source.RepeatedHour = true;
+        var book = Book();
+        var terms = Terms();
+        terms = terms with { Version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX",
+            [new(new(instant, instant.AddHours(2)), 1800)])! };
+        var page = (await book.SearchAsync(Context, first, 3, 30, terms, Deadline, default))!;
+        Assert.Equal(page[0].Start.DateTime, page[1].Start.DateTime);
+        Assert.NotEqual(page[0].Start.Offset, page[1].Start.Offset);
+        Assert.Equal(page[0].MinorUnits, page[1].MinorUnits);
+        for (int i = 0; i < 2; i++)
+        {
+            var selected = first with { Start = page[i].Start };
+            Assert.Null(await book.CheckAsync(Context, selected, terms, Claim(page[1-i]), default));
+            Assert.NotNull(await book.CheckAsync(Context, selected, terms, Claim(page[i]), default));
+        }
+    }
+
+    [Fact]
+    public async Task AFullAccountCannotEvictLiveOffersOrSavePartOfAPage()
+    {
+        var book = Book();
+        var terms = Terms();
+        var first = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
+        source.Indices = [0, 1, 2];
+        for (int i = 0; i < 127; i++)
+            Assert.NotNull(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
+        var secondSession = Context with { Session = Context.Session with { SessionId = Guid.NewGuid() } };
+        Assert.Null(await book.SearchAsync(secondSession, First, 3, 30, terms, Deadline, default));
+        source.Indices = [0];
+        Assert.Single((await book.SearchAsync(Context, First, 1, 30, terms, Deadline, default))!);
+        var selected = First with { Start = first.Start };
+        Assert.NotNull(await book.CheckAsync(Context, selected, terms, Claim(first), default));
+        clock.Now = Deadline;
+        Assert.Null(await book.CheckAsync(Context, selected, terms, Claim(first), default));
+        Assert.NotNull(await book.SearchAsync(Context, First, 1, 30, terms, Deadline.AddMinutes(1), default));
+        clock.Now = Deadline.AddMinutes(-1);
+        Assert.Null(await book.CheckAsync(Context, selected, terms, Claim(first), default));
+    }
+
+    [Fact]
+    public async Task ParallelReadersCannotPublishMoreThanTheAccountLimit()
+    {
+        var book = Book();
+        var terms = Terms();
+        source.Indices = [0, 1, 2];
+        var replies = await Task.WhenAll(Enumerable.Range(0, 140).Select(_ => Task.Run(async () =>
+            await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))));
+        var accepted = replies.OfType<ServiceStartView[]>().ToArray();
+        Assert.Equal(128, accepted.Length);
+        Assert.Equal(384, accepted.SelectMany(a => a).Select(v => v.QuoteId).Distinct().Count());
     }
 }
