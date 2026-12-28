@@ -12,6 +12,11 @@ on:
       - 'tests/api/**'
       - 'tests/catalog-pool/**'
       - 'tests/schedule-read/**'
+      - 'tests/stand-busy-observer/**'
+      - 'scripts/busy_observer.py'
+      - 'scripts/probe_busy_court.py'
+      - 'scripts/probe_busy_court_linux.py'
+      - 'scripts/test_busy*.py'
       - 'tests/booking-race/**'
       - 'tests/local-club/**'
       - 'infra/local-club/**'
@@ -207,6 +212,8 @@ jobs:
 
       - name: Prove D6B2 immutable owner admission and expiry after revoke
         run: python3 scripts/probe_booking_holder.py --pg-bin /usr/lib/postgresql/18/bin
+      - name: Verify court occupancy on a separate migrated PostgreSQL 18 cluster
+        run: python3 scripts/probe_busy_court_linux.py
 
       - name: Prove D6B3 enrolled hold qualification against current availability
         run: python3 scripts/probe_enrolled_availability.py --pg-bin /usr/lib/postgresql/18/bin
