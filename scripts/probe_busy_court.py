@@ -16,7 +16,7 @@ def main():
     lines = result.stdout.splitlines()
     if not lines or lines.pop() != "Busy court: closed":
         raise RuntimeError("Missing teardown evidence")
-    if not lines or lines[-1] != "Measured 50 43 3 4":
+    if not lines or lines[-1] != "Measured 54 46 3 5":
         raise RuntimeError("Incomplete measured reads or wait evidence")
     lines.pop()
     native, observed = [], []
@@ -28,7 +28,7 @@ def main():
         observed.append(Observation(phase, reader, identity, answer))
     check_matrix({"A1": "migo_busy_a1", "A2": "migo_busy_a2", "B": "migo_busy_b"}, native, observed)
     print("Busy court PG18: 12 independent cells, 3 Busy, 9 Unavailable. Native D5 and effective ACL checked.")
-    print("50 reads: 43 verified tenant waits, 3 late expiries during graph waits, 4 initial denials.")
+    print("54 reads: 46 verified tenant waits, 3 late expiries during graph waits, 5 initial denials.")
     print("Expiry, revoke, D2/Hold denial, policy controls, no assigned XID, images unchanged. Cluster closed.")
 
 

@@ -175,11 +175,28 @@ internal static partial class BusyCourtProof
         await Probe(0, "Unavailable", gated: false, graph: false);
         await Exec(owner, "UPDATE migo_c1_read.venue_grant SET active=true" + key, ct);
         await Probe(0, "Busy");
-        stage = "missing Hold permit";
-        await Exec(owner, "DELETE FROM migo_d6b2_fixture.permit" + key, ct);
-        await Probe(0, "Unavailable", gated: false, graph: false);
-        await Exec(owner, "INSERT INTO migo_d6b2_fixture.permit SELECT * FROM migo_d2_scope.venue_admission" + key, ct);
-        await Probe(0, "Busy");
+        // A D2 link cannot be removed while its Hold permit still references it. Test the
+        // narrow permit change alone first, then the FK-consistent removal of both.
+        foreach (bool removeLink in new[] { false, true })
+        {
+            stage = removeLink ? "venue admission removed during wait" : "Hold permit removed during wait";
+            await Probe(0, "Unavailable", graph: false, onWait: async () =>
+            {
+                await Exec(owner, "DELETE FROM migo_d6b2_fixture.permit" + key, ct);
+                if (removeLink) await Exec(owner, "DELETE FROM migo_d2_scope.venue_admission" + key, ct);
+            });
+            Check(await Scalar<bool>(observer, "SELECT EXISTS(SELECT FROM migo_d2_scope.venue_admission" + key + ")", ct)
+                == !removeLink, "unexpected venue admission state");
+            await Probe(0, "Unavailable", gated: false, graph: false);
+            if (removeLink)
+                await Exec(owner, """
+                    INSERT INTO migo_d2_scope.venue_admission VALUES
+                      ('10000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000006',
+                       '70000000-0000-0000-0000-000000000006','20000000-0000-0000-0000-000000000001')
+                    """, ct);
+            await Exec(owner, "INSERT INTO migo_d6b2_fixture.permit SELECT * FROM migo_d2_scope.venue_admission" + key, ct);
+            await Probe(0, "Busy");
+        }
         stage = "committed admission revoke during wait";
         await Probe(0, "Unavailable", graph: false, onWait: () => Exec(owner, """
             UPDATE migo_session_store.membership_admission SET revoked_at=clock_timestamp()

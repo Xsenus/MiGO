@@ -63,14 +63,25 @@ internal static partial class BusyCourtProof
                         "--auth=scram-sha-256", "--no-locale", "-E", "UTF8", "--no-sync");
                 }
                 finally { File.Delete(auth); }
-                stage = "pg_ctl start";
-                await Tool("pg_ctl", "-D", data, "-s", "-w", "-l", log, "-o",
-                    $"-h 127.0.0.1 -p {port} -c migo.stand_run={run} -c log_statement=none -c log_min_error_statement=panic", "start");
+                // A failed readiness check may still leave a local postmaster running.
                 try
                 {
+                    stage = "pg_ctl start";
+                    await Tool("pg_ctl", "-D", data, "-s", "-w", "-t", "20", "-l", log, "-o",
+                        $"-h 127.0.0.1 -p {port} -c migo.stand_run={run} -c log_statement=none -c log_min_error_statement=panic", "start");
                     await ExerciseAsync(port, run, secret, data);
                 }
-                finally { await Tool("pg_ctl", "-D", data, "-m", "fast", "-s", "-w", "stop"); }
+                finally
+                {
+                    var pid = Path.Combine(data, "postmaster.pid");
+                    if (File.Exists(pid))
+                    {
+                        var lines = await File.ReadAllLinesAsync(pid);
+                        Check(lines.Length >= 2 && string.Equals(Path.GetFullPath(lines[1]), data,
+                            StringComparison.OrdinalIgnoreCase), "unexpected cluster directory");
+                        await Tool("pg_ctl", "-D", data, "-m", "fast", "-s", "-w", "-t", "20", "stop");
+                    }
+                }
             }
             finally
             {
