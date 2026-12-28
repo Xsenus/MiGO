@@ -1,6 +1,7 @@
 // Run on a fresh disposable staff club. A lost response must never replay a transfer.
 const {AxeBuilder}=require("@axe-core/playwright");
-const {chromium,webkit,expect}=require("@playwright/test");
+const {expect}=require("@playwright/test");
+const {launch,selectedBrowser}=require("./calendar-browser.cjs");
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const port=process.env.CLUB_TEST_PORT;
 assert.match(port,/^[1-9]\d{0,4}$/);
@@ -11,7 +12,7 @@ const codes=source.match(/^[a-f0-9]{24}$/gm);
 assert.equal(codes.length,8);
 
 async function check(engine, width, index) {
-  const b=await engine.launch(engine===chromium?{channel:"chrome"}:{});
+  const b=await launch(engine);
   try {
     const context=await b.newContext({locale:"ru-RU", viewport:{width,height:820},
       reducedMotion:width===320?"reduce":"no-preference"});
@@ -72,9 +73,18 @@ async function check(engine, width, index) {
     await expect(peer.getByRole("status").filter({hasText:"Бронь перенесена"})).toContainText(number);
     await p.bringToFront();
     await button("Проверить результат").press("Enter");
-    const receipt=p.getByRole("status").filter({hasText:"Статус записи изменился"});
-    await expect(receipt).toContainText(number);
+    const receipt=p.getByRole("status").filter({hasText:number});
     await expect(receipt).toBeFocused();
+    // Another move changes the version, even though the status remains confirmed.
+    await expect(receipt).not.toContainText("Статус записи изменился");
+    await expect(receipt).toContainText("После этого запись изменили.");
+    await expect(receipt).toContainText("Сейчас · Подтверждена");
+    const currentDate = new Intl.DateTimeFormat("ru-RU", {day:"numeric",month:"long",timeZone:"UTC"})
+      .format(new Date(await day(index+2).inputValue()));
+    await expect(receipt).toContainText(currentDate+" · 13:00–14:00 · Корт 2");
+    await expect(receipt).not.toContainText(/12:00|Корт 3/);
+    if(process.env.CLUB_SCREENSHOTS)
+      await p.screenshot({path:path.join(process.env.CLUB_SCREENSHOTS,"late-receipt-"+width+".png")});
     assert.equal(calls.length,2);
     assert.deepEqual(calls[0],calls[1]);
     await expect(day(index+1)).toBeChecked();
@@ -217,10 +227,16 @@ async function check(engine, width, index) {
     const gone=p.getByRole("status").filter({hasText:"Запись недоступна в текущем расписании."});
     await expect(gone).toBeFocused();
     await expect(gone).toContainText(number);
+    await expect(gone).toContainText("Запрос выполнен");
+    await expect(gone).not.toContainText(/Статус записи изменился|После этого запись изменили|Сейчас ·|Корт [123]/);
     await expect(gone.getByRole("link")).toHaveCount(0);
     assert.deepEqual(writes,["move","move","cancel"]);
-    console.log("Two admins, lost response, stale move, draft refresh, latest day, filters, focus and absent target OK",engine.name(),width);
+    console.log("Two admins, lost response, stale move, draft refresh, latest day, filters, focus and absent target OK",engine,width);
   } finally {await b.close()}
 }
-(async()=>{await check(chromium,1440,1);await check(webkit,320,4)})()
+(async()=>{
+  const engine=selectedBrowser();
+  await check(engine || "chrome",1440,1);
+  await check(engine || "webkit",320,4);
+})()
   .catch(e=>{console.error(e.stack.replace(/[a-f0-9]{24,}/gi,"[redacted]"));process.exitCode=1;});

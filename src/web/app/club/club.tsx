@@ -373,6 +373,13 @@ export default function Club() {
                     <p>№ {target.number} · {statuses[target.status]}</p>
                     <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
                   </div>
+                ) : target && notice?.receiptVersion != null && target.version !== notice.receiptVersion ? (
+                  <div className={s.request}>
+                    <strong>{notice.text}</strong>
+                    <p>После этого запись изменили.</p>
+                    <p>Сейчас · {statuses[target.status]}</p>
+                    <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
+                  </div>
                 ) : <p>{notice?.text}</p>}
                 {target && <a tabIndex={0} href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>}
                 {notice?.error
