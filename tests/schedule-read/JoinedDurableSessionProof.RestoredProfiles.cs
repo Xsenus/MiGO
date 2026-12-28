@@ -52,6 +52,7 @@ internal static partial class JoinedDurableSessionProof
             var period = new ScheduleWindow(day, day.AddDays(1));
             var denied = new BookingObjectRead(ScopedReadStatus.Unavailable);
 
+            int matching = 0, empty = 0;
             stage = "client";
             await OwnAsync(clientA);
             await DenyClientAsync(clientA, A2);
@@ -72,6 +73,9 @@ internal static partial class JoinedDurableSessionProof
             Console.WriteLine("Joined session D2: restored coach reads A1 only, A2 and both revoked B1 grants denied.");
             Console.WriteLine("Joined session D2: both B1 coach sessions remain current around denial, no visible grants, assignments or bookings.");
 
+            Require(matching == 10 && empty == 10, "Incomplete restored windows.");
+            Console.WriteLine("Joined session D2: restored client A1/B1/A1 and coach A1/A1 verified 20 half-open 1 us windows, 10 matching and 10 empty.");
+
             stage = "cleanup";
             Require(await RoutePidAsync() == routePid &&
                     await CleanAsync(clients, socket.Run, clientRole, ct) == clientPid &&
@@ -87,6 +91,38 @@ internal static partial class JoinedDurableSessionProof
                 return c.ProcessID;
             }
 
+            async Task CheckWindowsAsync(BookingReadRow expected, bool forCoach,
+                Func<ScheduleWindow, ValueTask<ObservedBookingRead<VenueCalendarList>>> read)
+            {
+                stage = forCoach ? "coach-window" : "client-window";
+                // Use local offsets on the wire-facing side, but compare the full original UTC row.
+                var offset = TimeSpan.FromMinutes(forCoach ? -210 : 330);
+                var start = expected.Window.Start.ToOffset(offset);
+                var end = expected.Window.End.ToOffset(offset);
+                await CheckAsync(new(start.AddMicroseconds(-1), start), false);
+                await CheckAsync(new(start, start.AddMicroseconds(1)), true);
+                await CheckAsync(new(end.AddMicroseconds(-1), end), true);
+                await CheckAsync(new(end, end.AddMicroseconds(1)), false);
+                stage = forCoach ? "coach" : "client";
+
+                async Task CheckAsync(ScheduleWindow window, bool included)
+                {
+                    var page = await read(window);
+                    if (included)
+                    {
+                        Require(Matches(page, expected), "Expected full booking in intersecting window.");
+                        matching++;
+                    }
+                    else
+                    {
+                        Require(page is { Phase: PostgresReadPhase.FinalMatched,
+                            Response: { Status: ScopedReadStatus.Found, Rows: [], Next: null } },
+                            "Expected an authorized empty page in adjacent window.");
+                        empty++;
+                    }
+                }
+            }
+
             async Task OwnAsync(VerifiedVenueCalendarContext context)
             {
                 var expected = ExpectedRow(context.Session.Scope.TenantId, A1);
@@ -95,6 +131,8 @@ internal static partial class JoinedDurableSessionProof
                         await client.ReadOwnAsync(context, A1, Booking, ct) == new BookingObjectRead(ScopedReadStatus.Found, expected) &&
                         await client.ReadOwnAsync(context, A1, lesson, ct) == denied,
                     "Unexpected client result.");
+                await CheckWindowsAsync(expected, false, range =>
+                    client.ReadOwnListObservedAsync(context, A1, range, 2, null, null, ct));
                 Require(await CleanAsync(clients, socket.Run, clientRole, ct) == clientPid, "Client reuse failed.");
             }
 
@@ -106,6 +144,8 @@ internal static partial class JoinedDurableSessionProof
                         await coach.ReadCoachAsync(coachA, A1, lesson, ct) == new BookingObjectRead(ScopedReadStatus.Found, expected) &&
                         await coach.ReadCoachAsync(coachA, A1, Booking, ct) == denied,
                     "Unexpected coach result.");
+                await CheckWindowsAsync(expected, true, range =>
+                    coach.ReadCoachListObservedAsync(coachA, A1, range, 2, null, null, ct));
                 Require(await CleanAsync(coaches, socket.Run, coachRole, ct) == coachPid, "Coach reuse failed.");
                 await CheckCoachScopeAsync(coachA, 10, 1);
             }
