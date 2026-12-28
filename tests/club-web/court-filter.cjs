@@ -1,5 +1,6 @@
 // Start a fresh disposable club with --staff-codes. Never print codes or browser storage.
-const { chromium, webkit, expect } = require("@playwright/test");
+const {expect}=require("@playwright/test");
+const {launch,selectedBrowser}=require("./calendar-browser.cjs");
 const { AxeBuilder } = require("@axe-core/playwright");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
@@ -14,7 +15,7 @@ const codes = source.match(/^[a-f0-9]{24}$/gm);
 assert.equal(codes?.length, 8);
 
 async function scenario(engine, width, index) {
-  const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
+  const browser = await launch(engine);
   try {
     const context = await browser.newContext({locale:"ru-RU", viewport:{width,height:900},
       reducedMotion:width === 320 ? "reduce" : "no-preference"});
@@ -180,6 +181,7 @@ async function scenario(engine, width, index) {
     await coach.selectOption("5");
     await status.selectOption("confirmed");
     const number = (await rows.innerText()).match(/MG-\d+/)[0];
+    assert.match(number,/^MG-0\d{3}$/, "Expected a number with a leading zero in the fresh fixture");
     const record = await rows.getAttribute("id");
     await rows.getByRole("button",{name:"Отменить",exact:true}).press("Enter");
     await expect(dialog).toContainText(number);
@@ -311,14 +313,20 @@ async function scenario(engine, width, index) {
     assert.equal(requests,0);
     assert.equal(writes,5);
     assert.deepEqual(errors,[]);
-    console.log("Admin court, coach, status, draft, grid, retry, cancellation, 409, weekly number search, focus and axe OK",engine.name(),width);
+    console.log("Admin court, coach, status, draft, grid, retry, cancellation, 409, weekly number search, focus and axe OK",engine,width);
   } finally { await browser.close(); }
 }
 
 (async()=>{
-  await scenario(chromium,1440,1);
-  await scenario(webkit,320,2);
-  await scenario(chromium,820,3);
+  const browser=selectedBrowser();
+  if (browser) {
+    await scenario(browser,390,1);
+    await scenario(browser,1440,2);
+  } else {
+    await scenario("chrome",1440,1);
+    await scenario("webkit",320,2);
+    await scenario("chrome",820,3);
+  }
 })().catch(error=>{
   console.error(error.stack.replace(/[a-f0-9]{24,}/gi,"[redacted]"));
   process.exitCode=1;
