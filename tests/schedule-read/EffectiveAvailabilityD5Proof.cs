@@ -55,13 +55,16 @@ internal static class EffectiveAvailabilityD5Proof
 
             stage="отсутствие политики и успешная запись";
             var gameStart=siteA1.Start.AddHours(9);
-            var first=At(Venue1,Resource1,gameStart,gameStart.AddHours(1),"fixture-d5-confirmed",true);
+            var services=new ServiceBookingProof(resolver,writer,confirm,A,B,Venue1,Resource1,Coach,gameStart);
+            var first=services.Intent(a);
+            Require(first==services.Intent(b),"The two clubs should share an identical test intent.");
+            var legacy=first with { Service=null };
             foreach (var mode in new[] { ConfirmAvailabilityMode.D4FixtureOnly, ConfirmAvailabilityMode.D6CompanionOnly })
             {
                 var wrong = new PostgresBookingConfirm(resolver,writer,mode);
-                Require(await wrong.ConfirmObservedAsync(a,first,ct) is
+                Require(await wrong.ConfirmObservedAsync(a,legacy,ct) is
                             {Phase:ConfirmBookingPhase.NoAccess,Result.Receipt:null}
-                        && await wrong.ConfirmObservedAsync(b,first,ct) is
+                        && await wrong.ConfirmObservedAsync(b,legacy,ct) is
                             {Phase:ConfirmBookingPhase.NoAccess,Result.Receipt:null},
                     "Отдельный тестовый профиль нельзя использовать вместо общей команды D5.");
             }
@@ -70,7 +73,9 @@ internal static class EffectiveAvailabilityD5Proof
             await PublishAsync(publisher,siteA1,1,Edition.Normal,ct);
             await PublishAsync(publisher,siteA2,1,Edition.Normal,ct);
             await PublishAsync(publisher,siteB,1,Edition.Normal,ct);
-            var accepted=await confirm.ConfirmObservedAsync(a,first,ct);
+            stage="D5 service selection";
+            await services.CheckBeforeAsync(a,b,ct);
+            var accepted=await services.ConfirmAsync(a,ct);
             Require(accepted is {Phase:ConfirmBookingPhase.Committed,Result.Status:ConfirmBookingStatus.Confirmed,
                 Result.Receipt:not null},"Current complete policy и (пока) пустая D3 книга должны дать запись.");
             var existing=accepted.Result.Receipt!.Value;
@@ -110,7 +115,7 @@ internal static class EffectiveAvailabilityD5Proof
             // Без буфера тот же конец ровно на начале перерыва допустим; одинаковые ID клуба B отдельны.
             Require(await confirm.ConfirmObservedAsync(a,pauseEdge,ct) is {Phase:ConfirmBookingPhase.Committed},
                 "Half-open граница должна проходить.");
-            var other=await confirm.ConfirmObservedAsync(b,first,ct);
+            var other=await services.ConfirmAsync(b,ct);
             Require(other is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null} &&
                     other.Result.Receipt!=existing,"Тот же ключ в B должен создать независимую пару.");
             var baseline=new Counts(3,3,5,5,3);
@@ -174,6 +179,7 @@ internal static class EffectiveAvailabilityD5Proof
                         migo_d4_effect.audit_transition,migo_d4_effect.outbox_event IN SHARE MODE
                     """,publisher,locked);
                 await fence.ExecuteNonQueryAsync(ct);
+                await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
                 var replay=await confirm.ConfirmObservedAsync(a,first,ct);
                 var reconcile=await confirm.ReconcileAsync(a,first,ct);
                 Require(replay.Phase==ConfirmBookingPhase.Replayed && replay.Result.Receipt==existing &&

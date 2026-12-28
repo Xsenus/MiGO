@@ -9,21 +9,28 @@ WITH ids AS (
     FROM pg_class WHERE relkind='r' AND relnamespace IN
         ('migo_booking'::regnamespace,'migo_d4_confirm'::regnamespace,'migo_d5_availability'::regnamespace)
 ), confirmed AS (
-    SELECT r.tenant_id,r.command_key,x.kind,x.resource_id,x.during
+    SELECT r.tenant_id,r.command_key,x.kind,x.resource_id,x.during,q.game,q.buffer_before_seconds,q.buffer_after_seconds
     FROM migo_d4_confirm.receipt r
     JOIN migo_booking.booking b ON (b.tenant_id,b.id,b.current_snapshot_id)=(r.tenant_id,r.booking_id,r.snapshot_id)
     JOIN migo_booking.allocation x ON (x.tenant_id,x.booking_id,x.snapshot_id,x.venue_id)=
         (r.tenant_id,r.booking_id,r.snapshot_id,r.venue_id)
+    JOIN migo_booking.snapshot_requirement q ON (q.tenant_id,q.booking_id,q.snapshot_id,q.id,q.kind)=
+        (x.tenant_id,x.booking_id,x.snapshot_id,x.requirement_id,x.kind)
     CROSS JOIN ids i
     WHERE b.state='confirmed' AND x.state='confirmed' AND r.principal_id=i.actor AND r.venue_id=i.site1
 ), wanted AS (
     -- A and B use the same absolute time and command key for the original pair.
     SELECT tenant,'fixture-d5-confirmed' AS command_key,kind,resource,
-           '[2044-01-15 08:00:00+00,2044-01-15 09:00:00+00)'::tstzrange
+           occupied, '[2044-01-15 08:05:00+00,2044-01-15 08:50:00+00)'::tstzrange, pre, post
     FROM ids CROSS JOIN LATERAL (VALUES (a),(b)) t(tenant)
-             CROSS JOIN LATERAL (VALUES ('court',court),('coach',coach)) r(kind,resource)
-    UNION ALL SELECT a,'fixture-d5-pause','court',court,'[2044-01-15 09:00:00+00,2044-01-15 09:30:00+00)' FROM ids
-    UNION ALL SELECT b,'fixture-d5-hold-companion','court',court,'[2044-01-15 18:00:00+00,2044-01-15 19:00:00+00)' FROM ids
+             CROSS JOIN LATERAL (VALUES
+               ('court',court,'[2044-01-15 08:00:00+00,2044-01-15 09:00:00+00)'::tstzrange,300,600),
+               ('coach',coach,'[2044-01-15 08:03:00+00,2044-01-15 08:53:00+00)'::tstzrange,120,180)
+             ) r(kind,resource,occupied,pre,post)
+    UNION ALL SELECT a,'fixture-d5-pause','court',court,'[2044-01-15 09:00:00+00,2044-01-15 09:30:00+00)',
+                     '[2044-01-15 09:00:00+00,2044-01-15 09:30:00+00)',0,0 FROM ids
+    UNION ALL SELECT b,'fixture-d5-hold-companion','court',court,'[2044-01-15 18:00:00+00,2044-01-15 19:00:00+00)',
+                     '[2044-01-15 18:00:00+00,2044-01-15 19:00:00+00)',0,0 FROM ids
 )
 SELECT jsonb_build_object('guards',
     NOT EXISTS (SELECT * FROM wanted EXCEPT ALL SELECT * FROM confirmed)
