@@ -13,7 +13,7 @@ from persistent_authority_proof import RESOLVER, DDL as READ_DDL, DATA as READ_D
 from persistent_move_proof import DDL as MOVE_DDL, SEED as MOVE_DATA, RECEIPT, EFFECTS
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_resolver_acl import bootstrap, require
-from joined_access_contract import profile_predicates, verify_joined_contract as check_joined
+from joined_access_contract import verify_joined_contract as check_joined
 from joined_restore import restore_joined, restore_profiles
 from probe_session_store import apply_sessions, fixture_roles as create_session_prerequisites
 from run_stand import ROOT, Database, clean_env
@@ -275,12 +275,11 @@ def exercise(db, contract, dotnet):
 def exercise_profiles(db, contract, dotnet):
     setup(db, profiles=True)
     check_coach_links(db)
-    predicates = profile_predicates(db)
     d2_sql = metadata(quoted_roles((*ACTORS, *PROFILE_ROLES)), profiles=True)
 
     def verify(cluster, *, restored=False, negative=False):
         check_joined(cluster, contract, d2_sql, valid_d2, negative=negative,
-                     restored=restored, predicates=predicates)
+                     restored=restored, profiles=True)
 
     verify(db, negative=True)
     require(manifest_matches(db, contract), "Effective grants/owner/RLS D2 не совпали с manifest v1.")

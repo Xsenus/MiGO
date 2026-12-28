@@ -36,35 +36,59 @@ VERSIONS = {
 }
 
 
-# Per-role policy names, targets and operation are independent expectations. The PG18
-# predicates are captured before any LOGIN and compared exactly, including after restore.
+# Expected pg_get_expr(..., false) on PG18. Keep these separate from the SQL installed
+# by the fixture. Even the first comparison, before LOGIN, must use the full conditions.
 PROFILE_TABLES = ("migo_d2_scope.client_admission", "migo_d2_scope.coach_admission",
                   "migo_d2_scope.booking_coach")
 
 
-def profile_predicates(db):
-    catalog = json.loads(bootstrap(db, "D2 profile policy baseline", c6.metadata_sql()))
-    required = {}
-    common = ("migo_session_store.verified_session", "migo_session_store.membership_admission",
-              "migo_c1_read.tenant_state", "migo_c1_read.venue_calendar_projection", "migo_c1_read.booking")
-    for profile, extra in (("client", PROFILE_TABLES[:1]), ("coach", PROFILE_TABLES[1:])):
-        for table in (*common, *extra):
-            required[(table, "d2_" + profile)] = ["migo_d2_" + profile + "_reader"]
-    predicates = []
-    for row in catalog["policies"]:
-        table, name, command, permissive, roles, condition, check = row
-        if name not in ("d2_client", "d2_coach"):
-            continue
-        require((table, name) in required and required.pop((table, name)) == roles
-                and command == "r" and permissive is True
-                and check is None and isinstance(condition, str) and "migo_catalog.tenant_scope()" in condition,
-                "Unexpected D2 read policy.")
-        predicates.append(row)
-    require(not required, "Missing D2 profile policy.")
-    return predicates
+def profile_predicates():
+    tenant = "(tenant_id = migo_catalog.tenant_scope())"
+    subject = "(account_id = migo_session_store.scope_uuid('migo.session_subject_id'::text))"
+    session = "(session_id = migo_session_store.scope_uuid('migo.d2_session_id'::text))"
+    admission = (
+        f"({tenant} AND {subject} AND (revoked_at IS NULL) AND "
+        "((tenant_id, account_id, admission_id) IN ( SELECT s.tenant_id,\n    s.account_id,\n    s.admission_id\n"
+        "   FROM ((migo_session_store.verified_session s\n"
+        "     JOIN migo_session_store.membership_admission m USING (tenant_id, account_id, admission_id))\n"
+        "     JOIN migo_c1_read.tenant_state t USING (tenant_id))\n"
+        "  WHERE (t.enabled AND (m.revoked_at IS NULL) AND (s.revoked_at IS NULL) AND (m.admitted_at <= s.starts_at)"
+        " AND (s.starts_at <= statement_timestamp()) AND (statement_timestamp() < s.expires_at)))))"
+    )
+    common = {
+        "migo_session_store.verified_session": f"({tenant} AND {subject} AND {session})",
+        "migo_session_store.membership_admission": f"({tenant} AND {subject})",
+        "migo_c1_read.tenant_state": tenant,
+    }
+    client = {
+        **common, "migo_d2_scope.client_admission": admission,
+        "migo_c1_read.venue_calendar_projection": (
+            f"({tenant} AND ((tenant_id, venue_id) IN ( SELECT c.tenant_id,\n"
+            "    c.venue_id\n   FROM migo_d2_scope.client_admission c)))"),
+        "migo_c1_read.booking": (
+            f"({tenant} AND ((tenant_id, venue_id, client_id) IN ( SELECT c.tenant_id,\n"
+            "    c.venue_id,\n    c.client_id\n   FROM migo_d2_scope.client_admission c)))"),
+    }
+    coach = {
+        **common, "migo_d2_scope.coach_admission": admission,
+        "migo_c1_read.venue_calendar_projection": (
+            f"({tenant} AND ((tenant_id, venue_id) IN ( SELECT coach_admission.tenant_id,\n"
+            "    coach_admission.venue_id\n   FROM migo_d2_scope.coach_admission)))"),
+        "migo_d2_scope.booking_coach": (
+            f"({tenant} AND ((tenant_id, venue_id, coach_id) IN ( SELECT coach_admission.tenant_id,\n"
+            "    coach_admission.venue_id,\n    coach_admission.coach_id\n   FROM migo_d2_scope.coach_admission)))"),
+        "migo_c1_read.booking": (
+            f"({tenant} AND ( SELECT true\n   FROM migo_d2_scope.booking_coach c\n"
+            "  WHERE ((c.tenant_id = booking.tenant_id) AND (c.venue_id = booking.venue_id) AND (c.id = booking.id))))"),
+    }
+    return sorted(
+        [table, "d2_" + profile, "r", True, ["migo_d2_" + profile + "_reader"], condition, None]
+        for profile, rules in (("client", client), ("coach", coach))
+        for table, condition in rules.items()
+    )
 
 
-def joined_metadata(base, contract, predicates=None):
+def joined_metadata(base, contract, *, profiles=False):
     """C6 plus the exact D1/D2 policies and the sole function with a separate owner."""
     result = c6.expected_metadata(base)
     result["schemas"].update(dict.fromkeys(
@@ -101,11 +125,11 @@ def joined_metadata(base, contract, predicates=None):
     policy("migo_c3_receipt.move_receipt", "d2_receipt", writers, expr["receipt"])
     for table in ("audit_transition", "outbox_event"):
         policy("migo_c7_effect." + table, "d2_effect", writers, expr["effect"])
-    if predicates is not None:
+    if profiles:
         result["rls"].extend(PROFILE_TABLES)
         for table in PROFILE_TABLES:
             policy(table, "owner_tenant", ["migo_owner"], tenant)
-        result["policies"].extend(predicates)
+        result["policies"].extend(profile_predicates())
     result["rls"].sort()
     result["policies"].sort()
     return result
@@ -130,10 +154,14 @@ CONTROLS = (
 PROFILE_CONTROLS = (
     ("policies", "ALTER POLICY d2_client ON migo_c1_read.booking USING (true);"),
     ("policies", "ALTER POLICY d2_coach ON migo_d2_scope.booking_coach USING (true);"),
+    ("policies", "ALTER POLICY d2_client ON migo_session_store.verified_session "
+                 "USING (tenant_id=migo_catalog.tenant_scope() "
+                 "AND account_id=migo_session_store.scope_uuid('migo.session_subject_id'));"),
+    ("policies", "ALTER POLICY d2_coach ON migo_c1_read.booking USING (tenant_id=migo_catalog.tenant_scope());"),
 )
 
 
-def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored=False, predicates=None):
+def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored=False, profiles=False):
     base = json.loads(c6.MANIFEST.read_text(encoding="utf-8"))
     require(base["version"] == 2 and base["database"] == "migo_stand"
             and base["postgresMajor"] == contract["postgresMajor"] == 18, "Unsupported joined stand manifest.")
@@ -149,7 +177,7 @@ def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored
     expected_acl = {p for p in permissions if p[1] != "database" or p[0] == "migo_api"}
     effective = c6.EFFECTIVE.read_text(encoding="utf-8").replace(
         "__ACTORS__", c6.quoted_roles([*actors, "migo_migrator"]))
-    expected_objects = joined_metadata(base, contract, predicates)
+    expected_objects = joined_metadata(base, contract, profiles=profiles)
 
     def verify(mutation=""):
         rows = bootstrap(db, "D2 joined contract", f"""
@@ -176,7 +204,7 @@ def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored
 
     verify()
     if negative:
-        controls = CONTROLS if predicates is None else PROFILE_CONTROLS
+        controls = PROFILE_CONTROLS if profiles else CONTROLS
         for category, mutation in controls:
             try:
                 verify(mutation)
