@@ -93,6 +93,35 @@ def check_manifest(db, contract, *, drift=""):
                 """) == "t")
 
 
+def lookup_after_exit(db, dotnet, resolver, writer):
+    # The first .NET driver has exited. Verify this on the original disposable PG18,
+    # before the temporary logins are closed. No application login on the restored copy.
+    def require_disconnected():
+        require(bootstrap(db, "D4 process boundary", f"""
+            SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({quoted_roles(ACTORS)}));
+            """) == "t", "D4: unexpected connection at the lookup process boundary.")
+
+    require_disconnected()
+    before = recovery_snapshot(db)
+    verify_recovery(before)
+    matches = [r for r in before["migo_d4_confirm.receipt"]
+               if r.get("tenant_id") == "10000000-0000-0000-0000-000000000002"
+               and r.get("principal_id") == "30000000-0000-0000-0000-000000000006"
+               and r.get("venue_id") == "20000000-0000-0000-0000-000000000001"
+               and r.get("command_key") == "fixture-d4-shared-key"]
+    require(len(matches) == 1, "D4: missing or ambiguous B receipt before restart.")
+    expected = " ".join(matches[0][key] for key in ("venue_id", "booking_id", "snapshot_id")) + "\n"
+    child = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--lookup-durable-booking", db.socket],
+                           cwd=ROOT, env=db.env, input=f"{resolver}\n{writer}\n",
+                           text=True, capture_output=True, timeout=14)
+    require(child.returncode == 0 and not child.stderr and child.stdout == expected,
+            "D4: independent process did not recover the precise B receipt.")
+    require_disconnected()
+    verify_recovery(recovery_snapshot(db), before)
+    print("Confirm D4: independent process after exit, exact B receipt, revoked A denied, "
+          "13 tables unchanged, no shared backend.", flush=True)
+
+
 def run(db, dotnet, contract):
     roles = quoted_roles(ACTORS)
     passwords = [secrets.token_hex(24) for _ in ACTORS]
@@ -110,6 +139,7 @@ def run(db, dotnet, contract):
                 and sum(line.startswith("Confirm D4: independent COMMIT before TCP RST,") for line in facts)==1,
                 f"D4 runtime не подтверждён (код {got.returncode}): {info}")
         print("\n".join(facts), flush=True)
+        lookup_after_exit(db, dotnet, passwords[0], passwords[1])
     finally:
         bootstrap(db, "закрытие только временных D4 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
