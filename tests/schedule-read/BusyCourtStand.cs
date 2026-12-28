@@ -177,7 +177,9 @@ internal static partial class BusyCourtProof
                 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal), "temporary cluster");
         }
 
+        if (socket is not null) stage = "private socket";
         await using var owner = await Open(bootstrap, secret);
+        stage = "temporary directory";
         await CheckDirectory(owner);
         await using var observer = await Open(bootstrap, secret);
         if (socket is null) await SetupWindowsAsync(owner, ct);

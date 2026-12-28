@@ -15,6 +15,20 @@ def report():
 
 
 class MigratedCourtTests(unittest.TestCase):
+    def test_only_known_diagnostics_reach_ci(self):
+        def message(value, code=1):
+            result = subprocess.CompletedProcess([], code, "test-sentinel", value)
+            return linux.child_failure(result)
+
+        self.assertEqual("catalog (42501/12)", message("Busy court failed at catalog (42501/12)\n"))
+        self.assertEqual("private socket (cluster identity)",
+                         message("Busy court failed at private socket (cluster identity)"))
+        for raw in ("test-sentinel", "Busy court failed at test-sentinel (unexpected decision)",
+                    "Busy court failed at catalog (test-sentinel)", "Busy court failed at catalog (42501/12)\ntest-sentinel"):
+            for code in (1, 2, 3):
+                with self.subTest(code=code):
+                    self.assertNotIn("test-sentinel", message(raw, code))
+
     def test_driver_teardown_is_distinct_from_cluster_cleanup(self):
         check_report(report(), migrated=True)
         with self.assertRaises(RuntimeError):
