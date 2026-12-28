@@ -26,15 +26,13 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
     internal async ValueTask<EffectiveAvailability> EvaluateAsync(Guid tenant, ConfirmBookingCommand command,
         PostgresVenueAuthority.ConfirmStamp authority, Guid session, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        if (command.PaddedWindows() is not { } windows)
+            return new(AvailabilityDecision.Unavailable);
+
         long? revision = null;
-        foreach (var resource in command.Coach is { } coach ? new[] { command.Court, coach } : [command.Court])
+        foreach (var resource in windows.Coach is { } coach ? new[] { windows.Court, coach } : [windows.Court])
         {
-            var start = command.Start.ToUniversalTime();
-            var end = command.End.ToUniversalTime();
-            if (start.Ticks < resource.Before * TimeSpan.TicksPerSecond ||
-                end.Ticks > DateTime.MaxValue.Ticks - resource.After * TimeSpan.TicksPerSecond)
-                return new(AvailabilityDecision.Unavailable);
-            var window = new ScheduleWindow(start.AddSeconds(-resource.Before), end.AddSeconds(resource.After));
             var scoped = new CanonicalResource(tenant, resource.Id);
             var loaded = await LoadAsync(tenant, command.Venue, resource.Id, ct);
             if (loaded is not { } facts || revision is long previous && previous != facts.Revision)
@@ -43,7 +41,7 @@ internal sealed class PostgresEffectiveAvailability(NpgsqlConnection c, NpgsqlTr
 
             // Движок, приоритеты и [) 102-02 неизменны. Для пары должны пройти оба полных padded окна.
             var gate = new AvailabilityGate(new BookingLedger(c, tx, facts.Revision, authority, session));
-            var result = await gate.EvaluateAsync(facts.Policy, scoped, window, ct);
+            var result = await gate.EvaluateAsync(facts.Policy, scoped, resource.Time, ct);
             if (result != AvailabilityDecision.Eligible)
                 return new(result);
         }
