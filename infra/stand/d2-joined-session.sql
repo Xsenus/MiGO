@@ -45,6 +45,11 @@ CREATE POLICY d2_tenant_read ON migo_c1_read.booking FOR SELECT TO migo_d2_reade
 CREATE POLICY d2_tenant_write ON migo_c1_read.booking FOR UPDATE TO migo_d2_writer
     USING (tenant_id=migo_catalog.tenant_scope()) WITH CHECK (tenant_id=migo_catalog.tenant_scope());
 
+-- Для актуального окна сначала отсекаем завершённую историю конкретной площадки.
+-- Оставляем обе границы в ключе, включая брони, начавшиеся до окна.
+CREATE INDEX d2_booking_calendar_window
+    ON migo_c1_read.booking (tenant_id, venue_id, ends_at, starts_at);
+
 GRANT SELECT (tenant_id,enabled,revision) ON migo_c1_read.tenant_state TO migo_d2_reader,migo_d2_writer;
 GRANT SELECT (tenant_id,account_id,venue_id,active,move_allowed,revision)
     ON migo_c1_read.venue_grant TO migo_d2_reader,migo_d2_writer;

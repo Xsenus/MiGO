@@ -1,10 +1,11 @@
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Schedule;
 using MiGO.Stand;
 using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
-internal static class JoinedDurableSessionProof
+internal static partial class JoinedDurableSessionProof
 {
     private static readonly Guid A = Id("10000000", 1);
     private static readonly Guid B = Id("10000000", 2);
@@ -29,7 +30,7 @@ internal static class JoinedDurableSessionProof
         var socket = StandSocket.Find(path);
         if (socket is null || !Console.IsInputRedirected)
             return 2;
-        var passwords = new string[5];
+        var passwords = new string[7];
         for (var i = 0; i < passwords.Length; i++)
         {
             var password = await Console.In.ReadLineAsync();
@@ -47,7 +48,9 @@ internal static class JoinedDurableSessionProof
             await using var reader = PersistentBookingMoveProof.Source(socket, "migo_d2_reader", passwords[1], proveNoReset: true);
             await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d2_writer", passwords[2], proveNoReset: true);
             await using var revoker = PersistentBookingMoveProof.Source(socket, "migo_d2_revoker_a", passwords[3]);
-            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[4], maxPool: 2);
+            await using var clientReader = PersistentBookingMoveProof.Source(socket, "migo_d2_client_reader", passwords[4], proveNoReset: true);
+            await using var coachReader = PersistentBookingMoveProof.Source(socket, "migo_d2_coach_reader", passwords[5], proveNoReset: true);
+            await using var control = PersistentBookingMoveProof.Source(socket, "migo_bootstrap", passwords[6], maxPool: 2);
             await using var observe = await control.OpenConnectionAsync(ct);
             await using var block = await control.OpenConnectionAsync(ct);
             await using var revoke = await revoker.OpenConnectionAsync(ct);
@@ -56,13 +59,30 @@ internal static class JoinedDurableSessionProof
             await PersistentBookingMoveProof.IdentityAsync(revoke, socket.Run, "migo_d2_revoker_a", ct);
             var readPid = await CleanAsync(reader, socket.Run, "migo_d2_reader", ct);
             var writePid = await CleanAsync(writer, socket.Run, "migo_d2_writer", ct);
-            Require(new[] { readPid, writePid, observe.ProcessID, block.ProcessID, revoke.ProcessID }.Distinct().Count() == 5,
-                "Не наблюдаются раздельные backend reader, writer, revoker, lock holder и независимой сверки.");
+            var clientPid = await CleanAsync(clientReader, socket.Run, "migo_d2_client_reader", ct);
+            var coachPid = await CleanAsync(coachReader, socket.Run, "migo_d2_coach_reader", ct);
+            var pids = new[] { readPid, writePid, clientPid, coachPid, observe.ProcessID, block.ProcessID, revoke.ProcessID };
+            Require(pids.Distinct().Count() == pids.Length,
+                "Не наблюдаются раздельные backend читателей, writer, revoker, lock holder и независимой сверки.");
             var ef = new StandEfBookingCas(collectEvidence: true);
             var read = new PostgresVenueBookingRead(resolver, reader, VenueSessionAuthority.Durable);
             var move = new PostgresVenueBookingMove(resolver, writer, ef, VenueSessionAuthority.Durable);
             var a = Scope(A, OldSession);
             var b = Scope(B, BSession);
+
+            stage = "расписание тренера D2, смена назначения и отзыв доступа";
+            await using (var second = PersistentBookingMoveProof.Source(socket, "migo_d2_coach_reader", passwords[5], proveNoReset: true))
+            await using (var third = PersistentBookingMoveProof.Source(socket, "migo_d2_coach_reader", passwords[5], proveNoReset: true))
+                await CheckCoachAsync(resolver, [coachReader, second, third], socket.Run, read,
+                    new PostgresVenueBookingRead(resolver, clientReader, VenueSessionAuthority.Durable),
+                    move, observe, block, coachPid, ct);
+            Require(await CleanAsync(coachReader, socket.Run, "migo_d2_coach_reader", ct) == coachPid,
+                "Не подтверждена очистка соединения тренера после чтения A/B.");
+
+            stage = "свои брони клиента D2 и отзыв связи";
+            await CheckClientAsync(resolver, clientReader, read, move, observe, block, clientPid, ct);
+            Require(await CleanAsync(clientReader, socket.Run, "migo_d2_client_reader", ct) == clientPid,
+                "Не подтверждена очистка клиентского подключения после чтения A/B.");
 
             stage = "A1/A2/B, права и первая запись";
             var outsideA2 = await SnapshotAsync(observe, A, A2, ct);
@@ -70,21 +90,62 @@ internal static class JoinedDurableSessionProof
             Require(outsideA2 == new Snapshot(Item3, 1, 0, 0, 0) && outsideB == new Snapshot(Item4, 1, 0, 0, 0) &&
                     await SnapshotAsync(observe, A, A1, ct) == new Snapshot(Item1, 1, 0, 0, 0),
                 "Не подтверждён исходный снимок обоих клубов и двух площадок.");
+            stage = "границы tenant и savepoint в D2";
+            await using (var readLease = await reader.OpenConnectionAsync(ct))
+            await using (var writeLease = await writer.OpenConnectionAsync(ct))
+            await using (var wrongTx = await writeLease.BeginTransactionAsync(ct))
+            {
+                Require(!await PostgresVenueAuthority.BindTenantAsync(readLease, wrongTx, A, ct),
+                    "Привязка приняла транзакцию другого соединения.");
+                await RequireCleanScopeAsync(readLease, null, ct);
+                await RequireCleanScopeAsync(writeLease, wrongTx, ct);
+            }
+            await CheckBindingAsync(reader, readPid, socket.Run, "migo_d2_reader", ct);
+            await CheckBindingAsync(writer, writePid, socket.Run, "migo_d2_writer", ct);
+
+            stage = "чтение A1/A2/B и первая запись";
             await ReadAsync(a, A1, true);
             await ReadAsync(a, A2, false);
             await ReadAsync(b, A1, true);
             await ReadAsync(Scope(B, OldSession), A1, false);
             Require(await LegacyActiveAsync(observe, B, ct), "Legacy-only контроль B должен быть положительным.");
             await ReadAsync(a with { RegisteredPublicId = "fixture-b" }, A1, false);
+            var invalidPage = await read.ReadListObservedAsync(a, A1, null, 1, ReadBookingState.Held, null, ct);
+            Require(invalidPage.Phase == PostgresReadPhase.InvalidProjection && Denied(invalidPage.Response),
+                "Непредставимая дата в A1 должна блокировать даже отфильтрованную страницу.");
+            var day = new DateTimeOffset(2030, 1, 2, 0, 0, 0, TimeSpan.Zero);
+            var week = new ScheduleWindow(day, day + ScheduleReadLimits.WindowSpan);
+            var a1Page = await read.ReadWindowAsync(a, A1, week, 2, null, null, ct);
+            Require(a1Page is { Status: ScopedReadStatus.Found, Rows: [var firstRow, var secondRow], Next: null } &&
+                    firstRow == new BookingReadRow(Id("40000000", 1), new(day.AddHours(10), day.AddHours(11)), ReadBookingState.Confirmed) &&
+                    secondRow == (firstRow with { Id = Booking }) &&
+                    Denied(await read.ReadWindowAsync(a, A2, week, 2, null, null, ct)),
+                "За неделю нужны только две брони A1, без чужих A2/B и непредставимой даты за пределами окна.");
+            Require(Denied(await read.ReadListAsync(a, A2, 1, null, null, ct)) &&
+                    Denied(await read.ReadListAsync(Scope(B, OldSession), A1, 1, null, null, ct)) &&
+                    Denied(await read.ReadListAsync(a with { RegisteredPublicId = "fixture-b" }, A1, 1, null, null, ct)),
+                "Список требует действующей D2 сессии и точного клуба и площадки.");
             var first = Command(Item2, 1, "d2-initial");
             await MoveAsync(a, first with { Venue = A2, Item = Item3 }, VenueBookingMovePhase.FirstAccessDenied);
             await MoveAsync(Scope(B, OldSession), first, VenueBookingMovePhase.FirstAccessDenied);
             Require(ef.Started == 0, "Неавторизованные scope начали EF UPDATE.");
 
+            stage = "отмена перед COMMIT и новая попытка на другом backend";
+            await CheckCancellationAsync(resolver, writer, writePid, a, first, ct);
+            Require(await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid &&
+                    await SnapshotAsync(observe, A, A1, ct) == new Snapshot(Item1, 1, 0, 0, 0),
+                "Отмена перед COMMIT должна очистить контекст и откатить все четыре записи.");
+            writer.Clear();
+            var cancelledPid = writePid;
+            writePid = await CleanAsync(writer, socket.Run, "migo_d2_writer", ct);
+            Require(writePid != cancelledPid, "Для повтора нужен новый backend.");
             await MoveAsync(a, first, VenueBookingMovePhase.Committed);
             var baseline = new Snapshot(Item2, 2, 1, 1, 1);
-            Require(ef.Started == 1 && await SnapshotAsync(observe, A, A1, ct) == baseline,
-                "Первая авторизованная запись должна создать ровно один общий набор эффектов.");
+            Require(ef.Started == 1 && ef.LastEvidence?.Server.BackendPid == writePid &&
+                    await SnapshotAsync(observe, A, A1, ct) == baseline,
+                "Повтор на другом backend должен создать ровно один общий набор эффектов.");
+            Console.WriteLine("Joined session D2: reader and writer reject tenant changes; SQL error, savepoints, clean A to B pool reuse, cancellation and retry on a new backend verified.");
+            stage = "повтор и сверка подтверждённого переноса";
             await MoveAsync(a, first, VenueBookingMovePhase.Replayed);
             var currentReceipt = await move.ReconcileObservedAsync(a, first, ct);
             Require(currentReceipt is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Reconciled } &&
@@ -200,12 +261,26 @@ internal static class JoinedDurableSessionProof
                 "Запись перед отзывом должна создать ровно по одному durable эффекту, без replay DML.");
             Require(await SnapshotAsync(observe, A, A2, ct) == outsideA2 &&
                     await SnapshotAsync(observe, B, A1, ct) == outsideB, "Независимые A2/B изменены.");
+            stage = "страницы календаря D2, смена полномочий и данных";
+            var cursor = await CheckCalendarAsync(read, b, observe, block, readPid, ct);
             await ReadAsync(b, A1, true);
             await MoveAsync(b, Command(Item5, 1, "d2-other-club"), VenueBookingMovePhase.Committed);
+            Require(Denied(await read.ReadListAsync(b, A1, 1, null, cursor, ct)),
+                "После переноса нельзя продолжать выдачу из старой версии календаря.");
+            await CheckCalendarLimitAsync(read, b, block, ct);
+            stage = "календарь D2 на длинной истории";
+            await CheckCalendarHistoryAsync(read, b, block, reader, ct);
             Require(ef.Started == 4 && await SnapshotAsync(observe, B, A1, ct) == new Snapshot(Item5, 2, 1, 1, 1) &&
                     await CleanAsync(reader, socket.Run, "migo_d2_reader", ct) == readPid &&
                     await CleanAsync(writer, socket.Run, "migo_d2_writer", ct) == writePid,
                 "Контекст/физическое соединение A не должно загрязнить B и следующие leases.");
+            Console.WriteLine("Joined session D2: venue calendar pages, scoped cursors, invalid projection, concurrent disable and 256-row limit verified.");
+            Console.WriteLine("Joined session D2: calendar overlap before limit, window-bound cursors and 256/257 in-window candidates verified.");
+            Console.WriteLine("Joined session D2: 10000 historical bookings, two current rows and scoped window index verified.");
+            Console.WriteLine("Joined session D2: client-only RLS, own card and pages, binding revoke and reissue verified.");
+            Console.WriteLine("Joined session D2: coach-only RLS, venue schedule, reassignment and concurrent revoke verified.");
+            Console.WriteLine("Joined session D2: coach card, list and window avoid 1024 unrelated lessons in custom and generic plans.");
+            Console.WriteLine("Joined session D2: three simultaneous coach reads, dense 256/257 window, isolated revoke and clean reused backends verified.");
             Console.WriteLine("Joined session D2: fresh incarnation requires new scoped venue membership, no ABA; " +
                 "write-first observed before session revoke, exact A1/A2/B snapshots and reused clean backend.");
             Console.WriteLine("Joined session D2: EF, receipt, audit and outbox share one real pending PID/XID; " +
@@ -254,22 +329,128 @@ internal static class JoinedDurableSessionProof
         }
     }
 
+    private static async Task CheckCancellationAsync(NpgsqlDataSource resolver, NpgsqlDataSource writer,
+        int pid, VerifiedVenueCalendarContext context, VenueBookingMoveCommand command, CancellationToken ct)
+    {
+        var ef = new StandEfBookingCas(collectEvidence: true);
+        var move = new PostgresVenueBookingMove(resolver, writer, ef, VenueSessionAuthority.Durable);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            await move.MoveObservedAsync(context, command, caller.Token, (pending, _) =>
+            {
+                Require(pending.BackendPid == pid && ef.LastEvidence is { Affected: 1 } evidence &&
+                        evidence.Server == pending, "Отмена требует общей незавершённой EF/raw транзакции.");
+                caller.Cancel();
+                return ValueTask.CompletedTask;
+            });
+            throw new ProofFailure("Ожидалась отмена вызывающей стороны до COMMIT.");
+        }
+        catch (OperationCanceledException ex) when (ex.CancellationToken == caller.Token &&
+                                                   caller.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // Подтверждена отмена вызывающей стороны, а не истечение срока пробы.
+        }
+    }
+
+    private static async Task CheckBindingAsync(NpgsqlDataSource source, int pid, string run, string role, CancellationToken ct)
+    {
+        const VenueSessionAuthority durable = VenueSessionAuthority.Durable;
+        var a = new StandAccountScope(A, Account);
+        var b = new StandAccountScope(B, Account);
+        await using (var c = await source.OpenConnectionAsync(ct))
+        await using (var attempt = await PostgresAccessAttempt.BeginAsync(c, a, durable, ct))
+        {
+            var tx = attempt.Transaction;
+            Require(c.ProcessID == pid, "Изменился backend до проверки контекста.");
+            await tx.SaveAsync("before_scope", ct);
+            Require(await attempt.BindAsync(a, ct),
+                "Не задан контекст A.");
+            Require(!await PostgresVenueAuthority.BindAccessScopeAsync(c, tx, new(B, Id("30000000", 7)), durable, ct) &&
+                    !await PostgresVenueAuthority.BindTenantAsync(c, tx, B, ct),
+                "Нельзя менять клуб внутри транзакции.");
+            await CheckVisibleSessionAsync(c, tx, A, OldSession, ct);
+
+            await tx.SaveAsync("after_scope", ct);
+            await using var error = new NpgsqlCommand("SELECT 1 / 0", c, tx);
+            try
+            {
+                await error.ExecuteScalarAsync(ct);
+                throw new ProofFailure("Не воспроизведена ошибка SQL после установки контекста.");
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DivisionByZero)
+            {
+                await tx.RollbackAsync("after_scope", ct);
+            }
+            Require(!await PostgresVenueAuthority.BindTenantAsync(c, tx, B, ct) &&
+                    await attempt.BindAsync(a, ct),
+                "После отката к установленному контексту допустим только прежний клуб.");
+            await CheckVisibleSessionAsync(c, tx, A, OldSession, ct);
+
+            await tx.RollbackAsync("before_scope", ct);
+            await RequireCleanScopeAsync(c, tx, ct);
+            Require(!await attempt.BindAsync(b, ct) &&
+                    !await attempt.BindAsync(new(A, Id("30000000", 7)), ct),
+                "Потеря LOCAL не разрешает менять клуб или пользователя попытки.");
+            await RequireCleanScopeAsync(c, tx, ct);
+            Require(await attempt.BindAsync(a, ct), "Не восстановлен исходный контекст A.");
+            await CheckVisibleSessionAsync(c, tx, A, OldSession, ct);
+            await tx.RollbackAsync(ct);
+        }
+        Require(await CleanAsync(source, run, role, ct) == pid, "Соединение после отката заменено.");
+        await using (var c = await source.OpenConnectionAsync(ct))
+        await using (var attempt = await PostgresAccessAttempt.BeginAsync(c, b, durable, ct))
+        {
+            var tx = attempt.Transaction;
+            Require(c.ProcessID == pid &&
+                    !await PostgresVenueAuthority.BindAccessScopeAsync(c, tx, a, (VenueSessionAuthority)0, ct) &&
+                    !await PostgresVenueAuthority.BindAccessScopeAsync(c, tx, new(A, Guid.Empty), durable, ct) &&
+                    !await PostgresVenueAuthority.BindTenantAsync(c, tx, Guid.Empty, ct),
+                "Некорректный контекст должен отклоняться до привязки.");
+            await RequireCleanScopeAsync(c, tx, ct);
+            Require(await attempt.BindAsync(b, ct),
+                "Новая транзакция на том же backend не получила контекст B.");
+            await CheckVisibleSessionAsync(c, tx, B, BSession, ct);
+            await tx.CommitAsync(ct);
+        }
+        Require(await CleanAsync(source, run, role, ct) == pid, "Соединение после COMMIT заменено.");
+    }
+
+    private static async Task CheckVisibleSessionAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid tenant,
+        Guid session, CancellationToken ct)
+    {
+        await using var q = new NpgsqlCommand("""
+            SELECT count(*) = 1 AND bool_and(tenant_id = @tenant AND account_id = @account AND session_id = @session)
+            FROM migo_session_store.verified_session
+            """, c, tx);
+        q.Parameters.AddWithValue("tenant", tenant);
+        q.Parameters.AddWithValue("account", Account);
+        q.Parameters.AddWithValue("session", session);
+        Require(await q.ExecuteScalarAsync(ct) is true, "RLS должна показывать ровно свою сессию.");
+    }
+
     private static async Task<int> CleanAsync(NpgsqlDataSource source, string run, string role, CancellationToken ct)
     {
         await using var c = await source.OpenConnectionAsync(ct);
         await PersistentBookingMoveProof.IdentityAsync(c, run, role, ct);
+        await RequireCleanScopeAsync(c, null, ct);
+        return c.ProcessID;
+    }
+
+    private static async Task RequireCleanScopeAsync(NpgsqlConnection c, NpgsqlTransaction? tx, CancellationToken ct)
+    {
         await using var q = new NpgsqlCommand("""
             SELECT NULLIF(current_setting('migo.tenant_id',true),'') IS NULL
                AND NULLIF(current_setting('migo.session_subject_id',true),'') IS NULL
+               AND NULLIF(current_setting('migo.d2_session_id',true),'') IS NULL
                AND NULLIF(current_setting('migo.c3_principal_id',true),'') IS NULL
                AND NULLIF(current_setting('migo.c3_venue_id',true),'') IS NULL
                AND NOT EXISTS (SELECT FROM migo_session_store.verified_session)
                AND NOT EXISTS (SELECT FROM migo_c1_read.booking)
                AND NOT has_any_column_privilege('migo_c1_read.session','SELECT')
                AND NOT has_any_column_privilege('migo_c1_read.membership','SELECT')
-            """, c);
+            """, c, tx);
         Require(await q.ExecuteScalarAsync(ct) is true, "Не подтверждено отсутствие legacy доступа или очистка LOCAL scope.");
-        return c.ProcessID;
     }
 
     private static async Task<bool> RevokeAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid tenant,
@@ -365,11 +546,11 @@ internal static class JoinedDurableSessionProof
         await tx.CommitAsync(ct);
     }
 
-    private static async Task SetControlScopeAsync(NpgsqlConnection control, NpgsqlTransaction tx, CancellationToken ct)
+    private static async Task SetControlScopeAsync(NpgsqlConnection control, NpgsqlTransaction tx, CancellationToken ct, Guid? tenant = null)
     {
         await using (var set = new NpgsqlCommand("SET LOCAL ROLE migo_owner", control, tx))
             await set.ExecuteNonQueryAsync(ct);
-        Require(await PostgresVenueAuthority.BindTenantAsync(control, tx, A, ct), "Нет fixture scope.");
+        Require(await PostgresVenueAuthority.BindTenantAsync(control, tx, tenant ?? A, ct), "Нет fixture scope.");
         await using var gate = new NpgsqlCommand("SELECT migo_c2_gate.lock_current_tenant()", control, tx);
         Require(await gate.ExecuteScalarAsync(ct) is true, "Fixture issuer обязан взять тот же lock.");
     }
