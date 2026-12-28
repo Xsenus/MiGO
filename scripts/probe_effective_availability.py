@@ -8,6 +8,7 @@ import signal
 import subprocess
 import tempfile
 
+import confirm_effects
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_confirm import MANIFEST as D4_CONTRACT, WRITER, check_manifest, migrate as verify_confirm_profile, setup_d4_writer, verify_migrations
@@ -92,7 +93,9 @@ def run(db,dotnet,contract,d4):
         parity=[line for line in got.stdout.splitlines() if line.startswith("D5 parity C3B2A: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)==4 and len(parity)==1,f"D5 runtime не подтверждён (код {got.returncode}): {info}")
+        require(got.returncode==0 and len(facts)==5 and len(parity)==1
+                and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
+                        for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
         print("\n".join([*facts,*parity]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
@@ -166,7 +169,13 @@ def main():
                     "GRANT SELECT (booking_id) ON migo_booking.allocation TO migo_d5_reader_guard;")
                     and effective(db,contract,d4),"Точные D5 definer/overlay grants или fail-closed drift не подтверждены.")
                 print("Availability D5: exact D4 extension/NOLOGIN manifest, unwanted occupancy booking ID grant rejected.",flush=True)
+                # Ordinary D4 confirmations only. Do not install this in any enrolled hold profile.
+                confirm_effects.install(db)
+                require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8")))
+                        and effective(db,contract,d4), "D4 recorder changed D2 or D5 grants.")
                 run(db,args.dotnet,contract,d4)
+                confirm_effects.check_recorder(db)
+                confirm_effects.check_source(db, with_availability=True)
         require(not location.exists(),"Временный D5 кластер не удалён.")
         print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:
