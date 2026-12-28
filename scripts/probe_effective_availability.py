@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 import confirm_effects
+import probe_booking_confirm as confirmation
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_confirm import MANIFEST as D4_CONTRACT, WRITER, check_manifest, migrate as verify_confirm_profile, setup_d4_writer, verify_migrations
@@ -108,6 +109,80 @@ def run(db,dotnet,contract,d4):
             """)=="t" and effective(db,contract,d4),"Остались D5 LOGIN/backend или отличается ACL.")
 
 
+# The D5 fixture adds 257 synthetic capacity pairs and one expired reservation
+# without receipts, in addition to the four audited confirmations.
+RECOVERY_TABLES = {
+    **confirmation.RECOVERY_TABLES,
+    "migo_booking.booking": 262,
+    "migo_booking.booking_snapshot": 262,
+    "migo_booking.snapshot_requirement": 521,
+    "migo_booking.allocation": 521,
+    "migo_d4_confirm.receipt": 4,
+    confirm_effects.AUDIT: 4,
+    confirm_effects.OUTBOX: 4,
+    "migo_catalog.tenant": None,
+    "migo_catalog.venue": None,
+    "migo_catalog.resource": None,
+    "migo_catalog.resource_venue": None,
+    "migo_d5_availability.edition": 21,
+    "migo_d5_availability.publication": 21,
+    "migo_d5_availability.resource_scope": 41,
+    "migo_d5_availability.effective_window": 327,
+    HISTORY: 1,
+}
+
+
+def recovery_snapshot(db):
+    graph = (ROOT / "infra/stand/d5-recovery.sql").read_text(encoding="utf-8")
+    return json.loads(bootstrap(db, "D5 snapshot", confirmation.snapshot_sql(RECOVERY_TABLES, graph)))
+
+
+def verify_recovery(data, expected=None):
+    def uid(family, number):
+        return f"{family}0000000-0000-0000-0000-{number:012}"
+
+    require(isinstance(data, dict) and data.keys() == RECOVERY_TABLES.keys() | {"guards"}
+            and data["guards"] is True, "D5: failed schedule, access or booking guard.")
+    for name, count in RECOVERY_TABLES.items():
+        rows = data[name]
+        require(isinstance(rows, list) and rows and (count is None or len(rows) == count)
+                and all(isinstance(row, dict) and row for row in rows), "D5: missing recovery rows.")
+
+    revisions = {(uid(1, tenant), uid(2, site), revision)
+                 for tenant, site, last in ((1, 1, 6), (1, 2, 12), (2, 1, 3))
+                 for revision in range(1, last+1)}
+    publications = data["migo_d5_availability.publication"]
+    require(all(type(row.get("revision")) is int for row in publications)
+            and {(row.get("tenant_id"), row.get("venue_id"), row["revision"]) for row in publications} == revisions,
+            "D5: incomplete publication history.")
+    keys = {(uid(1, tenant), uid(2, 1), "fixture-d5-" + name) for tenant, name in (
+        (1, "confirmed"), (1, "pause"), (2, "confirmed"), (2, "hold-companion"))}
+    require({(row.get("tenant_id"), row.get("venue_id"), row.get("command_key"))
+             for row in data["migo_d4_confirm.receipt"]} == keys, "D5: wrong receipt scope or intent.")
+    confirm_effects.verify_pairs(data)
+    if expected is not None:
+        require(json.dumps(data, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                "D5: restored or original values changed.")
+
+
+def restore_availability(source, contract, d4):
+    d2 = json.loads(D2_CONTRACT.read_text(encoding="utf-8"))
+    roles = confirmation.recovery_roles(d2)
+    roles["offlineRoles"].append(GUARD)
+
+    def inspect(db, expected):
+        # D5 adds scoped rights to the D4 writer. Check the exact union, never the D4-only grants.
+        require(effective(db, contract, d4), "D5: unexpected writer or reader permissions.")
+        data = recovery_snapshot(db)
+        verify_recovery(data, expected)
+        return data
+
+    confirmation.restore_closed(source, roles, d2, inspect)
+    print("Availability recovery D5: 21 editions, 41 resource scopes, 327 windows, 4 receipt/audit/outbox sets. "
+          "Two revoked sessions and one released allocation preserved. No application login on the restored PG18. "
+          "Separate copy and archive removed.", flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
@@ -176,6 +251,7 @@ def main():
                 run(db,args.dotnet,contract,d4)
                 confirm_effects.check_recorder(db)
                 confirm_effects.check_source(db, with_availability=True)
+                restore_availability(db,contract,d4)
         require(not location.exists(),"Временный D5 кластер не удалён.")
         print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:

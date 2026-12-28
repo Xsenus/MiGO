@@ -179,15 +179,20 @@ RECOVERY_TABLES = {
 
 def recovery_snapshot(db):
     graph = (ROOT / "infra/stand/d4-recovery.sql").read_text(encoding="utf-8")
+    return json.loads(bootstrap(db, "D4 snapshot", snapshot_sql(RECOVERY_TABLES, graph)))
+
+
+def snapshot_sql(tables, graph):
+    # Both callers supply only script constants. No row contents reach the log.
     fields = ",\n".join(
         f"'{name}', (SELECT jsonb_agg(to_jsonb(row_data) ORDER BY to_jsonb(row_data)) FROM {name} row_data)"
-        for name in RECOVERY_TABLES)
-    return json.loads(bootstrap(db, "D4 snapshot", f"""
+        for name in tables)
+    return f"""
         BEGIN READ ONLY;
         SET LOCAL TIME ZONE 'UTC';
         SELECT ({graph}) || jsonb_build_object({fields});
         ROLLBACK;
-        """))
+        """
 
 
 def verify_recovery(actual, expected=None):
@@ -235,10 +240,9 @@ def validate_archive(archive):
             "Invalid D4 archive.")
 
 
-def restore_confirm(source, contract):
+def restore_closed(source, roles, d2, inspect):
+    """Same offline restore procedure for ordinary D4 alone and D4 with D5."""
     marker = cluster_marker(source)
-    d2 = json.loads(D2_CONTRACT.read_text(encoding="utf-8"))
-    roles = recovery_roles(d2)
 
     def verify(db, *, restored, expected=None):
         c6.check_roles(db, roles, [] if restored else ["migo_api"])
@@ -248,11 +252,9 @@ def restore_confirm(source, contract):
                 AND NOT EXISTS (SELECT FROM pg_authid WHERE rolname NOT IN ('migo_bootstrap',{names})
                                 AND left(rolname,3)<>'pg_');
             """, database="postgres") == "t", "D4: unexpected role or live backend.")
-        require(manifest_matches(db, d2) and check_manifest(db, contract), "D4: unexpected D2 or D4 permissions.")
+        require(manifest_matches(db, d2), "D4: unexpected D2 permissions.")
         confirm_effects.check_recorder(db)
-        data = recovery_snapshot(db)
-        verify_recovery(data, expected)
-        return data
+        return inspect(db, expected)
 
     before = verify(source, restored=False)
     with tempfile.TemporaryDirectory(prefix="migo-stand-") as directory:
@@ -270,6 +272,18 @@ def restore_confirm(source, contract):
             verify(target, restored=True, expected=before)
         verify(source, restored=False, expected=before)
     require(not root.exists(), "D4: archive or copy remained.")
+
+
+def restore_confirm(source, contract):
+    d2 = json.loads(D2_CONTRACT.read_text(encoding="utf-8"))
+
+    def inspect(db, expected):
+        require(check_manifest(db, contract), "D4: unexpected D4 permissions.")
+        data = recovery_snapshot(db)
+        verify_recovery(data, expected)
+        return data
+
+    restore_closed(source, recovery_roles(d2), d2, inspect)
     print("Confirm recovery D4: 3 receipts, 5 allocations, 3 audit/outbox pairs, A1/A2/B1, revoked session and permission preserved. "
           "No application login on the restored PG18. Separate copy and archive removed.", flush=True)
 

@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import probe_booking_confirm as d4
+import probe_effective_availability as d5
 
 
 def uid(family, number):
@@ -242,3 +243,103 @@ class ConfirmRecoveryTest(TestCase):
             with self.subTest(error=error, count=len(results)), self.assertRaises(error):
                 d4.restore_confirm(self.source, {})
             self.message.assert_not_called()
+
+
+class AvailabilityRecoveryTest(TestCase):
+    def setUp(self):
+        self.data = {name: [{"version": 1}] * (total or 1) for name, total in d5.RECOVERY_TABLES.items()}
+        self.data["guards"] = True
+        self.data["migo_d5_availability.publication"] = [
+            {"tenant_id": uid(1, tenant), "venue_id": uid(2, site), "revision": revision}
+            for tenant, site, last in ((1, 1, 6), (1, 2, 12), (2, 1, 3)) for revision in range(1, last+1)
+        ]
+        rows = [
+            {"tenant_id": uid(1, i//2+1), "venue_id": uid(2, 1), "booking_id": uid(4, i), "snapshot_id": uid(5, i)}
+            for i in range(4)
+        ]
+        self.data["migo_d4_confirm.receipt"] = [
+            {**row, "operation": "confirm_booking", "command_key": key} for row, key in zip(rows, (
+                "fixture-d5-confirmed", "fixture-d5-pause", "fixture-d5-confirmed", "fixture-d5-hold-companion"
+            ), strict=True)
+        ]
+        for table in (d4.confirm_effects.AUDIT, d4.confirm_effects.OUTBOX):
+            self.data[table] = [{**row, "recorded_at": "2042-01-01T10:00:00+00:00",
+                                 "event_kind": "booking.confirmed", "event_version": 1} for row in rows]
+
+    def test_exact_snapshot_and_closed_observer(self):
+        with patch.object(d5, "bootstrap", return_value=json.dumps(self.data)) as sql:
+            snapshot = d5.recovery_snapshot(object())
+        d5.verify_recovery(snapshot, deepcopy(self.data))
+        query = sql.call_args.args[2].strip()
+        self.assertTrue(query.startswith("BEGIN READ ONLY;") and query.endswith("ROLLBACK;"))
+        self.assertNotIn("SET ROLE", query)
+        for name in self.data.keys() - {"guards"}:
+            self.assertIn("FROM " + name, query)
+
+    def test_reject_incomplete_source_and_missing_guards(self):
+        for name in self.data:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                if name == "guards":
+                    data[name] = 1
+                else:
+                    data[name].pop()
+                d5.verify_recovery(data)
+
+    def test_reject_replaced_revision_or_confirmation_even_before_dump(self):
+        for table, field, value in (
+                ("migo_d5_availability.publication", "revision", True),
+                ("migo_d5_availability.publication", "revision", 2),
+                ("migo_d5_availability.publication", "tenant_id", uid(1, 2)),
+                ("migo_d4_confirm.receipt", "command_key", "fixture-d5-hold-companion"),
+                (d4.confirm_effects.AUDIT, "booking_id", uid(4, 2)),
+                (d4.confirm_effects.OUTBOX, "recorded_at", "2042-01-01T10:00:00.000001+00:00")):
+            with self.subTest(table=table, field=field), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data[table][0][field] = value
+                d5.verify_recovery(data)
+
+    def test_equal_counts_cannot_hide_changes_in_any_table(self):
+        for name in self.data.keys() - {"guards"}:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data[name][0] = {**data[name][0], "changed": False}
+                d5.verify_recovery(data, self.data)
+
+    def test_compare_three_images_and_report_only_after_cleanup(self):
+        source, copy = object(), object()
+        snapshot = self.enterContext(patch.object(d5, "recovery_snapshot", return_value=self.data))
+        overlay = self.enterContext(patch.object(d5, "effective", return_value=True))
+        output = self.enterContext(patch("builtins.print"))
+
+        def check_copy(db, roles, d2, inspect):
+            before = inspect(source, None)
+            self.assertIs(before, self.data)
+            inspect(copy, before)
+            inspect(source, before)
+            output.assert_not_called()
+
+        with patch.object(d4, "restore_closed", side_effect=check_copy):
+            d5.restore_availability(source, {}, {})
+        for check in (overlay, snapshot):
+            self.assertEqual([call.args[0] for call in check.call_args_list], [source, copy, source])
+        output.assert_called_once()
+        self.assertNotIn("fixture-d5-confirmed", str(output.call_args_list))
+
+    def test_only_d5_bridge_added_as_offline_role_and_overlay_rechecked(self):
+        source, copy = object(), object()
+        snapshot = self.enterContext(patch.object(d5, "recovery_snapshot", return_value=self.data))
+        overlay = self.enterContext(patch.object(d5, "effective", side_effect=[True, False]))
+        output = self.enterContext(patch("builtins.print"))
+
+        def check_copy(db, roles, d2, inspect):
+            self.assertIs(db, source)
+            base = d4.recovery_roles(d2)
+            self.assertEqual(roles, {**base, "offlineRoles": [*base["offlineRoles"], "migo_d5_reader_guard"]})
+            inspect(copy, inspect(source, None))
+
+        with patch.object(d4, "restore_closed", side_effect=check_copy), self.assertRaises(RuntimeError):
+            d5.restore_availability(source, {}, {})
+        self.assertEqual([call.args[0] for call in overlay.call_args_list], [source, copy])
+        snapshot.assert_called_once_with(source)
+        output.assert_not_called()
