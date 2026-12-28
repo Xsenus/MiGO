@@ -281,14 +281,29 @@ async function scenario(engine,width,index) {
     await expect(byCourt).toBeFocused();
     await p.keyboard.press("Shift+Tab");
     await expect(toggle).toBeFocused();
+    async function expectWeekSelection(open) {
+      await expect(dates.nth(3)).toBeChecked();
+      await expect(p.locator('input[name=date]:checked')).toHaveValue(dayCopy[3][0]);
+      await expect(slot("12:00",2)).toBeChecked();
+      await expect(p.locator("select[name=record-court]")).toHaveValue("2");
+      if (open) {
+        await expect(byCourt).toHaveValue("3");
+        await expect(byHour).toHaveValue("10:00");
+        await expect(rows.nth(3)).toContainText("10:00–11:00 · Корт 3");
+      }
+      assert.equal(requests.length,reads);
+      assert.deepEqual(writes,[]);
+    }
     // Exercise both native summary activation keys from the real Tab path.
     for (const [closeKey, openKey] of [["Space","Enter"], ["Enter","Space"]]) {
+      await expectWeekSelection(true);
       await p.keyboard.press(closeKey);
       await expect(week).toHaveJSProperty("open",false);
       await expect(toggle).toBeFocused();
       await expect(rows).toHaveCount(0);
       await expect(byCourt).toHaveCount(0);
       await expect(byHour).toHaveCount(0);
+      await expectWeekSelection(false);
       if (closeKey==="Space") await capture("folded");
       await p.keyboard.press(openKey);
       await expect(week).toHaveJSProperty("open",true);
@@ -299,14 +314,7 @@ async function scenario(engine,width,index) {
         await expect(time).toBeVisible();
         await expect(time).toHaveAttribute("datetime",iso);
       }
-      await expect(byCourt).toHaveValue("3");
-      await expect(byHour).toHaveValue("10:00");
-      await expect(rows.nth(3)).toContainText("10:00–11:00 · Корт 3");
-      await expect(dates.nth(3)).toBeChecked();
-      await expect(slot("12:00",2)).toBeChecked();
-      await expect(p.locator("select[name=record-court]")).toHaveValue("2");
-      assert.equal(requests.length,reads);
-      assert.deepEqual(writes,[]);
+      await expectWeekSelection(true);
       if (openKey==="Enter") await capture("reopened");
       await p.keyboard.press("Tab");
       await expect(byCourt).toBeFocused();
