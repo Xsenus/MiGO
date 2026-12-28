@@ -52,7 +52,7 @@ def child_failure(result):
             "bind synthetic scopes"}:
         stage = "measurement"
     if reason not in {
-            "cluster identity", "temporary cluster", "migration history", "invalid grants",
+            "cluster identity", "temporary cluster", "private socket directory", "migration history", "invalid grants",
             "undetected profile change", "unexpected direct permission", "read-only scope",
             "backend identity", "initial lease", "scalar", "unexpected decision", "assigned XID",
             "live locks", "LOCAL residue", "post-rollback state", "TimeoutException",
