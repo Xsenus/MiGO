@@ -90,6 +90,63 @@ def check_court_ownership(api, post, admin, day):
     return accept
 
 
+def prepare_seat_handoff(play, at, day, fifo):
+    """Keep one active invitation and one waiting player until the registration cutoff."""
+    def game(actor, cmd=None):
+        return at(play(actor, cmd)["board"], 14)
+
+    create = command("create", date=day, start="14:00", court=2, coach=False, shortWindow=True,
+                     terms=dict(minimum=1, capacity=1, fee=0, cutoffMinutes=60, seats=fifo))
+    full = game("player", action("join", game("admin", create), fee=0))
+    queued = game("guest", action("wait", full))
+    game("player", action("leave", queued))
+    offered = game("guest")
+    require(offered["offer"] and not offered["count"], "Missing first seat invitation")
+    waiting = game("player", action("wait", offered))
+    require(waiting["waiting"] and waiting["waitingCount"] == 1 and waiting["reserved"]
+            and waiting["offer"] is None, "Next player could see or bypass the invitation")
+
+    old_id = offered["offer"]["id"]
+    decline = action("decline", waiting, offer=old_id)
+    refused = game("guest", decline)
+    next_player = game("player")
+    require(refused["revision"] == waiting["revision"] + 1 == next_player["revision"]
+            and refused["reserved"] and refused["offer"] is None and refused["canRejoin"]
+            and next_player["offer"] and next_player["offer"]["id"] != old_id
+            and next_player["offer"]["until"] == next_player["deadline"]
+            and not next_player["waitingCount"] and not next_player["count"],
+            "Decline did not hand the place to the next player in one revision")
+    require(game("guest", decline) == refused, "Replaying the decline changed the queue")
+    # Match the current revision so the old invitation itself must be rejected.
+    for actor in ("player", "guest"):
+        require(play(actor, action("accept", next_player, offer=old_id, fee=0), 409) == {"error": "stale"},
+                "A declined invitation still granted a seat")
+    require(game("player") == next_player, "A late answer changed the next invitation")
+    returned = game("guest", action("wait", refused))
+    pending = game("player")
+    require(returned["waiting"] and returned["offer"] is None and pending["waitingCount"] == 1
+            and pending["offer"] == next_player["offer"] and pending["count"] == 0,
+            "Rejoining displaced the current recipient")
+    return decline, pending
+
+
+def check_underfilled_queue(api, play, at, board, pending):
+    paused = at(board, 14)
+    require(paused["phase"] == "decision" and paused["revision"] == pending["revision"] + 1
+            and not paused["reserved"] and not paused["nominees"] and paused["waitingCount"] == 0
+            and not slot(api.read("player"), paused["date"], "14:00", 2)["available"],
+            "Underfill must stop the seat queue but keep the court")
+    cancelled = at(play("admin", action("cancel", paused))["board"], 14)
+    require(cancelled["phase"] == "cancelled" and cancelled["revision"] == paused["revision"] + 1
+            and not cancelled["reserved"] and cancelled["count"] == cancelled["waitingCount"] == 0
+            and slot(api.read("player"), paused["date"], "14:00", 2)["available"],
+            "Cancelling the empty game failed to release only the court")
+    play("player", action("accept", cancelled, offer=pending["offer"]["id"], fee=0), 409)
+    play("guest", action("wait", cancelled), 409)
+    require(at(play()["board"], 14) == cancelled, "Late commands reopened the cancelled game")
+    print("D2 seats: decline, private handoff, rejoin, cutoff with a pending offer and court release OK.")
+
+
 def check():
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
@@ -144,13 +201,15 @@ def check():
                 post("/staff", dict(action="current"), saved["admin"], 403)
                 require(play()["board"] == saved["board"], "Game changed on restart")
                 before = play("guest")["board"]
+                require(play("guest", saved["decline"])["board"] == before,
+                        "Replaying the decline after restart revived the seat queue")
                 require(play("guest", saved["seat"])["board"] == before and at(before, 10)["registered"],
                         "Seat replay changed the game after restart")
                 require(play("admin", saved["cancel"])["board"] == saved["board"], "Cancellation replay changed game")
                 require(api.post("guest", saved["accept"], lookup=True)["result"] == saved["receipt"],
                         "Missing original court receipt")
                 require(check_settled() == saved["report"], "Settlement changed after restart")
-                require(hours(4, 1, week=True) == saved["week"], "Court usage changed after restart")
+                require(hours(4, 2, week=True) == saved["week"], "Court usage changed after restart")
                 require(timetable(coach) == saved["schedule"] and not timetable(other), "Wrong coach after restart")
                 require(lines("guest") == saved["lines"], "Queue changed after restart")
                 require(api.post("guest", saved["other_bundle"], lookup=True)["result"] is None,
@@ -213,6 +272,8 @@ def check():
             hours(4, 0)
             print("D2 queues: private seat offer, one of two claims, stale loser and stable winner replay OK.")
             require(not timetable(other) and len(timetable(coach)) == 4, "Expected four named games")
+            decline, pending = prepare_seat_handoff(play, at, day, fifo)
+            hours(5, 0)
             require(at(play()["board"],11)["phase"] == "open", "Missed the setup window")
             print("D2 queues: seat offer kept the court occupied. Waiting for the one-minute club deadline.")
 
@@ -229,13 +290,15 @@ def check():
                 play("guest", join(hour), 409)
             require(not at(lines("guest"),11)["offer"], "Pending decision released court")
             require(report()["total"]["requested"] == 0, "Early refund")
-            hours(4, 0, week=True)
+            hours(5, 0, week=True)
+            check_underfilled_queue(api, play, at, board, pending)
+            hours(4, 1)
             hold = action("hold", at(board,12))
             play("admin", hold)
             play("admin", hold)
             held = at(play("guest", join(12))["board"],12)
             require(held["count"] == 2 and held["phase"] == "running", "Holding failed to reopen registration")
-            hours(4, 0)
+            hours(4, 1)
             cancel = action("cancel", at(board,11))
             play("admin", cancel, 403, coach)
             cancelled = at(play("admin", cancel)["board"],11)
@@ -250,7 +313,7 @@ def check():
                     "Cancelled game did not release its coach")
             target = at(lines("guest"),11)
             require(target["offer"] and not at(lines("guest"),10)["offer"], "Wrong court invitation")
-            hours(3, 1)
+            hours(3, 2)
             court = choice(calendar, day, "11:00", 2)
             accept = command("book", invitation=target["offer"]["id"], **court)
             api.post("player", dict(accept, key=str(uuid4())), statuses=(409,))
@@ -262,7 +325,7 @@ def check():
             accept["key"] = winner["key"]
             receipt = winner["result"]
             require(api.write("guest", accept)["payment"] == "unpaid", "Court invitation caused a payment")
-            hours(4, 1)
+            hours(4, 2)
             deadline = time.monotonic()+26
             while at(play("player")["board"],11)["refunded"] != 47000:
                 require(time.monotonic() < deadline, "Missing simulated refund acknowledgement")
@@ -271,7 +334,7 @@ def check():
             saved.update(admin=admin, day=day, cancel=cancel, board=play()["board"], seat=accept_seat,
                          accept=accept, receipt=receipt,
                          report=check_settled(), schedule=timetable(coach), lines=lines("guest"),
-                         week=hours(4, 1, week=True))
+                         week=hours(4, 2, week=True), decline=decline)
 
         def independent(port, key):
             codes = re.findall(r"^[0-9a-f]{24}$", other_file.read_text(encoding="utf-8"), re.MULTILINE)
@@ -284,6 +347,8 @@ def check():
                     "Foreign roster, court or seat in new club")
             post("/play", dict(board, command=saved["cancel"]), admin, 403)
             post("/play", dict(board, actor="guest", command=saved["seat"]), None, 403)
+            require(post("/play", dict(board, actor="guest", command=saved["decline"]), None, 403)
+                    == {"error": "denied"}, "Foreign decline exposed a queue")
             require(api.post("guest", saved["accept"], lookup=True)["result"] is None,
                     "Foreign court receipt in new club")
             require(not post("/report", dict(actor="finance", date=saved["day"]), finance)["rows"],
