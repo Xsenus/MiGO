@@ -4,11 +4,11 @@ import { StaffHeader, useStaff } from "./staff/access";
 
 import { useEffect, useRef, useState } from "react";
 import type { Actor, Booking, ClubNotice, Command, Provider } from "./contract";
-import { actions, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
+import { actions, amount, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
 import { useAccessChange } from "./access-change";
 import { Payment, providers } from "./payment";
 import { Poster, Wordmark } from "./club-art";
-import { amount, CoachWeek, day, Dates, period, price, Schedule } from "./club-schedule";
+import { CoachWeek, day, Dates, period, price, Schedule } from "./club-schedule";
 import s from "./club.module.css";
 
 type Review = { command: Omit<Command, "key">; booking?: Booking };
@@ -367,7 +367,18 @@ export default function Club() {
               </> : notice?.shifted && draft.date ? (
                 <p>{notice.text} Показываем {day(draft.date)}.</p>
               ) : <>
-                {notice?.error && target ? (
+                {notice?.previousPrice != null && slot && total != null ? <>
+                  <div className={s.request}>
+                    <strong>{notice.text}</strong>
+                    <p>{day(slot.date)} · {period(slot.start)} · Корт {slot.court}
+                      {" · "}{draft.coach ? coachName(draft.coachId) ?? calendar?.coachName : "Без тренера"}</p>
+                    <p>Было {price(notice.previousPrice)} · Теперь {price(total)}</p>
+                    {wrongPrice && <p>Для переноса выберите время за {price(moving.price)}.</p>}
+                  </div>
+                  {!wrongPrice && <button type="button" disabled={locked} aria-haspopup="dialog" onClick={check}>
+                    Проверить новую цену
+                  </button>}
+                </> : notice?.error && target ? (
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
                     <p>№ {target.number} · {statuses[target.status]}</p>
