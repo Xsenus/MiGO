@@ -107,10 +107,16 @@ def install(db):
     print("Confirm effects D4: missing audit or outbox denied by exact deferred FK before LOGIN.", flush=True)
 
 
-def check_source(db):
+def check_source(db, *, with_availability=False):
+    # Fixed expectations for the two separate synthetic profiles. The D5 capacity
+    # seeds have no D4 receipts. None may produce its own ordinary event pair.
+    receipts, allocations = (4, 6) if with_availability else (3, 5)
     # xmin is meaningful here on the fresh source only, never as a durable version on the copy.
-    require(bootstrap(db, "D4 receipt transaction", """
-        SELECT count(*)=5 AND count(DISTINCT r.xmin::text)=3 AND
+    require(bootstrap(db, "D4 receipt transaction", f"""
+        SELECT (SELECT count(*) FROM migo_d4_confirm.receipt)={receipts}
+           AND (SELECT count(*) FROM migo_d4_effect.audit_transition)={receipts}
+           AND (SELECT count(*) FROM migo_d4_effect.outbox_event)={receipts}
+           AND count(*)={allocations} AND count(DISTINCT r.xmin::text)={receipts} AND
                bool_and(r.xmin=b.xmin AND r.xmin=s.xmin AND r.xmin=q.xmin AND r.xmin=a.xmin
                         AND r.xmin=u.xmin AND u.xmin=o.xmin AND u.recorded_at=o.recorded_at)
         FROM migo_d4_confirm.receipt r
@@ -131,5 +137,5 @@ def check_source(db):
     result = db.psql("migo_bootstrap", "migo_stand", sql="BEGIN;\n" + DDL.read_text(encoding="utf-8") + "\nROLLBACK;")
     sql_result(result, "D4 no backfill", expected_failure="23514")
     require("d4_no_backfill" in result.stderr, "D4: expected rejection of historical receipts.")
-    print("Confirm effects D4: 3 distinct commits with matched receipt, booking, audit and outbox. "
+    print(f"Confirm effects D4: {receipts} distinct commits with matched receipt, booking, audit and outbox. "
           "UPDATE, DELETE and backfill rejected.", flush=True)

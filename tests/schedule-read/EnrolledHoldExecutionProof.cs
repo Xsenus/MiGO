@@ -155,7 +155,7 @@ internal static class EnrolledHoldExecutionProof
                     await ImageAsync(observer,ct)==after,
                 "Новая closed policy не переписывает готовый exact result; чужое намерение или новый key не дают нового эффекта.");
             await NoOldReceiptVisibilityAsync(d4,b,first,ct);
-            var ordinary=new PostgresBookingConfirm(resolver,d4,ConfirmAvailabilityMode.Persisted);
+            var ordinary=new PostgresBookingConfirm(resolver,d4,ConfirmAvailabilityMode.D6CompanionOnly);
             var originalD4=new ConfirmBookingCommand(Venue,new(Court,0,0),null,start.AddHours(7),start.AddHours(7.5),FirstKey);
             Require(await ordinary.ReconcileAsync(b,originalD4,ct) is {Phase:ConfirmBookingPhase.MissingReceipt} &&
                     await ordinary.ConfirmObservedAsync(b,originalD4,ct) is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null},

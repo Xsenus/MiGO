@@ -47,7 +47,7 @@ internal static class EnrolledHoldAvailabilityProof
                 "Нужны отдельные реальные backend A/B/observer/fixture owner.");
             var ea=new StandEnrolledAvailability(resolver,sa);
             var eb=new StandEnrolledAvailability(resolver,sb);
-            var ordinary=new PostgresBookingConfirm(resolver,d4,ConfirmAvailabilityMode.Persisted);
+            var ordinary=new PostgresBookingConfirm(resolver,d4,ConfirmAvailabilityMode.D6CompanionOnly);
             var a=new VerifiedVenueCalendarContext("fixture-a",new(ASession,new(A,Account)));
             var b=new VerifiedVenueCalendarContext("fixture-b",new(BSession,new(B,Account)));
             var da=await DayAsync(observer,A,A1,ct);
@@ -75,9 +75,24 @@ internal static class EnrolledHoldAvailabilityProof
             var a2Permit=await GrantAsync(owner,da2,ct);
             var confirmedNeighbor=new ConfirmBookingCommand(A2,new(SecondCourt,0,0),new ConfirmResource(Coach,0,0),
                 end.AddMinutes(20),end.AddMinutes(28),"fixture-d6b3-confirmed-neighbor");
+            // This separate D6 profile intentionally has no ordinary D4 recorder. The default
+            // service must reject the same valid, free pair that the D6 fixture can seed.
+            var strict = new PostgresBookingConfirm(resolver, d4);
+            var prior = await ImageAsync(observer,ct);
+            Require(await strict.ConfirmObservedAsync(a,confirmedNeighbor,ct) is
+                        {Phase:ConfirmBookingPhase.EffectsUnavailable,Result.Status:ConfirmBookingStatus.Unavailable,Result.Receipt:null}
+                    && await ImageAsync(observer,ct)==prior,
+                "Без обязательного журнала обычный Confirm не может записать даже свободную пару.");
             Require(await ordinary.ConfirmObservedAsync(a,confirmedNeighbor,ct) is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null},
                 "Нужно реальное соседнее confirmed назначение общего тренера.");
             var baseline=await ImageAsync(observer,ct);
+            IBookingConfirmationLookup strictLookup = strict;
+            Require(await strictLookup.LookupAsync(a,confirmedNeighbor,ct) is
+                        {Status:ConfirmationLookupStatus.Indeterminate,Receipt:null}
+                    && await strict.ConfirmObservedAsync(a,confirmedNeighbor,ct) is
+                        {Phase:ConfirmBookingPhase.EffectsUnavailable,Result.Status:ConfirmBookingStatus.Indeterminate,Result.Receipt:null}
+                    && await ImageAsync(observer,ct)==baseline,
+                "Квитанция из отдельной пробы без аудита не должна выдаваться общей командой.");
             Require(baseline.Contains("released")&&baseline.Contains("held"),"Нужны обе сохранённые истории.");
             await GrantEnrollmentOnlyAsync(owner,ct);
             await NotQualified(ea,a,target); // Явный D6B2 Hold permit не является Confirm permission.
@@ -131,7 +146,7 @@ internal static class EnrolledHoldAvailabilityProof
             }
             catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.ExclusionViolation&&ex.ConstraintName=="d3_no_overlap") { }
             Require(await ImageAsync(observer,ct)==baseline,"На конфликтующем тренере остался root/alloc/receipt или изменилась история.");
-            Console.WriteLine("Enrolled availability D6B3: ordinary D4 sees original and adjacent holds, including a coach held at the other venue; actual GiST rejects overlapping shared coach and rolls back the whole contender.");
+            Console.WriteLine("Enrolled availability D6B3: missing D4 recorder denies default confirmation and suppresses unaudited replay/lookup; D6 companion sees original and adjacent holds, including a coach held at the other venue; actual GiST rejects overlapping shared coach and rolls back the whole contender.");
 
             stage="native publisher first / current D5 only";
             await using(var publishing=await owner.BeginTransactionAsync(ct))
