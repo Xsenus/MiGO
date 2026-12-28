@@ -24,6 +24,17 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
         return calendar.Current(context, request) == window ? result : AvailabilityDecision.Unavailable;
     }
 
+    // Start identifies an absolute candidate. Display the returned venue time, never the incoming offset.
+    internal async ValueTask<ServiceSlot?> ReadSlotAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (calendar.Current(context, request) is not { } window)
+            return null;
+        var slot = await availability.ReadSlotAsync(context, window, ct);
+        return calendar.Current(context, request) == window ? slot : null;
+    }
+
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, string key, CancellationToken ct) =>
         (await ConfirmObservedAsync(context, request, key, ct)).Result;
