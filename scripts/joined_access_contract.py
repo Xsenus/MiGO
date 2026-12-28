@@ -36,7 +36,35 @@ VERSIONS = {
 }
 
 
-def joined_metadata(base, contract):
+# Per-role policy names, targets and operation are independent expectations. The PG18
+# predicates are captured before any LOGIN and compared exactly, including after restore.
+PROFILE_TABLES = ("migo_d2_scope.client_admission", "migo_d2_scope.coach_admission",
+                  "migo_d2_scope.booking_coach")
+
+
+def profile_predicates(db):
+    catalog = json.loads(bootstrap(db, "D2 profile policy baseline", c6.metadata_sql()))
+    required = {}
+    common = ("migo_session_store.verified_session", "migo_session_store.membership_admission",
+              "migo_c1_read.tenant_state", "migo_c1_read.venue_calendar_projection", "migo_c1_read.booking")
+    for profile, extra in (("client", PROFILE_TABLES[:1]), ("coach", PROFILE_TABLES[1:])):
+        for table in (*common, *extra):
+            required[(table, "d2_" + profile)] = ["migo_d2_" + profile + "_reader"]
+    predicates = []
+    for row in catalog["policies"]:
+        table, name, command, permissive, roles, condition, check = row
+        if name not in ("d2_client", "d2_coach"):
+            continue
+        require((table, name) in required and required.pop((table, name)) == roles
+                and command == "r" and permissive is True
+                and check is None and isinstance(condition, str) and "migo_catalog.tenant_scope()" in condition,
+                "Unexpected D2 read policy.")
+        predicates.append(row)
+    require(not required, "Missing D2 profile policy.")
+    return predicates
+
+
+def joined_metadata(base, contract, predicates=None):
     """C6 plus the exact D1/D2 policies and the sole function with a separate owner."""
     result = c6.expected_metadata(base)
     result["schemas"].update(dict.fromkeys(
@@ -73,6 +101,11 @@ def joined_metadata(base, contract):
     policy("migo_c3_receipt.move_receipt", "d2_receipt", writers, expr["receipt"])
     for table in ("audit_transition", "outbox_event"):
         policy("migo_c7_effect." + table, "d2_effect", writers, expr["effect"])
+    if predicates is not None:
+        result["rls"].extend(PROFILE_TABLES)
+        for table in PROFILE_TABLES:
+            policy(table, "owner_tenant", ["migo_owner"], tenant)
+        result["policies"].extend(predicates)
     result["rls"].sort()
     result["policies"].sort()
     return result
@@ -94,7 +127,13 @@ CONTROLS = (
 )
 
 
-def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored=False):
+PROFILE_CONTROLS = (
+    ("policies", "ALTER POLICY d2_client ON migo_c1_read.booking USING (true);"),
+    ("policies", "ALTER POLICY d2_coach ON migo_d2_scope.booking_coach USING (true);"),
+)
+
+
+def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored=False, predicates=None):
     base = json.loads(c6.MANIFEST.read_text(encoding="utf-8"))
     require(base["version"] == 2 and base["database"] == "migo_stand"
             and base["postgresMajor"] == contract["postgresMajor"] == 18, "Unsupported joined stand manifest.")
@@ -110,7 +149,7 @@ def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored
     expected_acl = {p for p in permissions if p[1] != "database" or p[0] == "migo_api"}
     effective = c6.EFFECTIVE.read_text(encoding="utf-8").replace(
         "__ACTORS__", c6.quoted_roles([*actors, "migo_migrator"]))
-    expected_objects = joined_metadata(base, contract)
+    expected_objects = joined_metadata(base, contract, predicates)
 
     def verify(mutation=""):
         rows = bootstrap(db, "D2 joined contract", f"""
@@ -137,7 +176,8 @@ def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored
 
     verify()
     if negative:
-        for category, mutation in CONTROLS:
+        controls = CONTROLS if predicates is None else PROFILE_CONTROLS
+        for category, mutation in controls:
             try:
                 verify(mutation)
             except c6.ManifestMismatch as error:
@@ -145,4 +185,4 @@ def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored
             else:
                 raise RuntimeError(f"Joined stand accepted drift: {category}.")
         verify()
-        print(f"Joined session D2: {len(CONTROLS)} negative controls rejected and rolled back.", flush=True)
+        print(f"Joined session D2: {len(controls)} negative controls rejected and rolled back.", flush=True)

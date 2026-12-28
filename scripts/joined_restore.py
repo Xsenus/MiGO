@@ -1,10 +1,12 @@
 """D2 recovery in an independent disposable PG18 after revocation and committed Move effects."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import tempfile
 
 import persistent_move_restore_proof as c6
+from joined_access_contract import PROFILE_TABLES
 from probe_resolver_acl import bootstrap, require
 from probe_session_store import READER, REVOKER
 from run_stand import Database
@@ -19,14 +21,30 @@ TABLES = (
 )
 
 
-def snapshot(db):
-    fields = ",\n".join(
-        f"'{name}', (SELECT jsonb_agg(to_jsonb(row_data) ORDER BY to_jsonb(row_data)) FROM {name} row_data)"
-        for name in TABLES)
+PROFILE_SEQUENCES = (
+    "migo_d2_scope.client_admission_grant_id_seq", "migo_d2_scope.coach_admission_grant_id_seq",
+)
+
+
+def snapshot(db, *, profiles=False):
+    tables = TABLES + PROFILE_TABLES + PROFILE_SEQUENCES if profiles else TABLES
+
+    def field(name):
+        # The sequence WAL counter is local to each cluster. Its next logical value must match.
+        if name in PROFILE_SEQUENCES:
+            return f"'{name}', (SELECT jsonb_build_array(last_value,is_called) FROM {name})"
+        return f"'{name}', (SELECT jsonb_agg(to_jsonb(row_data) ORDER BY to_jsonb(row_data)) FROM {name} row_data)"
+
+    fields = ",\n".join(map(field, tables))
     rows = json.loads(bootstrap(db, "D2 durable snapshot", f"SELECT jsonb_build_object({fields});"))
-    require(isinstance(rows, dict) and set(rows) == set(TABLES)
+    require(isinstance(rows, dict) and set(rows) == set(tables)
             and all(isinstance(value, list) and value for value in rows.values()),
             "Incomplete D2 recovery snapshot.")
+    if profiles:
+        for name in PROFILE_SEQUENCES:
+            state = rows[name]
+            require(len(state) == 2 and type(state[0]) is int and state[0] > 0 and state[1] is True,
+                    "Incomplete D2 profile sequence.")
     return rows
 
 
@@ -40,14 +58,14 @@ def target_roles(base, contract):
     return {**base, "offlineRoles": offline, "standActors": {"migo_api": base["standActors"]["migo_api"]}}
 
 
-def verify_copy(db, expected):
-    require(snapshot(db) == expected, "D2 recovery changed a session, grant, booking or effect.")
+def verify_copy(db, expected, *, profiles=False):
+    require(snapshot(db, profiles=profiles) == expected, "D2 recovery changed a session, grant, booking or effect.")
 
 
-def restore_joined(source, contract, dotnet, verify_contract, run_proof):
+@contextmanager
+def restored_copy(source, contract):
     marker = c6.cluster_marker(source)
     roles = target_roles(json.loads(c6.MANIFEST.read_text(encoding="utf-8")), contract)
-    expected = snapshot(source)
     with tempfile.TemporaryDirectory(prefix="migo-stand-") as directory:
         root = Path(directory)
         target = Database(source.bin, root, source.env)
@@ -61,12 +79,30 @@ def restore_joined(source, contract, dotnet, verify_contract, run_proof):
                     "D2 restoration requires a distinct cluster and socket.")
             c6.prepare_target(target, roles)
             c6.archive_command(target, "D2 restore", "pg_restore", "--single-transaction", "--exit-on-error", archive)
-            verify_contract(target, contract, restored=True)
-            verify_copy(target, expected)
-            run_proof(target, dotnet, restored=True)
-            verify_contract(target, contract, restored=True)
-            verify_copy(target, expected)
-            verify_copy(source, expected)
+            yield target
     require(not root.exists(), "D2 archive or target cluster was left behind.")
+
+
+def restore_joined(source, contract, dotnet, verify_contract, run_proof):
+    expected = snapshot(source)
+    with restored_copy(source, contract) as target:
+        verify_contract(target, contract, restored=True)
+        verify_copy(target, expected)
+        run_proof(target, dotnet, restored=True)
+        verify_contract(target, contract, restored=True)
+        verify_copy(target, expected)
+        verify_copy(source, expected)
     print("Joined recovery: PG18 archive restored, roles closed, sessions, grants and effects unchanged, copy removed.",
           flush=True)
+
+
+def restore_profiles(source, contract, verify):
+    """Cold copy only. Do not grant LOGIN, call a reader or recreate fixture rows."""
+    expected = snapshot(source, profiles=True)
+    with restored_copy(source, contract) as target:
+        verify(target, restored=True)
+        verify_copy(target, expected, profiles=True)
+        verify(source, restored=False)
+        verify_copy(source, expected, profiles=True)
+    print("Joined profile recovery: client and coach bindings, assignments, sequences and policies "
+          "preserved in a separate PG18 copy without application logins. Copy removed.", flush=True)
