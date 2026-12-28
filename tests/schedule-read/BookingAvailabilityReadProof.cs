@@ -1,0 +1,134 @@
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.Schedule;
+using MiGO.Stand;
+using Npgsql;
+using static MiGO.Api.Modules.Schedule.AvailabilityDecision;
+
+namespace MiGO.Schedule.ReadProbe;
+
+internal static class BookingAvailabilityReadProof
+{
+    // Fixed synthetic handles allow the restarted process to reproduce both denials independently.
+    internal static readonly Guid RevokedBridge = Id(5, 706), RevokedLookup = Id(5, 716);
+    private static readonly Guid Venue = Id(2, 1), OtherVenue = Id(2, 2), Court = Id(3, 1), OtherCourt = Id(3, 2);
+    private static readonly ConfirmResource Coach = new(Id(3, 3), 0, 0);
+    private static readonly VerifiedVenueCalendarContext A = new("fixture-a", new(Id(5, 6), new(Id(1, 1), Id(3, 6))));
+    private static readonly VerifiedVenueCalendarContext B = new("fixture-b", new(Id(5, 16), new(Id(1, 2), Id(3, 6))));
+    private static readonly DateTimeOffset Day = new(2044, 1, 15, 0, 0, 0, TimeSpan.Zero);
+
+    private static Guid Id(int family, int number) => Guid.Parse($"{family}0000000-0000-0000-0000-{number:D12}");
+    private static BookingWindow Slot(double from, double until) =>
+        new(Venue, new(Court, 0, 0), null, Day.AddHours(from), Day.AddHours(until));
+
+    internal static async Task CheckSharedCoachAsync(IBookingAvailability reader, CancellationToken ct)
+    {
+        // Before the intentionally malformed final publications, only A1 has a booking.
+        var second = Slot(8, 9) with { Venue = OtherVenue, Court = new(OtherCourt, 0, 0) };
+        if (await reader.ReadAsync(A, second, ct) != Eligible ||
+            await reader.ReadAsync(A, second with { Coach = Coach }, ct) != Occupied ||
+            await reader.ReadAsync(B, Slot(8, 9) with { Coach = Coach }, ct) != Eligible)
+            throw new ProofFailure("D5 shared coach scope mismatch.");
+    }
+
+    internal static async Task CompareAsync(NpgsqlDataSource resolver, NpgsqlDataSource reader,
+        string run, CancellationToken ct)
+    {
+        IBookingAvailability service = new PostgresBookingAvailability(resolver, reader);
+        var pid = await EffectiveAvailabilityD5Proof.CleanAsync(reader, run, ct);
+        var free = Slot(10, 10.5);
+        var last = Slot(0, 1) with { Start = Day.AddMinutes(256.5), End = Day.AddMinutes(257) };
+        var first = Slot(7, 8);
+        var one = TimeSpan.FromTicks(10);
+        (VerifiedVenueCalendarContext Context, BookingWindow Request, AvailabilityDecision Expected)[] cases =
+        [
+            (A, first, Eligible),
+            (A, first with { End = first.End + one }, Occupied),
+            (A, first with { Court = first.Court with { After = 1 } }, Occupied),
+            (A, Slot(9, 9.5), Occupied),
+            (B, Slot(9, 9.5), Eligible),
+            (A, Slot(9.5, 10), Break),
+            (A, free with { End = free.Start + one }, Eligible),
+            (A, Slot(11, 11.25), ClosedException),
+            (A, Slot(6, 7), OutsideHours),
+            (A, Slot(22, 24), OutsideHorizon),
+            (A, free with { Coach = Coach }, Unavailable), // incomplete coach in A1 revision 6
+            (A, free with { Venue = OtherVenue, Court = new(OtherCourt, 0, 0) }, Unavailable), // 257 windows
+            (B, Slot(0, 1) with { End = Day.AddMinutes(256) }, Occupied),
+            (B, Slot(0, 1) with { End = Day.AddMinutes(257) }, Unavailable),
+            (B, last, Eligible),
+            (B, last with { Coach = Coach with { Before = 255 * 60 + 30 } }, Occupied),
+            (B, last with { Coach = Coach with { Before = 256 * 60 + 30 } }, Unavailable),
+            (B, Slot(18, 19), Occupied),
+            (B, Slot(19, 20), Eligible),
+            (A with { RegisteredPublicId = B.RegisteredPublicId }, first, Unavailable),
+            (B with { Session = B.Session with { SessionId = A.Session.SessionId } }, first, Unavailable),
+            (A with { Session = A.Session with { SessionId = RevokedBridge } }, first, Unavailable),
+            (A with { Session = A.Session with { SessionId = RevokedLookup } }, Slot(8, 9), Unavailable),
+            (A, Slot(8, 9), Occupied),
+            (B, Slot(8, 9), Occupied),
+            // Both types must match before the first resource reveals a decision.
+            (B, last with { Coach = Coach }, Eligible),
+            (B, last with { Court = Coach }, Unavailable),
+            (B, last with { Court = Coach, Coach = last.Court }, Unavailable),
+            (B, Slot(8, 9) with { Court = Coach }, Unavailable),
+            (A, Slot(8, 9) with { Coach = new(OtherCourt, 0, 0) }, Unavailable),
+            (A, Slot(11, 11.25) with { Coach = new(OtherCourt, 0, 0) }, Unavailable),
+            (A, first with { Venue = OtherVenue }, Unavailable),
+            (A, first with { Court = new(Id(3, 4), 0, 0) }, Unavailable),
+            (A, first, Eligible)
+        ];
+        for (var index = 0; index < cases.Length; index++)
+        {
+            var (context, request, expected) = cases[index];
+            var decision = await service.ReadAsync(context, request, ct);
+            if (decision != expected)
+                throw new ProofFailure($"D5 case {index+1}: expected {expected}, observed {decision}.");
+            if (await EffectiveAvailabilityD5Proof.CleanAsync(reader, run, ct) != pid)
+                throw new ProofFailure("D5 reader backend changed.");
+        }
+        Console.WriteLine($"D5 advisory: {cases.Length} exact decisions on one clean backend.");
+    }
+
+    internal static async Task<int> RestoredAsync(string path)
+    {
+        var socket = StandSocket.Find(path);
+        if (socket is null || !Console.IsInputRedirected)
+            return 2;
+        var routeSecret = await Console.In.ReadLineAsync();
+        var readSecret = await Console.In.ReadLineAsync();
+        if (!StandSocket.IsPassword(routeSecret) || !StandSocket.IsPassword(readSecret) ||
+            await Console.In.ReadLineAsync() is not null)
+            return 2;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var ct = timeout.Token;
+            await using var resolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", routeSecret!);
+            await using var reader = PersistentBookingMoveProof.Source(socket, "migo_d4_writer", readSecret!, proveNoReset: true);
+            await VerifyAsync(resolver, "migo_probe_resolver");
+            await VerifyAsync(reader, "migo_d4_writer");
+            await CompareAsync(resolver, reader, socket.Run, ct);
+            await VerifyAsync(resolver, "migo_probe_resolver");
+            await VerifyAsync(reader, "migo_d4_writer");
+            return 0;
+
+            async Task VerifyAsync(NpgsqlDataSource source, string role)
+            {
+                await using var connection = await source.OpenConnectionAsync(ct);
+                await PersistentBookingMoveProof.IdentityAsync(connection, socket.Run, role, ct);
+                await using var q = new NpgsqlCommand("""
+                    SELECT current_setting('default_transaction_read_only')='on'
+                       AND current_setting('transaction_read_only')='on'
+                    """, connection);
+                if (await q.ExecuteScalarAsync(ct) is not true)
+                    throw new InvalidOperationException("Expected read-only role.");
+            }
+        }
+        catch (Exception)
+        {
+            // No driver diagnostics, session facts or connection details leave this process.
+            return 1;
+        }
+    }
+}

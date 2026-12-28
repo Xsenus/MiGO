@@ -9,6 +9,7 @@ using MiGO.Stand;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Npgsql;
+using static MiGO.Schedule.ReadProbe.StandReceiptHost;
 
 namespace MiGO.Schedule.ReadProbe;
 
