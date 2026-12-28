@@ -12,6 +12,11 @@ on:
       - 'tests/api/**'
       - 'tests/catalog-pool/**'
       - 'tests/schedule-read/**'
+      - 'tests/stand-busy-observer/**'
+      - 'scripts/busy_observer.py'
+      - 'scripts/probe_busy_court.py'
+      - 'scripts/probe_busy_court_linux.py'
+      - 'scripts/test_busy*.py'
       - 'tests/booking-race/**'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
@@ -119,6 +124,8 @@ jobs:
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-promotion
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-holder
           python3 scripts/smoke_api_contract.py
+      - name: Verify court occupancy on a separate migrated PostgreSQL 18 cluster
+        run: python3 scripts/probe_busy_court_linux.py
       - name: Test, build and typecheck Web
         working-directory: src/web
         run: |
