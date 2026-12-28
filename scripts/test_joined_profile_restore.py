@@ -24,9 +24,24 @@ def profile_metadata():
     return access.joined_metadata(base, profiles(), profiles=True)
 
 
+def key(kind, n):
+    return f"{kind}0000000-0000-0000-0000-{n:012d}"
+
+
 def snapshot():
-    return {**{k: [{"row": 1}] for k in (*restore.TABLES, *access.PROFILE_TABLES)},
-            **{k: [2, True] for k in restore.PROFILE_SEQUENCES}}
+    def grant(tenant, account, profile, number, revoked=False):
+        target = {"client_id": key(3, profile)} if account == 9 else {"coach_id": key(3, profile), "kind": "coach"}
+        return {"tenant_id": key(1, tenant), "venue_id": key(2, 1), "account_id": key(3, account),
+                "admission_id": key(7, account), "grant_id": number,
+                "revoked_at": "2030-01-02T09:00:00+00:00" if revoked else None, **target}
+
+    client, coach, assignments = access.PROFILE_TABLES
+    return {**{k: [{"row": 1}] for k in restore.TABLES},
+            client: [grant(1, 9, 6, 1, True), grant(2, 9, 6, 2), grant(1, 9, 6, 3)],
+            coach: [grant(1, 10, 3, 1), grant(2, 10, 3, 2, True), grant(2, 11, 4, 5, True)],
+            assignments: [{"tenant_id": key(1, t), "venue_id": key(2, v), "coach_id": key(3, 3),
+                           "kind": "coach", "id": key(4, 1)} for t, v in ((1, 1), (1, 2), (2, 1))],
+            restore.PROFILE_SEQUENCES[0]: [3, True], restore.PROFILE_SEQUENCES[1]: [5, True]}
 
 
 class ProfileRestoreTests(unittest.TestCase):
@@ -116,12 +131,77 @@ class ProfileRestoreTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 restore.verify_copy(None, rows)
         for key in (*access.PROFILE_TABLES, *restore.PROFILE_SEQUENCES):
-            for value in (None, [], [{"id": "test-sentinel"}], [3, True], [2, 1], [2, False]):
+            for value in (None, [], [{"id": "test-sentinel"}], [4, True], [2, 1], [2, False]):
                 data = {**rows, key: value}
                 with self.subTest(key=key), patch.object(restore, "bootstrap", return_value=json.dumps(data)):
                     with self.assertRaises(RuntimeError) as caught:
                         restore.verify_copy(None, rows, profiles=True)
                     self.assertNotIn("test-sentinel", str(caught.exception))
+
+    def test_incomplete_or_cross_club_history_is_rejected_even_on_the_source(self):
+        client, coach, assignments = access.PROFILE_TABLES
+        for table, index, change in (
+                (client, 0, {"revoked_at": None}), (client, 2, {"grant_id": 1}),
+                (client, 2, {"account_id": key(3, 6)}), (client, 1, {"tenant_id": key(1, 1)}),
+                (coach, 0, {"venue_id": key(2, 2)}), (coach, 1, {"revoked_at": None}),
+                (coach, 2, {"admission_id": key(7, 10)}), (coach, 2, {"kind": "court"}),
+                (assignments, 0, {"id": key(4, 6)}), (assignments, 1, {"coach_id": "test-sentinel"}),
+                (assignments, 2, {"tenant_id": key(1, 1)})):
+            data = snapshot()
+            data[table][index].update(change)
+            with self.subTest(table=table, index=index), patch.object(restore, "bootstrap", return_value=json.dumps(data)), \
+                    patch.object(restore, "restored_copy") as copy:
+                with self.assertRaises(RuntimeError) as caught:
+                    restore.restore_profiles(None, profiles(), Mock())
+                self.assertNotIn("test-sentinel", str(caught.exception))
+                copy.assert_not_called()
+
+    def test_missing_duplicate_or_malformed_profile_row_fails_without_payload(self):
+        for table in access.PROFILE_TABLES:
+            for replacement in (None, {}, "test-sentinel", [], False):
+                data = snapshot()
+                data[table][0] = replacement
+                with self.subTest(table=table), patch.object(restore, "bootstrap", return_value=json.dumps(data)):
+                    with self.assertRaises(RuntimeError) as caught:
+                        restore.snapshot(None, profiles=True)
+                    self.assertNotIn("test-sentinel", str(caught.exception))
+            for duplicate in (True, False):
+                data = snapshot()
+                if duplicate:
+                    data[table].append(data[table][0])
+                else:
+                    data[table].pop()
+                with self.subTest(table=table, extra=duplicate), patch.object(restore, "bootstrap", return_value=json.dumps(data)):
+                    with self.assertRaises(RuntimeError):
+                        restore.snapshot(None, profiles=True)
+
+    def test_reissued_client_uses_a_newer_grant_and_sequences_can_have_gaps(self):
+        client, coach, _ = access.PROFILE_TABLES
+        for table, index, field, value in ((client, 0, "grant_id", True), (client, 0, "grant_id", 4),
+                                           (client, 2, "grant_id", 0), (coach, 2, "grant_id", 6),
+                                           (coach, 1, "revoked_at", False)):
+            data = snapshot()
+            data[table][index][field] = value
+            with self.subTest(table=table, field=field), patch.object(restore, "bootstrap", return_value=json.dumps(data)):
+                with self.assertRaises(RuntimeError):
+                    restore.snapshot(None, profiles=True)
+        data = snapshot()
+        data[client][0]["grant_id"], data[client][2]["grant_id"] = 3, 1
+        with patch.object(restore, "bootstrap", return_value=json.dumps(data)), self.assertRaises(RuntimeError):
+            restore.snapshot(None, profiles=True)
+        data = snapshot()
+        data[client].reverse()
+        data[coach].reverse()
+        data[restore.PROFILE_SEQUENCES[1]][0] = 8
+        with patch.object(restore, "bootstrap", return_value=json.dumps(data)):
+            self.assertEqual(restore.snapshot(None, profiles=True), data)
+
+    def test_json_type_change_is_not_an_equal_recovery(self):
+        expected = snapshot()
+        data = deepcopy(expected)
+        data[restore.TABLES[0]][0]["row"] = True
+        with patch.object(restore, "bootstrap", return_value=json.dumps(data)), self.assertRaises(RuntimeError):
+            restore.verify_copy(None, expected, profiles=True)
 
     def test_verify_both_clusters_without_runtime_probe(self):
         source, target = object(), object()

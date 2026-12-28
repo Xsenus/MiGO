@@ -26,6 +26,50 @@ PROFILE_SEQUENCES = (
 )
 
 
+def verify_profile_history(rows):
+    """The two copies can agree even if the seed lost a revocation before the dump."""
+    def key(kind, n):
+        return f"{kind}0000000-0000-0000-0000-{n:012d}"
+
+    client, coach, assignments = PROFILE_TABLES
+    failure = "Unexpected D2 profile history."
+    for table in PROFILE_TABLES:
+        require(len(rows[table]) == 3 and all(isinstance(row, dict) for row in rows[table]), failure)
+
+    # Grant IDs come from different identity sequences. Rejected fixture inserts can leave gaps.
+    def history(table, column, sequence):
+        result = {}
+        numbers = set()
+        for row in rows[table]:
+            number = row.get("grant_id")
+            require(type(number) is int and 0 < number <= rows[sequence][0] and number not in numbers, failure)
+            numbers.add(number)
+            require("revoked_at" in row and (row["revoked_at"] is None or
+                    (isinstance(row["revoked_at"], str) and row["revoked_at"])), failure)
+            if table == coach:
+                require(row.get("kind") == "coach", failure)
+            fields = ("tenant_id", "venue_id", "account_id", "admission_id", column)
+            require(all(isinstance(row.get(field), str) for field in fields), failure)
+            identity = (*[row[field] for field in fields], row["revoked_at"] is not None)
+            require(identity not in result, failure)
+            result[identity] = number
+        return result
+
+    def binding(tenant, account, profile, revoked):
+        return key(1, tenant), key(2, 1), key(3, account), key(7, account), key(3, profile), revoked
+
+    clients = history(client, "client_id", PROFILE_SEQUENCES[0])
+    old, new = binding(1, 9, 6, True), binding(1, 9, 6, False)
+    require(set(clients) == {old, new, binding(2, 9, 6, False)} and clients[old] < clients[new], failure)
+    coaches = history(coach, "coach_id", PROFILE_SEQUENCES[1])
+    require(set(coaches) == {binding(1, 10, 3, False), binding(2, 10, 3, True), binding(2, 11, 4, True)}, failure)
+
+    # Same lesson ID in A1, A2 and B1. Losing access never removes the scheduled lesson.
+    expected = [{"tenant_id": key(1, tenant), "venue_id": key(2, venue), "id": key(4, 1),
+                 "coach_id": key(3, 3), "kind": "coach"} for tenant, venue in ((1, 1), (1, 2), (2, 1))]
+    require(all(row in rows[assignments] for row in expected), failure)
+
+
 def snapshot(db, *, profiles=False):
     tables = TABLES + PROFILE_TABLES + PROFILE_SEQUENCES if profiles else TABLES
 
@@ -45,6 +89,7 @@ def snapshot(db, *, profiles=False):
             state = rows[name]
             require(len(state) == 2 and type(state[0]) is int and state[0] > 0 and state[1] is True,
                     "Incomplete D2 profile sequence.")
+        verify_profile_history(rows)
     return rows
 
 
@@ -59,7 +104,10 @@ def target_roles(base, contract):
 
 
 def verify_copy(db, expected, *, profiles=False):
-    require(snapshot(db, profiles=profiles) == expected, "D2 recovery changed a session, grant, booking or effect.")
+    # Ordinary Python equality conflates booleans with the integers 0 and 1.
+    actual = snapshot(db, profiles=profiles)
+    require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "D2 recovery changed a session, grant, booking or effect.")
 
 
 @contextmanager
