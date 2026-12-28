@@ -39,7 +39,7 @@ internal static class EffectiveAvailabilityD5Proof
             await PersistentBookingMoveProof.IdentityAsync(publisher,socket.Run,"migo_bootstrap",ct);
             var writerPid=await CleanAsync(writer,socket.Run,ct);
             Require(new[] {observe.ProcessID,publisher.ProcessID,writerPid}.Distinct().Count()==3,"Нужны отдельные fixture backend.");
-            var confirm=new PostgresBookingConfirm(resolver,writer,ConfirmAvailabilityMode.Persisted);
+            var confirm=new PostgresBookingConfirm(resolver,writer);
             var a=new VerifiedVenueCalendarContext("fixture-a",new(ASession,new(A,Account)));
             var b=new VerifiedVenueCalendarContext("fixture-b",new(BSession,new(B,Account)));
             var siteA1=await DayAsync(observe,A,Venue1,ct);
@@ -55,18 +55,68 @@ internal static class EffectiveAvailabilityD5Proof
 
             stage="отсутствие политики и успешная запись";
             var gameStart=siteA1.Start.AddHours(9);
-            var first=At(Venue1,Resource1,gameStart,gameStart.AddHours(1),"fixture-d5-confirmed",true);
+            var services=new ServiceBookingProof(resolver,writer,confirm,A,B,Venue1,Resource1,Coach,gameStart);
+            var first=services.Intent(a);
+            Require(first==services.Intent(b),"The two clubs should share an identical test intent.");
+            var legacy=first with { Service=null };
+            foreach (var mode in new[] { ConfirmAvailabilityMode.D4FixtureOnly, ConfirmAvailabilityMode.D6CompanionOnly })
+            {
+                var wrong = new PostgresBookingConfirm(resolver,writer,mode);
+                Require(await wrong.ConfirmObservedAsync(a,legacy,ct) is
+                            {Phase:ConfirmBookingPhase.NoAccess,Result.Receipt:null}
+                        && await wrong.ConfirmObservedAsync(b,legacy,ct) is
+                            {Phase:ConfirmBookingPhase.NoAccess,Result.Receipt:null},
+                    "Отдельный тестовый профиль нельзя использовать вместо общей команды D5.");
+            }
             await DenyAsync(a,first,AvailabilityDecision.Unavailable);
-            Require(await SnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"При отсутствии версии не должно быть книги/квитанции.");
+            Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"При отсутствии версии не должно быть книги/квитанции.");
             await PublishAsync(publisher,siteA1,1,Edition.Normal,ct);
             await PublishAsync(publisher,siteA2,1,Edition.Normal,ct);
             await PublishAsync(publisher,siteB,1,Edition.Normal,ct);
-            var accepted=await confirm.ConfirmObservedAsync(a,first,ct);
+            stage="D5 service selection";
+            await services.CheckBeforeAsync(a,b,ct);
+            stage="D5 service offers before booking";
+            var offers = await services.Offers.BeforeAsync(a, b, ct);
+            Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"Offers must not create bookings.");
+            stage="D5 service confirmation during reload";
+            ObservedConfirm accepted;
+            await using (var barrier = await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher, barrier, A, ct);
+                var writing = services.ConfirmAsync(a, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, writing, ct);
+                Require(services.Reload() == ServiceReload.InUse, "A waiting confirmation lost its service edition.");
+                await barrier.RollbackAsync(ct);
+                accepted = await writing;
+            }
             Require(accepted is {Phase:ConfirmBookingPhase.Committed,Result.Status:ConfirmBookingStatus.Confirmed,
                 Result.Receipt:not null},"Current complete policy и (пока) пустая D3 книга должны дать запись.");
             var existing=accepted.Result.Receipt!.Value;
+            stage="D5 service offers after booking";
+            await services.Offers.AfterAsync(a, b, offers, ct);
             var onlyPair=new Counts(1,1,2,2,1);
-            Require(await SnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
+            Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
+
+            stage="D5 service edition changed while reading";
+            Require(await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Eligible,
+                "The control slot must be free under the original service edition.");
+            await using (var barrier = await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher, barrier, A, ct);
+                var reading = services.AfternoonAsync(a, false, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, reading, ct);
+                Require(services.Reload() == ServiceReload.Applied, "A preview cannot pin a service edition.");
+                await barrier.RollbackAsync(ct);
+                Require(await reading == AvailabilityDecision.Unavailable, "A stale preview survived the edition change.");
+            }
+            Require(services.Reload() == ServiceReload.Unchanged &&
+                await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible &&
+                await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Unavailable &&
+                await services.AfternoonAsync(b, false, ct) == AvailabilityDecision.Eligible &&
+                await AuditedSnapshotAsync(observe, ct) == onlyPair,
+                "Failed to isolate the service change or the preview affected the ledger.");
+            Console.WriteLine("D5 service reload: confirmation held its edition, same-process update accepted after commit, " +
+                "stale read suppressed, current A and unchanged B eligible.");
 
             stage="перерыв/исключение/сутки/целая пара";
             var pauseEdge=At(Venue1,Resource1,siteA1.Start.AddHours(10),siteA1.Start.AddHours(10.5),"fixture-d5-pause",false);
@@ -82,15 +132,30 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(a,coachPause with { Coach=coachPause.Coach!.Value with { After=1 } },AvailabilityDecision.Break);
             await DenyAsync(a,At(Venue2,Resource2,gameStart,gameStart.AddHours(1),"fixture-d5-shared-coach",true),
                 AvailabilityDecision.Occupied);
+            stage="D5 typed placement";
+            // Different keys ensure these are new decisions, not a replay fingerprint mismatch.
+            await DenyAsync(a,first with { Key="d5-invalid-coach", Coach=new(Resource2,0,0) },
+                AvailabilityDecision.Unavailable);
+            await DenyAsync(a,first with { Key="d5-swapped", Court=new(Coach,0,0), Coach=new(Resource1,0,0) },
+                AvailabilityDecision.Unavailable);
+            await DenyAsync(b,first with { Key="d5-coach-as-court", Court=new(Coach,0,0), Coach=null },
+                AvailabilityDecision.Unavailable);
+            await DenyAsync(a,first with { Key="d5-unplaced", Venue=Venue2 }, AvailabilityDecision.Unavailable);
             await VerifyBoundedBridgeAsync(writer,publisher,siteA2,gameStart,a2Permit,ct);
-            Require(await SnapshotAsync(observe,ct)==onlyPair,"Отказ по политике/общему тренеру оставил книгу или receipt.");
+            await BookingAvailabilityReadProof.CheckSharedCoachAsync(new PostgresBookingAvailability(resolver,writer),ct);
+            Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Отказ по политике/общему тренеру оставил книгу или receipt.");
+
+            Console.WriteLine("D5 placement: four invalid confirmations denied before occupancy and receipt, " +
+                "scoped pair accepted, wrong permission, admission, venue, type and revoked session denied.");
 
             // Без буфера тот же конец ровно на начале перерыва допустим; одинаковые ID клуба B отдельны.
-            Require(await confirm.ConfirmObservedAsync(a,pauseEdge,ct) is {Phase:ConfirmBookingPhase.Committed} &&
-                    await confirm.ConfirmObservedAsync(b,first,ct) is {Phase:ConfirmBookingPhase.Committed} other &&
-                    other.Result.Receipt!=existing,"Half-open граница и независимый B должны проходить.");
+            Require(await confirm.ConfirmObservedAsync(a,pauseEdge,ct) is {Phase:ConfirmBookingPhase.Committed},
+                "Half-open граница должна проходить.");
+            var other=await services.ConfirmAsync(b,ct);
+            Require(other is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null} &&
+                    other.Result.Receipt!=existing,"Тот же ключ в B должен создать независимую пару.");
             var baseline=new Counts(3,3,5,5,3);
-            Require(await SnapshotAsync(observe,ct)==baseline,"Неверное число подтверждений/квитанций.");
+            Require(await AuditedSnapshotAsync(observe,ct)==baseline,"Неверное число подтверждений/квитанций.");
             Console.WriteLine("Availability D5: catalog IANA midnight/UTC horizons, Current empty D3 permits one pair; exact buffer adjacency " +
                 "accepted, break/closed/outside bounds/whole-pair denied before receipt, shared coach A1/A2 and B isolated.");
 
@@ -104,7 +169,7 @@ internal static class EffectiveAvailabilityD5Proof
             await PublishAsync(publisher,siteA2,4,Edition.IncompleteCoach,ct);
             await DenyAsync(a,a2Demand,AvailabilityDecision.Unavailable);
             await RejectAmendmentAsync(publisher,siteA2,ct);
-            Require(await SnapshotAsync(observe,ct)==baseline,"Неизвестный/пустой снимок оставил D4 эффект.");
+            Require(await AuditedSnapshotAsync(observe,ct)==baseline,"Неизвестный/пустой снимок оставил D4 эффект.");
             Console.WriteLine("Availability D5: missing resource and mismatched complete counts fail closed; explicit valid zero openings is closed, " +
                 "published facts cannot be amended, bounded bridge returns clipped occupancy and rejects unrelated resource/permission or revoked D1 session.");
 
@@ -127,6 +192,15 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(a,pending,AvailabilityDecision.Unavailable);
             await PublishAsync(publisher,siteA1,4,Edition.Future,ct);
             await DenyAsync(a,pending,AvailabilityDecision.Unavailable);
+            stage="D2, повтор и сверка после смены расписания";
+            IBookingConfirmationLookup lookup=confirm;
+            var anotherSession=BookingAvailabilityReadProof.RevokedLookup;
+            var another=new VerifiedVenueCalendarContext("fixture-a",new(anotherSession,new(A,Account)));
+            await BridgeSessionAsync(publisher,A,anotherSession,false,ct);
+            var active=await lookup.LookupAsync(another,first,ct);
+            Require(active is {Status:ConfirmationLookupStatus.Confirmed} && active.Receipt==existing,
+                "Новый действующий сеанс того же сотрудника должен увидеть исходное подтверждение.");
+            await BridgeSessionAsync(publisher,A,anotherSession,true,ct);
             await using (var locked=await publisher.BeginTransactionAsync(ct))
             {
                 // Даже SELECT D5 блокируется. Replay успешной квитанции не перечитывает политику и не делает новую запись.
@@ -135,11 +209,31 @@ internal static class EffectiveAvailabilityD5Proof
                       migo_d5_availability.resource_scope,migo_d5_availability.effective_window IN ACCESS EXCLUSIVE MODE
                     """,publisher,locked);
                 await q.ExecuteNonQueryAsync(ct);
+                await using var fence=new NpgsqlCommand("""
+                    LOCK TABLE migo_booking.booking,migo_booking.booking_snapshot,
+                        migo_booking.snapshot_requirement,migo_booking.allocation,migo_d4_confirm.receipt,
+                        migo_d4_effect.audit_transition,migo_d4_effect.outbox_event IN SHARE MODE
+                    """,publisher,locked);
+                await fence.ExecuteNonQueryAsync(ct);
+                await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
                 var replay=await confirm.ConfirmObservedAsync(a,first,ct);
                 var reconcile=await confirm.ReconcileAsync(a,first,ct);
                 Require(replay.Phase==ConfirmBookingPhase.Replayed && replay.Result.Receipt==existing &&
                         reconcile.Phase==ConfirmBookingPhase.Reconciled && reconcile.Result.Receipt==existing,
                     "Готовая квитанция под действующим правом не должна зависеть от нового расписания.");
+                Require(await lookup.LookupAsync(another,first,ct) is
+                            {Status:ConfirmationLookupStatus.Unavailable,Receipt:null}
+                        && await confirm.ConfirmAsync(another,first,ct) is
+                            {Status:ConfirmBookingStatus.Unavailable,Receipt:null},
+                    "Отозванный сеанс D2 получил доступ к прежней квитанции.");
+                var currentB=await lookup.LookupAsync(b,first,ct);
+                var currentA=await lookup.LookupAsync(a,first,ct);
+                Require(currentB.Status==ConfirmationLookupStatus.Confirmed && currentB.Receipt==other.Result.Receipt
+                        && currentA.Status==ConfirmationLookupStatus.Confirmed && currentA.Receipt==existing,
+                    "Повторное использование соединения перепутало квитанции двух клубов.");
+                Require(await lookup.LookupAsync(a,first with {End=first.End.AddTicks(10)},ct) is
+                            {Status:ConfirmationLookupStatus.Indeterminate,Receipt:null},
+                    "Изменение окончания на микросекунду не должно выдать прежнюю квитанцию.");
                 await locked.CommitAsync(ct);
             }
             stage="реальное истечение политики после всех строк до COMMIT";
@@ -150,7 +244,7 @@ internal static class EffectiveAvailabilityD5Proof
             var afterWrites=await confirm.ConfirmObservedAsync(b,slow,ct,async (attempt,token) =>
             {
                 Require(!pendingSeen && attempt.BackendPid==writerPid && attempt.Xid.Length>0 &&
-                        await SnapshotAsync(observe,token)==baseline,"Неполный pending XID или незакоммиченные эффекты видны.");
+                        await AuditedSnapshotAsync(observe,token)==baseline,"Неполный pending XID или незакоммиченные эффекты видны.");
                 pendingSeen=true;
                 await using var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@until",observe);
                 clock.Parameters.AddWithValue("until",expires);
@@ -161,7 +255,7 @@ internal static class EffectiveAvailabilityD5Proof
             Require(pendingSeen && afterWrites is {Phase:ConfirmBookingPhase.AvailabilityChanged,Result.Receipt:null} &&
                     await confirm.ReconcileAsync(b,slow,ct) is {Phase:ConfirmBookingPhase.MissingReceipt,Result.Receipt:null},
                 "PG expiry после полного D4 DML не откатил книгу и reservation квитанции.");
-            Require(await SnapshotAsync(observe,ct)==baseline && await CleanAsync(writer,socket.Run,ct)==writerPid,
+            Require(await AuditedSnapshotAsync(observe,ct)==baseline && await CleanAsync(writer,socket.Run,ct)==writerPid,
                 "Обновление расписания/повтор изменили effects либо оставили LOCAL scope.");
             Console.WriteLine("Availability D5: actual publisher/Confirm wait on same tenant gate observes newer closed edition; " +
                 "stale/future latest never fall back, final expiry rolls back all pending writes, prior receipt skips policy lookup.");
@@ -193,7 +287,7 @@ internal static class EffectiveAvailabilityD5Proof
                 "Нужен существующий held/snapshot/hold allocation без receipt.");
             await RejectNonConfirmedReceiptAsync(writer,siteB,holdId,holdSnapshot,"fixture-d6-held-false-success",ct);
             Require(await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==originalHold
-                    && await SnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
                 "Откат ложной D4 квитанции изменил факты held.");
             stage="D6A hold остаётся busy по часам до release";
             await using (var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@until",observe))
@@ -206,7 +300,7 @@ internal static class EffectiveAvailabilityD5Proof
                     await Task.Delay(10,ct);
             }
             await DenyAsync(b,reserved,AvailabilityDecision.Occupied);
-            Require(await SnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),"D5 создал receipt пока D6 hold активен в GiST.");
+            Require(await AuditedSnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),"D5 создал receipt пока D6 hold активен в GiST.");
             await using (var release=await publisher.BeginTransactionAsync(ct))
             {
                 await OwnerGateAsync(publisher,release,siteB.Tenant,ct);
@@ -227,25 +321,30 @@ internal static class EffectiveAvailabilityD5Proof
                 "Нужен точный сохранённый expired snapshot без квитанции.");
             await RejectNonConfirmedReceiptAsync(writer,siteB,holdId,holdSnapshot,"fixture-d6-expired-false-success",ct);
             Require(await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==expiredHold
-                    && await SnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
                 "Откат ложной D4 квитанции изменил факты expired.");
 
             stage="подтверждение после release и exact replay/reconcile";
             var newConfirmed=await confirm.ConfirmObservedAsync(b,reserved,ct);
             Require(newConfirmed is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null}
-                    && await SnapshotAsync(observe,ct)==new Counts(5,5,7,7,4),
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(5,5,7,7,4),
                 "D5 должен после release ровно один раз записать новое подтверждение и его квитанцию.");
             var sameReplay=await confirm.ConfirmObservedAsync(b,reserved,ct);
             var sameReconcile=await confirm.ReconcileAsync(b,reserved,ct);
             Require(sameReplay.Phase==ConfirmBookingPhase.Replayed && sameReplay.Result.Receipt==newConfirmed.Result.Receipt
                     && sameReconcile.Phase==ConfirmBookingPhase.Reconciled && sameReconcile.Result.Receipt==newConfirmed.Result.Receipt
-                    && await SnapshotAsync(observe,ct)==new Counts(5,5,7,7,4)
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(5,5,7,7,4)
                     && await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==expiredHold,
                 "Exact replay/reconcile не должны менять подтверждённый результат или expired историю.");
             Console.WriteLine("Availability D5: canonical D6A hold is busy before and after TTL until PostgreSQL releases it; " +
                 "authorized D4 raw receipt for exact held/expired snapshot is deferred-FK denied, live Confirm/replay/read-only reconcile succeeds after release.");
+            Console.WriteLine("Availability D5: four confirmations, four exact audit/outbox pairs. " +
+                "Revoked D2 session denied, same-key B and A reconciled under no-write locks, " +
+                "one microsecond change inconclusive, expired policy rolled back all effects.");
             stage="D6C3B2A same-lease availability decision parity";
             await D5DecisionParityProof.RunAsync(socket.Run,resolver,writer,publisher,observe,a,b,siteA1,siteA2,siteB,ct);
+            stage="D5 advisory before archive";
+            await BookingAvailabilityReadProof.CompareAsync(resolver,writer,socket.Run,ct);
             return 0;
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)
@@ -262,6 +361,26 @@ internal static class EffectiveAvailabilityD5Proof
             Console.Error.WriteLine($"Availability D5 runtime: {stage}: {why}");
             return 1;
         }
+    }
+
+    private static async Task<Counts> AuditedSnapshotAsync(NpgsqlConnection observer,CancellationToken ct)
+    {
+        var counts = await SnapshotAsync(observer,ct);
+        // Only the independent observer can see these tables. Never send event data to the writer.
+        await using var q = new NpgsqlCommand("""
+            SELECT (SELECT count(*) FROM migo_d4_effect.audit_transition)=@n
+               AND (SELECT count(*) FROM migo_d4_effect.outbox_event)=@n
+               AND count(*)=@n AND count(DISTINCT r.xmin::text)=@n
+               AND coalesce(bool_and(r.xmin=a.xmin AND a.xmin=o.xmin AND a.recorded_at=o.recorded_at
+                                     AND a.event_kind='booking.confirmed' AND a.event_version=1),true)
+            FROM migo_d4_confirm.receipt r
+            JOIN migo_d4_effect.audit_transition a USING (tenant_id,venue_id,booking_id,snapshot_id)
+            JOIN migo_d4_effect.outbox_event o USING (tenant_id,venue_id,booking_id,snapshot_id,event_kind,event_version)
+            """, observer);
+        q.Parameters.AddWithValue("n",counts.Receipts);
+        Require(await q.ExecuteScalarAsync(ct) is true,
+            "Не совпали подтверждения D5, аудит и события либо они записаны в разных транзакциях.");
+        return counts;
     }
 
     private sealed record HoldReceiptImage(string BookingState,string AllocationState,bool ReceiptExists,string Facts);
@@ -461,7 +580,7 @@ internal static class EffectiveAvailabilityD5Proof
         Guid permit,CancellationToken ct)
     {
         // Доверенные тестовые реквизиты. Проверяем только урезанный интерфейс, не внешний прямой SQL доступ.
-        var session=Guid.NewGuid();
+        var session=BookingAvailabilityReadProof.RevokedBridge;
         await BridgeSessionAsync(publisher,day.Tenant,session,false,ct);
         var lo=start.AddMinutes(10);
         var hi=start.AddMinutes(20);
@@ -477,11 +596,31 @@ internal static class EffectiveAvailabilityD5Proof
                     "Bridge должен вернуть canonical coach A1 из контекста A2, обрезав обе границы.");
             await tx.CommitAsync(ct);
         }
+        await VerifyPlacementAsync(true, Resource2, Coach, Original, permit);
+        await VerifyPlacementAsync(true, Resource2, null, Original, permit);
+        await VerifyPlacementAsync(false, Resource2, Coach, Original, Guid.NewGuid());
+        await VerifyPlacementAsync(false, Resource2, Coach, Guid.NewGuid(), permit);
+        await VerifyPlacementAsync(false, Resource1, Coach, Original, permit);
+        await VerifyPlacementAsync(false, Coach, Resource2, Original, permit);
+        await VerifyPlacementAsync(false, Resource2, Resource2, Original, permit);
+        await VerifyPlacementAsync(false, Resource2, BOnly, Original, permit);
         await ExpectBridgeDeniedAsync(BOnly,permit);
         await ExpectBridgeDeniedAsync(Coach,Guid.NewGuid());
         await BridgeSessionAsync(publisher,day.Tenant,session,true,ct);
         // Тот же разрешённый venue/resource/grant и существующая строка занятости, меняется только D1 revoke.
         await ExpectBridgeDeniedAsync(Coach,permit);
+        await VerifyPlacementAsync(false, Resource2, Coach, Original, permit);
+
+        async Task VerifyPlacementAsync(bool expected,Guid court,Guid? coach,Guid admission,Guid permission)
+        {
+            await using var tx=await c.BeginTransactionAsync(ct);
+            await BindBridgeAsync(c,tx,day,ct);
+            var pair=new BookingWindow(day.Venue,new(court,0,0),
+                coach is { } id ? new ConfirmResource(id,0,0) : null,lo,hi);
+            var allowed=await BookingPlacement.MatchesAsync(c,tx,pair,new(1,1,admission,permission),session,ct);
+            Require(allowed==expected,"D5 placement must independently validate current scope, session and both types.");
+            await tx.RollbackAsync(ct);
+        }
 
         async Task ExpectBridgeDeniedAsync(Guid resource,Guid permission)
         {
@@ -620,7 +759,7 @@ internal static class EffectiveAvailabilityD5Proof
         return new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2),rows.GetInt64(3),rows.GetInt64(4));
     }
 
-    private static async Task<int> CleanAsync(NpgsqlDataSource writer,string run,CancellationToken ct)
+    internal static async Task<int> CleanAsync(NpgsqlDataSource writer,string run,CancellationToken ct)
     {
         await using var c=await writer.OpenConnectionAsync(ct);
         await PersistentBookingMoveProof.IdentityAsync(c,run,"migo_d4_writer",ct);
