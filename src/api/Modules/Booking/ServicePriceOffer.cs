@@ -40,7 +40,9 @@ internal sealed class ServicePriceOffer
             // Sample after D2 and the resource waits. The absolute deadline is never extended.
             var result = QuoteSnapshot.Issue(terms.Scope, Guid.NewGuid(), terms.Version,
                 new(window.Start, window.End), clock.GetUtcNow(), expiresAt, terms.Discount);
-            return result.Snapshot is { } price ? new(price, choice.Service, window) : null;
+            // The service edition may have changed during the availability read, even at the same price.
+            return result.Snapshot is { } price && calendar.Current(context, choice) == window
+                ? new(price, choice.Service, window) : null;
         }
 
         internal async ValueTask<ServicePriceOffer?> CheckAsync(VerifiedVenueCalendarContext context,
@@ -55,7 +57,8 @@ internal sealed class ServicePriceOffer
                 return null;
 
             // A fresh read may have waited for an overlapping transaction until the exact deadline.
-            return MatchesClaim(current, stored, claim) ? stored : null;
+            return MatchesClaim(current, stored, claim) && calendar.Current(context, choice) == window
+                ? stored : null;
         }
 
         private bool MatchesClaim(ServicePriceTerms current, ServicePriceOffer stored, QuoteClaim claim) =>

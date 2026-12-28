@@ -14,26 +14,28 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
     private readonly PostgresBookingAvailability availability = new(resolver, writer);
     private readonly PostgresBookingConfirm confirm = new(resolver, writer);
 
-    internal ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context,
+    internal async ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return calendar.Current(context, request) is { } window
-            ? availability.ReadAsync(context, window, ct)
-            : ValueTask.FromResult(AvailabilityDecision.Unavailable);
+        if (calendar.Current(context, request) is not { } window)
+            return AvailabilityDecision.Unavailable;
+        var result = await availability.ReadAsync(context, window, ct);
+        return calendar.Current(context, request) == window ? result : AvailabilityDecision.Unavailable;
     }
 
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, string key, CancellationToken ct) =>
         (await ConfirmObservedAsync(context, request, key, ct)).Result;
 
-    internal ValueTask<ObservedConfirm> ConfirmObservedAsync(VerifiedVenueCalendarContext context,
+    internal async ValueTask<ObservedConfirm> ConfirmObservedAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, string key, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return calendar.Current(context, request) is { } window
-            ? confirm.ConfirmObservedAsync(context, Command(window, request.Service, key), ct)
-            : ValueTask.FromResult(new ObservedConfirm(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.NoAccess));
+        using var selection = calendar.BeginConfirmation(context, request);
+        if (selection is null)
+            return new(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.NoAccess);
+        return await confirm.ConfirmObservedAsync(context, Command(selection.Window, request.Service, key), ct);
     }
 
     internal static ConfirmBookingCommand Command(BookingWindow window, BookingServiceVersion version, string key) =>

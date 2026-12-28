@@ -1,0 +1,82 @@
+using MiGO.Api.Modules.Access;
+
+namespace MiGO.Api.Modules.Booking;
+
+internal enum ServiceReload { Invalid, HistoryChanged, Unchanged, Conflict, InUse, Applied }
+
+internal sealed partial class BookingServiceTimes
+{
+    // One instance shared by all readers and writers of a server. Never hold a monitor across PostgreSQL I/O.
+    private readonly Lock publication = new();
+    private readonly Dictionary<Confirmation, (Scope Scope, DateTimeOffset Start)> pending = [];
+
+    // A trusted full configuration, not a patch. Re-read the current source on a conflict.
+    internal ServiceReload TryReload(string? json)
+    {
+        var before = history;
+        if (Parse(json) is not { } parsed)
+            return ServiceReload.Invalid;
+        var next = parsed.history;
+        var changes = new Dictionary<Scope, DateTimeOffset>();
+        foreach (var (scope, existing) in before)
+        {
+            if (!next.TryGetValue(scope, out var updated) || existing.Length > updated.Length)
+                return ServiceReload.HistoryChanged;
+
+            // Both arrays are in descending order. Only newer editions may precede the original sequence.
+            int added = updated.Length - existing.Length;
+            for (int i = 0; i < existing.Length; i++)
+                if (!Equivalent(existing[i], updated[added + i]))
+                    return ServiceReload.HistoryChanged;
+            if (added > 0)
+                changes.Add(scope, updated[added - 1].EffectiveFrom);
+        }
+
+        lock (publication)
+        {
+            if (!ReferenceEquals(history, before))
+                return ServiceReload.Conflict;
+            if (changes.Count == 0 && before.Count == next.Count)
+                return ServiceReload.Unchanged;
+            foreach (var (scope, start) in pending.Values)
+                if (changes.TryGetValue(scope, out var from) && from <= start)
+                    return ServiceReload.InUse;
+            history = next;
+            return ServiceReload.Applied;
+        }
+    }
+
+    private static bool Equivalent(Edition previous, Edition candidate)
+    {
+        var a = previous.Rule;
+        var b = candidate.Rule;
+        return previous.EffectiveFrom == candidate.EffectiveFrom && a.Version == b.Version &&
+            a.Court == b.Court && a.Coach == b.Coach && a.Range == b.Range &&
+            (a.Minutes is null ? b.Minutes is null : b.Minutes is not null && a.Minutes.SequenceEqual(b.Minutes));
+    }
+
+    // Selection and registration must observe one edition. A second confirmation of the same slot
+    // has its own registration. PostgreSQL still decides the result of competing reservations.
+    internal Confirmation? BeginConfirmation(VerifiedVenueCalendarContext context, BookingSelectionRequest request)
+    {
+        lock (publication)
+        {
+            if (Current(context, request) is not { } window)
+                return null;
+            var hold = new Confirmation(this, window);
+            pending.Add(hold, (new(context.Session.Scope.TenantId, request.Venue, request.Service.ServiceId), window.Start));
+            return hold;
+        }
+    }
+
+    internal sealed class Confirmation(BookingServiceTimes owner, BookingWindow window) : IDisposable
+    {
+        internal BookingWindow Window { get; } = window;
+
+        public void Dispose()
+        {
+            lock (owner.publication)
+                owner.pending.Remove(this);
+        }
+    }
+}
