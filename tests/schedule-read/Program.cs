@@ -109,6 +109,9 @@ if (args is ["--enrolled-hold-holder", var holderSocket])
 if (args is ["--confirm-durable-booking", var confirmSocket])
     return await DurableBookingConfirmProof.RunAsync(confirmSocket);
 
+if (args is ["--lookup-durable-booking", var lookupSocket])
+    return await DurableBookingConfirmProof.LookupAfterExitAsync(lookupSocket);
+
 if (args.Length == 2 && args[0] is "--joined-durable-session" or "--joined-restored-session" or "--joined-profile-session")
     return await JoinedDurableSessionProof.RunAsync(args[1],
         restored: args[0] == "--joined-restored-session", profiles: args[0] == "--joined-profile-session");

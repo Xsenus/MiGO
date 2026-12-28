@@ -12,6 +12,47 @@ internal static partial class DurableBookingConfirmProof
         Original = Id('7', 6), ResourceCourt1 = Id('3', 1), ResourceCourt2 = Id('3', 2), ResourceCoach = Id('3', 3);
     private static readonly DateTimeOffset Day = new(2042, 2, 6, 0, 0, 0, TimeSpan.Zero);
 
+    // A separate invocation gets neither the prior result nor control/observer access.
+    internal static async Task<int> LookupAfterExitAsync(string path)
+    {
+        var socket = StandSocket.Find(path);
+        if (socket is null || !Console.IsInputRedirected || !Console.IsOutputRedirected)
+            return 2;
+        var resolverPassword = await Console.In.ReadLineAsync();
+        var writerPassword = await Console.In.ReadLineAsync();
+        if (!StandSocket.IsPassword(resolverPassword) || !StandSocket.IsPassword(writerPassword) ||
+            await Console.In.ReadLineAsync() is not null)
+            return 2;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var ct = timeout.Token;
+            await using var resolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", resolverPassword!);
+            await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d4_writer", writerPassword!, proveNoReset:true);
+            var pid = await CleanAsync(writer, socket.Run, ct);
+            IBookingConfirmationLookup lookup =
+                new PostgresBookingConfirm(resolver, writer, ConfirmAvailabilityMode.D4FixtureOnly);
+            var live = Scope(B, BSession);
+            var original = At(A1, ResourceCourt1, 10, "fixture-d4-shared-key", pair:true);
+            if (await lookup.LookupAsync(live, original, ct) is not
+                { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } recovered })
+                return 1;
+            await RecoverOverHttpAsync(lookup, live, Scope(A, ASession), original, recovered, ct);
+            if (await CleanAsync(writer, socket.Run, ct) != pid)
+                return 1;
+
+            // Private pipe to the Python observer only. No identifiers in HTTP or the CI log.
+            Console.WriteLine($"{recovered.Venue:D} {recovered.Booking:D} {recovered.Snapshot:D}");
+            return 0;
+        }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException or InvalidOperationException
+                                      or OperationCanceledException or IOException or System.Net.Sockets.SocketException
+                                      or HttpRequestException)
+        {
+            return 1;
+        }
+    }
+
     internal static async Task<int> RunAsync(string path)
     {
         var socket = StandSocket.Find(path);

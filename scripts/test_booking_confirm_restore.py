@@ -51,6 +51,55 @@ class ConfirmRecoveryTest(TestCase):
             ],
         }
 
+    def simulate_restart(self, *, code=0, suffix="", row=2, changed=False, connected=False, diagnostics=""):
+        self.source = SimpleNamespace(env={}, socket="source")
+        receipts = self.data["migo_d4_confirm.receipt"]
+        for i, receipt in enumerate(receipts):
+            receipt["command_key"] = "fixture-d4-court-only" if i == 1 else "fixture-d4-shared-key"
+            receipt["principal_id"] = uid(3, 6)
+        returned = receipts[row]
+        line = " ".join(returned[key] for key in ("venue_id", "booking_id", "snapshot_id")) + "\n"
+        self.proc = self.enterContext(patch.object(d4.subprocess, "run",
+            return_value=SimpleNamespace(returncode=code, stdout=line+suffix, stderr=diagnostics)))
+        after = deepcopy(self.data)
+        if changed:
+            after["migo_booking.allocation"][0]["id"] = 42
+        self.snapshot = self.enterContext(patch.object(d4, "recovery_snapshot", side_effect=[self.data, after]))
+        self.closed = self.enterContext(patch.object(d4, "bootstrap", return_value="f" if connected else "t"))
+        self.logged = self.enterContext(patch("builtins.print"))
+        d4.lookup_after_exit(self.source, "dotnet", "resolver-fixture", "writer-fixture")
+
+    def test_restart_passes_no_receipt_or_control_credentials(self):
+        self.simulate_restart()
+        self.assertEqual(self.closed.call_count, 2)
+        self.assertEqual(self.snapshot.call_count, 2)
+        self.proc.assert_called_once()
+        self.assertEqual(self.proc.call_args.args[0], ["dotnet", d4.SCHEDULE_READ_PROBE,
+                                                        "--lookup-durable-booking", "source"])
+        self.assertEqual(self.proc.call_args.kwargs["input"], "resolver-fixture\nwriter-fixture\n")
+        self.assertTrue(self.proc.call_args.kwargs["capture_output"])
+        self.assertNotIn(uid(4, 3), str(self.logged.call_args_list))
+
+    def test_restart_rejects_another_club_with_identical_key(self):
+        with self.assertRaises(RuntimeError):
+            self.simulate_restart(row=0)
+
+    def test_restart_requires_quiet_process_and_exact_success(self):
+        for case in ({"code": 1}, {"suffix": "other\n"}, {"diagnostics": "unexpected"}):
+            with self.subTest(case=case):
+                with self.assertRaises(RuntimeError) as error:
+                    self.simulate_restart(**case)
+                self.assertNotIn(uid(4, 3), str(error.exception))
+
+    def test_restart_rejects_any_change_even_with_matching_totals(self):
+        with self.assertRaises(RuntimeError):
+            self.simulate_restart(changed=True)
+
+    def test_restart_cannot_share_a_live_backend(self):
+        with self.assertRaises(RuntimeError):
+            self.simulate_restart(connected=True)
+        self.proc.assert_not_called()
+
     def test_require_exact_audit_and_outbox_on_source_before_dump(self):
         for table in ("migo_d4_effect.audit_transition", "migo_d4_effect.outbox_event"):
             for name, value in (("booking_id", uid(4, 2)), ("snapshot_id", uid(5, 1)), ("tenant_id", uid(1, 1)),
