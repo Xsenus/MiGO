@@ -84,6 +84,15 @@ internal static class GameDeadlineProof
             throw new InvalidOperationException("Deadline duplicated or another tenant's game changed.");
         Console.WriteLine("Open Play deadline: two blocked readers, one revision, decision, no command, other scopes unchanged.");
         Console.WriteLine("Open Play FIFO: second game refreshed after waiting on the first.");
+        // Freshly written disposable rows only. Sharing both PostgreSQL identifiers pins these
+        // changes to the same transaction and the same command within that transaction.
+        await using var batch = new NpgsqlCommand("""
+            SELECT count(*)=2 AND count(DISTINCT (xmin::text,cmin::text))=1
+            FROM club.game WHERE tenant=1 AND venue=1 AND revision=2
+            """, fixture);
+        if (await batch.ExecuteScalarAsync(ct) is not true)
+            throw new InvalidOperationException("Expected one UPDATE for both changed games.");
+        Console.WriteLine("Open Play batch: both transitions share a single UPDATE.");
         await CheckInvitation(fixture, readers, id, ct);
         // Keep the following payment fixture restricted to its own Open Play entries.
         await using var remove = new NpgsqlCommand("""

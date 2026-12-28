@@ -256,16 +256,34 @@ internal sealed partial class ClubStore
             }
             if (latest.Count != ids.Length) throw new ClubFailure("denied");
             now = await Now(c, ct);
+            var changes = new List<GameRow>();
             for (int i = 0; i < page.Rows.Count; i++)
             {
                 if (!latest.TryGetValue(page.Rows[i].Row.Id, out var item)) continue;
                 if (Advance(item.Row.Game, now))
-                    item = item with { Row = await SaveGame(c, item.Row, ct) };
+                {
+                    changes.Add(item.Row);
+                    item = item with { Row = item.Row with { Revision = checked(item.Row.Revision + 1) } };
+                }
                 page.Rows[i] = item;
             }
+            if (changes.Count > 0) await SaveTransitions(c, changes, ct);
         }
         var board = page.Rows.Select(item => item.Row.Show(actor, item.Settled, item.CoachId)).ToArray();
         return (board, page.Previous, page.Next, page.Previous is null ? null : page.Rows[0].Row.Id);
+    }
+
+    // Only the already locked games on this page, at most GamePageSize. Keep each expected
+    // revision with its own roster. A partial match aborts the enclosing transaction and response.
+    private static async Task SaveTransitions(NpgsqlConnection c, List<GameRow> changes, CancellationToken ct)
+    {
+        await using var write = Query(c, """
+            UPDATE club.game AS g SET roster=x.roster::jsonb,revision=g.revision+1
+            FROM unnest($1::uuid[],$2::int[],$3::text[]) AS x(id,revision,roster)
+            WHERE g.tenant=1 AND g.venue=1 AND g.id=x.id AND g.revision=x.revision
+            """, changes.Select(r => r.Id).ToArray(), changes.Select(r => r.Revision).ToArray(),
+            changes.Select(r => JsonSerializer.Serialize(r.Game)).ToArray());
+        if (await write.ExecuteNonQueryAsync(ct) != changes.Count) throw new ClubFailure("stale");
     }
 
     private static async Task<GameRow> SaveGame(NpgsqlConnection c, GameRow row, CancellationToken ct)
