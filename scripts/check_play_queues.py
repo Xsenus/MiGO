@@ -94,6 +94,9 @@ def check():
                 require(day == saved["day"], "Club day changed during test")
                 post("/staff", dict(action="current"), saved["admin"], 403)
                 require(play()["board"] == saved["board"], "Game changed on restart")
+                before = play("guest")["board"]
+                require(play("guest", saved["seat"])["board"] == before and at(before, 10)["registered"],
+                        "Seat replay changed the game after restart")
                 require(play("admin", saved["cancel"])["board"] == saved["board"], "Cancellation replay changed game")
                 require(api.post("guest", saved["accept"], lookup=True)["result"] == saved["receipt"],
                         "Missing original court receipt")
@@ -132,8 +135,32 @@ def check():
             require(not slot(api.read("player"), day, "10:00", 2)["available"], "Offered seat freed the court")
             hours(4, 0)
             accept_seat = action("accept", offer, offer=offer["offer"]["id"], fee=0)
-            play("guest", accept_seat)
-            require(at(play("guest", accept_seat)["board"],10)["count"] == 1, "Seat replay duplicated a place")
+            for actor in ("player", "admin"):
+                private = at(play(actor)["board"], 10)
+                require(private["reserved"] and private["offer"] is None, "Seat invitation visible to another actor")
+            require(play("player", dict(accept_seat, key=str(uuid4())), 409) == {"error": "stale"},
+                    "Former player used another player's invitation")
+            require(play("guest", dict(accept_seat, key=str(uuid4()), offer=str(uuid4())), 409) == {"error": "stale"},
+                    "Mismatched invitation accepted")
+            gate = Barrier(2)
+
+            def claim_seat(_):
+                attempt = dict(accept_seat, key=str(uuid4()))
+                gate.wait(timeout=5)
+                return attempt, play("guest", attempt, (200, 409))
+
+            with ThreadPoolExecutor(2) as pool:
+                claims = list(pool.map(claim_seat, range(2)))
+            (accept_seat, won), = [(cmd, result) for cmd, result in claims if "board" in result]
+            (lost, conflict), = [(cmd, result) for cmd, result in claims if "error" in result]
+            confirmed = at(won["board"], 10)
+            require(won["key"] == accept_seat["key"] and confirmed["registered"] and confirmed["count"] == 1
+                    and confirmed["revision"] == offer["revision"] + 1 and not confirmed["reserved"]
+                    and confirmed["offer"] is None, "Competing claims changed more than one place")
+            require(conflict == play("guest", lost, 409) == {"error": "stale"}, "Losing seat claim was replayed")
+            require(at(play("guest", accept_seat)["board"], 10) == confirmed, "Seat replay changed the game")
+            hours(4, 0)
+            print("D2 queues: private seat offer, one of two claims, stale loser and stable winner replay OK.")
             require(not timetable(other) and len(timetable(coach)) == 4, "Expected four named games")
             require(at(play()["board"],11)["phase"] == "open", "Missed the setup window")
             print("D2 queues: seat offer kept the court occupied. Waiting for the one-minute club deadline.")
@@ -190,7 +217,8 @@ def check():
                 require(time.monotonic() < deadline, "Missing simulated refund acknowledgement")
                 time.sleep(0.5)
             require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
-            saved.update(admin=admin, day=day, cancel=cancel, board=play()["board"], accept=accept, receipt=receipt,
+            saved.update(admin=admin, day=day, cancel=cancel, board=play()["board"], seat=accept_seat,
+                         accept=accept, receipt=receipt,
                          report=check_settled(), schedule=timetable(coach), lines=lines("guest"),
                          week=hours(4, 1, week=True))
 
@@ -204,6 +232,7 @@ def check():
             require(not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
                     "Foreign roster, court or seat in new club")
             post("/play", dict(board, command=saved["cancel"]), admin, 403)
+            post("/play", dict(board, actor="guest", command=saved["seat"]), None, 403)
             require(api.post("guest", saved["accept"], lookup=True)["result"] is None,
                     "Foreign court receipt in new club")
             require(not post("/report", dict(actor="finance", date=saved["day"]), finance)["rows"],

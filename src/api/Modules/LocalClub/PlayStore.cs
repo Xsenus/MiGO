@@ -205,8 +205,7 @@ internal sealed partial class ClubStore
     private static async Task<(object[] Items, Guid? Previous, Guid? Next, Guid? From)> Board(
         NpgsqlConnection c, string actor, Guid? from, Guid? changed, CancellationToken ct)
     {
-        var now = await Now(c, ct);
-        var first = ClubRules.Midnight(now).UtcDateTime;
+        var first = ClubRules.Midnight(await Now(c, ct)).UtcDateTime;
         var page = await GameSlice(c, first, from, ct);
         if (from is not null && page.Rows.Count == 0)
             page = await GameSlice(c, first, null, ct);
@@ -218,25 +217,35 @@ internal sealed partial class ClubStore
             var target = await GameSlice(c, first, changed, ct, locateChange: true);
             if (target.Rows.Count > 0) page = target;
         }
-        // Probe only this bounded page. Do not expose a speculative invitation or write a stale roster.
-        var transitions = new List<Guid>();
+        // A page read may wait past an invitation or registration deadline. The clock used to
+        // select the calendar day predates that wait. Sample once for the whole materialized page.
+        var now = page.Rows.Count == 0 ? default : await Now(c, ct);
+        var refreshIds = new List<Guid>();
+        bool pending = false;
         foreach (var item in page.Rows)
-            if (Advance(item.Row.Game, now)) transitions.Add(item.Row.Id);
-        if (transitions.Count != 0)
         {
-            var due = transitions.ToArray();
+            var game = item.Row.Game;
+            bool due = Advance(game, now);
+            pending |= due;
+            // Another active invitation could expire while waiting for a due game. Include these
+            // in the same ordered lock pass, but take no locks at all on an unchanged page.
+            if (due || game.Queue.Offer is not null) refreshIds.Add(item.Row.Id);
+        }
+        if (pending)
+        {
+            var ids = refreshIds.ToArray();
             // HTTP and the worker lock the same subset in calendar order. A competing command can
             // have changed the roster, assigned coach or refund evidence since the first read.
             await using (var gate = Query(c, """
                 SELECT id FROM club.game WHERE tenant=1 AND venue=1 AND id=ANY($1)
                 ORDER BY starts,id FOR UPDATE
-                """, due))
+                """, ids))
                 await gate.ExecuteNonQueryAsync(ct);
 
             // READ COMMITTED gives this statement a fresh snapshot after all waits. Discard every
             // speculative row, including generated offer IDs. No command is retried.
             var latest = new Dictionary<Guid, GameItem>();
-            await using (var refresh = Query(c, GameFields + " FROM club.game g WHERE tenant=1 AND venue=1 AND id=ANY($1)", due))
+            await using (var refresh = Query(c, GameFields + " FROM club.game g WHERE tenant=1 AND venue=1 AND id=ANY($1)", ids))
             await using (var reader = await refresh.ExecuteReaderAsync(ct))
             {
                 while (await reader.ReadAsync(ct))
@@ -245,7 +254,7 @@ internal sealed partial class ClubStore
                     latest.Add(item.Row.Id, item);
                 }
             }
-            if (latest.Count != due.Length) throw new ClubFailure("denied");
+            if (latest.Count != ids.Length) throw new ClubFailure("denied");
             now = await Now(c, ct);
             for (int i = 0; i < page.Rows.Count; i++)
             {
