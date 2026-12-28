@@ -51,7 +51,7 @@ internal static class DurableBookingConfirmProof
             var a = Scope(A,ASession);
             var b = Scope(B,BSession);
             var first = At(A1,ResourceCourt1,10,"fixture-d4-shared-key",pair:true);
-            var empty = new Counts(0,0,0,0,0);
+            var empty = new Counts(0,0,0,0,0,0,0);
 
             stage = "D2 Move/View не выдают Confirm";
             await DeniedAsync(confirm,a,first,ConfirmBookingPhase.FirstAccessDenied);
@@ -76,7 +76,7 @@ internal static class DurableBookingConfirmProof
                         (await ready.Task).BackendPid==leftPid, "Нет pending D3+receipt на writer lease.");
                 var retry = contender.ConfirmObservedAsync(a,first,ct).AsTask();
                 await WaitLockAsync(observe,rightPid,leftPid,184161052,retry,ct);
-                Require(await SnapshotAsync(observe,ct)==empty,"Незавершённое бронирование или receipt вышли из tx.");
+                Require(await SnapshotAsync(observe,ct)==empty,"Незавершённая бронь, квитанция, аудит или событие видны извне.");
                 release.SetResult();
                 var won=await starting;
                 var repeated=await retry;
@@ -90,7 +90,7 @@ internal static class DurableBookingConfirmProof
                 release.TrySetResult();
             }
             await CheckExactAsync(observe,A,existing,first,ct);
-            var saved = new Counts(1,1,2,2,1);
+            var saved = new Counts(1,1,2,2,1,1,1);
             Require(await SnapshotAsync(observe,ct)==saved,"В конкуренции появился не один book/snapshot/receipt.");
             await using (var writesForbidden = await act.BeginTransactionAsync(ct))
             {
@@ -124,7 +124,7 @@ internal static class DurableBookingConfirmProof
                 await writesForbidden.CommitAsync(ct);
             }
             Require(await SnapshotAsync(observe,ct)==saved,"Replay/сверка создали второй эффект.");
-            Console.WriteLine("Confirm D4: exact D2+Confirm permission, same-key real tenant wait, one D3 pair+receipt; " +
+            Console.WriteLine("Confirm D4: exact D2+Confirm permission, same-key real tenant wait, one D3 pair+receipt+audit+outbox; " +
                 "invalid pair rejected before resource locks; canonical UTC replay and read-only reconciliation under no-INSERT locks, changed intent denied.");
 
             stage = "A2, межплощадочный тренер и скрытый ключ";
@@ -142,7 +142,7 @@ internal static class DurableBookingConfirmProof
             var onlyCourt = await confirm.ConfirmObservedAsync(a,a2,ct);
             Require(onlyCourt is { Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null },
                 "Явное A2 Confirm право независимо от старого Move: корт должен освободиться после отката пары.");
-            var two = new Counts(2,2,3,3,2);
+            var two = new Counts(2,2,3,3,2,2,2);
             Require(await SnapshotAsync(observe,ct)==two,"Неверный комплект после court-only.");
             await RevokePermitAsync(act,A,A2,ct);
             await DeniedAsync(confirm,a,a2,ConfirmBookingPhase.FirstAccessDenied);
@@ -182,7 +182,7 @@ internal static class DurableBookingConfirmProof
             Require(await contender.ReconcileAsync(a,late,ct) is
                 { Phase:ConfirmBookingPhase.MissingReceipt,Result.Status:ConfirmBookingStatus.Indeterminate },
                 "Позднее истечение не должно оставить receipt.");
-            Console.WriteLine("Confirm D4: cross-venue second resource rolls back book/snapshot/requirements/allocations/receipt; " +
+            Console.WriteLine("Confirm D4: cross-venue second resource rolls back book/snapshot/requirements/allocations/receipt/audit/outbox; " +
                 "real PG expiry after resource lock wait and after all observed writes leaves no effect.");
 
             stage = "отзыв раньше новой команды и независимый B";
@@ -214,7 +214,7 @@ internal static class DurableBookingConfirmProof
             await GrantAsync(act,B,A1,ct);
             var independent = await contender.ConfirmObservedAsync(b,first,ct);
             Require(independent is { Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null } &&
-                    independent.Result.Receipt!=existing && await SnapshotAsync(observe,ct)==new Counts(3,3,5,5,3),
+                    independent.Result.Receipt!=existing && await SnapshotAsync(observe,ct)==new Counts(3,3,5,5,3,3,3),
                 "Клуб B с тем же ключом и теми же локальными resource ID должен независимо записаться.");
             await CheckExactAsync(observe,B,independent.Result.Receipt!.Value,first,ct);
             Require(await CleanAsync(left,socket.Run,ct)==leftPid && await CleanAsync(right,socket.Run,ct)==rightPid,
@@ -350,17 +350,21 @@ internal static class DurableBookingConfirmProof
         q.Parameters.AddWithValue("admission",Original);
     }
 
-    private sealed record Counts(long Roots,long Snapshots,long Requirements,long Allocations,long Receipts);
+    private sealed record Counts(long Roots,long Snapshots,long Requirements,long Allocations,long Receipts,
+        long Audit,long Outbox);
     private static async Task<Counts> SnapshotAsync(NpgsqlConnection c,CancellationToken ct)
     {
         await using var q=new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM migo_booking.booking),(SELECT count(*) FROM migo_booking.booking_snapshot),
                    (SELECT count(*) FROM migo_booking.snapshot_requirement),(SELECT count(*) FROM migo_booking.allocation),
-                   (SELECT count(*) FROM migo_d4_confirm.receipt)
+                   (SELECT count(*) FROM migo_d4_confirm.receipt),
+                   (SELECT count(*) FROM migo_d4_effect.audit_transition),
+                   (SELECT count(*) FROM migo_d4_effect.outbox_event)
             """,c);
         await using var rows=await q.ExecuteReaderAsync(ct);
         Require(await rows.ReadAsync(ct),"Нет независимого контрольного снимка.");
-        return new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2),rows.GetInt64(3),rows.GetInt64(4));
+        return new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2),rows.GetInt64(3),rows.GetInt64(4),
+            rows.GetInt64(5),rows.GetInt64(6));
     }
 
     private static async Task CheckExactAsync(NpgsqlConnection c,Guid tenant,ConfirmBookingReceipt receipt,
