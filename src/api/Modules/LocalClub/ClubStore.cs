@@ -111,6 +111,18 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
         await CommitWeb(tx,admission,ct);
 
+        // Repeatable Read can predate a wait on the options lock. Unlike a D2
+        // session, an unsigned profile has no device row locked against revocation.
+        // Keep the calendar snapshot intact, but only release it under current policy.
+        if (admission is null && actor is "player" or "guest")
+        {
+            await using var check = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+            await Bind(c,actor,ct);
+            var current = await Policy(c,ClubSite.Home,false,ct);
+            if (current.Choices.RequireCode) throw new ClubFailure("denied");
+            await check.CommitAsync(ct);
+        }
+
         var days = new List<string>(7);
         var slots = new List<object>(252);
         for (int d = 0; d < 7; d++)
