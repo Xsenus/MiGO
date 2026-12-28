@@ -45,6 +45,8 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
         return calendar.Current(context, last) == page[page.Count - 1] ? slots : null;
     }
 
+    internal ServicePriceOffer.StartReader PricedStarts(TimeProvider clock) => new(calendar, availability, clock);
+
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, string key, CancellationToken ct) =>
         (await ConfirmObservedAsync(context, request, key, ct)).Result;

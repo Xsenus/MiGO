@@ -18,6 +18,46 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal async ValueTask<long?> PreviewAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
         (await reader.IssueAsync(context, choice, Terms(context, true), deadline, ct))?.Price.MinorUnits;
 
+    internal async Task CheckPricesAsync(ServiceBooking booking, VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b, bool occupied, CancellationToken ct)
+    {
+        var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
+        var planA = Extended(a, true);
+        var planB = Extended(b, false);
+        var left = await prices.IssueAsync(a, choice, 5, 30, planA, deadline, ct);
+        var right = await prices.IssueAsync(b, choice, 5, 30, planB, deadline, ct);
+        long[] expected = occupied ? [1350] : [1100, 1350, 1350];
+        if (left is null || right is not { Length: 5 } ||
+            !left.Select(s => s.Offer.Price.MinorUnits).SequenceEqual(expected) ||
+            right.Any(s => s.Offer.Price.MinorUnits != 1800) ||
+            left.Concat(right).Select(s => s.Offer.Price.Id).Distinct().Count() != left.Length + right.Length ||
+            await prices.IssueAsync(a, choice, 5, 30, planB, deadline, ct) is not null ||
+            await prices.IssueAsync(b, choice, 5, 30, Terms(b, false), deadline, ct) is not null)
+            throw new ProofFailure("Prices were mixed across starts, missing rates or clubs.");
+
+        var picked = left[^1];
+        var selection = choice with { Start = picked.Slot.Start };
+        var claim = Claim(picked.Offer);
+        if (await picked.CheckAsync(reader, a, selection, planA, claim, ct) != picked.Offer ||
+            await picked.CheckAsync(reader, a, selection with { Start = selection.Start.ToUniversalTime() },
+                planA, claim, ct) is not null ||
+            await picked.CheckAsync(reader, b, selection, planB, claim, ct) is not null)
+            throw new ProofFailure("Displayed time, operator or offer failed verification.");
+        if (occupied)
+            Console.WriteLine("D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection.");
+
+        ServicePriceTerms Extended(VerifiedVenueCalendarContext context, bool split)
+        {
+            var terms = Terms(context, split);
+            var rates = terms.Version.Rates.ToArray();
+            var last = rates[^1];
+            rates[^1] = last with { Window = last.Window with { End = choice.Start.AddMinutes(165) } };
+            var tariff = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX", rates)
+                ?? throw new ProofFailure("Invalid page tariff.");
+            return terms with { Version = tariff };
+        }
+    }
+
     internal async Task<(ServicePriceOffer A, ServicePriceOffer B)> BeforeAsync(VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, CancellationToken ct)
     {

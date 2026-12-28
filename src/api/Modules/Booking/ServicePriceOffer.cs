@@ -17,7 +17,7 @@ internal sealed record ServicePriceTerms(QuoteScope Scope, BookingServiceVersion
 }
 
 // Server-side only. This object cannot be constructed from the client's claim or used as a permission to write.
-internal sealed class ServicePriceOffer
+internal sealed partial class ServicePriceOffer
 {
     internal QuoteSnapshot Price { get; }
     internal BookingServiceVersion Service { get; }

@@ -94,6 +94,7 @@ internal sealed class ServiceBookingProof
     internal async Task CheckStartsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         bool occupied, CancellationToken ct)
     {
+        await Offers.CheckPricesAsync(booking, a, b, occupied, ct);
         var shifted = choice with { Start = choice.Start.ToOffset(TimeSpan.FromMinutes(345)) };
         var berlin = await booking.ReadStartsAsync(a, shifted, 5, 30, ct);
         var utc = await booking.ReadStartsAsync(b, shifted, 5, 30, ct);

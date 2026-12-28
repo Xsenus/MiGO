@@ -12,13 +12,13 @@ internal interface IBookingAvailability
 }
 
 internal sealed class PostgresBookingAvailability(NpgsqlDataSource resolver, NpgsqlDataSource reader)
-    : IBookingAvailability
+    : IBookingAvailability, IServiceStartReader
 {
     public async ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context, BookingWindow window,
         CancellationToken cancellation) =>
         (await ReadCoreAsync(context, window, null, cancellation)).Decision;
 
-    internal async ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context, ServiceStarts page,
+    public async ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context, ServiceStarts page,
         CancellationToken cancellation) =>
         (await ReadCoreAsync(context, page.First, page, cancellation)).Slots;
 
