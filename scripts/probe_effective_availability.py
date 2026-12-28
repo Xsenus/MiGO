@@ -1,5 +1,6 @@
 """D5: versioned effective windows и D4 запись на той же PostgreSQL D3 книге, без внешнего транспорта."""
 import argparse
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ import signal
 import subprocess
 import tempfile
 
+import confirm_effects
+import probe_booking_confirm as confirmation
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_confirm import MANIFEST as D4_CONTRACT, WRITER, check_manifest, migrate as verify_confirm_profile, setup_d4_writer, verify_migrations
@@ -24,6 +27,30 @@ ACL = ROOT / "infra/stand/d5-availability-bridge.sql"
 MANIFEST = ROOT / "infra/stand/d5-permissions-v1.json"
 GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
+PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
+PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+SERVICE_RESULT = ("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, "
+                  "new edition denied old key, original receipts recovered with writes blocked.")
+PLACEMENT_RESULT = ("D5 placement: four invalid confirmations denied before occupancy and receipt, "
+                    "scoped pair accepted, wrong permission, admission, venue, type and revoked session denied.")
+
+
+def typed_contract(base):
+    # The shared D6 test fixture stays on the original manifest, with no kind grant.
+    contract = deepcopy(base)
+    contract["readerGuard"]["select"]["migo_catalog.resource_venue"] += " kind"
+    for role in ("readerGuard", "writerOverlay"):
+        contract[role]["execute"].append(PLACEMENT)
+    return contract
+
+
+def install_placement(db):
+    require(restored_read_enabled(), "D5 typed placement requires the disposable Stand workflow.")
+    bootstrap(db, "D5 typed placement", "BEGIN; SET LOCAL ROLE migo_owner;\n" +
+              PLACEMENT_SQL.read_text(encoding="utf-8") + f"""
+              RESET ROLE; ALTER FUNCTION {PLACEMENT} OWNER TO {GUARD};
+              GRANT EXECUTE ON FUNCTION {PLACEMENT} TO {WRITER}; COMMIT;
+              """)
 
 
 def migrate(db,dotnet,*,reject=False):
@@ -51,10 +78,15 @@ def effective(db,contract,d4,*,drift=""):
       ROLLBACK;
     """))
     ddl = contract["bridge"]
-    bridge = bootstrap(db,"единственный scoped bridge",f"""
-      SELECT count(*)=1 AND bool_and(pg_get_userbyid(p.proowner)='{ddl["owner"]}' AND p.prosecdef
+    typed = PLACEMENT in contract["writerOverlay"]["execute"]
+    bridge = bootstrap(db,"scoped D5 functions",f"""
+      SELECT count(*)={2 if typed else 1} AND bool_and(pg_get_userbyid(p.proowner)='{ddl["owner"]}' AND p.prosecdef
                  AND p.proconfig=ARRAY['search_path={ddl["searchPath"]}']
-                 AND NOT EXISTS (SELECT FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0))
+                 AND NOT EXISTS (SELECT FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0)
+                 AND (p.proname<>'matches_placement' OR (
+                     p.prorettype='boolean'::regtype AND NOT p.proretset AND NOT p.proisstrict
+                     AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+                         WHERE a.grantee NOT IN (p.proowner,'{WRITER}'::regrole::oid)))))
          FROM pg_proc p WHERE pronamespace='migo_d5_bridge'::regnamespace;
     """)
     return (set(map(tuple,actual["rights"]))==expected and actual["actors"]=={WRITER:True,GUARD:True}
@@ -92,8 +124,12 @@ def run(db,dotnet,contract,d4):
         parity=[line for line in got.stdout.splitlines() if line.startswith("D5 parity C3B2A: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)==4 and len(parity)==1,f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts,*parity]),flush=True)
+        require(got.returncode==0 and len(facts)==5 and len(parity)==1 and got.stdout.splitlines().count(DECISIONS)==1
+                and got.stdout.splitlines().count(PLACEMENT_RESULT)==1
+                and got.stdout.splitlines().count(SERVICE_RESULT)==1
+                and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
+                        for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
+        print("\n".join([*facts,*parity,PLACEMENT_RESULT,SERVICE_RESULT,DECISIONS]),flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -105,6 +141,125 @@ def run(db,dotnet,contract,d4):
             """)=="t" and effective(db,contract,d4),"Остались D5 LOGIN/backend или отличается ACL.")
 
 
+# The D5 fixture adds 257 synthetic capacity pairs and one expired reservation
+# without receipts, in addition to the four audited confirmations.
+RECOVERY_TABLES = {
+    **confirmation.RECOVERY_TABLES,
+    "migo_booking.booking": 262,
+    "migo_booking.booking_snapshot": 262,
+    "migo_booking.snapshot_requirement": 521,
+    "migo_booking.allocation": 521,
+    "migo_d4_confirm.receipt": 4,
+    confirm_effects.AUDIT: 4,
+    confirm_effects.OUTBOX: 4,
+    "migo_catalog.tenant": None,
+    "migo_catalog.venue": None,
+    "migo_catalog.resource": None,
+    "migo_catalog.resource_venue": None,
+    "migo_d5_availability.edition": 21,
+    "migo_d5_availability.publication": 21,
+    "migo_d5_availability.resource_scope": 41,
+    "migo_d5_availability.effective_window": 327,
+    HISTORY: 1,
+}
+
+
+def recovery_snapshot(db):
+    graph = (ROOT / "infra/stand/d5-recovery.sql").read_text(encoding="utf-8")
+    return json.loads(bootstrap(db, "D5 snapshot", confirmation.snapshot_sql(RECOVERY_TABLES, graph)))
+
+
+def verify_recovery(data, expected=None):
+    def uid(family, number):
+        return f"{family}0000000-0000-0000-0000-{number:012}"
+
+    require(isinstance(data, dict) and data.keys() == RECOVERY_TABLES.keys() | {"guards"}
+            and data["guards"] is True, "D5: failed schedule, access or booking guard.")
+    for name, count in RECOVERY_TABLES.items():
+        rows = data[name]
+        require(isinstance(rows, list) and rows and (count is None or len(rows) == count)
+                and all(isinstance(row, dict) and row for row in rows), "D5: missing recovery rows.")
+
+    revisions = {(uid(1, tenant), uid(2, site), revision)
+                 for tenant, site, last in ((1, 1, 6), (1, 2, 12), (2, 1, 3))
+                 for revision in range(1, last+1)}
+    publications = data["migo_d5_availability.publication"]
+    require(all(type(row.get("revision")) is int for row in publications)
+            and {(row.get("tenant_id"), row.get("venue_id"), row["revision"]) for row in publications} == revisions,
+            "D5: incomplete publication history.")
+    keys = {(uid(1, tenant), uid(2, 1), "fixture-d5-" + name) for tenant, name in (
+        (1, "confirmed"), (1, "pause"), (2, "confirmed"), (2, "hold-companion"))}
+    require({(row.get("tenant_id"), row.get("venue_id"), row.get("command_key"))
+             for row in data["migo_d4_confirm.receipt"]} == keys, "D5: wrong receipt scope or intent.")
+    confirm_effects.verify_pairs(data)
+    if expected is not None:
+        require(json.dumps(data, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                "D5: restored or original values changed.")
+
+
+DECISIONS = "D5 advisory: 34 exact decisions on one clean backend."
+
+
+def restored_read_enabled():
+    return (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_REPOSITORY") == "Xsenus/MiGO"
+            and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and os.environ.get("GITHUB_WORKFLOW") == "Stand")
+
+
+def read_restored(db, dotnet):
+    # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
+    require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
+    names = quoted_roles(LOGIN)
+    closed = f"""
+        SELECT (SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL
+                    AND NOT has_database_privilege(oid,'migo_stand','CONNECT'))
+                FROM pg_authid WHERE rolname IN ({names}))
+           AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({names}))
+           AND NOT EXISTS (SELECT FROM pg_db_role_setting s JOIN pg_roles r ON r.oid=s.setrole
+                           WHERE r.rolname IN ({names}));
+    """
+    require(bootstrap(db, "D5 closed before read", closed) == "t", "D5: expected clean roles before read.")
+    passwords = [secrets.token_hex(24) for _ in LOGIN]
+    try:
+        bootstrap(db, "temporary read-only D5 login", "BEGIN;" + "".join(
+            f"ALTER ROLE {actor} IN DATABASE migo_stand SET default_transaction_read_only = on;"
+            f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {actor};"
+            for actor, secret in zip(LOGIN, passwords, strict=True)) + "COMMIT;")
+        got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
+                             cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
+                             text=True, capture_output=True, timeout=20)
+        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS] and not got.stderr,
+                "D5: restored availability not confirmed.")
+    finally:
+        bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
+            f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
+            f"ALTER ROLE {actor} IN DATABASE migo_stand RESET default_transaction_read_only;"
+            for actor in LOGIN) + "COMMIT;")
+        require(bootstrap(db, "D5 closed after read", closed) == "t", "D5: leftover copy session or settings.")
+
+
+def restore_availability(source, contract, d4, *, dotnet=None):
+    d2 = json.loads(D2_CONTRACT.read_text(encoding="utf-8"))
+    roles = confirmation.recovery_roles(d2)
+    roles["offlineRoles"].append(GUARD)
+
+    def inspect(db, expected):
+        # D5 adds scoped rights to the D4 writer. Check the exact union, never the D4-only grants.
+        require(effective(db, contract, d4), "D5: unexpected writer or reader permissions.")
+        data = recovery_snapshot(db)
+        verify_recovery(data, expected)
+        return data
+
+    if dotnet and restored_read_enabled():
+        confirmation.restore_closed(source, roles, d2, inspect, read_copy=lambda target: read_restored(target, dotnet))
+        result = "34 advisory decisions repeated in a new read-only process. Both logins closed, 22 tables unchanged."
+    else:
+        confirmation.restore_closed(source, roles, d2, inspect)
+        result = "No application login on the restored PG18."
+    print("Availability recovery D5: 21 editions, 41 resource scopes, 327 windows, 4 receipt/audit/outbox sets. "
+          f"Two revoked sessions and one released allocation preserved. {result} "
+          "Separate copy and archive removed.", flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/18/bin"))
@@ -113,6 +268,9 @@ def main():
     if (os.name!="posix" or os.uname().sysname!="Linux" or os.geteuid()==0 or not MIGRATOR.is_file()
         or not SCHEDULE_READ_PROBE.is_file()):
         parser.error("Нужны непривилегированный Linux, PG18 и Release мигратора/пробы.")
+
+    if not restored_read_enabled():
+        parser.error("D5 с проверкой типов разрешён только на одноразовой PostgreSQL 18 в Stand GitHub Actions.")
 
     def interrupted(_signal,_frame):
         raise KeyboardInterrupt
@@ -166,7 +324,23 @@ def main():
                     "GRANT SELECT (booking_id) ON migo_booking.allocation TO migo_d5_reader_guard;")
                     and effective(db,contract,d4),"Точные D5 definer/overlay grants или fail-closed drift не подтверждены.")
                 print("Availability D5: exact D4 extension/NOLOGIN manifest, unwanted occupancy booking ID grant rejected.",flush=True)
+                install_placement(db)
+                contract = typed_contract(contract)
+                require(effective(db, contract, d4)
+                        and not effective(db, contract, d4, drift=
+                            f"REVOKE SELECT (kind) ON migo_catalog.resource_venue FROM {GUARD};")
+                        and not effective(db, contract, d4, drift=f"REVOKE EXECUTE ON FUNCTION {PLACEMENT} FROM {WRITER};")
+                        and effective(db, contract, d4), "D5: typed placement ACL mismatch.")
+                print("D5 placement ACL: kind for the NOLOGIN guard only, scoped boolean for D4, "
+                      "both missing privileges detected.", flush=True)
+                # Ordinary D4 confirmations only. Do not install this in any enrolled hold profile.
+                confirm_effects.install(db)
+                require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8")))
+                        and effective(db,contract,d4), "D4 recorder changed D2 or D5 grants.")
                 run(db,args.dotnet,contract,d4)
+                confirm_effects.check_recorder(db)
+                confirm_effects.check_source(db, with_availability=True)
+                restore_availability(db,contract,d4,dotnet=args.dotnet)
         require(not location.exists(),"Временный D5 кластер не удалён.")
         print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:
