@@ -270,19 +270,21 @@ FROM club.payment_order WHERE (tenant,venue)=(1,1);
     require(before == evidence(folder, clean, EXTRA), "Hourly reads changed evidence")
 
 
-def page_checks(folder, clean):
+def seed_pages(folder, clean):
     # 502 equal-time bookings and 501 historical seats per game. Page cuts
     # inside bookings, inside a game and across the two projections.
-    run(folder, clean, lambda *_: None, version=5)
     seed = (ROOT / "tests/local-club/report-limit.sql").read_text(encoding="utf-8")
     seed = seed.replace("anchor + 1 + time", "anchor + time").replace("THEN 250 ELSE 1", "THEN 502 ELSE 1")
     seed = seed.replace("166", "1002").replace("83", "501")
     offline(folder, clean, "\n".join(line for line in seed.splitlines() if line.strip()).encode() + DIVERGENCE)
+
+
+def read_pages(folder, clean, codes):
     before = evidence(folder, clean, EXTRA)
 
     def verify(port, key):
         api = Club(port, key)
-        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        post, login = staff_client(api, codes)
         owner, finance, peer = login(0), login(6), login(7)
         day = api.read("guest")["days"][2]
         base = dict(actor="finance", date=day)
@@ -341,6 +343,60 @@ def page_checks(folder, clean):
 
     run(folder, clean, verify)
     require(before == evidence(folder, clean, EXTRA), "Paging changed stored facts")
+
+
+def check_page_boundary(source):
+    # 502 bookings followed by 501 seats. Corrupt only the full report's
+    # lookahead (row 1001). The next page and the journal are still correct.
+    from upgrade_local_club import page_upgrade
+
+    ddl = page_upgrade()
+    marker = "p.amount,p.state,p.payment_state,p.matched,p.provider,p.seat_no,p.reason,NULL,NULL"
+    require(ddl.count(marker) == 1, "Missing lookahead fixture")
+    amount = "p.amount+coalesce((NOT details AND after_seat=0 AND p.seat_no=499)::int,0)"
+    changed = ddl.replace(marker, marker.replace("p.amount", amount))
+    destination = source.with_suffix(".invalid")
+    with patch("upgrade_local_club.page_upgrade", return_value=changed):
+        try:
+            upgrade(source, destination, page_format=5)
+        except ValueError as error:
+            require(str(error) == "PostgreSQL did not confirm the upgrade", "Unexpected refusal")
+            require(not destination.exists() and not list(source.parent.glob(".migo-copy-*")), "Partial publication")
+        else:
+            raise AssertionError("Mismatched lookahead published")
+    print("Finance page copy: altered row 1001 refused before publication.")
+
+
+def page_checks(folder, clean):
+    run(folder, clean, lambda *_: None, version=5)
+    seed_pages(folder, clean)
+    codes = credentials(folder.with_suffix(".txt"))
+    read_pages(folder, clean, codes)
+
+    # Rebuild the previous keyed projections on a second disposable fixture
+    # only. Real earlier Release builds are checked by check_finance_page_copy.
+    with TemporaryDirectory(prefix="previous-journal-", dir=folder.parent) as temp:
+        from shutil import copytree
+        from upgrade_local_club import SQL, private_report, report_definition
+
+        source, target = Path(temp) / "source", Path(temp) / "target"
+        copytree(folder, source)
+        ddl = ["BEGIN;",
+               "DROP FUNCTION club.finance_page(int,int,timestamptz,timestamptz,bigint,bigint,boolean);",
+               "DROP INDEX club.entry_report_page;"]
+        for filename, stem, extra in (("reports.sql", "booking", ",bigint"), ("play.sql", "seat", ",bigint,bigint")):
+            name = stem + "_review_rows"
+            ddl.append(f"DROP FUNCTION club.{name}(int,int,timestamptz,timestamptz{extra});")
+            ddl.extend(private_report(name, report_definition((SQL / filename).read_text(encoding="utf-8"), name)))
+        offline(source, clean, ("\n".join(ddl) + "\nCOMMIT;").encode())
+        before = evidence(source, clean, EXTRA)
+        files = snapshot(source)
+        check_page_boundary(source)
+        require(upgrade(source, target, page_format=5) == 5, "Page format changed")
+        require(before == evidence(target, clean, EXTRA), "Page copy changed evidence")
+        read_pages(target, clean, codes)
+        require(snapshot(source) == files, "Page copy changed source files")
+        print("Finance page copy: 2005 rows, 18 tables, historical seats, journal and source files OK.")
 
 
 def check(legacy_root=None):

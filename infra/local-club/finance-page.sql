@@ -1,4 +1,4 @@
--- Fresh LocalClub only. Seek by the same public key used to order JSON and CSV.
+-- LocalClub only. Seek by the same public key used to order JSON and CSV.
 -- The two private projections number seats before seeking, including missing roster entries.
 CREATE FUNCTION club.finance_page(t int,v int,first_slot timestamptz,until_slot timestamptz,
                                   after_ref bigint,after_seat bigint,details boolean)

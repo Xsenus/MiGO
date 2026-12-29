@@ -15,12 +15,8 @@ const button = (page, name) => page.getByRole("button",{name,exact:true});
 
 // A transport can finish after cancellation. Complete both reads explicitly,
 // including the discarded one, instead of relying on network timing.
-async function lateDayReplies(owner,first,second) {
-  const date = owner.locator("select[name=date]");
-  const table = owner.getByRole("table",{name:"Загрузка по дням и кортам"});
-  const save = button(owner,"Скачать CSV");
-  const status = owner.getByRole("status");
-  await owner.evaluate(() => {
+async function deferredReports(page) {
+  await page.evaluate(() => {
     const original = window.fetch;
     window.reportReads = [];
     window.restoreReports = () => {
@@ -30,17 +26,26 @@ async function lateDayReplies(owner,first,second) {
     };
     window.fetch = (url,options) => {
       if (url !== "/club/reports/data") return original(url,options);
-      const {actor,date} = JSON.parse(options.body);
+      const {actor,date,after} = JSON.parse(options.body);
       return new Promise(resolve => {
-        window.reportReads.push({actor,date,signal:options.signal,resolve});
+        window.reportReads.push({actor,date,after,signal:options.signal,resolve});
       });
     };
   });
-  const reply = (index,data) => owner.evaluate(async ({index,data}) => {
+  const reply = (index,data) => page.evaluate(async ({index,data}) => {
     const read = window.reportReads[index];
     read.resolve(Response.json(data ?? {error:"unavailable"},{status:data ? 200 : 503}));
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   },{index,data});
+  return {reply, restore: () => page.evaluate(() => window.restoreReports())};
+}
+
+async function lateDayReplies(owner,first,second) {
+  const date = owner.locator("select[name=date]");
+  const table = owner.getByRole("table",{name:"Загрузка по дням и кортам"});
+  const save = button(owner,"Скачать CSV");
+  const status = owner.getByRole("status");
+  const {reply,restore} = await deferredReports(owner);
   const reads = () => owner.evaluate(() => window.reportReads.map(r => [r.actor,r.date,r.signal.aborted]));
   async function check(message,ready) {
     await expect(date).toHaveValue(second.date);
@@ -88,10 +93,10 @@ async function lateDayReplies(owner,first,second) {
         await expect(button(owner,"Обновить")).toBeFocused();
       }
     }
-  } finally { await owner.evaluate(() => window.restoreReports()); }
+  } finally { await restore(); }
 }
 
-async function checkPages(page, original, changed) {
+async function checkPages(page, original, changed, files) {
   const endpoint = "**/club/reports/data";
   const send = async (json, status=200) => page.route(endpoint, route => route.fulfill({status,json}), {times:1});
   const save = button(page,"Скачать часть");
@@ -114,7 +119,14 @@ async function checkPages(page, original, changed) {
   await expect(status).toContainText("Больше 500 строк");
   await send({...first,page:{...first.page,more:false}});
   await button(page,"Открыть по частям").press("Enter");
-  await expect(rows).toHaveCount(500);
+  async function checkBoundary(heading) {
+    await expect(part.getByRole("heading")).toHaveText(heading);
+    await expect(rows).toHaveCount(500);
+    await expect(rows.first()).toContainText("MG-0001");
+    await expect(rows.last()).toContainText("MG-0500");
+    assert.equal(files.length,0);
+  }
+  await checkBoundary("Часть 1 · последняя");
   await expect(save).toBeEnabled();
   await expect(part.getByRole("button",{name:"Следующая"})).toBeDisabled();
   // The same 500 rows now have a successor. Review the new boundary before saving.
@@ -122,10 +134,33 @@ async function checkPages(page, original, changed) {
   await save.press("Enter");
   await expect(status).toContainText("нажмите «Скачать часть» ещё раз");
   await expect(part.getByRole("button",{name:"Следующая"})).toBeEnabled();
-  await send(last);
-  await part.getByRole("button",{name:"Следующая"}).press("Enter");
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText("MG-0501");
+  await checkBoundary("Часть 1");
+
+  // Finish the old export after loading the new part, even if the request
+  // has been cancelled. The old reply must not publish a file or move focus.
+  const {reply,restore} = await deferredReports(page);
+  try {
+    const reads = () => page.evaluate(() => window.reportReads.map(r => [r.after,r.signal.aborted]));
+    await save.press("Enter");
+    await expect.poll(reads).toEqual([["",false]]);
+    await expect(status).toContainText("Проверяем доступ");
+    await part.getByRole("button",{name:"Следующая"}).press("Enter");
+    await expect.poll(reads).toEqual([["",true],[first.page.last,false]]);
+    await reply(1,last);
+    async function checkLast() {
+      await expect(part.getByRole("heading")).toHaveText("Часть 2 · последняя");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toContainText("MG-0501");
+      await expect(status).toContainText("Отчёт обновлён");
+      await expect(save).toBeEnabled();
+      await expect(button(page,"Обновить")).toBeFocused();
+      assert.equal(files.length,0);
+    }
+    await checkLast();
+    await reply(0,first);
+    await checkLast();
+    assert.deepEqual(await reads(),[["",true],[first.page.last,false]]);
+  } finally { await restore(); }
   await expect(part.getByRole("button",{name:"Следующая"})).toBeDisabled();
   let request;
   await page.route(endpoint, route => {
@@ -143,7 +178,7 @@ async function checkPages(page, original, changed) {
   await button(page,"Весь период").press("Enter");
   await expect(part).toHaveCount(0);
   await expect(button(page,"Скачать CSV")).toBeEnabled();
-  console.log("Finance pages: 500+1, cursor rechecked, wrong CSV blocked, retry and week OK");
+  console.log("Finance pages: 500+1, late export ignored, cursor rechecked, wrong CSV blocked, retry and week OK");
 }
 
 async function scenario(engine, width) {
@@ -255,7 +290,7 @@ async function scenario(engine, width) {
         payment:"paid",seat:false,matched:true,provider:"local"}],
       total:{...original.total,collected:120000,net:120000},
       csv:original.csv+"MG-0001;"+date+";10:00;120000;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
-    await checkPages(page, original, changed);
+    await checkPages(page, original, changed, files);
     assert.equal(files.length,0);
     // Load the reasons as an independent snapshot. A partial response must
     // remove both the old rows and the ability to save an unrelated CSV.

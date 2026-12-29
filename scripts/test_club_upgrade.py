@@ -214,6 +214,50 @@ class UpgradeTests(unittest.TestCase):
             self.assertFalse(self.dest.exists())
             self.assertFalse(list(self.root.glob(".migo-copy-*")))
 
+    def test_finance_pages_require_a_journal_and_keep_other_upgrade_paths_separate(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, page_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                     "summary_format", "legacy_format", "journal_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "page_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, page_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, page_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"BEGIN;\n", b"COMMIT;\n", b";\n\n", b"CREATE UNIQUE INDEX entry_report_page ",
+                              b"CREATE FUNCTION club.finance_page(", b"CREATE FUNCTION club.booking_page_rows(",
+                              b"CREATE FUNCTION club.seat_page_rows(", b"DO $source$", b"DO $compare$",
+                              b"SET LOCAL ROLE club_reports;", b"GRANT EXECUTE ON FUNCTION club.finance_page("):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertEqual(block.count(b"GRANT "), 1)
+                self.assertLess(block.index(b"DO $source$"), block.index(b"CREATE UNIQUE INDEX"))
+                self.assertLess(block.index(b"DO $compare$"), block.index(b"COMMIT;"))
+                self.assertEqual(block.count(b"FROM PUBLIC,club_runtime;"), 2)
+                for token in (b"DROP ", b"CREATE OR REPLACE ", b"ALTER POLICY ", b"GRANT SELECT", b"-- include "):
+                    self.assertNotIn(token, block)
+                compare = block.split(b"DO $compare$")[1]
+                self.assertNotIn(b"LIMIT 501", compare)
+                self.assertEqual(compare.count(b"FROM club.finance_page("), 2)
+                self.assertIn(b"FETCH reference_rows", compare)
+                self.assertIn(b"detail_rows[501]", compare)
+                self.assertIn(b"full_rows[501]", compare)
+
+    def test_finance_pages_distinguish_incompatible_source_from_failed_comparison(self):
+        for reason, expected in ((b"Expected pre-journal LocalClub reports", copy.PageCopyRefused),
+                                 (b"Expected unpaged LocalClub journal", copy.PageCopyRefused),
+                                 (b"Page changed report rows", ValueError), (b"Unexpected page metadata", ValueError)):
+            with self.subTest(reason=reason), patch.object(subprocess, "run") as process:
+                process.return_value = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason)
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, page_format=3)
+                self.assertIs(type(error.exception), expected)
+
     def test_journal_copy_only_adds_private_inputs_and_scoped_history(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):
