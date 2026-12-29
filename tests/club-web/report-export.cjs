@@ -176,7 +176,7 @@ async function scenario(engine, width) {
     await expect(save).toBeEnabled();
 
     // A changed but complete report requires another explicit confirmation.
-    const date = original.days[0];
+    const date = original.days[2];
     const changed = {...original,
       rows:[{number:"MG-0001",date,start:"10:00",price:120000,status:"confirmed",
         payment:"paid",seat:false,matched:true,provider:"local"}],
@@ -216,6 +216,56 @@ async function scenario(engine, width) {
     await expect(reload).toBeFocused();
     await expect(status).toContainText("За этот период нет записей");
     await expect(save).toBeEnabled();
+
+    // Select a day inside the week. The range includes the same day, so
+    // verify the whole caption as well as the request after each switch.
+    const filter = page.locator("select[name=date]");
+    const title = page.getByRole("heading",{level:1,name:"Сверка платежей",exact:true});
+    const period = title.locator("+ p");
+    const format = iso => new Intl.DateTimeFormat("ru-RU", {
+      day:"numeric",month:"long",timeZone:"UTC"
+    }).format(new Date(iso));
+    const week = format(original.days[0])+" — "+format(original.days.at(-1))+" · Время клуба";
+    const caption = format(date)+" · Время клуба";
+    await expect(period).toHaveText(week);
+    const dayReads = [];
+    const forDay = json => page.route(endpoint, route => {
+      dayReads.push(route.request().postDataJSON());
+      return route.fulfill({json:{...json,date}});
+    }, {times:1});
+    await forDay(discrepancy);
+    await filter.selectOption(date);
+    await expect(button(page,"Показать причины")).toBeVisible();
+    await expect(period).toHaveText(caption);
+    await forDay(reasons);
+    await button(page,"Показать причины").press("Enter");
+    await expect(diagnostic).toBeVisible();
+    await expect(period).toHaveText(caption);
+    const time = diagnostic.locator("tbody time");
+    await expect(time).toBeVisible();
+    await expect(time).toHaveAttribute("datetime",date+"T10:00");
+    await expect(time).toHaveText(format(date)+" · 10:00");
+    const label = diagnostic.locator(width < 400 ? "tbody" : "thead").getByText("Что проверить",{exact:true});
+    await expect(label).toBeVisible();
+    await expect(button(page,"К полному отчёту")).toBeFocused();
+    await expect(save).toBeDisabled();
+    await audit("reasons-day");
+    await forDay(discrepancy);
+    await button(page,"К полному отчёту").press("Enter");
+    await expect(data).toContainText("MG-0001");
+    await expect(diagnostic).toHaveCount(0);
+    await expect(title).toBeVisible();
+    await expect(period).toHaveText(caption);
+    await expect(filter).toHaveValue(date);
+    await expect(reload).toBeFocused();
+    await expect(save).toBeEnabled();
+    assert.deepEqual(dayReads,[{actor:"finance",date},{actor:"finance",date,discrepanciesOnly:true},
+      {actor:"finance",date}]);
+    await filter.selectOption("");
+    await expect(status).toContainText("За этот период нет записей");
+    await expect(period).toHaveText(week);
+    await expect(save).toBeEnabled();
+    console.log("Finance: selected day, visible time and reason, full report and week restored",engine.name(),width);
 
     await page.route(endpoint, route => route.fulfill({json:changed}), {times:1});
     await save.press("Enter");
@@ -525,6 +575,12 @@ async function scenario(engine, width) {
     await expect(overview).toContainText("За этот период нет записей");
     await expect(button(owner,"Обновить")).toBeFocused();
     await owner.route(endpoint, route => route.fulfill({json:{...snapshot,
+      total:{...snapshot.total,checkedBookings:5,checkedSeats:6}}}), {times:1});
+    await button(owner,"Обновить").press("Enter");
+    await expect(overview).toContainText("Все записи за этот период совпадают с журналом.");
+    await expect(overview.locator("dd")).toHaveText(["0 из 11","0 из 5","0 из 6"]);
+    await expect(overview.getByRole("table")).toHaveCount(0);
+    await owner.route(endpoint, route => route.fulfill({json:{...snapshot,
       rows:[{reason:"missing_order",bookings:2,seats:1}],
       total:{checkedBookings:5,checkedSeats:6,bookingDiscrepancies:2,seatDiscrepancies:1}}}), {times:1});
     await button(owner,"Обновить").press("Enter");
@@ -532,6 +588,14 @@ async function scenario(engine, width) {
     await expect(overview.getByRole("rowheader")).toHaveText("Для платежа не найден заказ.");
     await expect(overview.locator("tbody td")).toHaveText([/Брони\s*2$/, /Места в играх\s*1$/]);
     assert.deepEqual((await new AxeBuilder({page:owner}).analyze()).violations.map(v=>v.id),[]);
+    // Old installations cannot supply these counts. Never leave the last
+    // totals on screen or substitute a successful empty response.
+    await owner.route(endpoint, route => route.fulfill({status:409,json:{error:"unsupported"}}), {times:1});
+    await button(owner,"Обновить").press("Enter");
+    await expect(owner.getByRole("status")).toContainText("В этой версии клуба сводка ещё недоступна");
+    await expect(overview).toHaveCount(0);
+    await expect(button(owner,"Скачать CSV")).toHaveCount(0);
+    await expect(button(owner,"Повторить")).toBeFocused();
     await back.press("Enter");
     await expect(openSummary).toBeFocused();
     await expect(summaryDate).toHaveValue(day);

@@ -8,7 +8,7 @@ from check_club_staff import staff_client
 from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
-from check_local_club import Club, require
+from check_local_club import Club, choice, command, require
 from run_local_club import ROOT, clean_environment
 
 
@@ -32,6 +32,55 @@ DELETE FROM club.play_log l USING club.game g WHERE l.game_id=g.id AND g.court=2
 UPDATE club.game SET roster=roster #- '{Seats,0}' WHERE court=3;
 """
 EXTRA = ("payment_issue", "refund_part", "refund_event", "game", "play_log", "game_refund", "game_refund_ack")
+
+
+def shared_reason(folder, clean):
+    # A fresh club created here, separate from the 499-row fixture. Issue
+    # actual training orders before simulating a dispute on the stopped copy.
+    dates = []
+
+    def prepare(port, key):
+        api = Club(port, key)
+        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        calendar = api.read("player")
+        dates.extend(calendar["days"][3:5])
+        day, other = dates
+        for actor, start in (("player", "10:00"), ("guest", "11:00")):
+            booking = api.write(actor, command("book", **choice(calendar, day, start, 1)))
+            api.write(actor, command("pay", booking, provider="local"))
+        api.write("guest", command("book", **choice(calendar, other, "12:00", 1)))
+        create = command("create", date=day, start="14:00", court=2, coach=False, terms=dict(
+            minimum=1, capacity=2, cutoffMinutes=60, fee=45000, seats=dict(order="fifo", minutes=10, rejoin=True)))
+        game = post("/play", dict(actor="admin", run=api.run, command=create), login(2))["changed"]
+        join = command("join", id=game, revision=1, fee=45000)
+        post("/play", dict(actor="player", run=api.run, command=join))
+        initial = post("/report", dict(actor="owner", discrepancySummary=True), login(0))
+        require(initial["rows"] == [] and initial["total"] == dict(checkedBookings=3, checkedSeats=1,
+                bookingDiscrepancies=0, seatDiscrepancies=0), "Expected four matching records")
+
+    run(folder, clean, prepare, version=5)
+    offline(folder, clean, b"UPDATE club.payment_order SET disputed=true WHERE tenant=1 AND venue=1;")
+    before = evidence(folder, clean, EXTRA)
+
+    def verify(port, key):
+        post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
+        owner = login(0)
+        reasons = post("/report", dict(actor="finance", discrepanciesOnly=True), login(6))
+        require(reasons["total"] == dict(checkedRows=4, discrepancies=3, byReason={"payment_evidence": 3})
+                and Counter((row["reason"], row["seat"]) for row in reasons["rows"]) ==
+                {("payment_evidence", False): 2, ("payment_evidence", True): 1}, "Wrong shared reason")
+        day, other = dates
+        require({row["date"] for row in reasons["rows"]} == {day}, "Wrong finance date")
+        for date, bookings, count, seats in ((None, 3, 2, 1), (day, 2, 2, 1), (other, 1, 0, 0)):
+            rows = [dict(reason="payment_evidence", bookings=count, seats=seats)] if count else []
+            summary = post("/report", dict(actor="owner", date=date, discrepancySummary=True), owner)
+            require(summary == dict(actor="owner", date=date, days=reasons["days"], rows=rows,
+                    total=dict(checkedBookings=bookings, checkedSeats=seats, bookingDiscrepancies=count,
+                               seatDiscrepancies=seats)), "Shared reason split, duplicated or counted on wrong date")
+
+    run(folder, clean, verify)
+    require(before == evidence(folder, clean, EXTRA), "Shared reason read changed evidence")
+    print("Owner summary: two bookings and one seat grouped once, matching next day, 18 tables unchanged.")
 
 
 def check():
@@ -128,6 +177,7 @@ def check():
                 "Owner access change affected evidence")
         print("Owner summary: two owners, aggregate counts, filters, revocation and new session OK.")
         print("Finance reasons: 499 rows, 7 discrepancies, two staff, role checks, day filters and 18 tables OK.")
+        shared_reason(folder.parent / "shared", clean)
 
 
 if __name__ == "__main__":
