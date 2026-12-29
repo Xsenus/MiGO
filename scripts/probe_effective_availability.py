@@ -29,6 +29,7 @@ GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
 PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
 PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+SELECTION_RESULT = "D5 selection: same time and price, new ID required for A, original B still valid."
 PRICES_RESULT = "D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection."
 STARTS_RESULT = "D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked."
 SLOT_RESULT = ("D5 service slots: Berlin 09:05-09:50 +01:00, UTC 08:05-08:50, "
@@ -130,22 +131,19 @@ def run(db,dotnet,contract,d4):
         got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--confirm-effective-availability",db.socket],
                            cwd=ROOT,env=db.env,input="\n".join([*passwords,db.owner_password])+"\n",
                            text=True,capture_output=True,timeout=28)
-        facts=[line for line in got.stdout.splitlines() if line.startswith("Availability D5: ")]
-        parity=[line for line in got.stdout.splitlines() if line.startswith("D5 parity C3B2A: ")]
+        lines = got.stdout.splitlines()
+        facts = [line for line in lines if line.startswith("Availability D5: ")]
+        parity = [line for line in lines if line.startswith("D5 parity C3B2A: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
-        require(got.returncode==0 and len(facts)==5 and len(parity)==1 and got.stdout.splitlines().count(DECISIONS)==1
-                and got.stdout.splitlines().count(PLACEMENT_RESULT)==1
-                and got.stdout.splitlines().count(RELOAD_RESULT)==1
-                and got.stdout.splitlines().count(PUBLICATION_RESULT)==1
-                and got.stdout.splitlines().count(SLOT_RESULT)==1
-                and got.stdout.splitlines().count(STARTS_RESULT)==1
-                and got.stdout.splitlines().count(PRICES_RESULT)==1
-                and got.stdout.splitlines().count(OFFER_RESULT)==1
-                and got.stdout.splitlines().count(SERVICE_RESULT)==1
+        results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
+                   SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, DECISIONS)
+        require(got.returncode==0 and len(facts)==5 and len(parity)==1
+                and all(lines.count(marker) == 1 for marker in results)
+                and sum(line.startswith("D5 selection:") for line in lines) == 1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts,*parity,PLACEMENT_RESULT,SERVICE_RESULT,OFFER_RESULT,RELOAD_RESULT,PUBLICATION_RESULT,SLOT_RESULT,STARTS_RESULT,PRICES_RESULT,DECISIONS]),flush=True)
+        print("\n".join([*facts, *parity, *results]), flush=True)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"

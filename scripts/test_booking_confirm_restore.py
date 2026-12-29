@@ -270,6 +270,43 @@ class ConfirmRecoveryTest(TestCase):
         self.message.assert_not_called()
 
 
+class PriceSelectionEvidenceTest(TestCase):
+    selection = "D5 selection: same time and price, new ID required for A, original B still valid."
+
+    def check_run(self, *selection):
+        lines = [
+            "Availability D5: four confirmations, four exact audit/outbox pairs.",
+            *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
+            d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
+            d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
+            d5.DECISIONS, "ignored fixture detail",
+        ]
+        result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
+        db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
+        with patch.object(d5.subprocess, "run", return_value=result), \
+                patch.object(d5, "bootstrap", return_value="t") as bootstrap, \
+                patch.object(d5, "effective", return_value=True) as effective, patch("builtins.print") as log:
+            try:
+                d5.run(db, "dotnet", {}, {})
+            finally:
+                effective.assert_called_once_with(db, {}, {})
+                self.assertEqual(bootstrap.call_count, 3)
+                self.assertIn("NOLOGIN", bootstrap.call_args_list[1].args[2])
+        log.assert_called_once()
+        return log.call_args.args[0].splitlines()
+
+    def test_exact_selection_is_visible_but_unrelated_output_is_not(self):
+        logged = self.check_run(self.selection)
+        self.assertEqual(logged.count(self.selection), 1)
+        self.assertNotIn("ignored fixture detail", logged)
+
+    def test_rejects_missing_changed_or_repeated_selection(self):
+        for case in ((), (self.selection + " changed",), (self.selection, self.selection),
+                     (self.selection, "D5 selection: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(*case)
+
+
 class TypedPlacementTest(TestCase):
     def setUp(self):
         self.base = json.loads(d5.MANIFEST.read_text(encoding="utf-8"))
