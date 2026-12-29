@@ -20,6 +20,7 @@ internal sealed class ServiceBookingProof
     private readonly ServicePriceOfferProof currentOffers;
     private readonly ServicePriceOfferProof laggingOffers;
     private readonly ServiceConfirmationLookup recovery;
+    private PreparedServicePrice? prepared;
 
     internal ServicePriceOfferProof Offers { get; }
 
@@ -95,6 +96,8 @@ internal sealed class ServiceBookingProof
         bool occupied, CancellationToken ct)
     {
         await Offers.CheckPricesAsync(booking, a, b, occupied, ct);
+        if (!occupied)
+            prepared = await Offers.PrepareHistoryAsync(a, Key, ct);
         var shifted = choice with { Start = choice.Start.ToOffset(TimeSpan.FromMinutes(345)) };
         var berlin = await booking.ReadStartsAsync(a, shifted, 5, 30, ct);
         var utc = await booking.ReadStartsAsync(b, shifted, 5, 30, ct);
@@ -211,6 +214,19 @@ internal sealed class ServiceBookingProof
             await recovery.LookupAsync(a,current,Key,ct) is not { Status:ConfirmationLookupStatus.Indeterminate, Receipt:null } ||
             await recovery.LookupAsync(revoked,choice,Key,ct) is not { Status:ConfirmationLookupStatus.Unavailable, Receipt:null })
             throw new ProofFailure("Wrong service receipt after a rule change.");
+        // Synthetic order link only. D4 stores the receipt, never the price in this fixture.
+        var price = prepared ?? throw new ProofFailure("Missing prepared price.");
+        var reference = new ServicePriceReference(oldA, price.Checksum);
+        var history = await recovery.ReadPriceAsync(a, choice, Key, reference, price.Payload, ct);
+        if (history is not { MinorUnits: 1100, BaseMinorUnits: 1100, DiscountMinorUnits: null,
+                Currency: "XXX", Publication: 1, Zone: "Europe/Berlin",
+                Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } ||
+            !history.Start.EqualsExact(choice.Start.ToOffset(TimeSpan.FromHours(1))) ||
+            await recovery.ReadPriceAsync(a, choice, Key, reference with { Receipt = oldB }, price.Payload, ct) is not null ||
+            await recovery.ReadPriceAsync(b, choice, Key, reference with { Receipt = oldB }, price.Payload, ct) is not null ||
+            await recovery.ReadPriceAsync(revoked, choice, Key, reference, price.Payload, ct) is not null)
+            throw new ProofFailure("Historical price lost its receipt, account, original rates or local time.");
+        Console.WriteLine("D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload.");
         Console.WriteLine("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, " +
             "new edition denied old key, original receipts recovered with writes blocked.");
     }

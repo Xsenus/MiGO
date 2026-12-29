@@ -1,0 +1,120 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Pricing;
+
+namespace MiGO.Api.Modules.Booking;
+
+// The reference must come independently from the trusted order. Never derive it from a client
+// or recalculate it on read to "repair" a missing price. A checksum is not an access decision.
+internal readonly record struct ServicePriceReference(ConfirmBookingReceipt Receipt, string Checksum);
+internal sealed record HistoricalServicePrice(Guid QuoteId, Guid PlanId, Guid TariffVersionId,
+    long Publication, DateTimeOffset IssuedAt, DateTimeOffset CheckedAt, DateTimeOffset ExpiresAt,
+    string Zone, DateTimeOffset Start, DateTimeOffset End, string Currency, long BaseMinorUnits,
+    long? DiscountMinorUnits, long MinorUnits, IReadOnlyList<HourlyRate> Slices);
+
+// Server-only staging data. No order, reservation, payment or right to replay a live offer.
+internal sealed class PreparedServicePrice
+{
+    internal string Payload { get; }
+    internal string Checksum { get; }
+    private PreparedServicePrice(string payload, string key) =>
+        (Payload, Checksum) = (payload, Digest(payload, key));
+
+    private const int MaxLength = 65536;
+    private sealed record Slice(long From, long To, long PerHour);
+    private sealed record Document(int Format, Guid Tenant, Guid Subject, Guid Venue, Guid Plan, Guid Tariff,
+        Guid Quote, BookingServiceVersion Service, long Publication, ConfirmResource Court, ConfirmResource? Coach,
+        long Start, long End, string Zone, int StartOffsetSeconds, int EndOffsetSeconds,
+        long Issued, long Checked, long Expires, string Currency, long Base, long? Discount, long Total, Slice[] Rates);
+
+    private static readonly JsonSerializerOptions Settings = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 5
+    };
+
+    // The operation key is validated by the command and excluded from the document.
+    private static string Digest(string payload, string key) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"service-price:v1\n{key}\n{payload}")));
+
+    internal static async ValueTask<PreparedServicePrice?> FromSelectionAsync(ServiceOfferBook book,
+        VerifiedVenueCalendarContext context, BookingSelectionRequest selection, ServicePriceTerms? current,
+        QuoteClaim claim, string key, CancellationToken ct)
+    {
+        if (await book.VerifyAsync(context, selection, current, claim, ct) is not { } verified)
+            return null;
+        var (selected, now) = verified;
+        var (slot, offer) = (selected.Slot, selected.Offer);
+        var window = offer.Window;
+        if (!ServiceBooking.Command(window, offer.Service, key).Valid ||
+            window.ExpectedPublication is not long publication || !ValidZone(slot.Zone))
+            return null;
+        var price = offer.Price;
+        var scope = price.Scope.Tariff;
+        var data = new Document(1, scope.TenantId, price.Scope.SubjectId, scope.VenueId, scope.PlanId,
+            price.BasePrice.VersionId, price.Id, offer.Service, publication, window.Court, window.Coach,
+            slot.Start.UtcTicks, slot.End.UtcTicks, slot.Zone, (int)slot.Start.Offset.TotalSeconds,
+            (int)slot.End.Offset.TotalSeconds, price.IssuedAt.UtcTicks, now.UtcTicks, price.ExpiresAt.UtcTicks,
+            price.Currency, price.BasePrice.MinorUnits, price.Discount?.MinorUnits, price.MinorUnits,
+            price.BasePrice.Slices.Select(r =>
+                new Slice(r.Window.Start.UtcTicks, r.Window.End.UtcTicks, r.MinorUnitsPerHour)).ToArray());
+        var payload = JsonSerializer.Serialize(data, Settings);
+        return payload.Length <= MaxLength ? new(payload, key) : null;
+    }
+
+    private static bool ValidZone(string? zone) =>
+        zone is { Length: > 0 and <= 255 } && zone.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '_' or '-' or '+');
+
+    // Only the historical receipt lookup may expose the result. The current schedule publication
+    // can differ from the original one, but the service edition, both resources and all pads must match.
+    internal static async ValueTask<HistoricalServicePrice?> ReadAsync(IBookingConfirmationLookup reader,
+        VerifiedVenueCalendarContext context, ConfirmBookingCommand original, ServicePriceReference expected,
+        string? payload, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!original.Valid || original.Service is null || expected.Receipt.Venue != original.Venue ||
+            payload is not { Length: > 0 and <= MaxLength } || Digest(payload, original.Key) != expected.Checksum)
+            return null;
+        var result = await reader.LookupAsync(context, original, ct);
+        ct.ThrowIfCancellationRequested();
+        if (result.Status != ConfirmationLookupStatus.Confirmed || result.Receipt != expected.Receipt)
+            return null;
+
+        Document? data;
+        try { data = JsonSerializer.Deserialize<Document>(payload, Settings); }
+        catch (JsonException) { return null; }
+        var subject = context.Session.Scope;
+        if (data is not { Format: 1, Publication: > 0, Rates.Length: > 0 and <= TariffVersion.MaxRates } ||
+            data.Tenant != subject.TenantId || data.Subject != subject.AccountId || data.Venue != original.Venue ||
+            data.Service != original.Service || data.Court != original.Court || data.Coach != original.Coach ||
+            data.Start != original.Start.UtcTicks || data.End != original.End.UtcTicks || !ValidZone(data.Zone) ||
+            !Instant(data.Issued) || !Instant(data.Expires) || data.Checked < data.Issued || data.Checked >= data.Expires ||
+            data.Rates.Any(r => r is null || !Instant(r.From) || !Instant(r.To)) ||
+            JsonSerializer.Serialize(data, Settings) != payload ||
+            ServiceSlot.Project(original.Window, data.Zone, data.StartOffsetSeconds, data.EndOffsetSeconds) is not { } slot)
+            return null;
+
+        var scope = new TariffScope(data.Tenant, data.Venue, data.Plan);
+        var rates = data.Rates.Select(s => new HourlyRate(new(Utc(s.From), Utc(s.To)), s.PerHour)).ToArray();
+        var tariff = TariffVersion.Create(scope, data.Tariff, data.Currency, rates);
+        var quote = QuoteSnapshot.Issue(new QuoteScope(scope, data.Subject), data.Quote, tariff,
+            new(original.Start, original.End), Utc(data.Issued), Utc(data.Expires),
+            data.Discount is long discount ? new ApprovedQuoteDiscount(data.Currency, discount) : null);
+        if (quote.Snapshot is not { } price || price.BasePrice.MinorUnits != data.Base ||
+            price.MinorUnits != data.Total || !price.BasePrice.Slices.SequenceEqual(rates))
+            return null;
+        return new(price.Id, data.Plan, data.Tariff, data.Publication, price.IssuedAt, Utc(data.Checked),
+            price.ExpiresAt, slot.Zone, slot.Start, slot.End, price.Currency, data.Base, data.Discount,
+            price.MinorUnits, price.BasePrice.Slices);
+
+        static bool Instant(long ticks) => ticks > 0 && ticks <= DateTime.MaxValue.Ticks;
+        static DateTimeOffset Utc(long ticks) => new(ticks, TimeSpan.Zero);
+    }
+}

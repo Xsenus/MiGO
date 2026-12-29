@@ -112,7 +112,17 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
     }
 
     internal async ValueTask<ServicePriceOffer?> CheckAsync(VerifiedVenueCalendarContext context,
-        BookingSelectionRequest selection, ServicePriceTerms? current, QuoteClaim claim, CancellationToken ct)
+        BookingSelectionRequest selection, ServicePriceTerms? current, QuoteClaim claim, CancellationToken ct) =>
+        (await VerifyAsync(context, selection, current, claim, ct))?.Start.Offer;
+
+    // The final sample is taken after all waits. Preparing history grants no right to confirm.
+    internal ValueTask<PreparedServicePrice?> PreparePriceAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest selection, ServicePriceTerms? current, QuoteClaim claim, string key, CancellationToken ct) =>
+        PreparedServicePrice.FromSelectionAsync(this, context, selection, current, claim, key, ct);
+
+    internal async ValueTask<(ServicePriceOffer.PricedStart Start, DateTimeOffset CheckedAt)?> VerifyAsync(
+        VerifiedVenueCalendarContext context, BookingSelectionRequest selection,
+        ServicePriceTerms? current, QuoteClaim claim, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var key = new Key(context, selection.Venue, claim.QuoteId);
@@ -136,7 +146,7 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
             // A tariff publication removes affected entries under this same lock, even at equal totals.
             return now >= result.Price.IssuedAt && now < result.Price.ExpiresAt &&
                 offers.TryGetValue(key, out var active) && ReferenceEquals(stored, active) &&
-                Published(key, result) ? result : null;
+                Published(key, result) ? (stored, now) : null;
         }
     }
 

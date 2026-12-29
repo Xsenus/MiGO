@@ -6,7 +6,7 @@ using Xunit;
 
 namespace MiGO.Api.Tests;
 
-public sealed class PricedServiceStartsTests
+public sealed partial class PricedServiceStartsTests
 {
     private static readonly Guid Tenant = Guid.NewGuid(), Venue = Guid.NewGuid(), Court = Guid.NewGuid(),
         Service = Guid.NewGuid(), Version = Guid.NewGuid(), Account = Guid.NewGuid();

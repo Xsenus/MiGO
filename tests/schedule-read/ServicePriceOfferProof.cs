@@ -40,6 +40,9 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 .CheckAsync(a, selected, Terms(a, true), submitted, ct) is not null)
             throw new ProofFailure("Stored selection survived occupation, a club switch or process state loss.");
 
+        if (occupied && !book.TryPublishTariff(Terms(a, true).Scope.Tariff, 1, null))
+            throw new ProofFailure("Failed to suspend the original tariff after occupancy checks.");
+
         var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
         var planA = Extended(a, true);
         var planB = Extended(b, false);
@@ -75,6 +78,17 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 ?? throw new ProofFailure("Invalid page tariff.");
             return terms with { Version = tariff };
         }
+    }
+
+    internal async Task<PreparedServicePrice> PrepareHistoryAsync(VerifiedVenueCalendarContext context,
+        string key, CancellationToken ct)
+    {
+        if (saved is not [var view] || book is null)
+            throw new ProofFailure("No price was displayed.");
+        var selected = choice with { Start = view.Start };
+        var claim = new QuoteClaim(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
+        return await book.PreparePriceAsync(context, selected, Terms(context, true), claim, key, ct)
+            ?? throw new ProofFailure("Original price missing.");
     }
 
     internal async Task<(ServicePriceOffer A, ServicePriceOffer B)> BeforeAsync(VerifiedVenueCalendarContext a,
