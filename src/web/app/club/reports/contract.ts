@@ -56,7 +56,9 @@ async function requestReport(actor: Role, date: string | null, signal: AbortSign
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(mode ? { actor, date, start, after, [mode]: true } : { actor, date, start, after }),
+    body: JSON.stringify(mode === "discrepancySummary"
+      ? { actor, date, discrepancySummary: true, completeSummary: true }
+      : { actor, date, start, after, discrepanciesOnly: mode ? true : undefined }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });

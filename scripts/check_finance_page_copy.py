@@ -55,9 +55,11 @@ def small(old, clean, source, own, other, prior):
     control, target = source.with_suffix(".control"), source.with_suffix(".paged")
     shutil.copytree(journal_source, control)
     baseline = reports(control, clean, own, other, updated=True)
+    refuse(journal_source, dict(complete_format=version), failure=copy.PageCopyRefused)
     require(copy.upgrade(journal_source, target, page_format=version) == version, "Changed format")
     require(reopen(journal_source) == reopen(target), "Settings changed")
     refuse(target, dict(page_format=version), failure=copy.PageCopyRefused)
+    refuse(target, dict(complete_format=version), failure=copy.PageCopyRefused)
     page_scope(target, clean)
     require(reports(target, clean, own, other, updated=True) == baseline, "Changed reports or CSV")
 

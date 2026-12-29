@@ -26,7 +26,7 @@
                            ELSE '{club_reports=X/club_reports}' END
       AND oidvectortypes(proargtypes)=CASE WHEN proname='report_enabled' THEN ''
           ELSE 'integer, integer, timestamp with time zone, timestamp with time zone' END;
-    legacy := bodies ? 'finance_reasons';
+@before_legacy@    legacy := bodies ? 'finance_reasons';
     keyed := bodies->>'booking_review_rows'='636d9bff0e1c0a849fb09df7a19c2cee72def2bfa85d8e56d8e791358f29ff62';
     IF bodies IS DISTINCT FROM (jsonb_build_object(
         'report_enabled','032f3bf8f02b5d6957e6ae61e7ad72a0d2af2c2d0db6fac5f69b712b54457520',
@@ -47,7 +47,7 @@
         OR (SELECT count(*) FROM pg_proc WHERE pronamespace='club'::regnamespace AND proname=ANY(reports))<>7+legacy::int
     THEN RAISE EXCEPTION 'Expected pre-journal LocalClub reports'; END IF;
 
-    -- Only the payment role can read either table. Check column grants too.
+@after_legacy@    -- Only the payment role can read either table. Check column grants too.
     IF (SELECT count(*) FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
         WHERE c.relnamespace='club'::regnamespace AND c.relname IN ('payment_issue','payment_order')
           AND c.relkind='r' AND c.relrowsecurity AND c.relforcerowsecurity AND c.relowner=current_user::regrole

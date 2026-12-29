@@ -40,7 +40,7 @@ CREATE UNIQUE INDEX entry_report_page ON club.entry(tenant,venue,starts,number);
 -- Compare actual state against the receipt of the latest transition and the payment event.
 -- A receipt is internal command evidence. It is never a fiscal receipt.
 -- Private input for both reports. Only club_reports can execute it.
-CREATE FUNCTION club.booking_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz, after_ref bigint DEFAULT 0)
+CREATE FUNCTION club.booking_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz, after_ref bigint DEFAULT 0, whole_period boolean DEFAULT false)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text, entry_key uuid)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
     -- Bound the page before touching receipts or orders. Scope checks stay inside the same statement.
@@ -50,7 +50,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
         WHERE club.actor() IN ('owner','finance') AND e.tenant=t AND e.venue=v AND e.customer NOT IN ('admin','openplay')
           AND e.starts >= first_slot AND e.starts < until_slot AND until_slot <= first_slot + interval '168 hours'
           AND (e.starts,e.number) > (first_slot,after_ref)
-        ORDER BY e.starts,e.number LIMIT 501
+        ORDER BY e.starts,e.number LIMIT CASE WHEN whole_period AND club.actor()='owner' THEN NULL ELSE 501 END
     )
     SELECT e.number, e.starts, e.price, e.status,
         CASE WHEN e.payment='requested' AND e.status='cancelled' AND ack.version=e.version
@@ -141,8 +141,8 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
     ORDER BY e.starts,e.number
 $$;
 ALTER FUNCTION club.court_hours(int,int,timestamptz,timestamptz) OWNER TO club_reports;
-ALTER FUNCTION club.booking_review_rows(int,int,timestamptz,timestamptz,bigint) OWNER TO club_reports;
-REVOKE ALL ON FUNCTION club.booking_review_rows(int,int,timestamptz,timestamptz,bigint) FROM PUBLIC,club_runtime;
+ALTER FUNCTION club.booking_review_rows(int,int,timestamptz,timestamptz,bigint,boolean) OWNER TO club_reports;
+REVOKE ALL ON FUNCTION club.booking_review_rows(int,int,timestamptz,timestamptz,bigint,boolean) FROM PUBLIC,club_runtime;
 
 CREATE FUNCTION club.reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text)

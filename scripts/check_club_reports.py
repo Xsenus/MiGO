@@ -22,7 +22,10 @@ def read_report(api, actor, expected=200, **options):
                 require(data == {"error": "limit"}, "Wrong overflow response")
             return
         if options.get("discrepancySummary"):
-            require(set(data) == {"actor", "date", "days", "total", "rows"} and data["actor"] == "owner",
+            fields = {"actor", "date", "days", "total", "rows"}
+            if data.get("complete") is True and options.get("completeSummary"):
+                fields.add("complete")
+            require(set(data) == fields and data["actor"] == "owner",
                     "Unexpected owner summary fields")
             return data
         if options.get("discrepanciesOnly"):
@@ -130,6 +133,8 @@ def check_report_limit(port, key):
         require(not details["rows"] and details["total"] == dict(checkedRows=len(rows), discrepancies=0, byReason={}),
                 "Wrong discrepancy limit")
         summary = read_report(api, "owner", discrepancySummary=True, **filters)
+        require(read_report(api, "owner", discrepancySummary=True, completeSummary=True, **filters) == summary,
+                "Complete mode changed a small report")
         require(not summary["rows"] and summary["total"] == dict(checkedBookings=bookings, checkedSeats=seats,
                 bookingDiscrepancies=0, seatDiscrepancies=0), "Owner summary counts or filter changed")
         return rows
@@ -154,6 +159,10 @@ def check_report_limit(port, key):
         read_report(api, "finance", 413)
         read_report(api, "finance", 413, discrepanciesOnly=True)
         read_report(api, "owner", 413, discrepancySummary=True)
+        large = read_report(api, "owner", discrepancySummary=True, completeSummary=True)
+        require(large["complete"] is True and not large["rows"] and large["total"] == dict(
+            checkedBookings=250, checkedSeats=251, bookingDiscrepancies=0, seatDiscrepancies=0),
+            "Wrong complete summary at exactly 501")
     read_report(api, "guest", 403)
     read_report(api, "finance", 400, tenant=2)
     combined = verify(250, 0, 0, date=booking_day) + verify(0, 251, 2, date=seat_day)

@@ -233,9 +233,10 @@ class UpgradeTests(unittest.TestCase):
                 for token in (b"BEGIN;\n", b"COMMIT;\n", b";\n\n", b"CREATE UNIQUE INDEX entry_report_page ",
                               b"CREATE FUNCTION club.finance_page(", b"CREATE FUNCTION club.booking_page_rows(",
                               b"CREATE FUNCTION club.seat_page_rows(", b"DO $source$", b"DO $compare$",
-                              b"SET LOCAL ROLE club_reports;", b"GRANT EXECUTE ON FUNCTION club.finance_page("):
+                              b"SET LOCAL ROLE club_reports;", b"GRANT EXECUTE ON FUNCTION club.finance_page(",
+                              b"CREATE FUNCTION club.complete_review(", b"GRANT EXECUTE ON FUNCTION club.complete_review("):
                     self.assertEqual(block.count(token), 1, token)
-                self.assertEqual(block.count(b"GRANT "), 1)
+                self.assertEqual(block.count(b"GRANT "), 2)
                 self.assertLess(block.index(b"DO $source$"), block.index(b"CREATE UNIQUE INDEX"))
                 self.assertLess(block.index(b"DO $compare$"), block.index(b"COMMIT;"))
                 self.assertEqual(block.count(b"FROM PUBLIC,club_runtime;"), 2)
@@ -247,6 +248,35 @@ class UpgradeTests(unittest.TestCase):
                 self.assertIn(b"FETCH reference_rows", compare)
                 self.assertIn(b"detail_rows[501]", compare)
                 self.assertIn(b"full_rows[501]", compare)
+                self.assertIn(b"FROM club.complete_review(", compare)
+                self.assertIn(b"Owner totals changed", compare)
+
+    def test_complete_summary_preserves_existing_pages_and_is_a_separate_route(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, complete_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                     "summary_format", "legacy_format", "journal_format", "page_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "complete_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, complete_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, complete_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE FUNCTION club.booking_period_rows(", b"CREATE FUNCTION club.seat_period_rows(",
+                              b"CREATE FUNCTION club.complete_review(", b"GRANT EXECUTE ON FUNCTION club.complete_review(",
+                              b"DO $source$", b"DO $compare$", b"Owner totals changed", b"COMMIT;"):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertEqual(block.count(b"GRANT "), 1)
+                self.assertEqual(block.count(b"FROM PUBLIC,club_runtime;"), 2)
+                for token in (b"CREATE FUNCTION club.finance_page(", b"CREATE OR REPLACE ", b"DROP ", b"ALTER POLICY ",
+                              b"CREATE UNIQUE INDEX entry_report_page ON club.entry(", b"-- include ", b"@variant@",
+                              b"@before_legacy@", b"@after_legacy@"):
+                    self.assertNotIn(token, block)
 
     def test_finance_pages_distinguish_incompatible_source_from_failed_comparison(self):
         for reason, expected in ((b"Expected pre-journal LocalClub reports", copy.PageCopyRefused),

@@ -799,6 +799,20 @@ async function scenario(engine, width) {
     await expect(overview.getByRole("rowheader")).toHaveText("Для платежа не найден заказ.");
     await expect(overview.locator("tbody td")).toHaveText([/Брони\s*2$/, /Места в играх\s*1$/]);
     assert.deepEqual((await new AxeBuilder({page:owner}).analyze()).violations.map(v=>v.id),[]);
+    // A previous projection can return a 501-row sentinel. Do not treat
+    // this as the full count unless the API explicitly confirms completion.
+    const large = {...snapshot, total:{...snapshot.total,checkedBookings:250,checkedSeats:251}};
+    await owner.route(endpoint, route => route.fulfill({json:large}), {times:1});
+    await button(owner,"Обновить").press("Enter");
+    await expect(owner.getByRole("status")).toContainText("Данные отчёта неполны");
+    await expect(overview).toHaveCount(0);
+    await expect(button(owner,"Повторить")).toBeFocused();
+    await owner.route(endpoint, route => route.fulfill({json:{...large,complete:true}}), {times:1});
+    await button(owner,"Повторить").press("Enter");
+    await expect(overview.locator("dd")).toHaveText(["0 из 501","0 из 250","0 из 251"]);
+    await expect(button(owner,"Обновить")).toBeFocused();
+    await expect(button(owner,"Скачать CSV")).toHaveCount(0);
+    await expect(summaryDate).toHaveValue(day);
     // Old installations cannot supply these counts. Never leave the last
     // totals on screen or substitute a successful empty response.
     await owner.route(endpoint, route => route.fulfill({status:409,json:{error:"unsupported"}}), {times:1});
@@ -808,7 +822,7 @@ async function scenario(engine, width) {
     await expect(button(owner,"Скачать CSV")).toHaveCount(0);
     await expect(button(owner,"Повторить")).toBeFocused();
     const main = owner.getByRole("main");
-    const previous = /3 из 11|2 из 5|1 из 6|За этот период нет записей|Все записи за этот период совпадают/;
+    const previous = /0 из 501|0 из 250|0 из 251|3 из 11|2 из 5|1 из 6|За этот период нет записей|Все записи за этот период совпадают/;
     await expect(summaryDate).toHaveValue(day);
     await expect(main).not.toContainText(previous);
     let retried;
@@ -820,7 +834,7 @@ async function scenario(engine, width) {
     await button(owner,"Повторить").press("Enter");
     await expect(overview.locator("dd")).toHaveText(["1 из 4","0 из 2","1 из 2"]);
     await expect(overview.getByRole("rowheader")).toHaveText("В журнале нет записи о вступлении в игру.");
-    assert.deepEqual(retried,{actor:"owner",date:day,discrepancySummary:true});
+    assert.deepEqual(retried,{actor:"owner",date:day,discrepancySummary:true,completeSummary:true});
     await expect(summaryDate).toHaveValue(day);
     await expect(main).not.toContainText(previous);
     await expect(main).not.toContainText("В этой версии клуба сводка ещё недоступна");

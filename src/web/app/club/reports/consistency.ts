@@ -84,6 +84,7 @@ export type ReasonReport = {
 
 export type OwnerSummary = {
   actor: "owner";
+  complete?: true;
   days: string[];
   date: string | null;
   total: { checkedBookings: number; checkedSeats: number; bookingDiscrepancies: number; seatDiscrepancies: number };
@@ -215,8 +216,13 @@ function reportDates(report: ReportData | ReasonReport | OwnerSummary, actor: Ro
 export function checkedSummary(report: OwnerSummary, date: string | null): OwnerSummary {
   reportDates(report, "owner", date);
   const { checkedBookings, checkedSeats, bookingDiscrepancies, seatDiscrepancies } = report.total;
-  requireComplete(Object.keys(report).length === 5 && Object.keys(report.total).length === 4 &&
-    count(checkedBookings) && count(checkedSeats) && checkedBookings + checkedSeats <= 500 &&
+  // A legacy query can stop at 501. Only a confirmed whole-period result
+  // may exceed the old limit. Each counter comes from a PostgreSQL integer.
+  requireComplete(count(checkedBookings) && checkedBookings <= 2_147_483_647 &&
+    count(checkedSeats) && checkedSeats <= 2_147_483_647);
+  const large = checkedBookings + checkedSeats > 500;
+  requireComplete(Object.keys(report).length === (large ? 6 : 5) && Object.keys(report.total).length === 4 &&
+    (large ? report.complete === true : !Object.hasOwn(report, "complete")) &&
     count(bookingDiscrepancies) && bookingDiscrepancies <= checkedBookings &&
     count(seatDiscrepancies) && seatDiscrepancies <= checkedSeats);
   let bookings = 0, seats = 0;
@@ -224,7 +230,8 @@ export function checkedSummary(report: OwnerSummary, date: string | null): Owner
   for (const row of report.rows) {
     requireComplete(row && Object.keys(row).length === 3 && typeof row.reason === "string" &&
       Object.hasOwn(reasons, row.reason) && !seen.has(row.reason) &&
-      count(row.bookings) && count(row.seats) && row.bookings + row.seats > 0);
+      count(row.bookings) && row.bookings <= bookingDiscrepancies &&
+      count(row.seats) && row.seats <= seatDiscrepancies && row.bookings + row.seats > 0);
     seen.add(row.reason);
     bookings += row.bookings;
     seats += row.seats;

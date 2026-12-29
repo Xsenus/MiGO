@@ -86,6 +86,15 @@ test("owner summary validates counts, row scope, role and day without accepting 
     total: { checkedBookings: 0, checkedSeats: 0, bookingDiscrepancies: 0, seatDiscrepancies: 0 } };
   assert.deepEqual(checkedSummary(empty, null), empty);
   const invalid = patch => assert.throws(() => checkedSummary({...data,...patch},date), /inconsistent/);
+  const whole = { ...data, complete:true, total:{ ...total, checkedBookings:502, checkedSeats:1503 } };
+  assert.deepEqual(checkedSummary(whole,date),whole);
+  const edge = {...whole, total:{...total,checkedBookings:251}};
+  assert.deepEqual(checkedSummary(edge,date),edge);
+  for (const patch of [{complete:true}, {...whole,complete:false}, {...whole,complete:1},
+    {...whole,complete:undefined}, {...whole,number:"MG-0001"}, {...whole,csv:"private"},
+    {...whole,total:{...whole.total,checkedBookings:2_147_483_648}},
+    {...whole,total:{...whole.total,checkedSeats:Number.MAX_SAFE_INTEGER}},
+    {...whole,rows:[{...shared,seats:2},other]}]) invalid(patch);
   for (const patch of [{date:null}, {actor:"finance"}, {days:days.toReversed()}, {csv:"private"},
     {rows:[shared,other,other]}, {rows:[shared]}, {rows:[booking,seat]}, {rows:[shared,other,null]}]) invalid(patch);
   for (const patch of [{checkedBookings:251},{checkedSeats:0},{checkedBookings:0},{checkedSeats:-1},

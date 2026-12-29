@@ -303,6 +303,7 @@ def read_pages(folder, clean, codes):
 
         def collect(query, lengths):
             post("/report", query, finance, 413)
+            causes = Counter()
             after = ""
             numbers = []
             discrepancies = 0
@@ -310,6 +311,7 @@ def read_pages(folder, clean, codes):
                 body = dict(query, after=after)
                 data = post("/report", body, finance)
                 detail = post("/report", dict(body, discrepanciesOnly=True), peer)
+                causes.update((item["reason"], item["seat"]) for item in detail["rows"])
                 rows = data["rows"]
                 require(len(rows) == length and detail["total"]["checkedRows"] == length, "Page size")
                 refs = [row["number"] for row in rows]
@@ -329,6 +331,23 @@ def read_pages(folder, clean, codes):
             empty = post("/report", dict(query, after=after), finance)
             require(empty["page"] == dict(after=after, last=None, more=False) and not empty["rows"], "Past last")
             require(len(numbers) == len(set(numbers)), "Duplicate entry")
+            if "start" not in query:
+                summary = dict(query, actor="owner", discrepancySummary=True)
+                post("/report", summary, owner, 413)
+                whole = dict(summary, completeSummary=True)
+                result = post("/report", whole, owner)
+                grouped = [dict(reason=reason, bookings=causes[reason, False], seats=causes[reason, True])
+                           for reason in sorted({key[0] for key in causes})]
+                require(result == dict(actor="owner", date=query.get("date"), days=data["days"], complete=True,
+                                       rows=grouped, total=dict(checkedBookings=502, checkedSeats=1503,
+                                                                bookingDiscrepancies=4, seatDiscrepancies=3)),
+                        "Owner summary differs from finance pages")
+                for denied in (finance, peer, login(4), None):
+                    post("/report", whole, denied, 403)
+                for bad in (dict(after=""), dict(start="11:00"), dict(tenant=2), dict(venue=2),
+                            dict(discrepancySummary=False)):
+                    post("/report", dict(whole, **bad), owner, 400)
+                post("/report", dict(whole, actor="finance"), finance, 403)
             return numbers, discrepancies
 
         bookings, a = collect(dict(base, start="11:00"), [500, 2])
@@ -339,6 +358,7 @@ def read_pages(folder, clean, codes):
             require(seats[i:i+501] == [f"{prefix}-{n}" for n in range(1, 502)], "Renumbered seats")
         for query in (base, dict(actor="finance")):
             require(collect(query, [500]*4 + [5]) == (bookings + seats, 7), "Period changed public ordering")
+        print("Owner summary: 2005 rows, day and week match all finance pages, 7 discrepancies, D2 scope OK.")
         print("Finance pages: 502 bookings and 1503 seats, 7 reasons, hour/day/week, no gaps or duplicate CSV rows.")
 
     run(folder, clean, verify)
@@ -356,15 +376,49 @@ def check_page_boundary(source):
     amount = "p.amount+coalesce((NOT details AND after_seat=0 AND p.seat_no=499)::int,0)"
     changed = ddl.replace(marker, marker.replace("p.amount", amount))
     destination = source.with_suffix(".invalid")
-    with patch("upgrade_local_club.page_upgrade", return_value=changed):
-        try:
-            upgrade(source, destination, page_format=5)
-        except ValueError as error:
-            require(str(error) == "PostgreSQL did not confirm the upgrade", "Unexpected refusal")
-            require(not destination.exists() and not list(source.parent.glob(".migo-copy-*")), "Partial publication")
-        else:
-            raise AssertionError("Mismatched lookahead published")
-    print("Finance page copy: altered row 1001 refused before publication.")
+    count = "count(*) FILTER (WHERE NOT c.seat)::int"
+    require(ddl.count(count) == 1, "Missing owner total fixture")
+    for broken in (changed, ddl.replace(count, count + "+1")):
+        with patch("upgrade_local_club.page_upgrade", return_value=broken):
+            try:
+                upgrade(source, destination, page_format=5)
+            except ValueError as error:
+                require(str(error) == "PostgreSQL did not confirm the upgrade", "Unexpected refusal")
+                require(not destination.exists() and not list(source.parent.glob(".migo-copy-*")), "Partial publication")
+            else:
+                raise AssertionError("Mismatched page or owner count published")
+    print("Finance page copy: altered row 1001 and incorrect owner count refused before publication.")
+
+
+def check_prior_pages(folder, clean, codes):
+    # Reconstruct the signatures from 63d79d2 on disposable data only.
+    from shutil import copytree
+    from upgrade_local_club import SQL, PageCopyRefused, prior_page, private_report, report_definition
+    from check_owner_summary_copy import refuse
+
+    with TemporaryDirectory(prefix="previous-pages-", dir=folder.parent) as temp:
+        source, target = Path(temp) / "source", Path(temp) / "target"
+        copytree(folder, source)
+        ddl = ["BEGIN;", "DROP FUNCTION club.complete_review(int,int,timestamptz,timestamptz);"]
+        for filename, stem, extra in (("reports.sql", "booking", ",bigint"), ("play.sql", "seat", ",bigint,bigint")):
+            name = stem + "_review_rows"
+            definition = report_definition((SQL / filename).read_text(encoding="utf-8"), name, paged=True)
+            ddl.append(f"DROP FUNCTION club.{name}(int,int,timestamptz,timestamptz{extra},boolean);")
+            ddl.extend(private_report(name, prior_page(definition), extra))
+        offline(source, clean, ("\n".join(ddl) + "\nCOMMIT;").encode())
+        before = evidence(source, clean, EXTRA)
+        files = snapshot(source)
+        flags = dict(complete_format=5)
+        require(upgrade(source, target, **flags) == 5, "Summary format changed")
+        refuse(target, flags, failure=PageCopyRefused)
+        require(before == evidence(target, clean, EXTRA), "Summary copy changed evidence")
+        read_pages(target, clean, codes)
+        require(snapshot(source) == files, "Summary copy changed source files")
+        # A different page definition or grant must never be treated as compatible.
+        offline(source, clean, b"REVOKE EXECUTE ON FUNCTION club.finance_page("
+                b"int,int,timestamptz,timestamptz,bigint,bigint,boolean) FROM club_runtime;")
+        refuse(source, flags, failure=PageCopyRefused)
+        print("Owner summary copy: earlier pages, 2005 rows, 18 tables, changed grant and repeat refused.")
 
 
 def page_checks(folder, clean):
@@ -372,6 +426,7 @@ def page_checks(folder, clean):
     seed_pages(folder, clean)
     codes = credentials(folder.with_suffix(".txt"))
     read_pages(folder, clean, codes)
+    check_prior_pages(folder, clean, codes)
 
     # Rebuild the previous keyed projections on a second disposable fixture
     # only. Real earlier Release builds are checked by check_finance_page_copy.
@@ -382,11 +437,12 @@ def page_checks(folder, clean):
         source, target = Path(temp) / "source", Path(temp) / "target"
         copytree(folder, source)
         ddl = ["BEGIN;",
+               "DROP FUNCTION club.complete_review(int,int,timestamptz,timestamptz);",
                "DROP FUNCTION club.finance_page(int,int,timestamptz,timestamptz,bigint,bigint,boolean);",
                "DROP INDEX club.entry_report_page;"]
         for filename, stem, extra in (("reports.sql", "booking", ",bigint"), ("play.sql", "seat", ",bigint,bigint")):
             name = stem + "_review_rows"
-            ddl.append(f"DROP FUNCTION club.{name}(int,int,timestamptz,timestamptz{extra});")
+            ddl.append(f"DROP FUNCTION club.{name}(int,int,timestamptz,timestamptz{extra},boolean);")
             ddl.extend(private_report(name, report_definition((SQL / filename).read_text(encoding="utf-8"), name)))
         offline(source, clean, ("\n".join(ddl) + "\nCOMMIT;").encode())
         before = evidence(source, clean, EXTRA)
@@ -507,13 +563,17 @@ def check(legacy_root=None):
             owner, deputy = login(0), login(1)
             summary = dict(actor="owner", discrepancySummary=True)
             initial = post("/report", summary, deputy)
+            whole = dict(summary, completeSummary=True)
+            require(post("/report", whole, deputy) == initial, "Small summary changed")
             pause = dict(action="access", person=2, role="owner", revision=1, enabled=False)
             post("/staff", pause, owner)
             post("/report", dict(summary, date=initial["days"][0]), deputy, 403)
-            require(post("/report", summary, owner) == initial, "Other owner affected")
+            post("/report", whole, deputy, 403)
+            require(post("/report", whole, owner) == initial, "Other owner affected")
             post("/staff", dict(pause, revision=2, enabled=True), owner)
             post("/report", summary, deputy, 403)
-            require(post("/report", summary, login(1)) == initial, "New session lost totals")
+            post("/report", whole, deputy, 403)
+            require(post("/report", whole, login(1)) == initial, "New session lost totals")
 
         run(folder, clean, revoke)
         after = evidence(folder, clean, EXTRA)

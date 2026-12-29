@@ -198,6 +198,8 @@
 
 @media (max-width: 62rem) {
   .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview > div:first-child { flex-wrap: wrap; }
+  .overview > div:first-child dd { margin-inline-start: auto; }
   .usage { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .money { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .summary > div:first-child { grid-column: 1 / -1; flex-direction: row; align-items: center; }

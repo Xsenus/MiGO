@@ -7,16 +7,19 @@ DECLARE
     reports text[] := ARRAY['booking_review_rows','seat_review_rows','report_enabled','review_totals',
                             'reconciliation','seat_reconciliation','finance_reasons','court_hours'];
     copied boolean;
+    original_pages boolean := false;
+    page_names text[];
     journal_names text[] := ARRAY['booking_journal_rows','seat_journal_rows','order_issues','finance_journal'];
 BEGIN
-    IF to_regclass('club.entry_report_page') IS NOT NULL OR EXISTS (
-        SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
-          AND proname IN ('finance_page','booking_page_rows','seat_page_rows'))
+    IF EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
+               AND proname IN ('complete_review','booking_period_rows','seat_period_rows'))
         OR (SELECT count(*) FROM pg_roles WHERE rolname IN ('club_reports','club_payments','club_runtime')
             AND rolcanlogin=(rolname='club_runtime') AND NOT rolsuper AND NOT rolbypassrls)<>3
         OR EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles r ON r.oid IN (m.roleid,m.member)
                    WHERE r.rolname IN ('club_payments','club_reports','club_runtime'))
     THEN RAISE EXCEPTION 'Expected unpaged LocalClub journal'; END IF;
+
+-- include page-source.sql
 
 -- include report-source.sql
 
@@ -46,7 +49,7 @@ BEGIN
             'booking_journal_rows','636d9bff0e1c0a849fb09df7a19c2cee72def2bfa85d8e56d8e791358f29ff62',
             'seat_journal_rows','f9fa0dddd0a876be3e892549a59b6bf99a77abd0eafa3afbb5748fcf2fa95c93')
            ELSE '{}'::jsonb END)
-        OR (NOT copied AND (NOT keyed OR legacy))
+        OR (NOT copied AND (NOT keyed OR legacy)) OR (original_pages AND copied)
         OR (SELECT count(*) FROM pg_proc WHERE pronamespace='club'::regnamespace
               AND proname=ANY(journal_names))<>(CASE WHEN copied THEN 4 ELSE 2 END)
         OR NOT EXISTS (SELECT FROM pg_index i WHERE i.indexrelid=to_regclass('club.payment_issue_recent')
@@ -56,22 +59,24 @@ BEGIN
     THEN RAISE EXCEPTION 'Expected unpaged LocalClub journal'; END IF;
 END $source$;
 
-CREATE UNIQUE INDEX entry_report_page ON club.entry(tenant,venue,starts,number);
+-- include page-index.sql
 -- include page-rows.sql
 -- include finance-page.sql
+-- include complete-review.sql
 
 DO $result$
 BEGIN
     IF (SELECT count(*) FROM pg_proc p
-        WHERE p.oid IN ('club.booking_page_rows(int,int,timestamptz,timestamptz,bigint)'::regprocedure,
-                        'club.seat_page_rows(int,int,timestamptz,timestamptz,bigint,bigint)'::regprocedure,
+        WHERE p.oid IN ('club.booking_@variant@_rows(int,int,timestamptz,timestamptz,bigint,boolean)'::regprocedure,
+                        'club.seat_@variant@_rows(int,int,timestamptz,timestamptz,bigint,bigint,boolean)'::regprocedure,
+                        'club.complete_review(int,int,timestamptz,timestamptz)'::regprocedure,
                         'club.finance_page(int,int,timestamptz,timestamptz,bigint,bigint,boolean)'::regprocedure)
           AND proowner='club_reports'::regrole AND provolatile='s'
           AND proconfig=ARRAY['search_path=pg_catalog, club']
-          AND prosecdef=(proname='finance_page')
+          AND prosecdef=(proname IN ('finance_page','complete_review'))
           AND proacl::text=CASE WHEN prosecdef THEN '{club_reports=X/club_reports,club_runtime=X/club_reports}'
                                ELSE '{club_reports=X/club_reports}' END
-          AND has_function_privilege('club_runtime',p.oid,'EXECUTE')=(proname='finance_page'))<>3
+          AND has_function_privilege('club_runtime',p.oid,'EXECUTE')=(proname IN ('finance_page','complete_review')))<>4
        OR NOT EXISTS (SELECT FROM pg_index WHERE indexrelid='club.entry_report_page'::regclass
             AND indrelid='club.entry'::regclass AND indisvalid AND indisready AND indisunique)
     THEN RAISE EXCEPTION 'Unexpected page metadata'; END IF;
@@ -97,6 +102,12 @@ DECLARE
     detail_rows jsonb[];
     expected jsonb;
     sentinel jsonb;
+    bookings int := 0;
+    seats int := 0;
+    cause text;
+    bucket int;
+    totals jsonb := '{}'::jsonb;
+    actual jsonb;
     reference_rows NO SCROLL CURSOR FOR
         WITH bookings(ref,slot,amount,state,payment_state,matched,provider,reason,entry_key) AS (
 -- include reference-booking.sql
@@ -131,6 +142,22 @@ BEGIN
             IF NOT FOUND OR detail_rows[i] IS DISTINCT FROM expected OR full_rows[i] IS DISTINCT FROM
                 (expected || jsonb_build_object('codes',NULL,'moments',NULL))
             THEN RAISE EXCEPTION 'Page changed report rows'; END IF;
+            -- Only count checked rows. Never count the lookahead twice.
+            IF expected->>'seat_no' IS NULL THEN
+                bookings := bookings + 1;
+                bucket := 0;
+            ELSE
+                seats := seats + 1;
+                bucket := 1;
+            END IF;
+            cause := expected->>'reason';
+            IF cause IS NOT NULL THEN
+                IF NOT totals ? cause THEN
+                    totals := totals || jsonb_build_object(cause,jsonb_build_array(0,0));
+                END IF;
+                totals := jsonb_set(totals,ARRAY[cause,bucket::text],
+                    to_jsonb((totals->cause->>bucket)::int + 1));
+            END IF;
         END LOOP;
         EXIT WHEN detail_rows[501] IS NULL;
         sentinel := detail_rows[501];
@@ -141,5 +168,10 @@ BEGIN
     FETCH reference_rows INTO expected;
     IF FOUND THEN RAISE EXCEPTION 'Page lost report rows'; END IF;
     CLOSE reference_rows;
+    PERFORM set_config('club.actor','owner',true);
+    SELECT jsonb_object_agg_unique(coalesce(s.reason,''),jsonb_build_array(s.bookings,s.seats))
+    INTO actual FROM club.complete_review(t,v,first_slot,until_slot) s;
+    IF actual IS DISTINCT FROM (totals || jsonb_build_object('',jsonb_build_array(bookings,seats)))
+    THEN RAISE EXCEPTION 'Owner totals changed'; END IF;
 END $compare$;
 RESET ROLE;

@@ -135,7 +135,7 @@ GRANT SELECT(tenant,venue,game_id,seat_id,actor,request_id,amount,action,revisio
 GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON club.game_refund TO club_reports;
 
 -- Private input for both reports. Only club_reports can execute it.
-CREATE FUNCTION club.seat_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz, after_ref bigint DEFAULT 0, after_seat bigint DEFAULT 0)
+CREATE FUNCTION club.seat_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz, after_ref bigint DEFAULT 0, after_seat bigint DEFAULT 0, whole_period boolean DEFAULT false)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
               matched boolean, provider text, seat_no bigint, reason text, entry_key uuid, item_key uuid)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
@@ -204,10 +204,10 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
         OFFSET 0
     ) diagnosis
     WHERE (g.starts,g.number,h.ordinal) > (first_slot,after_ref,after_seat)
-    ORDER BY g.starts,g.number,h.ordinal LIMIT 501
+    ORDER BY g.starts,g.number,h.ordinal LIMIT CASE WHEN whole_period AND club.actor()='owner' THEN NULL ELSE 501 END
 $$;
-ALTER FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz,bigint,bigint) OWNER TO club_reports;
-REVOKE ALL ON FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz,bigint,bigint) FROM PUBLIC,club_runtime;
+ALTER FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz,bigint,bigint,boolean) OWNER TO club_reports;
+REVOKE ALL ON FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz,bigint,bigint,boolean) FROM PUBLIC,club_runtime;
 
 CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
