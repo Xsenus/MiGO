@@ -36,6 +36,19 @@ SELECT count(*) AS stored_issues FROM club.payment_issue;
 COMMIT;"""
 
 
+def check_reason_drift(source, flags):
+    # Keep identifiers, payment state, totals and matched flags intact.
+    # An incorrect classification on either kind must prevent publication.
+    ddl = copy.journal_upgrade()
+    fields = "p.seat_no,p.reason,i.codes,i.moments"
+    require(ddl.count(fields) == 1, "Missing journal projection")
+    for predicate in ("p.seat_no IS NULL", "p.seat_no IS NOT NULL"):
+        changed = ddl.replace(fields, f"p.seat_no,CASE WHEN {predicate} THEN 'missing_order' "
+                                      "ELSE p.reason END,i.codes,i.moments")
+        with patch.object(copy, "journal_upgrade", return_value=changed):
+            refuse(source, flags, failure=ValueError)
+
+
 def failures(source, clean, flags, scratch):
     ddl = copy.journal_upgrade()
     require(ddl.count("DO $result$") == 1, "Missing final verification")
@@ -98,6 +111,7 @@ def check_one(old, clean, base, original, own, other, prior):
                 del baseline["detail"]
             require(previous == baseline, "Old client lost its report")
         require(expected == evidence(target, clean, EXTRA), "Clients changed history")
+        check_reason_drift(source, flags)
         if not prior:
             failures(source, clean, flags, root)
         require(before == snapshot(source) and frozen == snapshot(original), "Source changed")

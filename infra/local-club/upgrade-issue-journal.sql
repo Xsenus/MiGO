@@ -138,19 +138,31 @@ DO $compare$
 DECLARE
     lo timestamptz := date_trunc('day',now(),'Asia/Novosibirsk');
     hi timestamptz := lo + interval '168 hours';
-    differs boolean;
+    before_rows jsonb;
+    after_rows jsonb;
 BEGIN
-    WITH prior AS MATERIALIZED (
-        SELECT * FROM (
-            SELECT ref,slot,state,payment_state,matched,NULL::bigint AS seat_no FROM club.reconciliation(1,1,lo,hi)
+    -- The positional 7/8-column reports expose the cause through a separate
+    -- function. Plan only the branch supported by this installation. Keep
+    -- duplicates, NULLs and the reason on each row, not just group totals.
+    IF to_regprocedure('club.finance_reasons(int,int,timestamptz,timestamptz)') IS NOT NULL THEN
+        SELECT jsonb_agg(r ORDER BY r.slot,r.ref,r.seat_no) INTO before_rows
+        FROM club.finance_reasons(1,1,lo,hi) r;
+    ELSE
+        SELECT jsonb_agg(r ORDER BY r.slot,r.ref,r.seat_no) INTO before_rows
+        FROM (
+            SELECT ref,slot,state,payment_state,matched,NULL::bigint AS seat_no,reason
+            FROM club.reconciliation(1,1,lo,hi)
             UNION ALL
-            SELECT ref,slot,state,payment_state,matched,seat_no FROM club.seat_reconciliation(1,1,lo,hi)
-        ) r ORDER BY slot,ref,seat_no LIMIT 501
-    ), current_rows AS MATERIALIZED (
-        SELECT ref,slot,state,payment_state,matched,seat_no FROM club.finance_journal(1,1,lo,hi)
-    )
-    SELECT EXISTS ((TABLE prior EXCEPT ALL TABLE current_rows) UNION ALL (TABLE current_rows EXCEPT ALL TABLE prior))
-    INTO differs;
-    IF differs THEN RAISE EXCEPTION 'Journal changed report rows'; END IF;
+            SELECT ref,slot,state,payment_state,matched,seat_no,reason
+            FROM club.seat_reconciliation(1,1,lo,hi)
+            ORDER BY slot,ref,seat_no LIMIT 501
+        ) r;
+    END IF;
+    SELECT jsonb_agg(r ORDER BY r.slot,r.ref,r.seat_no) INTO after_rows
+    FROM (
+        SELECT ref,slot,state,payment_state,matched,seat_no,reason
+        FROM club.finance_journal(1,1,lo,hi)
+    ) r;
+    IF before_rows IS DISTINCT FROM after_rows THEN RAISE EXCEPTION 'Journal changed report rows'; END IF;
 END $compare$;
 RESET ROLE;

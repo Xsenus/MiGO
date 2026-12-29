@@ -223,6 +223,12 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(block.count(b"GRANT "), 2)
                 self.assertLess(block.index(b"DO $source$"), block.index(b"CREATE INDEX"))
                 self.assertLess(block.index(b"DO $compare$"), block.index(b"COMMIT;"))
+                compare = block.split(b"DO $compare$")[1].split(b"END $compare$;")[0]
+                self.assertIn(b"FROM club.finance_reasons(1,1,lo,hi)", compare)
+                self.assertIn(b"matched,NULL::bigint AS seat_no,reason", compare)
+                self.assertEqual(compare.count(b"matched,seat_no,reason"), 2)
+                self.assertIn(b"ORDER BY slot,ref,seat_no LIMIT 501", compare)
+                self.assertIn(b"before_rows IS DISTINCT FROM after_rows", compare)
                 for name in (b"seat_journal_rows", b"booking_journal_rows"):
                     self.assertIn(b"FROM club." + name + b"(t,v,first_slot,until_slot)", block)
                     self.assertIn(b"REVOKE ALL ON FUNCTION club." + name +
