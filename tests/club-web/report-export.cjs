@@ -21,14 +21,15 @@ async function deferredReports(page) {
     window.reportReads = [];
     window.restoreReports = () => {
       window.fetch = original;
+      for (const read of window.reportReads) read.resolve(Response.json({error:"unavailable"},{status:503}));
       delete window.reportReads;
       delete window.restoreReports;
     };
     window.fetch = (url,options) => {
       if (url !== "/club/reports/data") return original(url,options);
-      const {actor,date,after} = JSON.parse(options.body);
+      const {actor,date,after,issueNumber} = JSON.parse(options.body);
       return new Promise(resolve => {
-        window.reportReads.push({actor,date,after,signal:options.signal,resolve});
+        window.reportReads.push({actor,date,after,issueNumber,signal:options.signal,resolve});
       });
     };
   });
@@ -469,7 +470,8 @@ async function scenario(engine, width) {
     await expect(diagnostic).toHaveCount(0);
     await expect(save).toBeDisabled();
     await expect(button(page,"Повторить")).toBeFocused();
-    await forDay(disputed({entries:Array.from({length:10},()=>({...issue,reason:"refund_conflict"})),hasEarlier:true}));
+    const preview = Array.from({length:10},()=>({...issue,reason:"refund_conflict"}));
+    await forDay(disputed({entries:preview,hasEarlier:true}));
     await button(page,"Повторить").press("Enter");
     await expect(journal).toContainText("Последние 10 событий");
     await expect(reload).toBeFocused();
@@ -481,13 +483,54 @@ async function scenario(engine, width) {
     await expect(save).toBeDisabled();
     await expect(filter).toHaveValue(date);
     await audit("journal-limit");
+    // Change the date during a journal read. Both days reuse MG-0001.
+    // Even a transport that ignores cancellation must not replace the new day.
+    const history = {actor:"finance",number:"MG-0001",date,start:reasons.rows[0].start,before:null,next:null,
+      entries:[...preview,{...issue,reason:"late"}]};
+    const delayed = await deferredReports(page);
+    try {
+      const reads = () => page.evaluate(() => window.reportReads.map(r => [r.date,r.issueNumber ?? null,r.signal.aborted]));
+      const expected = [[date,"MG-0001",true],[tomorrow,null,false]];
+      await button(page,"Более ранние").press("Enter");
+      const message = diagnostic.locator("details [aria-live]");
+      await expect(message).toHaveText("Загружаем события…");
+      await expect(message).toBeFocused();
+      await expect.poll(reads).toEqual([[date,"MG-0001",false]]);
+      for (let i=0;i<20 && !(await filter.evaluate(e => e.ownerDocument.activeElement === e));i++)
+        await page.keyboard.press("Shift+Tab");
+      await adjacent(filter,"ArrowDown",date,tomorrow);
+      await expect.poll(reads).toEqual(expected);
+      await expect(diagnostic).toHaveCount(0);
+      await delayed.reply(1,other);
+      await expect(journal).toBeVisible();
+      await expect(filter).toBeFocused();
+      await expect(diagnostic.locator("details[open]")).toHaveCount(0);
+      await journal.press("Enter");
+      async function checkNewDay() {
+        await expect(filter).toHaveValue(tomorrow);
+        await expect(period).toHaveText(format(tomorrow)+" · Время клуба");
+        await expect(diagnostic.locator("li")).toHaveCount(1);
+        await expect(diagnostic.locator("li time")).toHaveAttribute("datetime",nextIssue.recorded);
+        await expect(diagnostic).not.toContainText("09:10:11");
+        await expect(journal).toBeFocused();
+        await expect(save).toBeDisabled();
+        await expect.poll(reads).toEqual(expected);
+      }
+      await checkNewDay();
+      await delayed.reply(0,history);
+      await checkNewDay();
+    } finally { await delayed.restore(); }
+    console.log("Journal date: delayed earlier events discarded after day change, two requests and focus OK",engine.name(),width);
+    await page.route(endpoint,route => route.fulfill({json:{...disputed({entries:preview,hasEarlier:true}),date}}),{times:1});
+    await filter.selectOption(date);
+    await expect(journal).toContainText("Последние 10 событий");
+    await journal.press("Enter");
+    await expect(diagnostic.locator("li")).toHaveCount(10);
     const feed = await deferredReports(page);
     try {
       const reads = () => page.evaluate(() => window.reportReads.map(r => r.signal.aborted));
       const older = button(page,"Более ранние");
       const message = diagnostic.locator("details [aria-live]");
-      const history = {actor:"finance",number:"MG-0001",date,start:reasons.rows[0].start,before:null,next:null,
-        entries:[...Array.from({length:10},()=>({...issue,reason:"refund_conflict"})),{...issue,reason:"late"}]};
       await older.press("Enter");
       await expect.poll(reads).toEqual([false]);
       await journal.press("Enter");
