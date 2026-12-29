@@ -7,15 +7,17 @@ import { useAccessChange } from "../access-change";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { downloadReport, hasCsv, loadReport, type ReportData, type Role } from "./contract";
+import { reasons, type ReasonReport } from "./consistency";
+import { downloadReport, hasCsv, loadReasons, loadReport, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
 
-type Query = { actor: Role; date: string | null };
+type Query = { actor: Role; date: string | null; details?: boolean };
 type View = {
   query: Query;
   days: string[];
   report?: ReportData;
+  details?: ReasonReport;
   error?: "limit" | "denied" | "unavailable" | "inconsistent";
 };
 
@@ -79,9 +81,6 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
   const { rows, total } = report;
   return (
     <>
-      {total.discrepancies > 0 && <p className={club.warning} role="alert">
-        Есть расхождения с журналом событий. Проверьте отмеченные строки перед использованием итогов.
-      </p>}
       <dl className={s.summary + " " + s.money}>
         <div><dt>После возвратов</dt><dd>{price(total.net)}</dd></div>
         <div><dt>Всего оплачено</dt><dd>{price(total.collected)}</dd></div>
@@ -128,9 +127,36 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
   );
 }
 
+function Reasons({ data }: { data: ReasonReport }) {
+  return data.rows.length === 0
+    ? <p className={s.empty}>{data.total.checkedRows
+      ? "Все записи за этот период совпадают с журналом."
+      : "За этот период нет записей для сверки."}</p>
+    : <table className={s.table + " " + s.reasons} aria-label="Причины расхождений">
+        <thead><tr>
+          <th scope="col">Номер</th><th scope="col">Дата игры</th>
+          <th scope="col">Статус записи</th><th scope="col">Платёж</th>
+          <th scope="col">Что проверить</th>
+        </tr></thead>
+        <tbody>{data.rows.map(row => (
+          <tr key={row.number}>
+            <th scope="row" translate="no">№ {row.number}</th>
+            <td><time dateTime={row.date + "T" + row.start}>{day(row.date)} · {row.start}</time></td>
+            <td><span className={s.label} aria-hidden="true">Статус записи</span>
+              {row.seat ? (row.status === "confirmed" ? "Место подтверждено" : "Место отменено") : status[row.status]}
+            </td>
+            <td><span className={s.label} aria-hidden="true">Платёж</span>{payment[row.payment]}</td>
+            <td><span className={s.label} aria-hidden="true">Что проверить</span>
+              <span className={s.warn}>{reasons[row.reason]}</span>
+            </td>
+          </tr>
+        ))}</tbody>
+      </table>;
+}
+
 export default function Report() {
   const staff = useStaff();
-  const [{ query, days, report, error }, setView] = useState<View>({
+  const [{ query, days, report, details, error }, setView] = useState<View>({
     query: { actor: staff?.actor === "finance" ? "finance" : "owner", date: null }, days: [],
   });
   const [file, setFile] = useState<"idle" | "checking" | "changed" | "failed">("idle");
@@ -138,7 +164,7 @@ export default function Report() {
   const refresh = useRef<HTMLButtonElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
   const downloadable = !!report && hasCsv(report);
-  const loading = !report && !error;
+  const loading = !report && !details && !error;
   useAccessChange(kind => {
     if (kind !== "access" && query.actor === "finance") select({ ...query });
   });
@@ -154,9 +180,12 @@ export default function Report() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    loadReport(query.actor, query.date, signal).then(data => {
+    const request = query.details
+      ? loadReasons(query.date, signal).then(details => ({ query, days: details.days, details }))
+      : loadReport(query.actor, query.date, signal).then(report => ({ query, days: report.days, report }));
+    request.then(next => {
       if (signal.aborted) return;
-      setView(current => current.query === query ? { query, days: data.days, report: data } : current);
+      setView(current => current.query === query ? next : current);
     }).catch(reason => {
       if (signal.aborted) return;
       setView(current => current.query === query ? { ...current, error: failure(reason) } : current);
@@ -206,7 +235,7 @@ export default function Report() {
         <div className={club.brand}><Wordmark/><span>Тестовый клуб</span></div>
         <label className={club.role}><span>Сменить роль</span>
           <select name="role" aria-label="Сменить роль" value={query.actor}
-            onChange={event => select({ ...query, actor: event.target.value as Role })}>
+            onChange={event => select({ actor: event.target.value as Role, date: query.date })}>
             <option value="owner">Владелец</option>
             <option value="finance">Финансы</option>
           </select>
@@ -245,7 +274,20 @@ export default function Report() {
             </button>
           </div>
         </div>
+        {query.actor === "finance" && (query.details || (report?.actor === "finance" && report.total.discrepancies > 0)) &&
+          <div className={s.review + (query.details ? "" : " " + club.warning)}>
+            {query.details
+              ? <h2>Причины расхождений</h2>
+              : <p role="alert">Есть расхождения с журналом событий. Проверьте отмеченные строки перед использованием итогов.</p>}
+            <button type="button" onClick={() => {
+              if (query.details) refresh.current?.focus();
+              select({ ...query, details: !query.details });
+            }}>{query.details ? "К полному отчёту" : "Показать причины"}</button>
+          </div>}
         <div role="status" aria-atomic="true">
+          {details && <p className={s.checked}>
+            Проверено записей — {count(details.total.checkedRows)}. Расхождений — {count(details.total.discrepancies)}.
+          </p>}
           {loading && <p className={club.progress}>Загружаем отчёт…</p>}
           {error && <p className={club.warning}>{error === "denied"
             ? "Доступ к отчёту закрыт. Войдите в кабинет и проверьте роль."
@@ -264,11 +306,12 @@ export default function Report() {
             {report.rows.length ? "Отчёт обновлён." : "За этот период нет записей."}
           </span>}
         </div>
+        {details && <div data-club-report="discrepancies"><Reasons data={details}/></div>}
         {report && <div data-club-report={report.actor}>
           {report.actor === "owner" ? <Usage report={report}/> : <Finance report={report}/>}
         </div>}
       </main>
-      <footer className={club.footer}>Тестовые данные · CSV содержит отчёт для выбранной роли и периода</footer>
+      <footer className={club.footer}>Тестовые данные · {query.details ? "CSV доступен в полном отчёте" : "CSV содержит отчёт для выбранной роли и периода"}</footer>
     </div>
   );
 }

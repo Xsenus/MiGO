@@ -1,5 +1,5 @@
 import { clubFetch } from "../contract";
-import { checkedReport } from "./consistency";
+import { checkedReasons, checkedReport, type ReasonReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -49,16 +49,24 @@ export type ReportData = Period & (
     }
 );
 
-export async function loadReport(actor: Role, date: string | null, signal: AbortSignal): Promise<ReportData> {
+async function requestReport(actor: Role, date: string | null, signal: AbortSignal, discrepanciesOnly?: true) {
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor, date }),
+    body: JSON.stringify({ actor, date, discrepanciesOnly }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
   if (!res.ok) throw new Error(res.status === 413 ? "limit" : res.status === 403 ? "denied" : "unavailable");
-  return checkedReport(await res.json(), actor, date);
+  return res.json();
+}
+
+export async function loadReport(actor: Role, date: string | null, signal: AbortSignal): Promise<ReportData> {
+  return checkedReport(await requestReport(actor, date, signal), actor, date);
+}
+
+export async function loadReasons(date: string | null, signal: AbortSignal): Promise<ReasonReport> {
+  return checkedReasons(await requestReport("finance", date, signal, true), date);
 }
 
 // checkedReport removes the CSV if any field differs from the verified rows.

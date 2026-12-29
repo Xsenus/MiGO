@@ -3,6 +3,34 @@ import type { ReportData, Role } from "./contract";
 type Usage = Extract<ReportData, {actor: "owner"}>;
 type Finance = Extract<ReportData, {actor: "finance"}>;
 
+export type ReasonReport = {
+  actor: "finance";
+  days: string[];
+  date: string | null;
+  total: { checkedRows: number; discrepancies: number; byReason: Record<string, number> };
+  rows: (Pick<Extract<ReportData, {actor: "finance"}>["rows"][number],
+    "number" | "date" | "start" | "seat" | "status" | "payment"> & { reason: keyof typeof reasons })[];
+};
+
+export const reasons = {
+  receipt_history: "Нарушена последовательность квитанций по брони.",
+  latest_receipt: "Последняя квитанция расходится с данными брони.",
+  transition: "Статус брони или оплаты не соответствует последнему действию.",
+  refund_ack: "Подтверждение возврата расходится с отменённой бронью.",
+  unexpected_charge: "У неоплаченной брони есть сведения о платеже. Проверьте списание.",
+  payment_receipt: "Проверьте квитанцию оплаты и стоимость услуги до платежа.",
+  missing_order: "Для платежа не найден заказ.",
+  order_details: "Данные заказа расходятся с записью об оплате.",
+  payment_evidence: "Проверьте подтверждение платежа, спор и возврат по заказу.",
+  refund_balance: "Сумма возврата расходится с подтверждением клуба.",
+  seat_roster: "Место отсутствует в составе игры.",
+  seat_log: "В журнале нет записи о вступлении в игру.",
+  seat_details: "Проверьте участника и размер взноса за место.",
+  game_phase: "Статус игры расходится со статусом брони корта.",
+  seat_release: "Проверьте статус места, основание выхода и заявку на возврат.",
+  unclassified: "Причина не определена. Сверьте запись с журналом вручную.",
+};
+
 const usageHeader = "Дата игры;Корт;Часы брони;Посещения;Часы ремонта;Отмены;Часы без ремонта";
 const financeHeader = "Номер;Дата игры;Время;Стоимость (коп.);Бронь;Оплата;Сверка;Чек;Тестовый провайдер";
 const states = { confirmed: "Подтверждена", attended: "Посещение", cancelled: "Отменена" };
@@ -46,21 +74,28 @@ function usageLines({ rows, total }: Usage, dates: string[]) {
   return lines;
 }
 
+function checkReference(row: Omit<ReasonReport["rows"][number], "reason">,
+  dates: string[], seen: Set<string>) {
+  requireComplete(row && typeof row.seat === "boolean");
+  const {number, date, start, seat, status, payment} = row;
+  const reference = seat ? /^OP-\d{4,}-[1-9]\d*$/ : /^MG-\d{4,}$/;
+  requireComplete(typeof number === "string" && reference.test(number) && !seen.has(number) &&
+    dates.includes(date) && typeof start === "string" && /^(09|1\d|20):00$/.test(start) &&
+    typeof status === "string" && Object.hasOwn(states, status) && !(seat && status === "attended") &&
+    typeof payment === "string" && Object.hasOwn(payments, payment));
+  seen.add(number);
+}
+
 function financeLines({ rows, total }: Finance, dates: string[]) {
   requireComplete(rows.length <= 500);
   const sum = { collected:0, refunded:0, review:0, requested:0, net:0, discrepancies:0 };
   const seen = new Set<string>();
   const lines = [financeHeader];
   for (const row of rows) {
-    requireComplete(row && typeof row.seat === "boolean" && typeof row.matched === "boolean");
+    checkReference(row, dates, seen);
     const { number, date, start, price, seat, status, payment, matched, provider } = row;
-    const reference = seat ? /^OP-\d{4,}-[1-9]\d*$/ : /^MG-\d{4,}$/;
-    requireComplete(typeof number === "string" && reference.test(number) && !seen.has(number) &&
-      dates.includes(date) && typeof start === "string" && /^(09|1\d|20):00$/.test(start) && count(price) &&
-      typeof status === "string" && Object.hasOwn(states, status) && !(seat && status === "attended") &&
-      typeof payment === "string" && Object.hasOwn(payments, payment) &&
+    requireComplete(typeof matched === "boolean" && count(price) &&
       (provider === null || (typeof provider === "string" && Object.hasOwn(providers, provider))));
-    seen.add(number);
     // Keep discrepancies visible. This mirrors ClubReports.Finance, including
     // pending refunds in the balance until their confirmation arrives.
     if (payment !== "unpaid") sum.collected += price;
@@ -76,12 +111,10 @@ function financeLines({ rows, total }: Finance, dates: string[]) {
   return lines;
 }
 
-// Validate once at the fetch boundary. Use the original server file only when
-// all fields match the display data, never silently generate a replacement.
-export function checkedReport(report: ReportData, actor: Role, date: string | null): ReportData {
+function reportDates(report: ReportData | ReasonReport, actor: Role, date: string | null) {
   requireComplete(report && report.actor === actor && report.date === date &&
     Array.isArray(report.rows) && report.total && Array.isArray(report.days) && report.days.length === 7);
-  const { days, csv } = report;
+  const { days } = report;
   let previous: number | undefined;
   for (const day of days) {
     requireComplete(typeof day === "string" && /^\d{4}-\d\d-\d\d$/.test(day));
@@ -91,7 +124,31 @@ export function checkedReport(report: ReportData, actor: Role, date: string | nu
     previous = time;
   }
   requireComplete(date === null || days.includes(date));
-  const dates = date === null ? days : [date];
+  return date === null ? days : [date];
+}
+
+export function checkedReasons(report: ReasonReport, date: string | null): ReasonReport {
+  const dates = reportDates(report, "finance", date);
+  const { checkedRows, discrepancies, byReason } = report.total;
+  requireComplete(count(checkedRows) && checkedRows <= 500 && checkedRows >= report.rows.length &&
+    discrepancies === report.rows.length && byReason && typeof byReason === "object" && !Array.isArray(byReason));
+  const seen = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const row of report.rows) {
+    checkReference(row, dates, seen);
+    requireComplete(typeof row.reason === "string" && Object.hasOwn(reasons, row.reason));
+    counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
+  }
+  requireComplete(Object.keys(byReason).length === counts.size);
+  for (const [reason, n] of counts) requireComplete(byReason[reason] === n);
+  return report;
+}
+
+// Validate once at the fetch boundary. Use the original server file only when
+// all fields match the display data, never silently generate a replacement.
+export function checkedReport(report: ReportData, actor: Role, date: string | null): ReportData {
+  const dates = reportDates(report, actor, date);
+  const { csv } = report;
   const lines = report.actor === "owner" ? usageLines(report, dates) : financeLines(report, dates);
   return csv === lines.join("\r\n") + "\r\n" ? report : { ...report, csv: null };
 }

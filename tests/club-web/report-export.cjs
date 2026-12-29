@@ -182,6 +182,41 @@ async function scenario(engine, width) {
         payment:"paid",seat:false,matched:true,provider:"local"}],
       total:{...original.total,collected:120000,net:120000},
       csv:original.csv+"MG-0001;"+date+";10:00;120000;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
+    // Load the reasons as an independent snapshot. A partial response must
+    // remove both the old rows and the ability to save an unrelated CSV.
+    const discrepancy = {...changed, rows:[{...changed.rows[0],matched:false}],
+      total:{...changed.total,discrepancies:1},csv:changed.csv.replace(";Совпадает;", ";Расхождение;")};
+    const reasons = {actor:"finance",date:null,days:original.days,
+      total:{checkedRows:1,discrepancies:1,byReason:{missing_order:1}},
+      rows:[{number:"MG-0001",date,start:"10:00",status:"confirmed",payment:"paid",seat:false,reason:"missing_order"}]};
+    await page.route(endpoint, route => route.fulfill({json:discrepancy}), {times:1});
+    await reload.press("Enter");
+    await button(page,"Показать причины").waitFor();
+    await expect(save).toBeEnabled();
+    await page.route(endpoint, route => route.fulfill({json:{...reasons,rows:[]}}), {times:1});
+    await button(page,"Показать причины").press("Enter");
+    await expect(status).toContainText("Данные отчёта неполны");
+    await expect(data).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await expect(button(page,"К полному отчёту")).toBeFocused();
+    let requested;
+    await page.route(endpoint, route => {
+      requested = route.request().postDataJSON();
+      return route.fulfill({json:reasons});
+    }, {times:1});
+    await button(page,"Повторить").press("Enter");
+    const diagnostic = page.locator("[data-club-report=discrepancies]");
+    await expect(diagnostic).toContainText("Для платежа не найден заказ.");
+    assert.deepEqual(requested,{actor:"finance",date:null,discrepanciesOnly:true});
+    await expect(reload).toBeFocused();
+    await expect(save).toBeDisabled();
+    await audit("reasons");
+    await button(page,"К полному отчёту").press("Enter");
+    await expect(diagnostic).toHaveCount(0);
+    await expect(reload).toBeFocused();
+    await expect(status).toContainText("За этот период нет записей");
+    await expect(save).toBeEnabled();
+
     await page.route(endpoint, route => route.fulfill({json:changed}), {times:1});
     await save.press("Enter");
     await expect(status).toContainText("Отчёт изменился");

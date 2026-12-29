@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { checkedReasons, reasons } from "../app/club/reports/consistency.ts";
+
+const days = ["2028-02-27", "2028-02-28", "2028-02-29", "2028-03-01", "2028-03-02", "2028-03-03", "2028-03-04"];
+const date = days[2];
+const booking = { number:"MG-0001",date,start:"09:00",seat:false,status:"confirmed",payment:"paid",reason:"missing_order" };
+const seat = { number:"OP-0011-1",date,start:"20:00",seat:true,status:"cancelled",payment:"requested",reason:"seat_log" };
+
+function report(rows) {
+  const byReason = {};
+  for (const {reason} of rows) byReason[reason] = (byReason[reason] ?? 0) + 1;
+  return {actor:"finance",date,days,rows,total:{checkedRows:500, discrepancies:rows.length, byReason}};
+}
+
+test("reasons support an empty day, legacy reports and 500 distinct rows in one snapshot", () => {
+  for (const rows of [[],[booking,seat],Array.from({ length:500 }, (_,i) => ({
+    ...booking,number:"MG-"+(1000+i),reason:i%2 ? "unclassified" : booking.reason,
+  }))]) {
+    const data = report(rows);
+    assert.deepEqual(checkedReasons(data, date), data);
+    const week = {...data,date:null};
+    assert.deepEqual(checkedReasons(week,null),week);
+  }
+  assert.equal(Object.keys(reasons).length,16);
+});
+
+test("reasons reject bad scope, dates, duplicates, unknown codes and totals", () => {
+  const data = report([booking,seat]);
+  const invalid = changes => assert.throws(() => checkedReasons({...data,...changes},date), /inconsistent/);
+  invalid({actor:"owner"});
+  invalid({date:null});
+  invalid({days:days.toReversed()});
+  invalid(report([booking,booking]));
+  for (const patch of [{date:days[0]}, {start:"00:00"}, {seat:false}, {status:"attended"}, {payment:"settled"},
+    {reason:"__proto__"}, {reason:"not_known"}, {reason:null}, {reason:["seat_log"]}]) {
+    invalid(report([booking,{...seat,...patch}]));
+  }
+  for (const patch of [{checkedRows:501}, {checkedRows:1}, {checkedRows:2.5}, {discrepancies:1},
+    {byReason:null}, {byReason:[]}, {byReason:{}}, {byReason:{missing_order:2,seat_log:0}},
+    {byReason:{...data.total.byReason, unclassified:0}}]) {
+    invalid({total:{...data.total,...patch}});
+  }
+});

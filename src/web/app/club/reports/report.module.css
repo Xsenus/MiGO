@@ -37,6 +37,21 @@
 .filters .export { border-color: transparent; background: var(--accent); font-weight: 700; }
 .filters .export svg { flex: none; }
 
+.review {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.review p { flex: 1 1 28rem; }
+.review button { font-size: .9375rem; }
+.checked { margin-bottom: 20px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.reasons :is(th, td) { overflow-wrap: anywhere; }
+.reasons thead th:last-child { width: 34%; }
+
 .summary {
   display: grid;
   grid-template-columns: 1.24fr repeat(3, minmax(0, 1fr));
@@ -159,12 +174,19 @@
     grid-column: 1 / -1;
     gap: 12px;
   }
+  .reasons tbody tr td:last-child {
+    display: grid;
+    gap: 4px;
+    text-align: left;
+    line-height: 1.5;
+  }
   .load { flex: 1; justify-content: flex-end; max-width: 60%; }
   .label { display: inline; text-align: left; color: var(--muted); font-size: .8125rem; }
 }
 
 @media (max-width: 40rem) {
   .heading { margin-bottom: 16px; }
+  .review button { width: 100%; }
   .filters { display: grid; width: 100%; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); }
   .filters label { margin: 0; grid-column: 1 / -1; }
   .filters label :is(input, select) { flex: 1 1 9rem; }
