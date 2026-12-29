@@ -23,6 +23,10 @@ class FinanceCopyRefused(ValueError):
     """The source must match one of the known report and refund pairs."""
 
 
+class OwnerSummaryRefused(ValueError):
+    """The stopped copy lacks the expected classified reports or their policies."""
+
+
 class CoachCopyRefused(ValueError):
     """A known source or quote mismatch, without exposing SQL or customer details."""
 
@@ -87,9 +91,9 @@ def check_settings(db):
 
 
 def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
-          staff_format=None, pay_format=None, statement_format=None, history_format=None, finance_format=None):
+          staff_format=None, pay_format=None, statement_format=None, history_format=None, finance_format=None, summary_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
-                             finance_format, 5 if recovery else None, 5 if login_settings else None) if v is not None]
+                             finance_format, summary_format, 5 if recovery else None, 5 if login_settings else None) if v is not None]
     if additions:
         if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
             raise ValueError("Use one same-format option alone for LocalClub 3 or 5")
@@ -151,11 +155,53 @@ def finance_upgrade():
     return sql
 
 
+def owner_summary_upgrade():
+    # Keep the six existing policy identities. Only the predicate comes
+    # from the matching fresh-install policy, never its target or roles.
+    rules, functions = [], []
+    for filename, names, policies in (
+        ("reports.sql", ("booking_review_rows", "reconciliation"),
+         (("report_ack", "refund_ack"), ("report_event", "receipt"))),
+        ("play.sql", ("seat_review_rows", "seat_reconciliation", "review_totals"),
+         (("report_game", "game"), ("report_log", "play_log"), ("report_refund", "game_refund"),
+          ("report_seat_ack", "game_refund_ack"))),
+    ):
+        source = (SQL / filename).read_text(encoding="utf-8")
+        for policy, table in policies:
+            target = f"POLICY {policy} ON club.{table}"
+            start = f"CREATE {target} FOR SELECT TO club_reports\n    USING "
+            if source.count(start) != 1:
+                raise ValueError("Missing summary policy")
+            predicate, end, _ = source.split(start)[1].partition(";")
+            if not end or "\n" in predicate or "club.actor() IN ('owner','finance')" not in predicate:
+                raise ValueError("Invalid summary policy")
+            rules.append(f"ALTER {target} USING {predicate};")
+        for name in names:
+            start = "CREATE FUNCTION club." + name + "("
+            if source.count(start) != 1:
+                raise ValueError("Missing summary function")
+            definition, end, _ = source.split(start)[1].partition("$$;")
+            if not end or definition.count("$$") != 1:
+                raise ValueError("Invalid summary function")
+            if name in ("reconciliation", "seat_reconciliation"):
+                # The public finance projections retain signatures, owners and ACLs.
+                functions.append("CREATE OR REPLACE FUNCTION club." + name + "(" + definition + end)
+                continue
+            signature = f"FUNCTION club.{name}(int,int,timestamptz,timestamptz)"
+            functions.extend([start + definition + end, f"ALTER {signature} OWNER TO club_reports;",
+                              f"REVOKE ALL ON {signature} FROM PUBLIC,club_runtime;"])
+            if name == "review_totals":
+                functions.append(f"GRANT EXECUTE ON {signature} TO club_runtime;")
+    sql = (SQL / "upgrade-owner-summary.sql").read_text(encoding="utf-8")
+    sql = sql.replace("-- include report-policies.sql", "\n".join(rules))
+    return sql.replace("-- include report-functions.sql", "\n".join(functions))
+
+
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
-            finance_format=None):
+            finance_format=None, summary_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                          staff_format, pay_format, statement_format, history_format, finance_format)
+                          staff_format, pay_format, statement_format, history_format, finance_format, summary_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -165,7 +211,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if finance_format:
+    if summary_format:
+        sql = sql.replace("-- include channels.sql", owner_summary_upgrade())
+    elif finance_format:
         sql = sql.replace("-- include channels.sql", finance_upgrade())
     elif history_format:
         sql = sql.replace("-- include channels.sql", resource("upgrade-staff-history.sql"))
@@ -215,6 +263,8 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if summary_format and b"Expected classified LocalClub reports" in (result.stderr or b""):
+            raise OwnerSummaryRefused("Expected the earlier classified LocalClub reports. No copy created.")
         if finance_format and b"Expected earlier finance pair" in (result.stderr or b""):
             raise FinanceCopyRefused("Expected an earlier finance pair. No copy created.")
         if statement_format and b"Expected earlier coach projection" in (result.stderr or b""):
@@ -231,14 +281,14 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
 
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
-            finance_format=None):
+            finance_format=None, summary_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
         start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                              staff_format, pay_format, statement_format, history_format, finance_format)
+                              staff_format, pay_format, statement_format, history_format, finance_format, summary_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -256,7 +306,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                             login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
                             recovery=recovery, staff_format=staff_format, pay_format=pay_format,
                             statement_format=statement_format, history_format=history_format,
-                            finance_format=finance_format)
+                            finance_format=finance_format, summary_format=summary_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -310,20 +360,22 @@ if __name__ == "__main__":
                         help="Refresh the earlier coach projection on a stopped copy. Keep the journal. Use alone.")
     parser.add_argument("--finance", type=int, choices=(3, 5),
                         help="Refresh booking reconciliation and simulated refunds on a stopped copy. Use alone.")
+    parser.add_argument("--owner-summary", type=int, choices=(3, 5),
+                        help="Enable grouped owner counts on a stopped copy with classified reports. Use alone.")
     options = parser.parse_args()
     flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
                  login_settings=options.login_settings, device_format=options.staff_devices,
                  reissue_format=options.staff_reissue, recovery=options.channel_recovery,
                  staff_format=options.complete_staff, pay_format=options.coach_pay,
                  statement_format=options.coach_statement, history_format=options.staff_history,
-                 finance_format=options.finance)
+                 finance_format=options.finance, summary_format=options.owner_summary)
     try:
         version, _ = route(**flags)
     except ValueError as error:
         parser.error(str(error))
     try:
         result = upgrade(options.source, options.destination, **flags)
-    except (CoachCopyRefused, FinanceCopyRefused) as error:
+    except (CoachCopyRefused, FinanceCopyRefused, OwnerSummaryRefused) as error:
         raise SystemExit(str(error)) from None
     except StaffAlreadyCurrent:
         raise SystemExit("Staff modules are up to date for this format. No copy created.") from None

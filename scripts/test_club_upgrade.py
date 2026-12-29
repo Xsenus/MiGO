@@ -200,6 +200,43 @@ class UpgradeTests(unittest.TestCase):
             self.assertFalse(self.dest.exists())
             self.assertFalse(list(self.root.glob(".migo-copy-*")))
 
+    def test_owner_summary_is_opt_in_and_upgrades_only_the_classified_pair(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, summary_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format", "finance_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "summary_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, summary_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, summary_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"BEGIN;\n", b"COMMIT;\n", b";\n\n", b"CREATE OR REPLACE FUNCTION club.reconciliation(",
+                              b"CREATE OR REPLACE FUNCTION club.seat_reconciliation(",
+                              b"GRANT EXECUTE ON FUNCTION club.review_totals(", b"CREATE FUNCTION club.review_totals("):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertEqual(block.count(b"ALTER POLICY "), 6)
+                self.assertEqual(block.count(b"GRANT "), 1)
+                for name in (b"seat_review_rows", b"booking_review_rows"):
+                    self.assertIn(b"REVOKE ALL ON FUNCTION club." + name +
+                                  b"(int,int,timestamptz,timestamptz) FROM PUBLIC,club_runtime;", block)
+                for token in (b"CREATE ROLE", b"ALTER ROLE", b"ALTER TABLE", b"DROP ", b"simulate_refunds",
+                              b"INSERT INTO", b"DELETE FROM", b"-- include "):
+                    self.assertNotIn(token, block)
+
+    def test_summary_source_refusal_is_distinct_from_failed_execution(self):
+        with patch.object(subprocess, "run") as process:
+            for reason, expected in ((b"Expected classified LocalClub reports", copy.OwnerSummaryRefused),
+                                     (b"Unexpected owner summary metadata", ValueError)):
+                process.return_value = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason)
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, summary_format=3)
+                self.assertIs(type(error.exception), expected)
+
     def test_finance_pair_only_on_a_same_format_copy(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):
