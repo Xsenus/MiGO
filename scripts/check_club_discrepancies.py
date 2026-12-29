@@ -74,6 +74,31 @@ def check():
                                    byReason=dict(Counter(r["reason"] for r in subset)))),
                         "Unexpected reasons, totals, order, scope or private fields")
 
+            summary = dict(actor="owner", discrepancySummary=True)
+            deputy = login(1)
+            for denied in (None, finance, peer, login(2), login(4), (owner[0], deputy[1])):
+                post("/report", summary, denied, 403)
+            post("/report", dict(summary, actor="finance"), finance, 403)
+            post("/report", dict(summary, discrepanciesOnly=True), owner, 403)
+            for extra in (dict(venue=2), dict(tenant=2), dict(date="2001-01-01"), dict(action="close")):
+                post("/report", dict(summary, **extra), owner, 400)
+
+            def overview(who, bookings, seats, subset, day=None):
+                groups = [Counter(r["reason"] for r in subset if r["seat"] == flag) for flag in (False, True)]
+                left, right = groups
+                result = post("/report", dict(summary, date=day), who)
+                expected_total = dict(checkedBookings=bookings, checkedSeats=seats,
+                                      bookingDiscrepancies=left.total(), seatDiscrepancies=right.total())
+                by_reason = [dict(reason=k, bookings=left[k], seats=right[k]) for k in sorted(left.keys() | right.keys())]
+                require(result == dict(actor="owner", date=day, days=report["days"], total=expected_total,
+                                       rows=by_reason), "Owner saw private fields or incorrect counts")
+
+            overview(owner, 250, 249, expected)
+            overview(deputy, 250, 0, expected[:4], rows[0]["date"])
+            overview(deputy, 0, 249, expected[4:], rows[-1]["date"])
+            overview(owner, 0, 0, [], report["days"][-1])
+            overview(deputy, 250, 249, expected)
+
             details(finance, 499, expected)
             details(peer, 250, expected[:4], rows[0]["date"])
             details(peer, 249, expected[4:], rows[-1]["date"])
@@ -84,6 +109,24 @@ def check():
 
         run(folder, clean, verify)
         require(before == evidence(folder, clean, EXTRA), "Reading reasons changed evidence")
+        def revoke(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            owner, deputy = login(0), login(1)
+            summary = dict(actor="owner", discrepancySummary=True)
+            initial = post("/report", summary, deputy)
+            pause = dict(action="access", person=2, role="owner", revision=1, enabled=False)
+            post("/staff", pause, owner)
+            post("/report", dict(summary, date=initial["days"][0]), deputy, 403)
+            require(post("/report", summary, owner) == initial, "Other owner affected")
+            post("/staff", dict(pause, revision=2, enabled=True), owner)
+            post("/report", summary, deputy, 403)
+            require(post("/report", summary, login(1)) == initial, "New session lost totals")
+
+        run(folder, clean, revoke)
+        after = evidence(folder, clean, EXTRA)
+        require(all(after[k] == value for k, value in before.items() if k != "staff_assignment"),
+                "Owner access change affected evidence")
+        print("Owner summary: two owners, aggregate counts, filters, revocation and new session OK.")
         print("Finance reasons: 499 rows, 7 discrepancies, two staff, role checks, day filters and 18 tables OK.")
 
 

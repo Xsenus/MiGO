@@ -118,7 +118,10 @@ def statement_upgrade():
 
 def finance_definition(filename, name):
     source = (SQL / filename).read_text(encoding="utf-8")
-    start = "CREATE FUNCTION club." + name + "("
+    # Seven-column installations keep a self-contained, finance-only function.
+    # Never install the owner projection or any new privilege on this path.
+    origin = "booking_review_rows" if name == "reconciliation" else name
+    start = "CREATE FUNCTION club." + origin + "("
     if source.count(start) != 1:
         raise ValueError("Missing finance function")
     # Stop before any ownership or grant statements. CREATE OR REPLACE cannot
@@ -128,7 +131,9 @@ def finance_definition(filename, name):
     if not end or definition.count("$$") != 1:
         raise ValueError("Invalid finance function")
     if name == "reconciliation":
-        for expanded, original in (("provider text, reason text)", "provider text)"),
+        for expanded, original in (("SECURITY INVOKER", "SECURITY DEFINER"),
+                                   ("club.actor() IN ('owner','finance')", "club.actor()='finance'"),
+                                   ("provider text, reason text)", "provider text)"),
                                    ("e.provider, diagnosis.reason\n", "e.provider\n")):
             if definition.count(expanded) != 1:
                 raise ValueError("Unexpected finance projection")

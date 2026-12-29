@@ -12,6 +12,14 @@ export type ReasonReport = {
     "number" | "date" | "start" | "seat" | "status" | "payment"> & { reason: keyof typeof reasons })[];
 };
 
+export type OwnerSummary = {
+  actor: "owner";
+  days: string[];
+  date: string | null;
+  total: { checkedBookings: number; checkedSeats: number; bookingDiscrepancies: number; seatDiscrepancies: number };
+  rows: { reason: keyof typeof reasons; bookings: number; seats: number }[];
+};
+
 export const reasons = {
   receipt_history: "Нарушена последовательность квитанций по брони.",
   latest_receipt: "Последняя квитанция расходится с данными брони.",
@@ -111,7 +119,7 @@ function financeLines({ rows, total }: Finance, dates: string[]) {
   return lines;
 }
 
-function reportDates(report: ReportData | ReasonReport, actor: Role, date: string | null) {
+function reportDates(report: ReportData | ReasonReport | OwnerSummary, actor: Role, date: string | null) {
   requireComplete(report && report.actor === actor && report.date === date &&
     Array.isArray(report.rows) && report.total && Array.isArray(report.days) && report.days.length === 7);
   const { days } = report;
@@ -125,6 +133,28 @@ function reportDates(report: ReportData | ReasonReport, actor: Role, date: strin
   }
   requireComplete(date === null || days.includes(date));
   return date === null ? days : [date];
+}
+
+// Only grouped counts belong here. A full finance response must never be treated as an owner summary.
+export function checkedSummary(report: OwnerSummary, date: string | null): OwnerSummary {
+  reportDates(report, "owner", date);
+  const { checkedBookings, checkedSeats, bookingDiscrepancies, seatDiscrepancies } = report.total;
+  requireComplete(Object.keys(report).length === 5 && Object.keys(report.total).length === 4 &&
+    count(checkedBookings) && count(checkedSeats) && checkedBookings + checkedSeats <= 500 &&
+    count(bookingDiscrepancies) && bookingDiscrepancies <= checkedBookings &&
+    count(seatDiscrepancies) && seatDiscrepancies <= checkedSeats);
+  let bookings = 0, seats = 0;
+  const seen = new Set<string>();
+  for (const row of report.rows) {
+    requireComplete(row && Object.keys(row).length === 3 && typeof row.reason === "string" &&
+      Object.hasOwn(reasons, row.reason) && !seen.has(row.reason) &&
+      count(row.bookings) && count(row.seats) && row.bookings + row.seats > 0);
+    seen.add(row.reason);
+    bookings += row.bookings;
+    seats += row.seats;
+  }
+  requireComplete(bookings === bookingDiscrepancies && seats === seatDiscrepancies);
+  return report;
 }
 
 export function checkedReasons(report: ReasonReport, date: string | null): ReasonReport {

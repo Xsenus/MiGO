@@ -60,6 +60,13 @@
   border: 1px solid var(--line);
 }
 
+.overview { grid-template-columns: 1.24fr repeat(2, minmax(0, 1fr)); }
+.overview + .empty { margin-top: 20px; }
+.groups, .overview dd { font-variant-numeric: tabular-nums; }
+.groups thead th:first-child { width: 60%; }
+.groups tbody th { overflow-wrap: anywhere; }
+.filters .switchReport:hover { background: var(--selected); }
+
 .money {
   grid-template-columns: 1.25fr repeat(3, minmax(0, 1fr)) .84fr;
 }
@@ -142,6 +149,7 @@
 }
 
 @media (max-width: 62rem) {
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .usage { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .money { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .summary > div:first-child { grid-column: 1 / -1; flex-direction: row; align-items: center; }
@@ -174,6 +182,16 @@
     grid-column: 1 / -1;
     gap: 12px;
   }
+  .groups tbody th { grid-column: 1 / -1; line-height: 1.5; }
+  .groups tbody tr td:nth-child(n+2) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    grid-column: 1 / -1;
+    gap: 12px;
+  }
+  .groups tbody tr td:nth-child(2) { border-top: 1px solid var(--line); padding-top: 8px; }
+  .groups tbody tr td:nth-child(3) { border-top: 0; padding-top: 0; }
   .reasons tbody tr td:last-child {
     display: grid;
     gap: 4px;
@@ -188,6 +206,7 @@
   .heading { margin-bottom: 16px; }
   .review button { width: 100%; }
   .filters { display: grid; width: 100%; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); }
+  .filters .switchReport, .filters button:last-child:not(.export) { grid-column: 1 / -1; }
   .filters label { margin: 0; grid-column: 1 / -1; }
   .filters label :is(input, select) { flex: 1 1 9rem; }
   .filters button { font-size: .875rem; padding-inline: 8px; }

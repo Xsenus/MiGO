@@ -498,6 +498,47 @@ async function scenario(engine, width) {
       assert.equal(ownerFiles.length,1,"Only the confirmed current report may be downloaded");
     } finally { await owner.unroute(endpoint); }
 
+    // The owner reads only grouped counts. After a response from the wrong
+    // mode, recover using a fresh D2 read, then return to the same date.
+    const openSummary = button(owner,"Сводка расхождений");
+    const back = button(owner,"К загрузке кортов");
+    const overview = owner.locator("[data-club-report=owner-summary]");
+    const summaryDate = owner.locator("select[name=date]");
+    const waitForRead = () => owner.waitForResponse(r => r.url().endsWith("/reports/data"));
+    const real = waitForRead();
+    await button(owner,"Обновить").press("Enter");
+    const day = (await (await real).json()).days[2];
+    await expect(button(owner,"Скачать CSV")).toBeEnabled();
+    await summaryDate.selectOption(day);
+    await expect(button(owner,"Скачать CSV")).toBeEnabled();
+    await owner.route(endpoint, route => route.fulfill({ json:original }), {times:1});
+    await openSummary.press("Enter");
+    await expect(owner.getByRole("status")).toContainText("Данные отчёта неполны");
+    await expect(back).toBeFocused();
+    await expect(owner.locator("[data-club-report]")).toHaveCount(0);
+    await expect(button(owner,"Скачать CSV")).toHaveCount(0);
+    const fresh = waitForRead();
+    await button(owner,"Повторить").press("Enter");
+    const snapshot = await (await fresh).json();
+    assert.deepEqual(snapshot,{actor:"owner",date:day,days:original.days,rows:[],
+      total:{checkedBookings:0,checkedSeats:0,bookingDiscrepancies:0,seatDiscrepancies:0}});
+    await expect(overview).toContainText("За этот период нет записей");
+    await expect(button(owner,"Обновить")).toBeFocused();
+    await owner.route(endpoint, route => route.fulfill({json:{...snapshot,
+      rows:[{reason:"missing_order",bookings:2,seats:1}],
+      total:{checkedBookings:5,checkedSeats:6,bookingDiscrepancies:2,seatDiscrepancies:1}}}), {times:1});
+    await button(owner,"Обновить").press("Enter");
+    await expect(overview.locator("dd")).toHaveText(["3 из 11","2 из 5","1 из 6"]);
+    await expect(overview.getByRole("rowheader")).toHaveText("Для платежа не найден заказ.");
+    await expect(overview.locator("tbody td")).toHaveText([/Брони\s*2$/, /Места в играх\s*1$/]);
+    assert.deepEqual((await new AxeBuilder({page:owner}).analyze()).violations.map(v=>v.id),[]);
+    await back.press("Enter");
+    await expect(openSummary).toBeFocused();
+    await expect(summaryDate).toHaveValue(day);
+    await expect(owner.locator("[data-club-report=owner] tbody tr")).toHaveCount(3);
+    await expect(button(owner,"Скачать CSV")).toBeEnabled();
+    assert.equal(ownerFiles.length,1);
+
     assert.deepEqual(errors,[]);
     console.log("CSV: incomplete, changed, retry, header only, owner utilization, date change and revoked assignment OK",engine.name(),width);
   } finally { await browser.close(); }

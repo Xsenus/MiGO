@@ -119,29 +119,30 @@ ALTER TABLE club.game_refund_ack FORCE ROW LEVEL SECURITY;
 CREATE POLICY own_seat_ack ON club.game_refund_ack FOR SELECT TO club_play
     USING (club.allowed(tenant,venue) AND club.actor() IN (customer,'admin'));
 CREATE POLICY report_seat_ack ON club.game_refund_ack FOR SELECT TO club_reports
-    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+    USING (club.allowed(tenant,venue) AND club.actor() IN ('owner','finance'));
 GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount) ON club.game_refund_ack TO club_play,club_reports;
 
 -- Cross-check the immutable seat purchase, current roster and requested refund in one snapshot.
 -- Never return participant IDs or names. A game itself remains a single occupancy, not a second payment.
 CREATE POLICY report_game ON club.game FOR SELECT TO club_reports
-    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+    USING (club.allowed(tenant,venue) AND club.actor() IN ('owner','finance'));
 CREATE POLICY report_log ON club.play_log FOR SELECT TO club_reports
-    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+    USING (club.allowed(tenant,venue) AND club.actor() IN ('owner','finance'));
 CREATE POLICY report_refund ON club.game_refund FOR SELECT TO club_reports
-    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+    USING (club.allowed(tenant,venue) AND club.actor() IN ('owner','finance'));
 GRANT SELECT(tenant,venue,id,starts,roster) ON club.game TO club_reports;
 GRANT SELECT(tenant,venue,game_id,seat_id,actor,request_id,amount,action,revision,released,provider) ON club.play_log TO club_reports;
 GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON club.game_refund TO club_reports;
 
-CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
+-- Private input for both reports. Only club_reports can execute it.
+CREATE FUNCTION club.seat_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
               matched boolean, provider text, seat_no bigint, reason text)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
     WITH games AS (
         SELECT e.number,g.id,g.starts,g.roster,e.status FROM club.game g JOIN club.entry e
           ON (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
-        WHERE club.actor()='finance' AND g.tenant=t AND g.venue=v AND e.customer='openplay'
+        WHERE club.actor() IN ('owner','finance') AND g.tenant=t AND g.venue=v AND e.customer='openplay'
             AND g.starts>=first_slot AND g.starts<until_slot AND until_slot<=first_slot+interval '168 hours'
     ), evidence AS MATERIALIZED (
         SELECT p.* FROM club.payment_evidence p
@@ -202,8 +203,46 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     ) diagnosis
     ORDER BY g.starts,g.number,7 LIMIT 501
 $$;
+ALTER FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz) OWNER TO club_reports;
+REVOKE ALL ON FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz) FROM PUBLIC,club_runtime;
+
+CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
+RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
+              matched boolean, provider text, seat_no bigint, reason text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+    SELECT r.* FROM club.seat_review_rows(t,v,first_slot,until_slot) r
+    WHERE club.actor()='finance' AND club.allowed(t,v)
+$$;
 ALTER FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) OWNER TO club_reports;
 GRANT EXECUTE ON FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) TO club_runtime;
+
+-- Only the owner receives grouped counts. No public reference, price, individual slot or provider leaves this query.
+CREATE FUNCTION club.review_totals(t int,v int,first_slot timestamptz,until_slot timestamptz)
+RETURNS TABLE(reason text,bookings int,seats int)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+    WITH checked AS (
+        SELECT b.reason,false AS seat FROM club.booking_review_rows(t,v,first_slot,until_slot) b
+        UNION ALL
+        SELECT s.reason,true FROM club.seat_review_rows(t,v,first_slot,until_slot) s
+        LIMIT 501
+    ), totals AS MATERIALIZED (
+        -- The NULL key is the count of ALL checked records, including rows that matched.
+        SELECT c.reason,count(*) FILTER (WHERE NOT c.seat)::int AS bookings,
+               count(*) FILTER (WHERE c.seat)::int AS seats
+        FROM checked c
+        GROUP BY GROUPING SETS ((c.reason),())
+        HAVING GROUPING(c.reason)=1 OR c.reason IS NOT NULL
+    )
+    SELECT r.reason,r.bookings,r.seats FROM totals r
+    WHERE club.actor()='owner' AND club.allowed(t,v)
+      AND isfinite(first_slot) AND isfinite(until_slot)
+      AND (first_slot AT TIME ZONE 'Asia/Novosibirsk')::time=time '00:00'
+      AND until_slot-first_slot IN (interval '24 hours',interval '168 hours')
+      AND (r.reason IS NULL OR (SELECT bookings+seats FROM totals WHERE reason IS NULL)<=500)
+    ORDER BY r.reason NULLS FIRST
+$$;
+ALTER FUNCTION club.review_totals(int,int,timestamptz,timestamptz) OWNER TO club_reports;
+GRANT EXECUTE ON FUNCTION club.review_totals(int,int,timestamptz,timestamptz) TO club_runtime;
 
 -- A line is for an exact time and resource bundle. A seat invitation never enters this table.
 CREATE TABLE club.court_line (

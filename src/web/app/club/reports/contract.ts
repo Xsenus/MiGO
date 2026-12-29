@@ -1,5 +1,5 @@
 import { clubFetch } from "../contract";
-import { checkedReasons, checkedReport, type ReasonReport } from "./consistency";
+import { checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type ReasonReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -49,14 +49,15 @@ export type ReportData = Period & (
     }
 );
 
-async function requestReport(actor: Role, date: string | null, signal: AbortSignal, discrepanciesOnly?: true) {
+async function requestReport(actor: Role, date: string | null, signal: AbortSignal, mode?: "discrepanciesOnly" | "discrepancySummary") {
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor, date, discrepanciesOnly }),
+    body: JSON.stringify(mode ? { actor, date, [mode]: true } : { actor, date }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
+  if (mode === "discrepancySummary" && res.status === 409) throw new Error("unsupported");
   if (!res.ok) throw new Error(res.status === 413 ? "limit" : res.status === 403 ? "denied" : "unavailable");
   return res.json();
 }
@@ -66,7 +67,11 @@ export async function loadReport(actor: Role, date: string | null, signal: Abort
 }
 
 export async function loadReasons(date: string | null, signal: AbortSignal): Promise<ReasonReport> {
-  return checkedReasons(await requestReport("finance", date, signal, true), date);
+  return checkedReasons(await requestReport("finance", date, signal, "discrepanciesOnly"), date);
+}
+
+export async function loadSummary(date: string | null, signal: AbortSignal): Promise<OwnerSummary> {
+  return checkedSummary(await requestReport("owner", date, signal, "discrepancySummary"), date);
 }
 
 // checkedReport removes the CSV if any field differs from the verified rows.

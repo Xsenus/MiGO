@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedReasons, reasons } from "../app/club/reports/consistency.ts";
+import { checkedReasons, checkedSummary, reasons } from "../app/club/reports/consistency.ts";
 
 const days = ["2028-02-27", "2028-02-28", "2028-02-29", "2028-03-01", "2028-03-02", "2028-03-03", "2028-03-04"];
 const date = days[2];
@@ -41,4 +41,24 @@ test("reasons reject bad scope, dates, duplicates, unknown codes and totals", ()
     {byReason:{...data.total.byReason, unclassified:0}}]) {
     invalid({total:{...data.total,...patch}});
   }
+});
+
+test("owner summary validates counts, row scope, role and day without accepting individual operations", () => {
+  const total = { checkedBookings: 250, checkedSeats: 250, bookingDiscrepancies: 3, seatDiscrepancies: 1 };
+  const shared = { reason: "missing_order", bookings: 2, seats: 1 };
+  const other = { reason: "transition", bookings: 1, seats: 0 };
+  const data = { actor: "owner", date, days, total, rows: [shared, other] };
+  assert.deepEqual(checkedSummary(data, date), data);
+  const empty = { actor: "owner", date: null, days, rows: [],
+    total: { checkedBookings: 0, checkedSeats: 0, bookingDiscrepancies: 0, seatDiscrepancies: 0 } };
+  assert.deepEqual(checkedSummary(empty, null), empty);
+  const invalid = patch => assert.throws(() => checkedSummary({...data,...patch},date), /inconsistent/);
+  for (const patch of [{date:null}, {actor:"finance"}, {days:days.toReversed()}, {csv:"private"},
+    {rows:[shared,other,other]}, {rows:[shared]}, {rows:[booking,seat]}, {rows:[shared,other,null]}]) invalid(patch);
+  for (const patch of [{checkedBookings:251},{checkedSeats:0},{checkedBookings:0},{checkedSeats:-1},
+    {bookingDiscrepancies:1},{seatDiscrepancies:0},{checkedBookings:3.5},{amount:100}]) {
+    invalid({total:{...total,...patch}});
+  }
+  for (const patch of [{number:"MG-0001"},{reason:"__proto__"},{reason:shared.reason},{bookings:0},
+    {bookings:"1"},{seats:1}]) invalid({rows:[shared,{...other,...patch}]});
 });

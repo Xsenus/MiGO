@@ -21,6 +21,10 @@ def read_report(api, actor, expected=200, **options):
             if expected == 413:
                 require(data == {"error": "limit"}, "Wrong overflow response")
             return
+        if options.get("discrepancySummary"):
+            require(set(data) == {"actor", "date", "days", "total", "rows"} and data["actor"] == "owner",
+                    "Unexpected owner summary fields")
+            return data
         if options.get("discrepanciesOnly"):
             require(set(data) == {"actor", "date", "days", "total", "rows"} and data["actor"] == "finance",
                     "Unexpected discrepancy fields")
@@ -48,6 +52,8 @@ def check_reports(api, day, cancelled, replacement):
         read(actor, 403)
     for actor in ("owner", "admin", "player", "guest", "coach", "unknown"):
         read_report(api, actor, 403, discrepanciesOnly=True)
+    for actor in ("finance", "admin", "player", "guest", "coach", "unknown"):
+        read_report(api, actor, 403, discrepancySummary=True)
     for invalid in (dict(tenant=2), dict(venue=2), dict(date="2001-01-01"), dict(action="close")):
         read_report(api, "finance", 400, discrepanciesOnly=True, **invalid)
     for actor in ("owner", "finance"):
@@ -123,6 +129,9 @@ def check_report_limit(port, key):
         details = read_report(api, "finance", discrepanciesOnly=True, **filters)
         require(not details["rows"] and details["total"] == dict(checkedRows=len(rows), discrepancies=0, byReason={}),
                 "Wrong discrepancy limit")
+        summary = read_report(api, "owner", discrepancySummary=True, **filters)
+        require(not summary["rows"] and summary["total"] == dict(checkedBookings=bookings, checkedSeats=seats,
+                bookingDiscrepancies=0, seatDiscrepancies=0), "Owner summary counts or filter changed")
         return rows
 
     initial = verify(250, 249, 0)
@@ -144,6 +153,7 @@ def check_report_limit(port, key):
         play("guest", second)
         read_report(api, "finance", 413)
         read_report(api, "finance", 413, discrepanciesOnly=True)
+        read_report(api, "owner", 413, discrepancySummary=True)
     read_report(api, "guest", 403)
     read_report(api, "finance", 400, tenant=2)
     combined = verify(250, 0, 0, date=booking_day) + verify(0, 251, 2, date=seat_day)

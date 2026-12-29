@@ -25,6 +25,8 @@ on:
       - 'scripts/check_club_people.py'
       - 'scripts/check_club_channels.py'
       - 'scripts/check_club_reports.py'
+      - 'scripts/check_club_discrepancies.py'
+      - 'scripts/check_club_finance_copy.py'
       - 'scripts/check_club_play.py'
       - 'scripts/check_club_options.py'
       - 'scripts/check_club_wait.py'
@@ -287,6 +289,9 @@ jobs:
       - *build
       - name: Verify the disposable local club and concurrent reservations
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
+
+      - name: Compare finance reasons with owner totals on a disposable two-club fixture
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_club_discrepancies.py
 
       - name: Check D2 staff history, role changes and revocation across clubs and restarts
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_staff_history.py

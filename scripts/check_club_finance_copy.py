@@ -49,6 +49,11 @@ def verify(folder, clean, own, other, *, cancel=False, mismatch=False):
         post("/staff", dict(action="login", code=other["codes"][0]), expected=403)
         require(login(4)["roles"] == ["coach", "finance"], "Lost linked assignments")
         finance = login(7)
+        if cancel:
+            owner = login(0)
+            require(post("/report", dict(actor="owner", discrepancySummary=True), owner, 409) ==
+                    {"error": "unsupported"}, "Saved club must not return zero discrepancies")
+            require(post("/report", dict(actor="owner"), owner)["rows"], "Lost owner court report")
         request = dict(actor="finance", date=own["day"])
         post("/report", request, login(2), 403)
         bookings = api.read("player")

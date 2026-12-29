@@ -473,7 +473,7 @@ Console.WriteLine("Personal schedules: login digest, projections and roster isol
 
 int? pid = null;
 async Task Probe(int tenant, int venue, string profile, int visible, string? sql = null,
-    string? failure = null, bool commit = false, bool report = false, Guid? staff = null)
+    string? failure = null, bool commit = false, bool report = false, Guid? staff = null, bool accessRevoked = false)
 {
     await using var c = await pool.OpenConnectionAsync();
     pid ??= c.ProcessID;
@@ -504,6 +504,17 @@ async Task Probe(int tenant, int venue, string profile, int visible, string? sql
         profile == "owner" && report ? 1 : 0);
     await Check(c, "SELECT count(*)::int FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",
         profile == "finance" && report ? 1 : 0);
+    const string summary = " FROM club.review_totals(1,1,'2001-01-01 00:00 Asia/Novosibirsk','2001-01-02 00:00 Asia/Novosibirsk')";
+    // Even an empty day has a totals row. A denied request has none.
+    bool canRead = profile == "owner" && tenant == 1 && venue == 1 && !accessRevoked;
+    await Check(c, "SELECT count(*)::int" + summary + " WHERE reason IS NULL", canRead ? 1 : 0);
+    if (profile == "owner" && report)
+    {
+        await Check(c,"SELECT count(*)::int" + summary.Replace("(1,1,","(1,2,"),0);
+        await Check(c,"SELECT count(*)::int" + summary.Replace("(1,1,","(2,1,"),0);
+        await Check(c,"SELECT count(*)::int" + summary.Replace("00:00 Asia","01:00 Asia"),0);
+        await Check(c,"SELECT count(*)::int" + summary.Replace("2001-01-02","2001-01-03"),0);
+    }
     if (sql is not null)
     {
         try
@@ -678,7 +689,10 @@ await using (var c = await pool.OpenConnectionAsync())
     await Check(c,"SELECT NOT matched AND reason='seat_release'" + statements,true);
     await Run(init,"DELETE FROM club.play_log WHERE tenant=1 AND venue=1");
     await Check(c,"SELECT NOT matched AND reason='seat_log'" + statements,true);
+    const string summary = " FROM club.review_totals(1,1,'2001-01-01 00:00 Asia/Novosibirsk','2001-01-02 00:00 Asia/Novosibirsk')";
+    await Check(c,"SELECT count(*)::int" + summary,0);
     await Run(c,"SET LOCAL club.actor='owner'");
+    await Check(c,"SELECT seats=1 AND bookings=0" + summary + " WHERE reason='seat_log'",true);
     await Check(c,"SELECT count(*)::int" + statements,0);
     await Run(c,"SET LOCAL club.actor='player'");
     await Check(c,"SELECT count(*)::int" + statements,0);
@@ -693,6 +707,10 @@ const string clearSeats = resetPayments + """
 await Run(init,clearSeats);
 await Probe(1,1,"admin",1);
 await Probe(1,1,"owner",0,insert,"42501",report:true);
+foreach (string actor in new[] {"finance","owner"})
+    foreach (string helper in new[] {"booking_review_rows","seat_review_rows"})
+        await Probe(1,1,actor,0,$"SELECT * FROM club.{helper}(1,1,'2001-01-01 00:00 Asia/Novosibirsk','2001-01-02 00:00 Asia/Novosibirsk')",
+            "42501",report:true);
 await Probe(1,1,"finance",0,insert,"42501",report:true);
 async Task VerifyReconciliation(string expected = "")
 {
@@ -740,13 +758,13 @@ await Probe(2,1,"finance",0);
 await Probe(1,2,"finance",0);
 await Run(init,"UPDATE club.access SET archived=true WHERE actor IN ('finance','owner') AND tenant=1 AND venue=1");
 await Probe(1,1,"finance",0);
-await Probe(1,1,"owner",0);
+await Probe(1,1,"owner",0,accessRevoked:true);
 await Run(init,"UPDATE club.access SET archived=false WHERE actor IN ('finance','owner') AND tenant=1 AND venue=1");
 await Probe(1,1,"finance",0,report:true);
 await Probe(1,1,"owner",0,report:true);
 await Run(init,"UPDATE club.access SET enabled=false WHERE actor IN ('finance','owner') AND tenant=1 AND venue=1");
 await Probe(1,1,"finance",0);
-await Probe(1,1,"owner",0);
+await Probe(1,1,"owner",0,accessRevoked:true);
 await Run(init,"UPDATE club.access SET enabled=false WHERE actor='player' AND tenant=1 AND venue=1");
 await Probe(1,1,"player",0,insert,"42501");
 await Run(init,resetPayments+"UPDATE club.access SET enabled=true WHERE actor<>'openplay'; DELETE FROM club.receipt; DELETE FROM club.entry WHERE starts='2001-01-01 09:00Z'");

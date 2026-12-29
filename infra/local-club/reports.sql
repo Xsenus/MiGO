@@ -14,11 +14,11 @@ CREATE FUNCTION club.report_enabled() RETURNS boolean LANGUAGE sql STABLE SET se
 $$;
 ALTER FUNCTION club.report_enabled() OWNER TO club_reports;
 CREATE POLICY report_ack ON club.refund_ack FOR SELECT TO club_reports
-    USING (club.allowed(tenant,venue) AND club.actor()='finance');
+    USING (club.allowed(tenant,venue) AND club.actor() IN ('owner','finance'));
 CREATE POLICY report_entry ON club.entry FOR SELECT TO club_reports
     USING (club.scoped(tenant,venue) AND club.actor() IN ('owner','finance') AND (SELECT club.report_enabled()));
 CREATE POLICY report_event ON club.receipt FOR SELECT TO club_reports
-    USING (club.scoped(tenant,venue) AND club.actor()='finance' AND (SELECT club.report_enabled()));
+    USING (club.scoped(tenant,venue) AND club.actor() IN ('owner','finance') AND (SELECT club.report_enabled()));
 
 CREATE FUNCTION club.court_hours(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(play_date date, court_no int, booked int, attended int, maintenance int, cancelled int)
@@ -36,14 +36,15 @@ $$;
 
 -- Compare actual state against the receipt of the latest transition and the payment event.
 -- A receipt is internal command evidence. It is never a fiscal receipt.
-CREATE FUNCTION club.reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
+-- Private input for both reports. Only club_reports can execute it.
+CREATE FUNCTION club.booking_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
     -- Bound the page before touching receipts or orders. Scope checks stay inside the same statement.
     WITH entries AS MATERIALIZED (
         SELECT e.tenant,e.venue,e.id,e.number,e.customer,e.starts,e.price,e.status,e.payment,e.version,e.provider
         FROM club.entry e
-        WHERE club.actor()='finance' AND e.tenant=t AND e.venue=v AND e.customer NOT IN ('admin','openplay')
+        WHERE club.actor() IN ('owner','finance') AND e.tenant=t AND e.venue=v AND e.customer NOT IN ('admin','openplay')
           AND e.starts >= first_slot AND e.starts < until_slot AND until_slot <= first_slot + interval '168 hours'
         ORDER BY e.starts,e.id LIMIT 501
     )
@@ -136,6 +137,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     ORDER BY e.starts,e.id
 $$;
 ALTER FUNCTION club.court_hours(int,int,timestamptz,timestamptz) OWNER TO club_reports;
+ALTER FUNCTION club.booking_review_rows(int,int,timestamptz,timestamptz) OWNER TO club_reports;
+REVOKE ALL ON FUNCTION club.booking_review_rows(int,int,timestamptz,timestamptz) FROM PUBLIC,club_runtime;
+
+CREATE FUNCTION club.reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
+RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+    SELECT r.* FROM club.booking_review_rows(t,v,first_slot,until_slot) r
+    WHERE club.actor()='finance' AND club.allowed(t,v)
+$$;
 ALTER FUNCTION club.reconciliation(int,int,timestamptz,timestamptz) OWNER TO club_reports;
 GRANT EXECUTE ON FUNCTION club.court_hours(int,int,timestamptz,timestamptz),
     club.reconciliation(int,int,timestamptz,timestamptz) TO club_runtime;

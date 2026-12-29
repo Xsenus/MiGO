@@ -8,7 +8,8 @@ using Npgsql;
 namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false);
+internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
+    bool DiscrepancySummary = false);
 
 internal static class ClubReports
 {
@@ -17,14 +18,16 @@ internal static class ClubReports
         try
         {
             var filter = await http.Request.ReadFromJsonAsync<ReportFilter>(ct);
-            if (filter?.Actor is not ("owner" or "finance") || (filter.DiscrepanciesOnly && filter.Actor != "finance"))
+            if (filter?.Actor is not ("owner" or "finance") ||
+                (filter.DiscrepanciesOnly && filter.Actor != "finance") ||
+                (filter.DiscrepancySummary && filter.Actor != "owner"))
                 throw new ClubFailure("denied");
             return Results.Json(await store.Report(http, filter, ct));
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
         catch (ClubFailure error)
         {
-            var status = error.Code switch { "limit" => 413, "denied" => 403, _ => 400 };
+            var status = error.Code switch { "limit" => 413, "denied" => 403, "unsupported" => 409, _ => 400 };
             return Results.Json(new { error = error.Code }, statusCode: status);
         }
         catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
@@ -50,18 +53,29 @@ internal sealed partial class ClubStore
         var first = today.AddDays(offset);
         int length = filter.Date is null ? days.Length : 1;
         bool owner = filter.Actor == "owner";
-        await using var cmd = new NpgsqlCommand(owner
-            ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
-            : FinanceQuery(filter.DiscrepanciesOnly),c);
+        var query = filter.DiscrepancySummary
+            ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
+            : owner ? "SELECT * FROM club.court_hours(1,1,$1,$2)" : FinanceQuery(filter.DiscrepanciesOnly);
+        await using var cmd = new NpgsqlCommand(query,c);
         cmd.Parameters.AddWithValue(first.UtcDateTime);
         cmd.Parameters.AddWithValue(first.AddDays(length).UtcDateTime);
         object report;
-        await using (var reader = await cmd.ExecuteReaderAsync(ct))
-            report = owner
-                ? await Usage(reader, filter, days, offset, length, ct)
-                : filter.DiscrepanciesOnly
-                    ? await Discrepancies(reader, filter, days, ct)
-                    : await Finance(reader, filter, days, ct);
+        try
+        {
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            report = filter switch
+            {
+                { DiscrepancySummary: true } => await Summary(reader, filter, days, ct),
+                { DiscrepanciesOnly: true } => await Discrepancies(reader, filter, days, ct),
+                { Actor: "owner" } => await Usage(reader, filter, days, offset, length, ct),
+                _ => await Finance(reader, filter, days, ct)
+            };
+        }
+        catch (PostgresException e) when (filter.DiscrepancySummary && e.SqlState == PostgresErrorCodes.UndefinedFunction)
+        {
+            // A saved installation without the summary must not report zero discrepancies.
+            throw new ClubFailure("unsupported");
+        }
         await CommitWeb(tx,admission,ct);
         return report;
     }
@@ -118,6 +132,35 @@ internal sealed partial class ClubStore
         ? ClubEntry.Reference(reader.GetInt64(0))
         : FormattableString.Invariant($"OP-{reader.GetInt64(0):0000}-{reader.GetInt64(7)}");
 
+    private static string Cause(string? reason) => reason switch
+    {
+        "receipt_history" or "latest_receipt" or "transition" or "refund_ack" or "unexpected_charge"
+            or "payment_receipt" or "missing_order" or "order_details" or "payment_evidence"
+            or "refund_balance" or "seat_roster" or "seat_log" or "seat_details" or "game_phase"
+            or "seat_release" => reason,
+        _ => "unclassified"
+    };
+
+    private static async Task<object> Summary(NpgsqlDataReader reader, ReportFilter filter, string[] days,
+        CancellationToken ct)
+    {
+        if (!await reader.ReadAsync(ct) || !reader.IsDBNull(0)) throw new ClubFailure("denied");
+        int checkedBookings = reader.GetInt32(1), checkedSeats = reader.GetInt32(2);
+        if (checkedBookings + checkedSeats > 500) throw new ClubFailure("limit");
+        int bookingDiscrepancies = 0, seatDiscrepancies = 0;
+        var rows = new List<object>();
+        while (await reader.ReadAsync(ct))
+        {
+            var reason = Cause(reader.GetString(0));
+            int bookings = reader.GetInt32(1), seats = reader.GetInt32(2);
+            bookingDiscrepancies += bookings;
+            seatDiscrepancies += seats;
+            rows.Add(new { reason, bookings, seats });
+        }
+        var total = new { checkedBookings, checkedSeats, bookingDiscrepancies, seatDiscrepancies };
+        return new { filter.Actor, filter.Date, days, total, rows };
+    }
+
     private static async Task<object> Discrepancies(NpgsqlDataReader reader, ReportFilter filter, string[] days,
         CancellationToken ct)
     {
@@ -129,14 +172,7 @@ internal sealed partial class ClubStore
             // Apply the shared report cap before filtering, including all matching rows.
             if (++checkedRows > 500) throw new ClubFailure("limit");
             if (reader.GetBoolean(5)) continue;
-            string reason = reader.IsDBNull(8) ? "unclassified" : reader.GetString(8) switch
-            {
-                "receipt_history" or "latest_receipt" or "transition" or "refund_ack" or "unexpected_charge"
-                    or "payment_receipt" or "missing_order" or "order_details" or "payment_evidence"
-                    or "refund_balance" or "seat_roster" or "seat_log" or "seat_details" or "game_phase"
-                    or "seat_release" => reader.GetString(8),
-                _ => "unclassified"
-            };
+            string reason = Cause(reader.IsDBNull(8) ? null : reader.GetString(8));
             byReason[reason] = byReason.GetValueOrDefault(reason) + 1;
             var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
             rows.Add(new

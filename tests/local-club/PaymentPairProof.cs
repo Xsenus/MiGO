@@ -57,6 +57,7 @@ internal static class PaymentPairProof
             a.Reference==b.Reference) throw new InvalidOperationException("Expected two independent purchases");
 
         const string period = ",'2001-02-01 09:00Z','2001-02-01 10:00Z')";
+        const string summary = " FROM club.review_totals(1,1,'2001-02-01 00:00 Asia/Novosibirsk','2001-02-02 00:00 Asia/Novosibirsk')";
         async Task CheckRows(string cause = "", params long[] failures)
         {
             await Execute("SET LOCAL ROLE club_runtime");
@@ -66,6 +67,14 @@ internal static class PaymentPairProof
                     AND bool_and(reason IS NOT DISTINCT FROM CASE WHEN ref=ANY($1) THEN $4::text END)
                     AND count(*) FILTER(WHERE NOT matched)=cardinality($1) FROM club.reconciliation(1,1
                 """ + period,failures,a.Reference,b.Reference,cause);
+            await Execute("SET LOCAL club.actor='owner'");
+            await Require("wrong owner counts","""
+                SELECT count(*) FILTER(WHERE reason IS NULL AND bookings=2 AND seats=0)=1
+                  AND count(*)=CASE WHEN $1=0 THEN 1 ELSE 2 END
+                  AND coalesce(sum(bookings) FILTER(WHERE reason=$2 AND seats=0),0)=$1
+                """ + summary,failures.Length,cause);
+            await Require("owner saw finance rows","SELECT count(*)=0 FROM club.reconciliation(1,1" + period);
+            await Execute("SET LOCAL club.actor='finance'");
             foreach (var (tenant,venue) in new[] { (1,2),(2,1) })
             {
                 await Execute("SELECT set_config('club.tenant',$1,true),set_config('club.venue',$2,true)",
@@ -73,6 +82,11 @@ internal static class PaymentPairProof
                 await Require("foreign scope","SELECT count(*)=0 FROM club.reconciliation(1,1" + period);
                 await Require("neighbor changed","SELECT count(*)=2 AND count(*) FILTER(WHERE matched AND reason IS NULL)=2 " +
                     "FROM club.reconciliation($1,$2" + period,tenant,venue);
+                await Execute("SET LOCAL club.actor='owner'");
+                await Require("foreign totals","SELECT count(*)=0" + summary);
+                await Require("other owner totals","SELECT count(*)=1 AND bool_and(reason IS NULL AND bookings=2 AND seats=0)"
+                    + summary.Replace("(1,1,", "($1,$2,"),tenant,venue);
+                await Execute("SET LOCAL club.actor='finance'");
             }
             await Execute("RESET ROLE; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'");
         }
