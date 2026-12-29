@@ -100,9 +100,11 @@ internal static class ClubRules
             .Amount?.MinorUnits ?? throw new ClubFailure("invalid");
     }
 
-    internal static DateTimeOffset SlotTime(ClubCommand cmd)
+    internal static DateTimeOffset SlotTime(ClubCommand cmd) => SlotTime(cmd.Date, cmd.Start);
+
+    internal static DateTimeOffset SlotTime(string? date, string? start)
     {
-        if (!DateTime.TryParseExact($"{cmd.Date} {cmd.Start}", "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture,
+        if (!DateTime.TryParseExact($"{date} {start}", "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture,
                 DateTimeStyles.None, out var time) || time.Hour is < 9 or >= 21 || time.Minute != 0 ||
             Venue.IsInvalidTime(time) || Venue.IsAmbiguousTime(time))
             throw new ClubFailure("invalid");

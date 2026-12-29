@@ -25,6 +25,20 @@ test("reasons support an empty day, legacy reports and 500 distinct rows in one 
   assert.equal(Object.keys(reasons).length,16);
 });
 
+test("hourly reasons reject other times even when the response has no discrepancies", () => {
+  const first = { ...report([booking]), start:"09:00" };
+  assert.deepEqual(checkedReasons(first,date,"09:00"), first);
+  const last = { ...report([seat]), start:"20:00" };
+  assert.deepEqual(checkedReasons(last,date,"20:00"), last);
+  for (const changed of [report([]), {...report([]),start:"10:00"}, {...report([booking,seat]),start:"09:00"}]) {
+    assert.throws(() => checkedReasons(changed,date,"09:00"), /inconsistent/);
+  }
+  for (const start of ["08:00","09:30","21:00",null,9]) {
+    assert.throws(() => checkedReasons({...report([]),start},date,start), /inconsistent/);
+  }
+  assert.throws(() => checkedReasons(first,date), /inconsistent/);
+});
+
 test("reasons reject bad scope, dates, duplicates, unknown codes and totals", () => {
   const data = report([booking,seat]);
   const invalid = changes => assert.throws(() => checkedReasons({...data,...changes},date), /inconsistent/);

@@ -33,8 +33,11 @@ function checkIssues(log: IssueLog) {
   }
 }
 
+export const reportStarts = Array.from({ length: 12 }, (_, i) => String(i + 9).padStart(2, "0") + ":00");
+
 export type ReasonReport = {
   actor: "finance";
+  start?: string;
   days: string[];
   date: string | null;
   total: { checkedRows: number; discrepancies: number; byReason: Record<string, number> };
@@ -113,24 +116,25 @@ function usageLines({ rows, total }: Usage, dates: string[]) {
 }
 
 function checkReference(row: Omit<ReasonReport["rows"][number], "reason">,
-  dates: string[], seen: Set<string>) {
+  dates: string[], seen: Set<string>, requestedStart?: string) {
   requireComplete(row && typeof row.seat === "boolean");
   const {number, date, start, seat, status, payment} = row;
   const reference = seat ? /^OP-\d{4,}-[1-9]\d*$/ : /^MG-\d{4,}$/;
   requireComplete(typeof number === "string" && reference.test(number) && !seen.has(number) &&
-    dates.includes(date) && typeof start === "string" && /^(09|1\d|20):00$/.test(start) &&
+    dates.includes(date) && typeof start === "string" && reportStarts.includes(start) &&
+    (requestedStart === undefined || start === requestedStart) &&
     typeof status === "string" && Object.hasOwn(states, status) && !(seat && status === "attended") &&
     typeof payment === "string" && Object.hasOwn(payments, payment));
   seen.add(number);
 }
 
-function financeLines({ rows, total }: Finance, dates: string[]) {
+function financeLines({ rows, total, start: requestedStart }: Finance, dates: string[]) {
   requireComplete(rows.length <= 500);
   const sum = { collected:0, refunded:0, review:0, requested:0, net:0, discrepancies:0 };
   const seen = new Set<string>();
   const lines = [financeHeader];
   for (const row of rows) {
-    checkReference(row, dates, seen);
+    checkReference(row, dates, seen, requestedStart);
     const { number, date, start, price, seat, status, payment, matched, provider } = row;
     requireComplete(typeof matched === "boolean" && count(price) &&
       (provider === null || (typeof provider === "string" && Object.hasOwn(providers, provider))));
@@ -149,9 +153,14 @@ function financeLines({ rows, total }: Finance, dates: string[]) {
   return lines;
 }
 
-function reportDates(report: ReportData | ReasonReport | OwnerSummary, actor: Role, date: string | null) {
+function reportDates(report: ReportData | ReasonReport | OwnerSummary, actor: Role, date: string | null, start?: string) {
   requireComplete(report && report.actor === actor && report.date === date &&
     Array.isArray(report.rows) && report.total && Array.isArray(report.days) && report.days.length === 7);
+  // Check the requested scope even for empty results and before accepting CSV.
+  requireComplete(start === undefined
+    ? !Object.hasOwn(report, "start")
+    : actor === "finance" && report.actor === "finance" && date !== null &&
+      reportStarts.includes(start) && report.start === start);
   const { days } = report;
   let previous: number | undefined;
   for (const day of days) {
@@ -187,15 +196,15 @@ export function checkedSummary(report: OwnerSummary, date: string | null): Owner
   return report;
 }
 
-export function checkedReasons(report: ReasonReport, date: string | null): ReasonReport {
-  const dates = reportDates(report, "finance", date);
+export function checkedReasons(report: ReasonReport, date: string | null, start?: string): ReasonReport {
+  const dates = reportDates(report, "finance", date, start);
   const { checkedRows, discrepancies, byReason } = report.total;
   requireComplete(count(checkedRows) && checkedRows <= 500 && checkedRows >= report.rows.length &&
     discrepancies === report.rows.length && byReason && typeof byReason === "object" && !Array.isArray(byReason));
   const seen = new Set<string>();
   const counts = new Map<string, number>();
   for (const row of report.rows) {
-    checkReference(row, dates, seen);
+    checkReference(row, dates, seen, start);
     requireComplete(typeof row.reason === "string" && Object.hasOwn(reasons, row.reason));
     if (row.issues !== undefined) checkIssues(row.issues);
     counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
@@ -207,8 +216,8 @@ export function checkedReasons(report: ReasonReport, date: string | null): Reaso
 
 // Validate once at the fetch boundary. Use the original server file only when
 // all fields match the display data, never silently generate a replacement.
-export function checkedReport(report: ReportData, actor: Role, date: string | null): ReportData {
-  const dates = reportDates(report, actor, date);
+export function checkedReport(report: ReportData, actor: Role, date: string | null, start?: string): ReportData {
+  const dates = reportDates(report, actor, date, start);
   const { csv } = report;
   const lines = report.actor === "owner" ? usageLines(report, dates) : financeLines(report, dates);
   return csv === lines.join("\r\n") + "\r\n" ? report : { ...report, csv: null };

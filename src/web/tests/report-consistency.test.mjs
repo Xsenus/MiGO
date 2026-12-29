@@ -68,6 +68,22 @@ for (const report of [usage, finance]) {
   });
 }
 
+test("finance binds starts to the requested day, rows and verified export", () => {
+  const csv = finance.csv.split("\r\n").slice(0,2).join("\r\n")+"\r\n";
+  const first = { ...finance, start:"09:00", rows:[finance.rows[0]], csv,
+    total:{collected:120001, refunded:0, review:0, requested:0, net:120001, discrepancies:0} };
+  const read = data => checkedReport(data, "finance", date, "09:00");
+  assert.equal(read(first).csv, csv);
+  assert.equal(read({...first, csv:finance.csv}).csv, null);
+  for (const bad of [{...first,start:undefined}, {...first,start:"10:00"}, {...finance,start:"09:00"},
+                     {...first,rows:[{...first.rows[0],start:"11:00"}]}]) {
+    assert.throws(() => read(bad), /inconsistent/);
+  }
+  assert.throws(() => checkedReport(first,"finance",date), /inconsistent/);
+  assert.throws(() => checkedReport({...first,date:null},"finance",null,"09:00"), /inconsistent/);
+  assert.throws(() => checkedReport({...usage,start:"09:00"},"owner",date,"09:00"), /inconsistent/);
+});
+
 test("usage rejects impossible hours even when sums agree", () => {
   for (const change of [{capacity:11},{attended:4},{booked:11},{maintenance:-1},{cancelled:0.5}]) {
     const key = Object.keys(change)[0];

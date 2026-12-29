@@ -34,6 +34,7 @@ export type ReportData = Period & (
     }
   | {
       actor: "finance";
+      start?: string;
       total: Money;
       rows: {
         number: string;
@@ -49,11 +50,12 @@ export type ReportData = Period & (
     }
 );
 
-async function requestReport(actor: Role, date: string | null, signal: AbortSignal, mode?: "discrepanciesOnly" | "discrepancySummary") {
+async function requestReport(actor: Role, date: string | null, signal: AbortSignal,
+  mode?: "discrepanciesOnly" | "discrepancySummary", start?: string) {
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(mode ? { actor, date, [mode]: true } : { actor, date }),
+    body: JSON.stringify(mode ? { actor, date, start, [mode]: true } : { actor, date, start }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
@@ -62,12 +64,12 @@ async function requestReport(actor: Role, date: string | null, signal: AbortSign
   return res.json();
 }
 
-export async function loadReport(actor: Role, date: string | null, signal: AbortSignal): Promise<ReportData> {
-  return checkedReport(await requestReport(actor, date, signal), actor, date);
+export async function loadReport(actor: Role, date: string | null, signal: AbortSignal, start?: string): Promise<ReportData> {
+  return checkedReport(await requestReport(actor, date, signal, undefined, start), actor, date, start);
 }
 
-export async function loadReasons(date: string | null, signal: AbortSignal): Promise<ReasonReport> {
-  return checkedReasons(await requestReport("finance", date, signal, "discrepanciesOnly"), date);
+export async function loadReasons(date: string | null, signal: AbortSignal, start?: string): Promise<ReasonReport> {
+  return checkedReasons(await requestReport("finance", date, signal, "discrepanciesOnly", start), date, start);
 }
 
 export async function loadSummary(date: string | null, signal: AbortSignal): Promise<OwnerSummary> {
@@ -81,7 +83,9 @@ export function hasCsv(report: ReportData): report is ReportData & { csv: string
 
 export function downloadReport(report: ReportData) {
   if (!hasCsv(report)) throw new Error("incomplete");
-  downloadCsv(report.csv, ["MiGO", report.actor, report.date ?? report.days[0] + "_week"].join("-") + ".csv");
+  const parts = ["MiGO", report.actor, report.date ?? report.days[0] + "_week"];
+  if (report.actor === "finance" && report.start) parts.push(report.start.replace(":", ""));
+  downloadCsv(report.csv, parts.join("-") + ".csv");
 }
 
 export function downloadCsv(csv: string, filename: string) {

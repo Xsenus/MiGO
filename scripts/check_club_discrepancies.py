@@ -210,6 +210,66 @@ def shared_reason(folder, clean):
     print("Owner summary: two bookings and one seat grouped once, matching next day, 18 tables unchanged.")
 
 
+def hourly(folder, clean):
+    # Same booking UUID in another club and venue. This copy deliberately
+    # puts 252 bookings and 249 historical seats on the same local date.
+    run(folder, clean, lambda *_: None, version=5)
+    seed = (ROOT / "tests/local-club/report-limit.sql").read_text(encoding="utf-8")
+    seed = seed.replace("anchor + 1 + time", "anchor + time").replace("THEN 250 ELSE 1", "THEN 252 ELSE 1")
+    issue = b"""
+INSERT INTO club.payment_issue(tenant,venue,order_id,event_id,reason,provider_payment,amount,currency,outcome)
+SELECT tenant,venue,id,gen_random_uuid(),'mismatch',provider_payment,amount+1,currency,'declined'
+FROM club.payment_order WHERE (tenant,venue)=(1,1);
+"""
+    offline(folder, clean, "\n".join(line for line in seed.splitlines() if line.strip()).encode() + DIVERGENCE + issue)
+    before = evidence(folder, clean, EXTRA)
+
+    def verify(port, key):
+        api = Club(port, key)
+        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        owner, finance, peer = login(0), login(6), login(7)
+        day = api.read("guest")["days"][2]
+        base = dict(actor="finance", date=day)
+        for details in (False, True):
+            req = dict(base, discrepanciesOnly=details)
+            for invalid in ("", "9:00", "08:00", "21:00", "10:30", "11:00Z", 11):
+                post("/report", dict(req, start=invalid), finance, 400)
+            for date in (None, day):
+                require(post("/report", dict(req, date=date), finance, 413) == {"error": "limit"}, "Partial report")
+            query = dict(req, start="11:00")
+            post("/report", dict(query, date=None), finance, 400)
+            post("/report", dict(query, date="2000-01-01"), finance, 400)
+            post("/report", dict(query, venue=2), finance, 400)
+            for who in (None, owner, login(2), (finance[0], peer[1])):
+                post("/report", query, who, 403)
+        for mode in (False, True):
+            post("/report", dict(actor="owner", date=day, start="11:00", discrepancySummary=mode), owner, 400)
+
+        numbers = set()
+        for start, count, errors in (("09:00", 0, 0), ("11:00", 252, 4), ("12:00", 249, 3), ("20:00", 0, 0)):
+            query = dict(base, start=start)
+            full = post("/report", query, finance)
+            detail = post("/report", dict(query, discrepanciesOnly=True), peer)
+            for report in (full, detail):
+                require(report["date"] == day and report["start"] == start and
+                        all((r["date"], r["start"]) == (day, start) for r in report["rows"]), "Wrong hour")
+            rows = full["rows"]
+            refs = [r["number"] for r in rows]
+            require(len(rows) == count and not numbers.intersection(refs), "Unexpected hourly rows")
+            numbers.update(refs)
+            require([line.split(";")[0] for line in full["csv"].splitlines()[1:]] == refs, "Wrong hourly file")
+            require(detail["total"]["checkedRows"] == count and full["total"]["discrepancies"] == errors and
+                    detail["total"]["discrepancies"] == errors and [r["number"] for r in detail["rows"]] ==
+                    [r["number"] for r in rows if not r["matched"]], "Hourly mismatch")
+            logs = [item["reason"] for r in detail["rows"] if "issues" in r for item in r["issues"]["entries"]]
+            require(logs == (["mismatch"] if start == "11:00" else []), "Foreign journal entry")
+        require(len(numbers) == 501, "Incomplete recovery by hour")
+        print("Finance hour: day refused, 252 bookings and 249 seats, CSV, journal, D2 and scope OK.")
+
+    run(folder, clean, verify)
+    require(before == evidence(folder, clean, EXTRA), "Hourly reads changed evidence")
+
+
 def check(legacy_root=None):
     clean = clean_environment()
     with TemporaryDirectory(prefix="migo-reasons-") as temp:
@@ -249,10 +309,12 @@ def check(legacy_root=None):
             require(len({r["number"] for r in expected}) == 7 and sum(r["seat"] for r in expected) == 3,
                     "Duplicate or missing public reference")
 
-            def details(who, count, subset, day=None):
-                query = dict(request, date=day)
-                result = post("/report", query, who)
-                require(result == dict(actor="finance", date=day, days=report["days"], rows=subset,
+            def details(who, count, subset, day=None, start=None):
+                period = {"date": day}
+                if start is not None:
+                    period["start"] = start
+                result = post("/report", dict(request, **period), who)
+                require(result == dict(actor="finance", **period, days=report["days"], rows=subset,
                         total=dict(checkedRows=count, discrepancies=len(subset),
                                    byReason=dict(Counter(r["reason"] for r in subset)))),
                         "Unexpected reasons, totals, order, scope or private fields")
@@ -285,6 +347,9 @@ def check(legacy_root=None):
             details(finance, 499, expected)
             details(peer, 250, expected[:4], rows[0]["date"])
             details(peer, 249, expected[4:], rows[-1]["date"])
+            details(finance, 250, expected[:4], rows[0]["date"], "11:00")
+            details(peer, 249, expected[4:], rows[-1]["date"], "12:00")
+            details(peer, 0, [], rows[0]["date"], "12:00")
             details(peer, 0, [], report["days"][-1])
             post("/report", request, (finance[0], peer[1]), 403)
             details(peer, 499, expected)
@@ -329,6 +394,7 @@ def check(legacy_root=None):
         else:
             shared_reason(folder.parent / "shared", clean)
             late_issue(folder.parent / "shared", clean)
+            hourly(folder.parent / "hours", clean)
 
 
 if __name__ == "__main__":

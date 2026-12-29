@@ -2,17 +2,17 @@
 
 import { StaffHeader, useStaff } from "../staff/access";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccessChange } from "../access-change";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { issueReasons, reasons, type IssueLog, type OwnerSummary, type ReasonReport } from "./consistency";
+import { issueReasons, reasons, reportStarts, type IssueLog, type OwnerSummary, type ReasonReport } from "./consistency";
 import { downloadReport, hasCsv, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
 
-type Query = { actor: Role; date: string | null; details?: boolean };
+type Query = { actor: Role; date: string | null; start?: string; details?: boolean };
 type View = {
   query: Query;
   days: string[];
@@ -21,6 +21,16 @@ type View = {
   summary?: OwnerSummary;
   error?: "limit" | "denied" | "unavailable" | "inconsistent" | "unsupported";
 };
+
+function limitMessage({ actor, date, start, details }: Query) {
+  if (start) return "На это время приходится больше 500 записей. Отчёт и выгрузка за этот час недоступны.";
+  if (date) return actor === "finance"
+    ? "За этот день больше 500 строк. Выберите время в поле «Начало игры», чтобы проверить один час."
+    : "За этот день больше 500 строк. Сводка недоступна. Выберите другую дату.";
+  return details
+    ? "Больше 500 строк. Чтобы увидеть итоги, выберите один день."
+    : "Больше 500 строк. Чтобы увидеть полные итоги и скачать CSV, выберите один день.";
+}
 
 function failure(reason: unknown): View["error"] {
   if (reason instanceof Error) {
@@ -101,7 +111,7 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
       {total.requested > 0 && <p className={club.warning}>
         <span>Запрошен возврат на сумму <strong>{price(total.requested)}</strong>. Подтверждения ещё нет.</span>
       </p>}
-      {rows.length === 0 ? <p className={s.empty}>За этот период нет записей для сверки. Выберите другую дату.</p> :
+      {rows.length === 0 ? <p className={s.empty}>За этот период нет записей для сверки. {report.start ? "Выберите другое время или весь день." : "Выберите другую дату."}</p> :
         <table className={s.table} aria-label="Сверка броней и платежей">
           <thead><tr>
             <th scope="col">Номер</th><th scope="col">Дата игры</th>
@@ -230,6 +240,14 @@ export default function Report() {
   const pending = useRef<AbortController | null>(null);
   const refresh = useRef<HTMLButtonElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
+  // A 413 on first load offers a calendar until we receive the seven club dates.
+  // Transfer focus on replacement only if it was still on the previous control.
+  const dateFocused = useRef(false);
+  const dateControl = useCallback((field: HTMLInputElement | HTMLSelectElement | null) => {
+    if (!field) return;
+    if (dateFocused.current) field.focus();
+    return () => { dateFocused.current = document.activeElement === field; };
+  }, []);
   const downloadable = !!report && hasCsv(report);
   const ownerSummary = query.actor === "owner" && query.details;
   const loading = !report && !details && !summary && !error;
@@ -245,14 +263,18 @@ export default function Report() {
     setView({ query: next, days });
   }
 
+  function selectDate(date: string) {
+    select({ ...query, date: date || null, start: undefined });
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const request = !query.details
-      ? loadReport(query.actor, query.date, signal).then(report => ({ query, days: report.days, report }))
+      ? loadReport(query.actor, query.date, signal, query.start).then(report => ({ query, days: report.days, report }))
       : query.actor === "owner"
         ? loadSummary(query.date, signal).then(summary => ({ query, days: summary.days, summary }))
-        : loadReasons(query.date, signal).then(details => ({ query, days: details.days, details }));
+        : loadReasons(query.date, signal, query.start).then(details => ({ query, days: details.days, details }));
     request.then(next => {
       if (signal.aborted) return;
       setView(current => current.query === query ? next : current);
@@ -273,7 +295,7 @@ export default function Report() {
     setFile("checking");
     try {
       // Re-read through the same D2-protected endpoint, with the current device and tab.
-      const fresh = await loadReport(query.actor, query.date, controller.signal);
+      const fresh = await loadReport(query.actor, query.date, controller.signal, query.start);
       if (controller.signal.aborted) return;
       const complete = hasCsv(fresh);
       if (!complete || fresh.csv !== report.csv || fresh.days.join() !== report.days.join()) {
@@ -318,7 +340,7 @@ export default function Report() {
             <h1 className={club.staffTitle}>{ownerSummary ? "Сводка расхождений" : query.actor === "owner" ? "Загрузка кортов" : "Сверка платежей"}</h1>
             <p className={s.period}>
               {query.date ? day(query.date) : days.length ? day(days[0]) + " — " + day(days[days.length - 1]) : "7 дней"}
-              {" · Время клуба"}
+              {query.start && " · " + query.start}{" · Время клуба"}
             </p>
           </div>
           <div className={s.filters}>
@@ -328,13 +350,20 @@ export default function Report() {
             </button>}
             <label>Дата игры
               {days.length === 0 && (error === "limit" || query.date) ?
-                <input type="date" name="date" value={query.date ?? ""}
-                  onChange={event => select({ ...query, date: event.target.value || null })}/> :
-                <select name="date" value={query.date ?? ""} onChange={event => select({ ...query, date: event.target.value || null })}>
+                <input ref={dateControl} type="date" name="date" value={query.date ?? ""}
+                  autoComplete="off" onChange={event => selectDate(event.target.value)}/> :
+                <select ref={dateControl} name="date" value={query.date ?? ""} autoComplete="off" onChange={event => selectDate(event.target.value)}>
                   <option value="">Все 7 дней</option>
                   {days.map(date => <option key={date} value={date}>{dayOption.format(new Date(date))}</option>)}
                 </select>}
             </label>
+            {query.actor === "finance" && query.date && <label>Начало игры
+              <select name="start" autoComplete="off" value={query.start ?? ""}
+                onChange={event => select({ ...query, start: event.target.value || undefined })}>
+                <option value="">Весь день</option>
+                {reportStarts.map(start => <option key={start} value={start}>{start}</option>)}
+              </select>
+            </label>}
             <button type="button" ref={refresh} aria-disabled={loading} onClick={() => !loading && select({ ...query })}>
               {error ? "Повторить" : "Обновить"}
             </button>
@@ -374,11 +403,7 @@ export default function Report() {
             : error === "inconsistent"
             ? "Данные отчёта неполны или итоги не сходятся. Нажмите «Повторить», чтобы запросить их заново."
             : error === "limit"
-            ? query.date
-              ? "За этот день больше 500 строк. Отчёт и выгрузка недоступны. Выберите другую дату."
-              : query.details
-                ? "Больше 500 строк. Чтобы увидеть итоги, выберите один день."
-                : "Больше 500 строк. Чтобы увидеть полные итоги и скачать CSV, выберите один день."
+            ? limitMessage(query)
             : "Не удалось получить отчёт. Проверьте соединение и нажмите «Повторить»."}</p>}
           {report && !downloadable && <p className={club.warning}>CSV недоступен. Файл отсутствует или не совпадает с таблицей. Нажмите «Обновить», чтобы запросить его заново.</p>}
           {file === "checking" && <p className={club.progress}>Проверяем доступ и данные отчёта…</p>}

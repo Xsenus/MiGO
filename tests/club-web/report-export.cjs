@@ -129,6 +129,24 @@ async function scenario(engine, width) {
     assert.equal(original.rows.length,0);
     await expect(save).toBeEnabled();
     await audit("empty");
+    // On a fresh load with no dates a calendar replaces the week selector.
+    const calendar = page.locator("input[name=date]");
+    const filter = page.locator("select[name=date]");
+    await page.route(endpoint, route => route.fulfill({status:413,json:{error:"limit"}}), {times:1});
+    await page.reload();
+    await expect(status).toContainText("Больше 500 строк");
+    await calendar.focus();
+    await calendar.fill(original.days[1]);
+    await expect(filter).toHaveValue(original.days[1]);
+    await expect(filter).toBeFocused();
+    // WebKit can consume Tab while replacing the native date editor.
+    // Wait for the focused selector to paint, then require exactly one Tab.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.keyboard.press("Tab");
+    await expect(page.locator("select[name=start]")).toBeFocused();
+    await filter.selectOption("");
+    await expect(save).toBeEnabled();
+    await expect(page.locator("select[name=start]")).toHaveCount(0);
     for (const value of [undefined,null,"","  ","truncated",{}]) {
       await page.route(endpoint, route => route.fulfill({json:{...original,csv:value}}), {times:1});
       await reload.press("Enter");
@@ -219,7 +237,6 @@ async function scenario(engine, width) {
 
     // Select a day inside the week. The range includes the same day, so
     // verify the whole caption as well as the request after each switch.
-    const filter = page.locator("select[name=date]");
     const title = page.getByRole("heading",{level:1,name:"Сверка платежей",exact:true});
     const period = title.locator("+ p");
     const format = iso => new Intl.DateTimeFormat("ru-RU", {
@@ -268,6 +285,71 @@ async function scenario(engine, width) {
     await expect(journal).toBeFocused();
     await journal.press("Enter");
     await expect(diagnostic.locator("li")).toHaveCount(2);
+    // Change the day while the journal is open. Reuse the public number,
+    // but give the next day a different event, then narrow to its hour.
+    const tomorrow = original.days[original.days.indexOf(date)+1];
+    const start = page.locator("select[name=start]");
+    const nextIssue = {recorded:tomorrow+"T06:07:08+07:00",reason:"late"};
+    const other = disputed({entries:[nextIssue],hasEarlier:false});
+    other.date = tomorrow;
+    other.rows[0] = {...other.rows[0],date:tomorrow,start:"09:00"};
+    const scopedReads = [];
+    const pending = Promise.withResolvers();
+    const once = (json,delay) => page.route(endpoint, async route => {
+      scopedReads.push(route.request().postDataJSON());
+      if (delay) await pending.promise;
+      await route.fulfill({json});
+    },{times:1});
+    async function adjacent(field, key, previous, target) {
+      await expect(field).toBeFocused();
+      await page.keyboard.press(key);
+      // A native select can defer its change until confirmation.
+      if (await field.inputValue() === previous) await page.keyboard.press("Enter");
+      await expect(field).toHaveValue(target);
+      await expect(field).toBeFocused();
+    }
+    await once(other,true);
+    try {
+      for (let i=0;i<10 && !(await filter.evaluate(e => e.ownerDocument.activeElement === e));i++)
+        await page.keyboard.press("Shift+Tab");
+      await adjacent(filter,"ArrowDown",date,tomorrow);
+      await expect(period).toHaveText(format(tomorrow)+" · Время клуба");
+      await expect(status).toContainText("Загружаем отчёт");
+      await expect(diagnostic).toHaveCount(0);
+      await expect(save).toBeDisabled();
+      await expect.poll(()=>scopedReads.length).toBe(1);
+    } finally { pending.resolve(); }
+    await expect(journal).toBeVisible();
+    await expect(filter).toBeFocused();
+    await expect(diagnostic.locator("details[open]")).toHaveCount(0);
+    await journal.press("Enter");
+    await expect(diagnostic.locator("li")).toHaveCount(1);
+    await expect(diagnostic.locator("li time")).toHaveAttribute("datetime",nextIssue.recorded);
+    await expect(diagnostic).not.toContainText("09:10:11");
+    await expect(diagnostic).not.toContainText("сумма или валюта");
+    await once({...other,start:"09:00"});
+    await start.focus();
+    await adjacent(start,"ArrowDown","","09:00");
+    await expect(journal).toBeVisible();
+    await expect(start).toBeFocused();
+    await expect(period).toHaveText(format(tomorrow)+" · 09:00 · Время клуба");
+    await expect(diagnostic.locator("details[open]")).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await audit("reasons-hour");
+    await once({...disputed({entries:[issue],hasEarlier:false}),date});
+    await page.keyboard.press("Shift+Tab");
+    await adjacent(filter,"ArrowUp",tomorrow,date);
+    await expect(journal).toBeVisible();
+    await expect(start).toHaveValue("");
+    await expect(period).toHaveText(caption);
+    await journal.press("Enter");
+    await expect(diagnostic.locator("li time")).toHaveAttribute("datetime",issue.recorded);
+    assert.deepEqual(scopedReads,[
+      {actor:"finance",date:tomorrow,discrepanciesOnly:true},
+      {actor:"finance",date:tomorrow,start:"09:00",discrepanciesOnly:true},
+      {actor:"finance",date,discrepanciesOnly:true},
+    ]);
+    console.log("Finance hour: keyboard day change, journal closed, same reference, hour and return OK",engine.name(),width);
     await forDay(disputed({entries:[{...issue,reason:"unknown"}],hasEarlier:false}));
     await reload.press("Enter");
     await expect(status).toContainText("Данные отчёта неполны");

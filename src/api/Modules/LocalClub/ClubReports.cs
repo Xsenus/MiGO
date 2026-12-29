@@ -9,7 +9,7 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
-    bool DiscrepancySummary = false);
+    bool DiscrepancySummary = false, string? Start = null);
 
 internal static class ClubReports
 {
@@ -54,7 +54,16 @@ internal sealed partial class ClubStore
         if (offset < 0) throw new ClubFailure("invalid");
         var first = today.AddDays(offset);
         int length = filter.Date is null ? days.Length : 1;
+        var until = first.AddDays(length);
         bool owner = filter.Actor == "owner";
+        // Narrow both projections before their shared 501st-row sentinel.
+        // The game's local start is independent of payment and refund times.
+        if (filter.Start is { } start)
+        {
+            if (owner || filter.Date is null || start.Length != 5) throw new ClubFailure("invalid");
+            first = ClubRules.SlotTime(filter.Date, start);
+            until = first.AddHours(1);
+        }
         var query = filter.DiscrepancySummary
             ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
             : owner ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
@@ -69,7 +78,7 @@ internal sealed partial class ClubStore
             : FinanceQuery(filter.DiscrepanciesOnly);
         await using var cmd = new NpgsqlCommand(query,c);
         cmd.Parameters.AddWithValue(first.UtcDateTime);
-        cmd.Parameters.AddWithValue(first.AddDays(length).UtcDateTime);
+        cmd.Parameters.AddWithValue(until.UtcDateTime);
         object report;
         try
         {
@@ -235,6 +244,7 @@ internal sealed partial class ClubStore
                 reader.GetString(3), reader.GetString(4), reason, Issues(reader)));
         }
         var total = new { checkedRows, discrepancies = rows.Count, byReason };
+        if (filter.Start is not null) return new { filter.Actor, filter.Date, filter.Start, days, total, rows };
         return new { filter.Actor, filter.Date, days, total, rows };
     }
 
@@ -281,6 +291,8 @@ internal sealed partial class ClubStore
                 $"{number};{date};{start};{price};{state};{pay};{check};Не выпускался;{route}\r\n");
         }
         var total = new { collected, refunded, review, requested, net = collected - refunded, discrepancies };
-        return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };
+        var csv = output.ToString();
+        if (filter.Start is not null) return new { filter.Actor, filter.Date, filter.Start, days, total, rows, csv };
+        return new { filter.Actor, filter.Date, days, total, rows, csv };
     }
 }
