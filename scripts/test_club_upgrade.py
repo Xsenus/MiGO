@@ -275,7 +275,8 @@ class UpgradeTests(unittest.TestCase):
                 for token in (b"DROP ", b"CREATE OR REPLACE", b"-- include ", b"CREATE ROLE", b"ALTER ROLE",
                               b"CREATE FUNCTION club.finance_issue_page", b"UPDATE club.payment_order"):
                     self.assertNotIn(token, block)
-                self.assertEqual(block.count(b"SET LOCAL ROLE club_runtime;"), 2)
+                self.assertEqual(block.count(b"SET LOCAL ROLE club_runtime;"), 3)
+                self.assertEqual(block.count(b"SET LOCAL ROLE club_reports;"), 1)
                 self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
 
     def test_cash_review_copy_only_adds_one_projection(self):

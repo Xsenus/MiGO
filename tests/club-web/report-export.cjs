@@ -251,15 +251,52 @@ async function checkReceiptPages(page, first, last) {
     await expect(filter).toHaveValue("issues");
     await expect(section).toContainText("MG-0501");
     await expect(reload).toBeFocused();
-    await button(page,"К платежам").press("Enter");
+    const open = button(page,"Сверка чеков"), back = button(page,"К платежам");
+    const save = button(page,"Скачать часть");
+    const payments = page.locator("[data-club-report=finance] tbody tr");
+    async function checkPayments() {
+      await expect(part.getByRole("heading")).toHaveText("Часть 2 · последняя");
+      await expect(payments).toHaveCount(1);
+      await expect(payments).toContainText("MG-0501");
+      await expect(section).toHaveCount(0);
+      await expect(save).toBeEnabled();
+      await expect(open).toBeFocused();
+      assert.deepEqual(await reads(),requests);
+    }
+    // Leave the second part during refresh. Its cancelled reply must not
+    // replace the payment rows or steal focus from the report switch.
+    await reload.press("Enter");
+    requests.push([true,first.page.last]);
+    await expect.poll(reads).toEqual(requests);
+    await back.press("Enter");
     requests.push([false,first.page.last]);
     await expect.poll(reads).toEqual(requests);
-    await reply(4,last);
-    await expect(button(page,"Скачать часть")).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => window.reportReads[4].signal.aborted)).toBe(true);
+    await reply(5,last);
+    await checkPayments();
+    await reply(4,receipts(last,failed));
+    await checkPayments();
+
+    // Re-enter on the same part with a pending receipt. The previous
+    // issues-only filter would hide it if the switch failed to reset it.
+    await open.press("Enter");
+    requests.push([true,first.page.last]);
+    await expect.poll(reads).toEqual(requests);
+    await reply(6,receipts(last,pending));
     await expect(part.getByRole("heading")).toHaveText("Часть 2 · последняя");
-    await expect(section).toHaveCount(0);
+    await expect(filter).toHaveValue("all");
+    await expect(section).toContainText("1 из 1");
+    await expect(section.locator("tbody")).toContainText("MG-0501");
+    await expect(section.locator("dd").nth(1)).toHaveText("1");
+    await expect(back).toBeFocused();
+    await expect(save).toHaveCount(0);
+    await back.press("Enter");
+    requests.push([false,first.page.last]);
+    await expect.poll(reads).toEqual(requests);
+    await reply(7,last);
+    await checkPayments();
   } finally { await restore(); }
-  console.log("Cash pages: 500 pending plus 1 declined, empty filter, wrong boundary, retry and payment page OK");
+  console.log("Cash pages: 500 pending plus 1 declined, empty filter, wrong boundary, retry, late refresh and re-entry OK");
 }
 
 async function checkCash(page, report) {

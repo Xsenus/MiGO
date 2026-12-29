@@ -382,6 +382,7 @@ def cash_upgrade(*, existing=False):
     name = "upgrade-cash-review.sql" if existing else "upgrade-cash.sql"
     template = checked_report_template(name, check_versions=False)
     template = template.replace("-- include cash-source.sql", (SQL / "cash-source.sql").read_text(encoding="utf-8"))
+    template = template.replace("-- include check-cash-page.sql", (SQL / "check-cash-page.sql").read_text(encoding="utf-8"))
     page = (SQL / "issue-page.sql").read_text(encoding="utf-8")
     cash = (SQL / "cash-receipts.sql").read_text(encoding="utf-8")
     if page.count("_review_rows(") != 2 or cash.count("_review_rows(") != 2 or "$cash$" in cash:

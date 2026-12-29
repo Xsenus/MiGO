@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import run_local_club as launcher
 import upgrade_local_club as copy
+from check_cash_review_copy import check_sites
 from check_club_discrepancies import EXTRA, prepare_issue_orders
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
@@ -122,6 +123,9 @@ def check(old, install_pages):
                 require(frozen == snapshot(original), "Pre-page installation changed")
             print(f"Cash copy: format {version}, page upgrade {install_pages}, 2 partial refunds, seat, "
                   "unpaid, report and 18 tables unchanged, no synthetic events, second copy refused.", flush=True)
+
+    if not install_pages:
+        check_sites(old, clean, existing=False)
 
 
 if __name__ == "__main__":

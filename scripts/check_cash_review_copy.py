@@ -11,7 +11,7 @@ from unittest.mock import patch
 import run_local_club as launcher
 import upgrade_local_club as copy
 from check_cash_receipts import TABLES, scope, simulate
-from check_club_discrepancies import prepare_issue_orders, seed_pages
+from check_club_discrepancies import EXTRA, prepare_issue_orders, seed_pages
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
 from check_club_upgrade import credentials, snapshot
@@ -54,26 +54,58 @@ def prior_copy(old, folder, version):
     return folder
 
 
-def large_copy(old, clean):
+def disabled_site(source, clean, flags, tables):
+    # A missing report on a disabled profile is expected. The same role in
+    # another club must still see its own sale, even with an identical entry ID.
+    with TemporaryDirectory(dir=source.parent) as tmp:
+        paused = Path(tmp) / "paused"
+        target = Path(tmp) / "copy"
+        shutil.copytree(source, paused)
+        offline(paused, clean, b"UPDATE club.access SET enabled=false WHERE (tenant,venue,actor)=(1,2,'finance');")
+        before = evidence(paused, clean, tables)
+        files = snapshot(paused)
+        require(copy.upgrade(paused, target, **flags) == 5, "Incorrect copy format")
+        require(before == evidence(target, clean, tables) and files == snapshot(paused), "Paused site changed")
+        result = offline(target, clean, b"""BEGIN READ ONLY; SET LOCAL ROLE club_runtime;
+            SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='2';
+            SELECT count(*) AS paused FROM club.finance_cash_page(1,2,now(),now()+interval '168 hours',0,0);
+            SET LOCAL club.tenant='2'; SET LOCAL club.venue='1';
+            SELECT count(*) AS active, sum(sale) AS total FROM club.finance_cash_page(2,1,now(),now()+interval '168 hours',0,0);
+            COMMIT;""")
+        require(b'paused = "0"' in result and b'active = "1"' in result and b'total = "120000"' in result,
+                "Disabled or sibling report changed")
+
+
+def check_sites(old, clean, *, existing):
+    # All three sites reuse the paid booking UUID. Carrying the first site's
+    # final cursor into a sibling would hide the sibling's only purchase.
     with TemporaryDirectory(prefix="migo-prior-receipt-pages-") as tmp:
         source = Path(tmp).resolve() / "source"
         target = source.parent / "review"
         with patch.object(launcher, "ROOT", old):
             run(source, clean, lambda *_: None, version=5)
         seed_pages(source, clean)
-        before = evidence(source, clean, TABLES)
+        tables = (TABLES if existing else EXTRA) + ("access",)
+        before = evidence(source, clean, tables)
         files = snapshot(source)
-        flags = dict(review_format=5)
-        ddl = copy.cash_upgrade(existing=True)
-        # Keep the first page and its sentinel intact. Change a later page only.
+        flags = dict(review_format=5) if existing else dict(cash_format=5)
+        ddl = copy.cash_upgrade(existing=existing)
         original = "SELECT p.ref,p.slot,p.amount,p.state"
-        wrong = "SELECT p.ref,p.slot,p.amount+CASE WHEN after_seat>0 THEN 1 ELSE 0 END,p.state"
-        require(ddl.count(original) == 1, "Missing sentinel check")
-        with patch.object(copy, "cash_upgrade", return_value=ddl.replace(original, wrong)):
+        require(ddl.count(original) == 1, "Missing receipt page")
+        for condition in ("after_seat>0", "(t,v)=(1,2)", "(t,v)=(2,1)"):
+            wrong = f"SELECT p.ref,p.slot,p.amount+CASE WHEN {condition} THEN 1 ELSE 0 END,p.state"
+            with patch.object(copy, "cash_upgrade", return_value=ddl.replace(original, wrong)):
+                refuse(source, flags, failure=copy.CashRowsChanged)
+        # A bad cursor can make both queries agree by omitting the same row.
+        # The saved 501st row must become the next page's first row.
+        require(ddl.count("expected[500]") == 3, "Missing cursor step")
+        with patch.object(copy, "cash_upgrade", return_value=ddl.replace("expected[500]", "expected[501]")):
             refuse(source, flags, failure=copy.CashRowsChanged)
+        disabled_site(source, clean, flags, tables)
         require(copy.upgrade(source, target, **flags) == 5, "Incorrect copy format")
-        require(before == evidence(target, clean, TABLES) and files == snapshot(source), "Changed paged source")
-        print("Cash review pages: 2005 rows, later seat amount change rejected, original and 19 tables OK.")
+        require(before == evidence(target, clean, tables) and files == snapshot(source), "Changed paged source")
+        print(f"Cash review pages: existing {existing}, 2005 rows, later seat, sibling venue and other club "
+              f"amount changes and missing boundary rejected, disabled role, original and {len(before)} tables OK.", flush=True)
 
 
 def check(old, installer):
@@ -130,7 +162,7 @@ def check(old, installer):
                   "5 documents, 2 flagged, 19 tables, reports, source and D2 scope OK.", flush=True)
 
     if not installer:
-        large_copy(old, clean)
+        check_sites(old, clean, existing=True)
 
 
 if __name__ == "__main__":
