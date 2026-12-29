@@ -251,6 +251,43 @@ class UpgradeTests(unittest.TestCase):
                 self.assertIn(b"FROM club.complete_review(", compare)
                 self.assertIn(b"Owner totals changed", compare)
 
+    def test_cash_copy_requires_one_format_and_preserves_old_functions(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, cash_format=version)
+        for option in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                       "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                       "summary_format", "legacy_format", "journal_format", "page_format", "complete_format",
+                       "seat_format", "issue_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "cash_format": 5}, **{option: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, cash_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, cash_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE TABLE club.cash_event", b"CREATE FUNCTION club.finance_cash(",
+                              b"CREATE FUNCTION club.record_cash_event(", b"CREATE FUNCTION club.cash_expected(",
+                              b"CREATE FUNCTION club.order_cash(", b"SET LOCAL ROLE club_runtime;", b"COMMIT;"):
+                    self.assertEqual(block.count(token), 1, token)
+                for token in (b"DROP ", b"CREATE OR REPLACE", b"-- include ", b"CREATE ROLE", b"ALTER ROLE",
+                              b"CREATE FUNCTION club.finance_issue_page", b"UPDATE club.payment_order"):
+                    self.assertNotIn(token, block)
+                self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
+
+    def test_cash_copy_errors_omit_database_details(self):
+        for reason, expected in ((b"Expected pre-journal LocalClub reports", copy.CashCopyRefused),
+                                 (b"Expected pre-cash LocalClub", copy.CashCopyRefused),
+                                 (b"Cash rows changed", copy.CashRowsChanged), (b"Other", ValueError)):
+            result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason + b" private details")
+            with self.subTest(reason=reason), patch.object(subprocess, "run", return_value=result):
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, cash_format=5)
+                self.assertIs(type(error.exception), expected)
+                self.assertNotIn("private details", str(error.exception))
+
     def test_issue_pages_keep_existing_journal_and_use_separate_projections(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

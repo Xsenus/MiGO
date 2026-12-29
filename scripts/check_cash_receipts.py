@@ -76,13 +76,20 @@ def simulate(folder, clean):
         """
         record(guest, amount, outcome, "denied", part=part)
         record(sale, amount, outcome, "applied", part=part)
+    # Reuse the sale identifier first on a different order and then on
+    # a refund of the same sale. Only the affected part is disputed.
     sql += "SAVEPOINT reused;"
     record(guest, 120000, "confirmed", "reused", event=event)
     record(guest, 120000, "confirmed", "duplicate", event=event)
+    record(sale, 15000, "confirmed", "reused", part=part, event=event)
     sql += """SET LOCAL ROLE club_payments;
-    SELECT count(*) AS affected FROM club.payment_order o
+    SELECT count(*) FILTER (WHERE c.reason='reused' AND c.operation='sale') AS affected,
+           count(*) FILTER (WHERE c.reason='reused' AND c.operation='refund'
+                            AND c.amount=15000 AND c.status='unknown') AS affected_return,
+           count(*) FILTER (WHERE c.reason IS NULL AND c.operation='refund'
+                            AND c.amount=35001 AND c.status='confirmed') AS clean_return FROM club.payment_order o
     CROSS JOIN LATERAL club.order_cash(1,1,o.kind,o.entry_id,o.item_id) c
-    WHERE o.tenant=1 AND o.venue=1 AND c.reason='reused' AND c.operation='sale';
+    WHERE o.tenant=1 AND o.venue=1;
     RESET ROLE;
     ROLLBACK TO reused;
     """
@@ -93,7 +100,8 @@ def simulate(folder, clean):
     sql += "SELECT count(*) AS stored FROM club.cash_event; COMMIT;"
     output = offline(folder, clean, sql.encode())
     require(re.findall(rb'verdict = "([a-z]+)"', output) == decisions and b'stored = "10"' in output
-            and b'affected = "2"' in output,
+            and b'affected = "2"' in output and b'affected_return = "1"' in output
+            and b'clean_return = "1"' in output,
             "Cash decision, duplicate or rollback changed")
 
 

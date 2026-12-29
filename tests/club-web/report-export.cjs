@@ -27,9 +27,9 @@ async function deferredReports(page) {
     };
     window.fetch = (url,options) => {
       if (url !== "/club/reports/data") return original(url,options);
-      const {actor,date,after,issueNumber} = JSON.parse(options.body);
+      const {actor,date,start,cashNumber,after,issueNumber} = JSON.parse(options.body);
       return new Promise(resolve => {
-        window.reportReads.push({actor,date,after,issueNumber,signal:options.signal,resolve});
+        window.reportReads.push({actor,date,start,cashNumber,after,issueNumber,signal:options.signal,resolve});
       });
     };
   });
@@ -249,6 +249,73 @@ async function checkCash(page, report) {
   console.log("Cash UI: keyboard, retry, partial refund, stale response, denied read and focus OK");
 }
 
+async function checkCashPair(page, report) {
+  const first = report.rows[0];
+  const second = {...first, number:"MG-0002", start:"11:00", price:80123};
+  const pair = {...report, rows:[first,second], total:{...report.total,collected:200123,net:200123},
+    csv:report.csv+"MG-0002;"+second.date+";11:00;80123;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
+  await page.route("**/club/reports/data", route => route.fulfill({json:pair}), {times:1});
+  await button(page,"Обновить").press("Enter");
+  const table = page.locator("[data-club-report=finance]");
+  const panel = row => table.locator("tbody").filter({has:page.getByText("№ "+row.number,{exact:true})})
+    .locator("td[colspan]");
+  const toggle = row => button(page,"Чеки по записи "+row.number);
+  const a = panel(first), b = panel(second);
+  const focus = b.locator("[aria-live]");
+  const money = new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB",
+    minimumFractionDigits:0,maximumFractionDigits:2});
+  const amount = n => money.format(n/100);
+  const result = ({number,date,start,price},refund=0) => ({
+    actor:"finance",number,date,start,price,payment:"paid",matched:true,
+    documents:[{kind:"sale",amount:price,status:"confirmed",reason:null},
+      ...(refund ? [{kind:"refund",amount:refund,status:"unknown",reason:null}] : [])],
+    total:{sale:price,refunds:refund,verifiedSale:price,verifiedRefunds:0},
+  });
+  const reads = () => page.evaluate(() => window.reportReads.map(r => [r.actor,r.date,r.start,r.cashNumber]));
+  const key = row => ["finance",row.date,row.start,row.number];
+  async function checkSecond() {
+    await expect(b.locator("ol")).toHaveAccessibleName("Чеки по записи "+second.number);
+    await expect(b.locator("li")).toHaveCount(1);
+    await expect(b.locator("div > strong")).toHaveText(amount(80123)+" из "+amount(80123));
+    await expect(b).not.toContainText(amount(120000));
+    await expect(focus).toBeFocused();
+  }
+  await expect(toggle(second)).toBeVisible();
+  const {reply,restore} = await deferredReports(page);
+  try {
+    await toggle(first).press("Enter");
+    await expect(a).toHaveText("Загружаем чеки…");
+    await expect(toggle(first)).toBeFocused();
+    await expect.poll(reads).toEqual([key(first)]);
+    await page.keyboard.press("Tab");
+    await expect(toggle(second)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(reads).toEqual([key(first),key(second)]);
+    await reply(1,null);
+    await expect(focus).toHaveText("Не удалось загрузить чеки.");
+    await expect(a).toHaveText("Загружаем чеки…");
+    await expect(toggle(second)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(b.getByRole("button",{name:/Повторить/})).toBeFocused();
+    await page.keyboard.press("Enter");
+    const expected = [key(first),key(second),key(second)];
+    await expect.poll(reads).toEqual(expected);
+    await expect(focus).toBeFocused();
+    await reply(2,result(second));
+    await checkSecond();
+    await expect(a.locator("li")).toHaveCount(0);
+    await reply(0,result(first,35001));
+    await expect(a.locator("li")).toHaveCount(2);
+    await expect(a.locator("li").last()).toContainText("Результат неизвестен");
+    await expect(a.locator("div > strong")).toHaveText([
+      amount(120000)+" из "+amount(120000),amount(0)+" из "+amount(35001)]);
+    await checkSecond();
+    for (const row of [first,second]) await expect(toggle(row)).toHaveAttribute("aria-expanded","true");
+    assert.deepEqual(await reads(),expected);
+  } finally { await restore(); }
+  console.log("Cash pair: three reads, second panel retried first, separate totals and keyboard focus OK");
+}
+
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
   try {
@@ -360,6 +427,7 @@ async function scenario(engine, width) {
       csv:original.csv+"MG-0001;"+date+";10:00;120000;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
     await checkPages(page, original, changed, files);
     await checkCash(page, changed);
+    await checkCashPair(page, changed);
     assert.equal(files.length,0);
     // Load the reasons as an independent snapshot. A partial response must
     // remove both the old rows and the ability to save an unrelated CSV.

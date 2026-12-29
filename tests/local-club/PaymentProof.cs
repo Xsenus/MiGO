@@ -155,7 +155,48 @@ internal static class PaymentProof
             SELECT state='confirmed' AND (SELECT count(*)=2 FROM club.payment_issue WHERE tenant=2)
             FROM club.payment_order WHERE tenant=2
             ""","terminal status changed after conflicting callback");
+        // The first and the late payment belong to different clubs with the
+        // same order identifier. Neither acknowledgement can settle the
+        // neighbour's receipt or allow cash input for the declined venue.
+        async Task<string> Cash(int tenant, int venue, Guid receipt, string outcome)
+        {
+            await using var c = await source.OpenConnectionAsync();
+            await using var tx = await c.BeginTransactionAsync();
+            await Sql(c,"SET LOCAL ROLE club_payment_input");
+            await using var scope = new NpgsqlCommand(
+                "SELECT set_config('club.tenant',$1,true),set_config('club.venue',$2,true)",c);
+            scope.Parameters.AddWithValue(tenant.ToString());
+            scope.Parameters.AddWithValue(venue.ToString());
+            await scope.ExecuteNonQueryAsync();
+            await using var cmd = new NpgsqlCommand("""
+                SELECT club.record_cash_event($1,$2,'training',$3,$4,'sale',$4,$5,120000,'RUB',$6)
+                """,c);
+            foreach (var value in new object[] {tenant,venue,$"club-{tenant}-{venue}",order,receipt,outcome})
+                cmd.Parameters.AddWithValue(value);
+            string result = (string)(await cmd.ExecuteScalarAsync())!;
+            await tx.CommitAsync();
+            return result;
+        }
+
+        var receiptId = Guid.NewGuid();
+        Require(await Cash(1,2,receiptId,"confirmed")=="denied","cash on declined order");
+        var deliveries = await Task.WhenAll(Enumerable.Range(0,8).Select(_ => Cash(1,1,receiptId,"confirmed")));
+        Require(deliveries.Count(r=>r=="applied")==1 && deliveries.Count(r=>r=="duplicate")==7,
+            "cash replay race");
+        Require(await Cash(2,1,receiptId,"unknown")=="applied","late cash merchant isolation");
+        var finals = await Task.WhenAll(Cash(2,1,Guid.NewGuid(),"confirmed"),Cash(2,1,Guid.NewGuid(),"declined"));
+        Require(finals.Count(r=>r=="applied")==1 && finals.Count(r=>r=="conflict")==1,"competing cash outcomes");
+        await Expect("""
+            SELECT count(*)=4 AND count(*) FILTER(WHERE tenant=1 AND venue=1 AND decision='applied'
+                AND outcome='confirmed')=1
+              AND count(*) FILTER(WHERE tenant=2 AND venue=1 AND decision='applied' AND outcome<>'unknown')=1
+              AND count(*) FILTER(WHERE tenant=2 AND venue=1 AND decision='conflict')=1
+              AND count(*) FILTER(WHERE tenant=2 AND venue=1 AND outcome='unknown')=1
+            FROM club.cash_event
+            ""","cash evidence after concurrency");
+        Console.WriteLine("Cash race: eight deliveries, one sale, competing late outcomes, two clubs and declined venue OK.");
         await Sql(init,"""
+            DELETE FROM club.cash_event;
             DELETE FROM club.refund_event; DELETE FROM club.refund_part;
             DELETE FROM club.payment_issue; DELETE FROM club.payment_event; DELETE FROM club.payment_order;
             DELETE FROM club.outbox; DELETE FROM club.receipt; DELETE FROM club.entry;
