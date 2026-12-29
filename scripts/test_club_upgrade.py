@@ -200,6 +200,42 @@ class UpgradeTests(unittest.TestCase):
             self.assertFalse(self.dest.exists())
             self.assertFalse(list(self.root.glob(".migo-copy-*")))
 
+    def test_finance_pair_only_on_a_same_format_copy(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, finance_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "finance_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, finance_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, finance_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"BEGIN;\n", b"COMMIT;\n", b";\n\n", b"CREATE OR REPLACE FUNCTION club.reconciliation(",
+                              b"CREATE OR REPLACE FUNCTION club.simulate_refunds("):
+                    self.assertEqual(block.count(token), 1)
+                self.assertEqual(block.count(b"CREATE OR REPLACE FUNCTION"), 2)
+                for verb in (b"CREATE TABLE", b"DROP ", b"GRANT ", b"REVOKE ", b"ALTER ", b"DELETE ", b"TRUNCATE ",
+                             b"-- include ", b"@reconciliation@", b"@simulate_refunds@"):
+                    self.assertNotIn(verb, block)
+                self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
+                self.assertIn(b"LEFT JOIN LATERAL", block)
+                for alias in (b"r", b"p"):
+                    self.assertIn(b"q.version)=(t,v,e.id," + alias + b".version-1)", block)
+
+    def test_finance_unsupported_source_is_distinct_from_failed_execution(self):
+        with patch.object(subprocess, "run") as process:
+            for reason, expected in ((b"Expected earlier finance pair", copy.FinanceCopyRefused),
+                                     (b"Finance projection mismatch", ValueError)):
+                process.return_value = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason)
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, finance_format=3)
+                self.assertIs(type(error.exception), expected)
+
     def test_existing_coach_projection_only_on_a_copy(self):
         for version in (2, 4, 6):
             with self.assertRaises(ValueError):

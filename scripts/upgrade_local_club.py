@@ -19,6 +19,10 @@ from run_local_club import ROOT, clean_environment, run
 SQL = ROOT / "infra/local-club"
 
 
+class FinanceCopyRefused(ValueError):
+    """The source must match one of the known report and refund pairs."""
+
+
 class CoachCopyRefused(ValueError):
     """A known source or quote mismatch, without exposing SQL or customer details."""
 
@@ -83,9 +87,9 @@ def check_settings(db):
 
 
 def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
-          staff_format=None, pay_format=None, statement_format=None, history_format=None):
+          staff_format=None, pay_format=None, statement_format=None, history_format=None, finance_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
-                             5 if recovery else None, 5 if login_settings else None) if v is not None]
+                             finance_format, 5 if recovery else None, 5 if login_settings else None) if v is not None]
     if additions:
         if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
             raise ValueError("Use one same-format option alone for LocalClub 3 or 5")
@@ -112,10 +116,30 @@ def statement_upgrade():
     return sql.replace("@projection@", sha256(body.encode("utf-8")).hexdigest())
 
 
+def finance_upgrade():
+    sql = (SQL / "upgrade-finance.sql").read_text(encoding="utf-8")
+    for filename, name in (("reports.sql", "reconciliation"), ("notices.sql", "simulate_refunds")):
+        source = (SQL / filename).read_text(encoding="utf-8")
+        start = "CREATE FUNCTION club." + name + "("
+        if source.count(start) != 1:
+            raise ValueError("Missing finance function")
+        # Use the same SQL as a fresh club. Stop before any ownership or grant
+        # statements. Single-user input below omits all blank lines.
+        definition, end, _ = source.split(start)[1].partition("$$;")
+        if not end or definition.count("$$") != 1:
+            raise ValueError("Invalid finance function")
+        ddl = "CREATE OR REPLACE FUNCTION club." + name + "(" + definition + end
+        body = "\n".join(line for line in ddl.splitlines() if line.strip()).split("$$")[1]
+        sql = sql.replace("-- include " + name + ".sql", ddl)
+        sql = sql.replace("@" + name + "@", sha256(body.encode("utf-8")).hexdigest())
+    return sql
+
+
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None):
+            reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
+            finance_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                          staff_format, pay_format, statement_format, history_format)
+                          staff_format, pay_format, statement_format, history_format, finance_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -125,7 +149,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if history_format:
+    if finance_format:
+        sql = sql.replace("-- include channels.sql", finance_upgrade())
+    elif history_format:
         sql = sql.replace("-- include channels.sql", resource("upgrade-staff-history.sql"))
         sql = sql.replace("-- include staff-history.sql", resource("staff-history.sql"))
     elif statement_format:
@@ -173,6 +199,8 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if finance_format and b"Expected earlier finance pair" in (result.stderr or b""):
+            raise FinanceCopyRefused("Expected an earlier finance pair. No copy created.")
         if statement_format and b"Expected earlier coach projection" in (result.stderr or b""):
             raise CoachCopyRefused("Expected the earlier coach projection. No copy created.")
         if pay_format and b"Missing or inconsistent historical coach quote" in (result.stderr or b""):
@@ -186,14 +214,15 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
 
 
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
-            reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None):
+            reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
+            finance_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
         start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                              staff_format, pay_format, statement_format, history_format)
+                              staff_format, pay_format, statement_format, history_format, finance_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -210,7 +239,8 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             extra = migrate(db, state["CLUB_INSTALLATION"], clean, channels=channels, accounts=accounts,
                             login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
                             recovery=recovery, staff_format=staff_format, pay_format=pay_format,
-                            statement_format=statement_format, history_format=history_format)
+                            statement_format=statement_format, history_format=history_format,
+                            finance_format=finance_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -262,19 +292,22 @@ if __name__ == "__main__":
                         help="Add empty coach rules and journal on a stopped copy with tariff history. Use alone.")
     parser.add_argument("--coach-statement", type=int, choices=(3, 5),
                         help="Refresh the earlier coach projection on a stopped copy. Keep the journal. Use alone.")
+    parser.add_argument("--finance", type=int, choices=(3, 5),
+                        help="Refresh booking reconciliation and simulated refunds on a stopped copy. Use alone.")
     options = parser.parse_args()
     flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
                  login_settings=options.login_settings, device_format=options.staff_devices,
                  reissue_format=options.staff_reissue, recovery=options.channel_recovery,
                  staff_format=options.complete_staff, pay_format=options.coach_pay,
-                 statement_format=options.coach_statement, history_format=options.staff_history)
+                 statement_format=options.coach_statement, history_format=options.staff_history,
+                 finance_format=options.finance)
     try:
         version, _ = route(**flags)
     except ValueError as error:
         parser.error(str(error))
     try:
         result = upgrade(options.source, options.destination, **flags)
-    except CoachCopyRefused as error:
+    except (CoachCopyRefused, FinanceCopyRefused) as error:
         raise SystemExit(str(error)) from None
     except StaffAlreadyCurrent:
         raise SystemExit("Staff modules are up to date for this format. No copy created.") from None

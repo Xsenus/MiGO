@@ -1,4 +1,5 @@
 """LocalClub finance timing. Only runs on a newly generated, disposable PostgreSQL 18 cluster."""
+import argparse
 from pathlib import Path
 import re
 from statistics import median
@@ -41,6 +42,36 @@ ANALYZE club.payment_event;
 SELECT count(*) AS all_orders FROM club.payment_order;
 COMMIT;"""
 
+# Evolve only the anonymous benchmark created by SEED. No background worker
+# runs in single-user mode, so pending and confirmed refunds stay distinct.
+MIXED = b"""BEGIN;
+DO $$ DECLARE site record;
+BEGIN
+  FOR site IN SELECT tenant,venue FROM club.access WHERE actor='player' LOOP
+    PERFORM set_config('club.tenant',site.tenant::text,true),set_config('club.venue',site.venue::text,true),
+        set_config('club.actor','player',true);
+    UPDATE club.entry SET status=CASE WHEN number%4=1 THEN 'attended' ELSE 'cancelled' END,
+        payment=CASE WHEN number%4=1 THEN 'paid' ELSE 'requested' END,version=3
+      WHERE tenant=site.tenant AND venue=site.venue AND number%4<>0;
+    INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+    SELECT e.tenant,e.venue,CASE WHEN e.status='attended' THEN 'admin' ELSE 'player' END,
+        gen_random_uuid(),decode(repeat('00',32),'hex'),
+        CASE WHEN e.status='attended' THEN 'attend' ELSE 'cancel' END,e.id,e.version,to_jsonb(e)
+    FROM club.entry e WHERE e.tenant=site.tenant AND e.venue=site.venue AND e.version=3;
+    INSERT INTO club.refund_ack(tenant,venue,entry_id,version,customer,amount,currency,provider)
+    SELECT tenant,venue,id,version,customer,price,currency,provider
+    FROM club.entry WHERE tenant=site.tenant AND venue=site.venue AND number%4=3;
+  END LOOP;
+END $$;
+ANALYZE club.receipt;
+ANALYZE club.entry;
+ANALYZE club.payment_order;
+ANALYZE club.refund_ack;
+ANALYZE club.refund_part;
+ANALYZE club.refund_event;
+SELECT count(*) AS all_refunds FROM club.refund_ack;
+COMMIT;"""
+
 # Run in the database with the application's role. No network or CSV overhead in the samples.
 MEASURE = b"""BEGIN READ ONLY;
 SET LOCAL ROLE club_runtime;
@@ -53,7 +84,11 @@ BEGIN
     FOR i IN 1..110 LOOP
         started := clock_timestamp();
         SELECT count(*)=252 AND count(DISTINCT ref)=252 AND
-               count(*) FILTER(WHERE matched AND payment_state='paid' AND amount=120000)=252 INTO ok
+               bool_and(matched AND amount=120000) AND
+               count(*) FILTER(WHERE state='confirmed' AND payment_state='paid')=@confirmed@ AND
+               count(*) FILTER(WHERE state='attended' AND payment_state='paid')=@other@ AND
+               count(*) FILTER(WHERE state='cancelled' AND payment_state='requested')=@other@ AND
+               count(*) FILTER(WHERE state='cancelled' AND payment_state='refunded')=@other@ INTO ok
         FROM club.reconciliation(1,1,'2044-02-01 02:00Z','2044-02-08 02:00Z');
         IF ok IS NOT TRUE THEN RAISE EXCEPTION 'Wrong report count'; END IF;
         IF i>10 THEN
@@ -68,7 +103,11 @@ SELECT * FROM club.reconciliation(1,1,'2044-02-01 02:00Z','2044-02-08 02:00Z');
 COMMIT;"""
 
 
-def check():
+def measurement(mixed):
+    return MEASURE.replace(b"@confirmed@", b"63" if mixed else b"252").replace(b"@other@", b"63" if mixed else b"0")
+
+
+def check(mixed=False):
     clean = clean_environment()
     if not subprocess.check_output(["initdb", "--version"], env=clean).startswith(b"initdb (PostgreSQL) 18."):
         raise SystemExit("PostgreSQL 18 required")
@@ -79,8 +118,11 @@ def check():
         run(options, clean, root)
         if b'all_orders = "756"' not in offline(root, clean, SEED):
             raise AssertionError("Expected 3 x 252 paid orders")
+        if mixed and b'all_refunds = "189"' not in offline(root, clean, MIXED):
+            raise AssertionError("Expected 3 x 63 confirmed refunds")
+        print("Profile: " + ("confirmed, attended, requested, refunded" if mixed else "paid"))
         for trial in range(1, 4):
-            result = offline(root, clean, MEASURE)
+            result = offline(root, clean, measurement(mixed))
             sample, = re.findall(rb'times_us = "([0-9,]+)"', result)
             values = sorted(int(t) / 1000 for t in sample.split(b","))
             if len(values) != 100:
@@ -92,4 +134,6 @@ def check():
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--mixed", action="store_true", help="Include visits and both stages of cancellation.")
+    check(parser.parse_args().mixed)
