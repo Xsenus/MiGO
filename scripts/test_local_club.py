@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -122,6 +123,33 @@ class StaffLinkTests(unittest.TestCase):
             self.assertFalse(runner.confirm_links([], False))
             self.assertTrue(runner.confirm_links([], False))
             self.assertTrue(runner.confirm_links([], True))
+
+
+class FinancePressureTests(unittest.TestCase):
+    def test_isolated_pressure_mode_only(self):
+        with TemporaryDirectory() as work, patch.object(runner.subprocess, "run") as process, \
+                patch.object(runner, "port", return_value=12345):
+            root = Path(work).resolve()
+            for mode, flags, options in (
+                    ("other", {}, {}),
+                    ("quiet", {}, {"state": {}}),
+                    ("quiet", {"database_only": False}, {}),
+                    ("export", {"staff_codes": root / "staff"}, {}),
+                    ("bounded", {"state_dir": root}, {}),
+                    ("export", {"channel_links": True}, {}),
+                    ("quiet", {}, {"report_limit": True}),
+                    ("bounded", {}, {"tariff_sites": True})):
+                args = SimpleNamespace(**dict({"database_only": True, "staff_codes": None,
+                                               "append_staff": None}, **flags))
+                with self.subTest(mode=mode, flags=flags, options=options), self.assertRaisesRegex(
+                        ValueError, "new disposable database"):
+                    runner.run(args, {}, root, finance_pressure=mode, **options)
+            self.assertFalse((root / "data").exists())
+            (root / "data").mkdir()
+            args = SimpleNamespace(database_only=True, staff_codes=None, append_staff=None)
+            with self.assertRaisesRegex(ValueError, "new disposable database"):
+                runner.run(args, {}, root, finance_pressure="export")
+            process.assert_not_called()
 
 
 class LocalReadinessTests(unittest.TestCase):

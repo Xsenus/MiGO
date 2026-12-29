@@ -177,7 +177,7 @@ def web_server(base, mode, settings, key, api_port, web_port, url):
 
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
         cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False, recovery_fixture=None,
-        recovery_restart=None):
+        recovery_restart=None, finance_pressure=None):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -195,6 +195,12 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
     if not state and getattr(args, "channel_links", False):
         private.update({name: secrets.token_hex(32) for name in CHANNEL_PASSWORDS})
         private["CLUB_FORMAT"] = CHANNEL_FORMAT
+    if finance_pressure is not None and (
+            finance_pressure not in ("quiet", "export", "bounded") or not args.database_only or state is not None
+            or staff or adding or getattr(args, "channel_links", False) or db.exists()
+            or getattr(args, "state_dir", None) or directory_checks or report_limit or tariffs or tariff_sites
+            or cutover or verify or verify_upgrade or recovery_fixture or recovery_restart):
+        raise ValueError("Finance pressure requires a new disposable database only")
     if recovery_restart is not None:
         if (state is None or recovery_fixture is not None or not verify or verify_upgrade or adding
                 or private["CLUB_FORMAT"] != CHANNEL_FORMAT or getattr(args, "state_dir", None)
@@ -247,6 +253,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         if adding:
             # Write once before activation, so interruption cannot commit an inaccessible account.
             credentials(args.staff_codes, roster, codes, f"http://{HOST}:{args.port}/club/staff", True)
+        if finance_pressure is not None:
+            setup.extend(["--finance-pressure", finance_pressure])
         if tariff_sites:
             setup.append("--tariff-sites")
         if report_limit:

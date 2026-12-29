@@ -284,6 +284,40 @@ settings.Password = password;
 settings.Pooling = true;
 settings.MaxPoolSize = 1;
 await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
+async Task ConfigureDispatch()
+{
+    await InstallInbox(init);
+    await using (var setDispatch = new NpgsqlCommand("SELECT set_config('club.worker_pass',$1,false)",init))
+    {
+        setDispatch.Parameters.AddWithValue(Required("CLUB_WORKER_PASSWORD"));
+        await setDispatch.ExecuteNonQueryAsync();
+    }
+    await Run(init,"""
+        DO $$ BEGIN
+          EXECUTE format('ALTER ROLE club_dispatch PASSWORD %L',current_setting('club.worker_pass'));
+        END $$;
+        """);
+}
+
+if (args is ["--finance-pressure", "quiet" or "export" or "bounded"])
+{
+    if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null)
+        throw new InvalidOperationException("Expected a disposable club");
+    foreach (var resource in new[] { "finance-read.sql", "finance-states.sql" })
+    {
+        using var sql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)!);
+        await Run(init,await sql.ReadToEndAsync());
+    }
+    await ConfigureDispatch();
+    var reportPool = new NpgsqlConnectionStringBuilder(settings.ConnectionString) { MaxPoolSize=4 };
+    var noticePool = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+        { Username="club_dispatch",Password=Required("CLUB_WORKER_PASSWORD"),MaxPoolSize=1 };
+    await using var shared = NpgsqlDataSource.Create(reportPool.ConnectionString);
+    await using var notices = NpgsqlDataSource.Create(noticePool.ConnectionString);
+    await FinancePressure.Run(shared,notices,init,args[1]);
+    return;
+}
+
 if (args is ["--tariff-sites"])
 {
     await using var revoker = new NpgsqlConnection(bootstrapSettings.ConnectionString);
@@ -716,17 +750,7 @@ await Probe(1,1,"player",0);
 Console.WriteLine("Private PG18: roles, two clubs, branch, revoke and pooled connection after commit, rollback and error OK.");
 
 // No background process runs during bootstrap. Simulate crashes on both sides of the inbox commit.
-await InstallInbox(init);
-await using (var setDispatch = new NpgsqlCommand("SELECT set_config('club.worker_pass',$1,false)",init))
-{
-    setDispatch.Parameters.AddWithValue(Required("CLUB_WORKER_PASSWORD"));
-    await setDispatch.ExecuteNonQueryAsync();
-}
-await Run(init,"""
-    DO $$ BEGIN
-      EXECUTE format('ALTER ROLE club_dispatch PASSWORD %L',current_setting('club.worker_pass'));
-    END $$;
-    """);
+await ConfigureDispatch();
 var worker = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
     { Username="club_dispatch",Password=Required("CLUB_WORKER_PASSWORD"),MaxPoolSize=3 };
 await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
