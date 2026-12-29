@@ -135,12 +135,16 @@ GRANT SELECT(tenant,venue,game_id,seat_id,actor,request_id,amount,action,revisio
 GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON club.game_refund TO club_reports;
 
 -- Private input for both reports. Only club_reports can execute it.
+-- Extract game-wide facts before expanding the roster. A long history of
+-- joins and releases must not decompress the full document for each seat.
 CREATE FUNCTION club.seat_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz, after_ref bigint DEFAULT 0, after_seat bigint DEFAULT 0, whole_period boolean DEFAULT false)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
               matched boolean, provider text, seat_no bigint, reason text, entry_key uuid, item_key uuid)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
-    WITH games AS (
-        SELECT e.number,g.id,g.starts,g.roster,e.status FROM club.game g JOIN club.entry e
+    WITH games AS MATERIALIZED (
+        SELECT e.number,g.id,g.starts,g.roster,e.status,
+               g.roster->'Terms' AS terms,g.roster->>'Phase' AS phase
+        FROM club.game g JOIN club.entry e
           ON (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
         WHERE club.actor() IN ('owner','finance') AND g.tenant=t AND g.venue=v AND e.customer='openplay'
             AND g.starts>=first_slot AND g.starts<until_slot AND until_slot<=first_slot+interval '168 hours'
@@ -175,7 +179,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
         CASE WHEN h.item->>'State'='confirmed' THEN 'confirmed' ELSE 'cancelled' END,
         CASE WHEN h.settled AND h.released AND h.customer=h.actor AND h.request_amount=h.amount
                AND h.item @> jsonb_build_object('State','refund_requested','Actor',h.actor,'Amount',h.amount)
-               AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount) THEN 'refunded'
+               AND g.terms @> jsonb_build_object('Fee',h.amount) THEN 'refunded'
              WHEN h.request_amount IS NOT NULL THEN 'requested'
              WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
         diagnosis.reason IS NULL, h.provider,
@@ -187,8 +191,8 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
             WHEN h.item IS NULL THEN 'seat_roster'
             WHEN h.amount IS NULL THEN 'seat_log'
             WHEN (h.item @> jsonb_build_object('Amount',h.amount,'Actor',h.actor)
-                AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount)) IS NOT TRUE THEN 'seat_details'
-            WHEN ((g.status='cancelled')=(g.roster->>'Phase'='cancelled')) IS NOT TRUE THEN 'game_phase'
+                AND g.terms @> jsonb_build_object('Fee',h.amount)) IS NOT TRUE THEN 'seat_details'
+            WHEN ((g.status='cancelled')=(g.phase='cancelled')) IS NOT TRUE THEN 'game_phase'
             WHEN (CASE h.item->>'State'
                 WHEN 'confirmed' THEN g.status='confirmed' AND h.request_amount IS NULL
                 WHEN 'cancelled' THEN h.amount=0 AND h.request_amount IS NULL

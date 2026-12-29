@@ -251,6 +251,50 @@ class UpgradeTests(unittest.TestCase):
                 self.assertIn(b"FROM club.complete_review(", compare)
                 self.assertIn(b"Owner totals changed", compare)
 
+    def test_seat_update_preserves_signatures_and_rejects_mixed_paths(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, seat_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                     "summary_format", "legacy_format", "journal_format", "page_format", "complete_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "seat_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, seat_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, seat_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"DO $seats$", b"CREATE OR REPLACE FUNCTION club.%I(", b"SET LOCAL ROLE club_reports;",
+                              b"RESET ROLE;", b"Seat rows changed", b"Seat report metadata changed", b"COMMIT;"):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertEqual(block.count(b"g.roster->'Terms' AS terms"), 4)
+                self.assertEqual(block.count(b"g.roster->>'Phase' AS phase"), 4)
+                for token in (b"GRANT ", b"REVOKE ", b"DROP ", b"ALTER ", b"CREATE INDEX ", b"-- include ",
+                              b"@before_legacy@", b"@after_legacy@", b"EXECUTE item.", b"EXECUTE p.prosrc"):
+                    self.assertNotIn(token, block)
+                self.assertLess(block.index(b"Seat rows changed"), block.index(b"COMMIT;"))
+
+    def test_seat_update_only_accepts_known_inputs(self):
+        from hashlib import sha256
+        source = (copy.SQL / "play.sql").read_text(encoding="utf-8")
+        definition = copy.report_definition(source, "seat_review_rows", paged=True)
+        old = copy.previous_seat_input(definition)
+        self.assertEqual(sha256(old.split("$$")[1].encode("utf-8")).hexdigest(),
+                         "7260dc7ebf5531f2b855bf9ec2cd487abb9dfed0d84775e9ac36e41830ca9a0a")
+        self.assertEqual(copy.seat_game_facts(old, previous=False), definition)
+        with self.assertRaises(ValueError):
+            copy.previous_seat_input(definition.replace("g.terms @>", "g.roster->'Terms' @>", 1))
+        for message, expected in ((b"Expected earlier seat reports", copy.SeatCopyRefused),
+                                  (b"Seat rows changed", copy.SeatRowsChanged), (b"Seat report metadata changed", ValueError)):
+            with self.subTest(message=message), patch.object(subprocess, "run") as process:
+                process.return_value = subprocess.CompletedProcess([], 0, stdout=b"", stderr=message)
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, seat_format=5)
+                self.assertIs(type(error.exception), expected)
+
     def test_complete_summary_preserves_existing_pages_and_is_a_separate_route(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

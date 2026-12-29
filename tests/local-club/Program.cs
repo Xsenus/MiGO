@@ -692,6 +692,8 @@ await using (var c = await pool.OpenConnectionAsync())
         await Check(init,"SELECT NOT matched AND reason='order_details'" + statements,true);
         await Run(init,"UPDATE club.game SET roster=roster-'Phase' WHERE tenant=1 AND venue=1");
         await Check(init,"SELECT NOT matched AND reason='game_phase'" + statements,true);
+        await Run(init,"UPDATE club.game SET roster=roster-'Terms' WHERE tenant=1 AND venue=1");
+        await Check(init,"SELECT NOT matched AND reason='seat_details'" + statements,true);
         await swap.RollbackAsync();
     }
     await Check(c,"SELECT count(*)::int" + statements.Replace("(1,1,", "(2,1,"),0);

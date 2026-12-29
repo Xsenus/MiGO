@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import run_local_club as launcher
 import upgrade_local_club as copy
-from check_club_discrepancies import EXTRA, check_page_boundary, read_pages, seed_pages
+from check_club_discrepancies import EXTRA, check_page_boundary, read_pages, seed_pages, verify_seat_copy
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
 from check_club_upgrade import credentials, snapshot
@@ -104,6 +104,8 @@ def large(old, clean, source, prior):
     require(copy.upgrade(journal_source, target, **flags) == 5, "Format changed")
     require(expected == evidence(target, clean, EXTRA), "Facts changed")
     read_pages(target, clean, codes)
+    # Check the earlier four-argument projection (and any separate journal input).
+    verify_seat_copy(target, clean, 5, codes)
     if not prior:
         # Keep the entire first page correct. Change a later seat, skip a
         # continuation or corrupt one boundary and require rollback each time.

@@ -270,12 +270,17 @@ FROM club.payment_order WHERE (tenant,venue)=(1,1);
     require(before == evidence(folder, clean, EXTRA), "Hourly reads changed evidence")
 
 
-def seed_pages(folder, clean):
-    # 502 equal-time bookings and 501 historical seats per game. Page cuts
-    # inside bookings, inside a game and across the two projections.
+def seed_pages(folder, clean, *, bookings=502, seats=501):
+    # Default cuts inside bookings, inside a game and across the two projections.
+    require(type(bookings) is int and type(seats) is int and bookings > 1 and seats > 1, "Invalid report volume")
     seed = (ROOT / "tests/local-club/report-limit.sql").read_text(encoding="utf-8")
-    seed = seed.replace("anchor + 1 + time", "anchor + time").replace("THEN 250 ELSE 1", "THEN 502 ELSE 1")
-    seed = seed.replace("166", "1002").replace("83", "501")
+    for marker, replacement in (
+        ("anchor + 1 + time", "anchor + time"), ("THEN 250 ELSE 1", f"THEN {bookings} ELSE 1"),
+        ("court,false,166,", f"court,false,{2 * seats},"), ("generate_series(1,166) v", f"generate_series(1,{2 * seats}) v"),
+        ("WHEN n=83 THEN", f"WHEN n={seats} THEN"), ("generate_series(1,83) n", f"generate_series(1,{seats}) n"),
+    ):
+        require(seed.count(marker) == 1, "Report fixture changed")
+        seed = seed.replace(marker, replacement)
     offline(folder, clean, "\n".join(line for line in seed.splitlines() if line.strip()).encode() + DIVERGENCE)
 
 
@@ -390,6 +395,24 @@ def check_page_boundary(source):
     print("Finance page copy: altered row 1001 and incorrect owner count refused before publication.")
 
 
+def verify_seat_copy(source, clean, version, codes):
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import SeatCopyRefused
+
+    before = evidence(source, clean, EXTRA)
+    frozen = snapshot(source)
+    target = source.with_suffix(".faster")
+    flags = dict(seat_format=version)
+    require(upgrade(source, target, **flags) == version, "Seat format changed")
+    require(reopen(target) == reopen(source), "Settings changed")
+    refuse(target, flags, failure=SeatCopyRefused)
+    read_pages(target, clean, codes)
+    require(evidence(target, clean, EXTRA) == before, "Seat copy changed evidence")
+    require(snapshot(source) == frozen, "Seat copy changed source files")
+    print(f"Seat report copy: format {version}, 2005 operations, 18 tables, CSV, repeat and source files OK.", flush=True)
+
+
 def check_prior_pages(folder, clean, codes):
     # Reconstruct the signatures from 63d79d2 on disposable data only.
     from shutil import copytree
@@ -412,6 +435,9 @@ def check_prior_pages(folder, clean, codes):
         require(upgrade(source, target, **flags) == 5, "Summary format changed")
         refuse(target, flags, failure=PageCopyRefused)
         require(before == evidence(target, clean, EXTRA), "Summary copy changed evidence")
+        # A saved six-argument finance input survives the summary upgrade.
+        # Verify the separate performance upgrade also handles this mixed case.
+        verify_seat_copy(target, clean, 5, codes)
         read_pages(target, clean, codes)
         require(snapshot(source) == files, "Summary copy changed source files")
         # A different page definition or grant must never be treated as compatible.
