@@ -270,6 +270,79 @@ FROM club.payment_order WHERE (tenant,venue)=(1,1);
     require(before == evidence(folder, clean, EXTRA), "Hourly reads changed evidence")
 
 
+def page_checks(folder, clean):
+    # 502 equal-time bookings and 501 historical seats per game. Page cuts
+    # inside bookings, inside a game and across the two projections.
+    run(folder, clean, lambda *_: None, version=5)
+    seed = (ROOT / "tests/local-club/report-limit.sql").read_text(encoding="utf-8")
+    seed = seed.replace("anchor + 1 + time", "anchor + time").replace("THEN 250 ELSE 1", "THEN 502 ELSE 1")
+    seed = seed.replace("166", "1002").replace("83", "501")
+    offline(folder, clean, "\n".join(line for line in seed.splitlines() if line.strip()).encode() + DIVERGENCE)
+    before = evidence(folder, clean, EXTRA)
+
+    def verify(port, key):
+        api = Club(port, key)
+        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        owner, finance, peer = login(0), login(6), login(7)
+        day = api.read("guest")["days"][2]
+        base = dict(actor="finance", date=day)
+        for details in (False, True):
+            query = dict(base, start="11:00", discrepanciesOnly=details)
+            prefix = day + "T11:00/"
+            for invalid in ("MG-0001", prefix+"MG-1", prefix+"MG-0000", prefix+"OP-0001-0",
+                            prefix+"MG-9223372036854775808", prefix+"OP-0001-01", prefix+"MG-0001 ",
+                            day+"T12:00/MG-0001", "2001-01-01T11:00/MG-0001", 1):
+                post("/report", dict(query, after=invalid), finance, 400)
+            for denied in (None, owner, login(2), (finance[0], peer[1])):
+                post("/report", dict(query, after=""), denied, 403)
+            post("/report", dict(query, after="", tenant=2), finance, 400)
+            post("/report", dict(query, after="", venue=2), finance, 400)
+            post("/report", dict(actor="owner", after="", discrepancySummary=details), owner, 400)
+
+        def collect(query, lengths):
+            post("/report", query, finance, 413)
+            after = ""
+            numbers = []
+            discrepancies = 0
+            for index, length in enumerate(lengths):
+                body = dict(query, after=after)
+                data = post("/report", body, finance)
+                detail = post("/report", dict(body, discrepanciesOnly=True), peer)
+                rows = data["rows"]
+                require(len(rows) == length and detail["total"]["checkedRows"] == length, "Page size")
+                refs = [row["number"] for row in rows]
+                require([line.split(";")[0] for line in data["csv"].splitlines()[1:]] == refs, "Page CSV")
+                numbers.extend(refs)
+                failures = [r["number"] for r in rows if not r["matched"]]
+                discrepancies += len(failures)
+                require(len(failures) == data["total"]["discrepancies"] == detail["total"]["discrepancies"]
+                        and failures == [r["number"] for r in detail["rows"]] and "csv" not in detail, "Page reasons")
+                last = rows[-1]
+                end = last["date"] + "T" + last["start"] + "/" + last["number"]
+                require(data["page"] == detail["page"] == dict(after=after, last=end, more=index+1<len(lengths)),
+                        "Shared boundary must include matching rows")
+                require(all(r["date"] == day and r["start"] == query.get("start", r["start"]) for r in rows),
+                        "Foreign period")
+                after = end
+            empty = post("/report", dict(query, after=after), finance)
+            require(empty["page"] == dict(after=after, last=None, more=False) and not empty["rows"], "Past last")
+            require(len(numbers) == len(set(numbers)), "Duplicate entry")
+            return numbers, discrepancies
+
+        bookings, a = collect(dict(base, start="11:00"), [500, 2])
+        seats, b = collect(dict(base, start="12:00"), [500, 500, 500, 3])
+        require((a, b) == (4, 3) and all(ref.startswith("MG-") for ref in bookings), "Missing reasons")
+        for i in range(0, len(seats), 501):
+            prefix = seats[i].rsplit("-", 1)[0]
+            require(seats[i:i+501] == [f"{prefix}-{n}" for n in range(1, 502)], "Renumbered seats")
+        for query in (base, dict(actor="finance")):
+            require(collect(query, [500]*4 + [5]) == (bookings + seats, 7), "Period changed public ordering")
+        print("Finance pages: 502 bookings and 1503 seats, 7 reasons, hour/day/week, no gaps or duplicate CSV rows.")
+
+    run(folder, clean, verify)
+    require(before == evidence(folder, clean, EXTRA), "Paging changed stored facts")
+
+
 def check(legacy_root=None):
     clean = clean_environment()
     with TemporaryDirectory(prefix="migo-reasons-") as temp:
@@ -298,6 +371,10 @@ def check(legacy_root=None):
             post("/report", dict(request, actor="owner"), owner, 403)
             post("/report", dict(request, venue=2), finance, 400)
             post("/report", dict(request, action="close"), finance, 400)
+            if legacy_root:
+                for details in (False, True):
+                    result = post("/report", dict(request, after="", discrepanciesOnly=details), finance, 409)
+                    require(result == {"error": "unsupported"}, "Saved club returned an incomplete page")
             report = post("/report", dict(actor="finance"), finance)
             rows = report["rows"]
             require(len(rows) == 499 and report["total"]["discrepancies"] == 7, "Wrong initial report")
@@ -395,6 +472,7 @@ def check(legacy_root=None):
             shared_reason(folder.parent / "shared", clean)
             late_issue(folder.parent / "shared", clean)
             hourly(folder.parent / "hours", clean)
+            page_checks(folder.parent / "pages", clean)
 
 
 if __name__ == "__main__":

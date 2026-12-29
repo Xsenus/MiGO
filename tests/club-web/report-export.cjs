@@ -91,6 +91,61 @@ async function lateDayReplies(owner,first,second) {
   } finally { await owner.evaluate(() => window.restoreReports()); }
 }
 
+async function checkPages(page, original, changed) {
+  const endpoint = "**/club/reports/data";
+  const send = async (json, status=200) => page.route(endpoint, route => route.fulfill({status,json}), {times:1});
+  const save = button(page,"Скачать часть");
+  const status = page.getByRole("status");
+  const part = page.getByRole("navigation",{name:"Части отчёта",exact:true});
+  const rows = page.locator("[data-club-report=finance] tbody tr");
+  const booking = changed.rows[0];
+  const numbers = Array.from({length:501},(_,i) => "MG-"+String(i+1).padStart(4,"0"));
+  function result(items, after, more) {
+    const total = booking.price * items.length;
+    return {...changed, rows:items.map(number=>({...booking,number})),
+      total:{...changed.total,collected:total,net:total},
+      page:{after,last:booking.date+"T10:00/"+items.at(-1),more},
+      csv:original.csv+items.map(n=>changed.csv.slice(original.csv.length).replace("MG-0001",n)).join("")};
+  }
+  const first = result(numbers.slice(0,500),"",true);
+  const last = result(numbers.slice(500),first.page.last,false);
+  await send({error:"limit"},413);
+  await button(page,"Обновить").press("Enter");
+  await expect(status).toContainText("Больше 500 строк");
+  await send({...first,page:{...first.page,more:false}});
+  await button(page,"Открыть по частям").press("Enter");
+  await expect(rows).toHaveCount(500);
+  await expect(save).toBeEnabled();
+  await expect(part.getByRole("button",{name:"Следующая"})).toBeDisabled();
+  // The same 500 rows now have a successor. Review the new boundary before saving.
+  await send(first);
+  await save.press("Enter");
+  await expect(status).toContainText("нажмите «Скачать часть» ещё раз");
+  await expect(part.getByRole("button",{name:"Следующая"})).toBeEnabled();
+  await send(last);
+  await part.getByRole("button",{name:"Следующая"}).press("Enter");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("MG-0501");
+  await expect(part.getByRole("button",{name:"Следующая"})).toBeDisabled();
+  let request;
+  await page.route(endpoint, route => {
+    request = route.request().postDataJSON();
+    return route.fulfill({json:first});
+  },{times:1});
+  await save.press("Enter");
+  await expect(status).toContainText("неполны");
+  assert.deepEqual(request,{actor:"finance",date:null,after:first.page.last});
+  await expect(save).toBeDisabled();
+  await expect(rows).toHaveCount(0);
+  await send(last);
+  await button(page,"Повторить").press("Enter");
+  await expect(rows).toHaveCount(1);
+  await button(page,"Весь период").press("Enter");
+  await expect(part).toHaveCount(0);
+  await expect(button(page,"Скачать CSV")).toBeEnabled();
+  console.log("Finance pages: 500+1, cursor rechecked, wrong CSV blocked, retry and week OK");
+}
+
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
   try {
@@ -200,6 +255,8 @@ async function scenario(engine, width) {
         payment:"paid",seat:false,matched:true,provider:"local"}],
       total:{...original.total,collected:120000,net:120000},
       csv:original.csv+"MG-0001;"+date+";10:00;120000;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
+    await checkPages(page, original, changed);
+    assert.equal(files.length,0);
     // Load the reasons as an independent snapshot. A partial response must
     // remove both the old rows and the ability to save an unrelated CSV.
     const discrepancy = {...changed, rows:[{...changed.rows[0],matched:false}],

@@ -34,8 +34,36 @@
 
 .filters button { font-size: .9375rem; }
 .filters button[aria-disabled="true"] { cursor: progress; color: var(--muted); }
-.filters .export { border-color: transparent; background: var(--accent); font-weight: 700; }
+.filters .export, .offer .export { border-color: transparent; background: var(--accent); font-weight: 700; }
 .filters .export svg { flex: none; }
+
+.parts, .offer, .endParts, .partButtons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.parts, .offer {
+  padding: 16px;
+  margin-bottom: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+
+.parts > div:first-child, .offer > div { flex: 1 1 25rem; }
+.parts h2, .offer h2 { font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+.parts p, .offer p { color: var(--muted); font-size: .875rem; line-height: 1.45; }
+.parts p, .offer p { margin-top: 4px; }
+.parts button, .offer button, .endParts button { font-size: .9375rem; }
+.endParts { margin-top: 16px; justify-content: space-between; }
+.partButtons button:disabled { cursor: default; }
+@media (max-width: 40rem) {
+  .partButtons { width: 100%; }
+  .partButtons button { flex: 1; padding-inline: 6px; font-size: .875rem; }
+  .parts > button, .offer button { width: 100%; }
+}
 
 .review {
   display: flex;

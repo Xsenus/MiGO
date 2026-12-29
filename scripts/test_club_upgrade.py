@@ -11,6 +11,20 @@ import upgrade_local_club as copy
 
 
 class UpgradeTests(unittest.TestCase):
+    def test_existing_report_upgrade_scripts_keep_the_original_sql(self):
+        # Before adding opt-in pagination to fresh clubs. Hash the whole assembled
+        # SQL, including grants, old signatures and projection comparisons.
+        from hashlib import sha256
+        scripts = (copy.finance_upgrade(), copy.finance_upgrade(legacy=True),
+                   copy.owner_summary_upgrade(), copy.owner_summary_upgrade(legacy=True), copy.journal_upgrade())
+        self.assertEqual([sha256(script.encode("utf-8")).hexdigest() for script in scripts], [
+            "c5ef68ad7544ac665cc3e8ea99ea627f24985d621898c46a6592ff7cc6b159e4",
+            "db37ae8c27ef25042e929fbc8bf279d9d6050937092d638cbdc5bfba427bd957",
+            "5e9044fb3f2949cf401f94f595ac40bc22fde545f6ec51807cce58b115eaa3f2",
+            "4bd09bb670f6363c9b435baf1334e5afd7a057130191564892242741a7f9e68b",
+            "37c6949774aea585ee131562dc716ab7c976635e448ec12ee4c55dbb5cd46902",
+        ])
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

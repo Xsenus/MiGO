@@ -9,7 +9,7 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
-    bool DiscrepancySummary = false, string? Start = null);
+    bool DiscrepancySummary = false, string? Start = null, string? After = null);
 
 internal static class ClubReports
 {
@@ -41,6 +41,36 @@ internal sealed record CourtUsage(int Booked = 0, int Attended = 0, int Maintena
 
 internal sealed partial class ClubStore
 {
+    // The cursor contains only the displayed local time and public reference.
+    // Re-derive the scope and the end of the requested period for every page.
+    private sealed record FinanceCursor(DateTimeOffset Slot, long Ref, long Seat)
+    {
+        public static FinanceCursor Parse(string value, DateTimeOffset first, DateTimeOffset until)
+        {
+            if (value.Length == 0) return new(first, 0, 0);
+            if (value.Length is < 24 or > 59 || value[10] != 'T' || value[16] != '/')
+                throw new ClubFailure("invalid");
+            var slot = ClubRules.SlotTime(value[..10], value[11..16]);
+            var fields = value[17..].Split('-');
+            if (slot < first || slot >= until || fields.Length is < 2 or > 3 ||
+                !long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0)
+                throw new ClubFailure("invalid");
+            long seat = 0;
+            if (fields.Length == 3 && (!long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out seat) || seat <= 0))
+                throw new ClubFailure("invalid");
+            var canonical = seat == 0 ? ClubEntry.Reference(number)
+                : FormattableString.Invariant($"OP-{number:0000}-{seat}");
+            if (value[17..] != canonical) throw new ClubFailure("invalid");
+            return new(slot, number, seat);
+        }
+    }
+
+    private sealed record PageInfo(string After, string? Last, bool More);
+    private sealed record PagedReport(string Actor, string? Date,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Start,
+        string[] Days, PageInfo Page, object Total, object Rows,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Csv = null);
+
     internal async Task<object> Report(HttpContext http, ReportFilter filter, CancellationToken ct)
     {
         await using var c = await data.OpenConnectionAsync(ct);
@@ -64,7 +94,11 @@ internal sealed partial class ClubStore
             first = ClubRules.SlotTime(filter.Date, start);
             until = first.AddHours(1);
         }
-        var query = filter.DiscrepancySummary
+        if (owner && filter.After is not null) throw new ClubFailure("invalid");
+        var cursor = filter.After is null ? null : FinanceCursor.Parse(filter.After, first, until);
+        var query = cursor is not null
+            ? "SELECT * FROM club.finance_page(1,1,$1,$2,$3,$4,$5) ORDER BY slot,ref,seat_no LIMIT 501"
+            : filter.DiscrepancySummary
             ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
             : owner ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
             : reasonMode == ReasonMode.Journal ? """
@@ -77,8 +111,14 @@ internal sealed partial class ClubStore
                 """
             : FinanceQuery(filter.DiscrepanciesOnly);
         await using var cmd = new NpgsqlCommand(query,c);
-        cmd.Parameters.AddWithValue(first.UtcDateTime);
+        cmd.Parameters.AddWithValue((cursor?.Slot ?? first).UtcDateTime);
         cmd.Parameters.AddWithValue(until.UtcDateTime);
+        if (cursor is not null)
+        {
+            cmd.Parameters.AddWithValue(cursor.Ref);
+            cmd.Parameters.AddWithValue(cursor.Seat);
+            cmd.Parameters.AddWithValue(filter.DiscrepanciesOnly);
+        }
         object report;
         try
         {
@@ -91,9 +131,9 @@ internal sealed partial class ClubStore
                 _ => await Finance(reader, filter, days, ct)
             };
         }
-        catch (PostgresException e) when (filter.DiscrepancySummary && e.SqlState == PostgresErrorCodes.UndefinedFunction)
+        catch (PostgresException e) when ((filter.DiscrepancySummary || cursor is not null) && e.SqlState == PostgresErrorCodes.UndefinedFunction)
         {
-            // A saved installation without the summary must not report zero discrepancies.
+            // A saved installation without this projection must not report an empty result.
             throw new ClubFailure("unsupported");
         }
         await CommitWeb(tx,admission,ct);
@@ -232,18 +272,31 @@ internal sealed partial class ClubStore
         var rows = new List<Discrepancy>();
         var byReason = new SortedDictionary<string,int>(StringComparer.Ordinal);
         int checkedRows = 0;
+        string? last = null;
+        bool more = false;
         while (await reader.ReadAsync(ct))
         {
             // Apply the shared report cap before filtering, including all matching rows.
-            if (++checkedRows > 500) throw new ClubFailure("limit");
+            if (checkedRows == 500)
+            {
+                if (filter.After is null) throw new ClubFailure("limit");
+                more = true;
+                break;
+            }
+            checkedRows++;
+            if (reader.GetBoolean(5) && filter.After is null) continue;
+            var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
+            string number = ReportNumber(reader);
+            if (filter.After is not null) last = $"{ClubRules.Date(slot)}T{ClubRules.Time(slot)}/{number}";
             if (reader.GetBoolean(5)) continue;
             string reason = Cause(reader.IsDBNull(8) ? null : reader.GetString(8));
             byReason[reason] = byReason.GetValueOrDefault(reason) + 1;
-            var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
-            rows.Add(new(ReportNumber(reader), ClubRules.Date(slot), ClubRules.Time(slot), !reader.IsDBNull(7),
+            rows.Add(new(number, ClubRules.Date(slot), ClubRules.Time(slot), !reader.IsDBNull(7),
                 reader.GetString(3), reader.GetString(4), reason, Issues(reader)));
         }
         var total = new { checkedRows, discrepancies = rows.Count, byReason };
+        if (filter.After is not null)
+            return new PagedReport(filter.Actor, filter.Date, filter.Start, days, new(filter.After, last, more), total, rows);
         if (filter.Start is not null) return new { filter.Actor, filter.Date, filter.Start, days, total, rows };
         return new { filter.Actor, filter.Date, days, total, rows };
     }
@@ -254,10 +307,17 @@ internal sealed partial class ClubStore
         long collected = 0, refunded = 0, review = 0, requested = 0;
         int discrepancies = 0;
         var rows = new List<object>();
+        string? last = null;
+        bool more = false;
         var output = new StringBuilder("Номер;Дата игры;Время;Стоимость (коп.);Бронь;Оплата;Сверка;Чек;Тестовый провайдер\r\n");
         while (await reader.ReadAsync(ct))
         {
-            if (rows.Count == 500) throw new ClubFailure("limit");
+            if (rows.Count == 500)
+            {
+                if (filter.After is null) throw new ClubFailure("limit");
+                more = true;
+                break;
+            }
             bool seat = !reader.IsDBNull(7);
             var provider = reader.IsDBNull(6) ? null : reader.GetString(6);
             var route = provider switch
@@ -268,6 +328,7 @@ internal sealed partial class ClubStore
             var number = ReportNumber(reader);
             var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
             string date = ClubRules.Date(slot), start = ClubRules.Time(slot);
+            if (filter.After is not null) last = $"{date}T{start}/{number}";
             var price = reader.GetInt64(2);
             string status = reader.GetString(3), payment = reader.GetString(4);
             bool matched = reader.GetBoolean(5);
@@ -292,6 +353,8 @@ internal sealed partial class ClubStore
         }
         var total = new { collected, refunded, review, requested, net = collected - refunded, discrepancies };
         var csv = output.ToString();
+        if (filter.After is not null)
+            return new PagedReport(filter.Actor, filter.Date, filter.Start, days, new(filter.After, last, more), total, rows, csv);
         if (filter.Start is not null) return new { filter.Actor, filter.Date, filter.Start, days, total, rows, csv };
         return new { filter.Actor, filter.Date, days, total, rows, csv };
     }

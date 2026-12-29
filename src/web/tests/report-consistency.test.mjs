@@ -107,3 +107,19 @@ test("finance checks references and closed values, with an inclusive 500 row lim
   rows.push({...rows[0],number:"OP-10001-501"});
   assert.throws(()=>checkedReport({...finance,rows,total,csv},"finance",date),/inconsistent/);
 });
+
+test("only the requested page with strictly ordered public references can be saved", () => {
+  const page = {after:"",last:date+"T20:00/OP-10001-1",more:false};
+  const data = {...finance,page};
+  assert.deepEqual(checkedReport(data,"finance",date,undefined,""),data);
+  assert.throws(()=>checkedReport(data,"finance",date), /inconsistent/);
+  assert.throws(()=>checkedReport(finance,"finance",date,undefined,""), /inconsistent/);
+  for (const invalid of [{...page,more:true},{...page,last:null},{...page,after:page.last},
+    {...page,last:date+"T20:00/OP-10001-2"},{...page,last:date+"T20:00/OP-010001-1"}]) {
+    assert.throws(()=>checkedReport({...data,page:invalid},"finance",date,undefined,""), /inconsistent/);
+  }
+  assert.throws(()=>checkedReport({...data,rows:[...data.rows].reverse()},"finance",date,undefined,""), /inconsistent/);
+  const after = date+"T09:00/MG-0001";
+  assert.throws(()=>checkedReport({...data,page:{...page,after}},"finance",date,undefined,after), /inconsistent/);
+  assert.throws(()=>checkedReport({...usage,page},"owner",date), /inconsistent/);
+});

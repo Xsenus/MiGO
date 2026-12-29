@@ -1,5 +1,5 @@
 import { clubFetch } from "../contract";
-import { checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type ReasonReport } from "./consistency";
+import { checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -35,6 +35,7 @@ export type ReportData = Period & (
   | {
       actor: "finance";
       start?: string;
+      page?: PageInfo;
       total: Money;
       rows: {
         number: string;
@@ -51,25 +52,25 @@ export type ReportData = Period & (
 );
 
 async function requestReport(actor: Role, date: string | null, signal: AbortSignal,
-  mode?: "discrepanciesOnly" | "discrepancySummary", start?: string) {
+  mode?: "discrepanciesOnly" | "discrepancySummary", start?: string, after?: string) {
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(mode ? { actor, date, start, [mode]: true } : { actor, date, start }),
+    body: JSON.stringify(mode ? { actor, date, start, after, [mode]: true } : { actor, date, start, after }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
-  if (mode === "discrepancySummary" && res.status === 409) throw new Error("unsupported");
+  if ((after !== undefined || mode === "discrepancySummary") && res.status === 409) throw new Error("unsupported");
   if (!res.ok) throw new Error(res.status === 413 ? "limit" : res.status === 403 ? "denied" : "unavailable");
   return res.json();
 }
 
-export async function loadReport(actor: Role, date: string | null, signal: AbortSignal, start?: string): Promise<ReportData> {
-  return checkedReport(await requestReport(actor, date, signal, undefined, start), actor, date, start);
+export async function loadReport(actor: Role, date: string | null, signal: AbortSignal, start?: string, after?: string): Promise<ReportData> {
+  return checkedReport(await requestReport(actor, date, signal, undefined, start, after), actor, date, start, after);
 }
 
-export async function loadReasons(date: string | null, signal: AbortSignal, start?: string): Promise<ReasonReport> {
-  return checkedReasons(await requestReport("finance", date, signal, "discrepanciesOnly", start), date, start);
+export async function loadReasons(date: string | null, signal: AbortSignal, start?: string, after?: string): Promise<ReasonReport> {
+  return checkedReasons(await requestReport("finance", date, signal, "discrepanciesOnly", start, after), date, start, after);
 }
 
 export async function loadSummary(date: string | null, signal: AbortSignal): Promise<OwnerSummary> {
@@ -85,6 +86,9 @@ export function downloadReport(report: ReportData) {
   if (!hasCsv(report)) throw new Error("incomplete");
   const parts = ["MiGO", report.actor, report.date ?? report.days[0] + "_week"];
   if (report.actor === "finance" && report.start) parts.push(report.start.replace(":", ""));
+  if (report.actor === "finance" && report.page) {
+    parts.push(report.page.after ? "after-" + report.page.after.replace(":", "").replace("/", "-") : "part-1");
+  }
   downloadCsv(report.csv, parts.join("-") + ".csv");
 }
 

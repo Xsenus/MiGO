@@ -211,6 +211,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await playSql.ReadToEndAsync());
     using var issues = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("issue-journal.sql")!);
     await Run(init, await issues.ReadToEndAsync());
+    using var pages = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("finance-page.sql")!);
+    await Run(init, await pages.ReadToEndAsync());
     using var directorySql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("directory.sql")!);
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
@@ -671,6 +673,13 @@ await using (var c = await pool.OpenConnectionAsync())
     const string statements = " FROM club.seat_reconciliation(1,1,'2001-01-01 10:00Z','2001-01-01 11:00Z')";
     await Run(c,"SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'");
     await Check(c,"SELECT count(*)::int" + statements,1);
+    const string pageRead = "SELECT count(*)::int FROM club.finance_page(1,1,'2001-01-01 10:00Z','2001-01-01 11:00Z',0,0,true)";
+    await Check(c,pageRead,1);
+    await Check(c,pageRead.Replace("(1,1,", "(2,1,"),0);
+    await Check(c,pageRead.Replace("(1,1,", "(1,2,"),0);
+    await Run(c,"SET LOCAL club.actor='owner'");
+    await Check(c,pageRead,0);
+    await Run(c,"SET LOCAL club.actor='finance'");
     await Check(c,"SELECT matched AND reason IS NULL AND payment_state='requested' AND amount=500" + statements,true);
     await using (var swap = await init.BeginTransactionAsync())
     {

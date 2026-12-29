@@ -126,20 +126,39 @@ def statement_upgrade():
     return sql.replace("@projection@", sha256(body.encode("utf-8")).hexdigest())
 
 
+def prior_review(name, definition):
+    """Keep the original four-argument bodies byte-identical on the existing copy paths."""
+    if name not in ("booking_review_rows", "seat_review_rows"):
+        return definition
+    if name == "booking_review_rows":
+        changes = (
+            (", after_ref bigint DEFAULT 0)", ")"),
+            ("          AND (e.starts,e.number) > (first_slot,after_ref)\n", ""),
+            ("ORDER BY e.starts,e.number LIMIT 501", "ORDER BY e.starts,e.id LIMIT 501"),
+            ("ORDER BY e.starts,e.number\n$$;", "ORDER BY e.starts,e.id\n$$;"),
+        )
+    else:
+        changes = (
+            (", after_ref bigint DEFAULT 0, after_seat bigint DEFAULT 0)", ")"),
+            ("            AND (g.starts,e.number) >= (first_slot,after_ref)\n", ""),
+            (",\n               row_number() OVER (PARTITION BY game_id ORDER BY r.idx NULLS LAST,seat_id) AS ordinal", ""),
+            ("h.ordinal, diagnosis.reason", "row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id), diagnosis.reason"),
+            ("    WHERE (g.starts,g.number,h.ordinal) > (first_slot,after_ref,after_seat)\n", ""),
+            ("ORDER BY g.starts,g.number,h.ordinal LIMIT 501", "ORDER BY g.starts,g.number,7 LIMIT 501"),
+        )
+    for current, previous in changes:
+        if definition.count(current) != 1:
+            raise ValueError("Unexpected paginated report definition")
+        definition = definition.replace(current, previous)
+    return definition
+
+
 def finance_definition(filename, name):
     source = (SQL / filename).read_text(encoding="utf-8")
     # Seven-column installations keep a self-contained, finance-only function.
     # Never install the owner projection or any new privilege on this path.
     origin = "booking_review_rows" if name == "reconciliation" else name
-    start = "CREATE FUNCTION club." + origin + "("
-    if source.count(start) != 1:
-        raise ValueError("Missing finance function")
-    # Stop before any ownership or grant statements. CREATE OR REPLACE cannot
-    # change the return type of the original seven-column report. Omit only the
-    # extra output, retaining the same predicate for matched as new clubs.
-    definition, end, _ = source.split(start)[1].partition("$$;")
-    if not end or definition.count("$$") != 1:
-        raise ValueError("Invalid finance function")
+    definition = report_definition(source, origin)
     if name == "reconciliation":
         for expanded, original in (("SECURITY INVOKER", "SECURITY DEFINER"),
                                    ("club.actor() IN ('owner','finance')", "club.actor()='finance'"),
@@ -148,7 +167,7 @@ def finance_definition(filename, name):
             if definition.count(expanded) != 1:
                 raise ValueError("Unexpected finance projection")
             definition = definition.replace(expanded, original)
-    return "CREATE OR REPLACE FUNCTION club." + name + "(" + definition + end
+    return "CREATE OR REPLACE FUNCTION club." + name + "(" + definition
 
 
 def finance_upgrade(*, legacy=False):
@@ -169,7 +188,7 @@ def report_definition(source, name):
     definition, end, _ = source.split(start)[1].partition("$$;")
     if not end or definition.count("$$") != 1:
         raise ValueError("Invalid report function")
-    return definition + end
+    return prior_review(name, definition + end)
 
 
 def private_report(name, definition):

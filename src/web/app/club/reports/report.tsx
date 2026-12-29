@@ -12,7 +12,7 @@ import { downloadReport, hasCsv, loadReasons, loadReport, loadSummary, type Repo
 import club from "../club.module.css";
 import s from "./report.module.css";
 
-type Query = { actor: Role; date: string | null; start?: string; details?: boolean };
+type Query = { actor: Role; date: string | null; start?: string; details?: boolean; pages?: string[] };
 type View = {
   query: Query;
   days: string[];
@@ -23,9 +23,9 @@ type View = {
 };
 
 function limitMessage({ actor, date, start, details }: Query) {
-  if (start) return "На это время приходится больше 500 записей. Отчёт и выгрузка за этот час недоступны.";
+  if (start) return "На это время приходится больше 500 записей.";
   if (date) return actor === "finance"
-    ? "За этот день больше 500 строк. Выберите время в поле «Начало игры», чтобы проверить один час."
+    ? "За этот день больше 500 строк. Для сверки одного часа выберите «Начало игры»."
     : "За этот день больше 500 строк. Сводка недоступна. Выберите другую дату.";
   return details
     ? "Больше 500 строк. Чтобы увидеть итоги, выберите один день."
@@ -94,9 +94,10 @@ function Usage({ report }: { report: Extract<ReportData, { actor: "owner" }> }) 
 
 function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }> }) {
   const { rows, total } = report;
+  if (report.page && !rows.length) return <p className={s.empty}>В этой части больше нет записей. Вернитесь к предыдущей части или проверьте весь период.</p>;
   return (
     <>
-      <dl className={s.summary + " " + s.money}>
+      <dl aria-label={report.page ? "Итоги части" : undefined} className={s.summary + " " + s.money}>
         <div><dt>После возвратов</dt><dd>{price(total.net)}</dd></div>
         <div><dt>Всего оплачено</dt><dd>{price(total.collected)}</dd></div>
         <div><dt>Возвращено</dt><dd>{price(total.refunded)}</dd></div>
@@ -204,6 +205,8 @@ function PaymentHistory({ issues, number }: { issues: IssueLog; number: string }
 }
 
 function Reasons({ data }: { data: ReasonReport }) {
+  if (data.page && !data.rows.length) return <p className={s.empty}>{data.total.checkedRows
+    ? "В этой части нет расхождений." : "В этой части больше нет записей."}</p>;
   return data.rows.length === 0
     ? <p className={s.empty}>{data.total.checkedRows
       ? "Все записи за этот период совпадают с журналом."
@@ -231,6 +234,21 @@ function Reasons({ data }: { data: ReasonReport }) {
       </table>;
 }
 
+type PartsProps = {
+  index: number;
+  more: boolean;
+  onTurn: (step: number) => void;
+};
+
+function PartButtons({ index, more, onTurn }: PartsProps) {
+  return (
+    <div className={s.partButtons}>
+      <button type="button" disabled={index === 1} onClick={() => onTurn(-1)}>Предыдущая</button>
+      <button type="button" disabled={!more} onClick={() => onTurn(1)}>Следующая</button>
+    </div>
+  );
+}
+
 export default function Report() {
   const staff = useStaff();
   const [{ query, days, report, details, summary, error }, setView] = useState<View>({
@@ -248,7 +266,12 @@ export default function Report() {
     if (dateFocused.current) field.focus();
     return () => { dateFocused.current = document.activeElement === field; };
   }, []);
-  const downloadable = !!report && hasCsv(report);
+  const pages = query.pages;
+  const after = pages?.at(-1);
+  const page = details?.page ?? (report?.actor === "finance" ? report.page : undefined);
+  const downloadLabel = pages ? "Скачать часть" : "Скачать CSV";
+  const downloadable = !!report && hasCsv(report) && (!pages || report.rows.length > 0);
+  const offerPages = error === "limit" && query.actor === "finance" && !pages;
   const ownerSummary = query.actor === "owner" && query.details;
   const loading = !report && !details && !summary && !error;
   useAccessChange(kind => {
@@ -263,18 +286,32 @@ export default function Report() {
     setView({ query: next, days });
   }
 
+  function turn(step: number) {
+    // Keep only boundaries, never rows or files from a previous D2 read.
+    let next = [""];
+    if (step > 0) {
+      if (!pages || !page?.more || !page.last) return;
+      next = [...pages, page.last];
+    } else if (step < 0) {
+      if (!pages || pages.length < 2) return;
+      next = pages.slice(0, -1);
+    }
+    refresh.current?.focus();
+    select({ ...query, pages: next });
+  }
+
   function selectDate(date: string) {
-    select({ ...query, date: date || null, start: undefined });
+    select({ ...query, date: date || null, start: undefined, pages: undefined });
   }
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const request = !query.details
-      ? loadReport(query.actor, query.date, signal, query.start).then(report => ({ query, days: report.days, report }))
+      ? loadReport(query.actor, query.date, signal, query.start, after).then(report => ({ query, days: report.days, report }))
       : query.actor === "owner"
         ? loadSummary(query.date, signal).then(summary => ({ query, days: summary.days, summary }))
-        : loadReasons(query.date, signal, query.start).then(details => ({ query, days: details.days, details }));
+        : loadReasons(query.date, signal, query.start, after).then(details => ({ query, days: details.days, details }));
     request.then(next => {
       if (signal.aborted) return;
       setView(current => current.query === query ? next : current);
@@ -286,7 +323,7 @@ export default function Report() {
       controller.abort();
       pending.current?.abort();
     };
-  }, [query]);
+  }, [query, after]);
 
   async function download() {
     if (!report || !downloadable || pending.current) return;
@@ -295,10 +332,12 @@ export default function Report() {
     setFile("checking");
     try {
       // Re-read through the same D2-protected endpoint, with the current device and tab.
-      const fresh = await loadReport(query.actor, query.date, controller.signal, query.start);
+      const fresh = await loadReport(query.actor, query.date, controller.signal, query.start, after);
       if (controller.signal.aborted) return;
-      const complete = hasCsv(fresh);
-      if (!complete || fresh.csv !== report.csv || fresh.days.join() !== report.days.join()) {
+      const complete = hasCsv(fresh) && (!pages || fresh.rows.length > 0);
+      const freshPage = fresh.actor === "finance" ? fresh.page : undefined;
+      if (!complete || fresh.csv !== report.csv || fresh.days.join() !== report.days.join() ||
+          freshPage?.more !== page?.more || freshPage?.last !== page?.last) {
         if (!complete && document.activeElement === exportButton.current) refresh.current?.focus();
         setView({query, days:fresh.days, report:fresh});
         setFile(complete ? "changed" : "idle");
@@ -349,7 +388,7 @@ export default function Report() {
               {ownerSummary ? "К загрузке кортов" : "Сводка расхождений"}
             </button>}
             <label>Дата игры
-              {days.length === 0 && (error === "limit" || query.date) ?
+              {days.length === 0 && (error === "limit" || query.date || pages) ?
                 <input ref={dateControl} type="date" name="date" value={query.date ?? ""}
                   autoComplete="off" onChange={event => selectDate(event.target.value)}/> :
                 <select ref={dateControl} name="date" value={query.date ?? ""} autoComplete="off" onChange={event => selectDate(event.target.value)}>
@@ -359,7 +398,7 @@ export default function Report() {
             </label>
             {query.actor === "finance" && query.date && <label>Начало игры
               <select name="start" autoComplete="off" value={query.start ?? ""}
-                onChange={event => select({ ...query, start: event.target.value || undefined })}>
+                onChange={event => select({ ...query, start: event.target.value || undefined, pages: undefined })}>
                 <option value="">Весь день</option>
                 {reportStarts.map(start => <option key={start} value={start}>{start}</option>)}
               </select>
@@ -373,10 +412,21 @@ export default function Report() {
                 stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
               </svg>
-              Скачать CSV
+              {downloadLabel}
             </button>}
           </div>
         </div>
+        {pages && <nav aria-label="Части отчёта" className={s.parts}>
+          <div>
+            <h2>Часть {pages.length}{page && !page.more && " · последняя"}</h2>
+            <p>Суммы, расхождения и CSV относятся только к этой части. Между запросами записи могут измениться.</p>
+          </div>
+          <PartButtons index={pages.length} more={!!page?.more} onTurn={turn}/>
+          <button type="button" onClick={() => {
+            refresh.current?.focus();
+            select({ ...query, pages: undefined });
+          }}>Весь период</button>
+        </nav>}
         {query.actor === "finance" && (query.details || (report?.actor === "finance" && report.total.discrepancies > 0)) &&
           <div className={s.review + (query.details ? "" : " " + club.warning)}>
             {query.details
@@ -385,9 +435,17 @@ export default function Report() {
             <button type="button" onClick={() => {
               if (query.details) refresh.current?.focus();
               select({ ...query, details: !query.details });
-            }}>{query.details ? "К полному отчёту" : "Показать причины"}</button>
+            }}>{query.details ? (pages ? "К строкам части" : "К полному отчёту") : "Показать причины"}</button>
           </div>}
-        <div role="status" aria-atomic="true">
+        {offerPages && <div className={s.offer}>
+          <div role="status">
+            <h2>{limitMessage(query)}</h2>
+            <p>Можно открыть до 500 записей за раз и скачать каждую часть отдельно.</p>
+          </div>
+          <button type="button" className={s.export} onClick={() => turn(0)}>Открыть по частям</button>
+        </div>}
+        <div role={offerPages ? undefined : "status"} aria-atomic="true">
+          {pages && <span className={s.sr}>Часть {pages.length}. </span>}
           {summary && <span className={s.sr}>
             Проверено записей — {count(summary.total.checkedBookings + summary.total.checkedSeats)}.
             Расхождений — {count(summary.total.bookingDiscrepancies + summary.total.seatDiscrepancies)}.
@@ -396,18 +454,19 @@ export default function Report() {
             Проверено записей — {count(details.total.checkedRows)}. Расхождений — {count(details.total.discrepancies)}.
           </p>}
           {loading && <p className={club.progress}>Загружаем отчёт…</p>}
-          {error && <p className={club.warning}>{error === "denied"
+          {error && !offerPages && <p className={club.warning}>{error === "denied"
             ? "Доступ к отчёту закрыт. Войдите в кабинет и проверьте роль."
             : error === "unsupported"
-            ? "В этой версии клуба сводка ещё недоступна. Можно вернуться к загрузке кортов."
+            ? pages ? "Эта версия клуба не поддерживает просмотр по частям. Выберите более короткий период."
+              : "В этой версии клуба сводка ещё недоступна. Можно вернуться к загрузке кортов."
             : error === "inconsistent"
             ? "Данные отчёта неполны или итоги не сходятся. Нажмите «Повторить», чтобы запросить их заново."
             : error === "limit"
             ? limitMessage(query)
             : "Не удалось получить отчёт. Проверьте соединение и нажмите «Повторить»."}</p>}
-          {report && !downloadable && <p className={club.warning}>CSV недоступен. Файл отсутствует или не совпадает с таблицей. Нажмите «Обновить», чтобы запросить его заново.</p>}
+          {report && !hasCsv(report) && <p className={club.warning}>CSV недоступен. Файл отсутствует или не совпадает с таблицей. Нажмите «Обновить», чтобы запросить его заново.</p>}
           {file === "checking" && <p className={club.progress}>Проверяем доступ и данные отчёта…</p>}
-          {file === "changed" && <p className={club.warning}>Отчёт изменился. Проверьте обновлённые данные и нажмите «Скачать CSV» ещё раз.</p>}
+          {file === "changed" && <p className={club.warning}>Отчёт изменился. Проверьте обновлённые данные и нажмите «{downloadLabel}» ещё раз.</p>}
           {file === "failed" && <p className={club.warning}>Не удалось скачать CSV. Проверьте настройки браузера и попробуйте ещё раз.</p>}
           {report && downloadable && file === "idle" && <span className={s.sr}>
             {report.rows.length ? "Отчёт обновлён." : "За этот период нет записей."}
@@ -418,8 +477,13 @@ export default function Report() {
         {report && <div data-club-report={report.actor}>
           {report.actor === "owner" ? <Usage report={report}/> : <Finance report={report}/>}
         </div>}
+        {pages && page && (report?.rows.length ?? details?.rows.length ?? 0) > 6 && (pages.length > 1 || page.more) &&
+          <nav className={s.endParts} aria-label="Части после таблицы">
+            <span>Часть {pages.length}</span>
+            <PartButtons index={pages.length} more={page.more} onTurn={turn}/>
+          </nav>}
       </main>
-      <footer className={club.footer}>Тестовые данные · {ownerSummary ? "Сводка по броням и местам в открытых играх" : query.details ? "CSV доступен в полном отчёте" : "CSV содержит отчёт для выбранной роли и периода"}</footer>
+      <footer className={club.footer}>Тестовые данные · {ownerSummary ? "Сводка по броням и местам в открытых играх" : pages ? "CSV содержит только строки выбранной части" : query.details ? "CSV доступен в полном отчёте" : "CSV содержит отчёт для выбранной роли и периода"}</footer>
     </div>
   );
 }

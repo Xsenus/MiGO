@@ -95,3 +95,19 @@ test("owner summary validates counts, row scope, role and day without accepting 
   for (const patch of [{number:"MG-0001"},{reason:"__proto__"},{reason:shared.reason},{bookings:0},
     {bookings:"1"},{seats:1}]) invalid({rows:[shared,{...other,...patch}]});
 });
+
+test("pages seek after the last checked row even when every discrepancy was on an earlier page", () => {
+  const after = date+"T20:00/OP-9007199254740992-9";
+  const page = {after,last:date+"T20:00/OP-9007199254740992-10",more:true};
+  const data = {...report([]),page};
+  assert.deepEqual(checkedReasons(data,date,undefined,after),data);
+  const records = {...report([{...seat,number:"OP-9007199254740992-10"}]),page};
+  assert.deepEqual(checkedReasons(records,date,undefined,after),records);
+  for (const last of [after,date+"T20:00/OP-9007199254740991-11",days[3]+"T20:00/MG-1000",
+    date+"T20:00/OP-9223372036854775808-1",date+"T20:00/OP-0001-01",null]) {
+    assert.throws(()=>checkedReasons({...data,page:{...page,last}},date,undefined,after), /inconsistent/);
+  }
+  assert.throws(()=>checkedReasons(records,date,undefined,""), /inconsistent/);
+  const older = {...report([seat]),page};
+  assert.throws(()=>checkedReasons(older,date,undefined,after), /inconsistent/);
+});

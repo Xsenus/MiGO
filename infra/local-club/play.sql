@@ -135,7 +135,7 @@ GRANT SELECT(tenant,venue,game_id,seat_id,actor,request_id,amount,action,revisio
 GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON club.game_refund TO club_reports;
 
 -- Private input for both reports. Only club_reports can execute it.
-CREATE FUNCTION club.seat_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz)
+CREATE FUNCTION club.seat_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz, after_ref bigint DEFAULT 0, after_seat bigint DEFAULT 0)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
               matched boolean, provider text, seat_no bigint, reason text, entry_key uuid, item_key uuid)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
@@ -144,6 +144,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
           ON (e.tenant,e.venue,e.id)=(g.tenant,g.venue,g.id)
         WHERE club.actor() IN ('owner','finance') AND g.tenant=t AND g.venue=v AND e.customer='openplay'
             AND g.starts>=first_slot AND g.starts<until_slot AND until_slot<=first_slot+interval '168 hours'
+            AND (g.starts,e.number) >= (first_slot,after_ref)
     ), evidence AS MATERIALIZED (
         SELECT p.* FROM club.payment_evidence p
         WHERE p.tenant=t AND p.venue=v AND p.kind='seat'
@@ -165,7 +166,8 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
         SELECT g.id AS game_id,(s.item->>'Id')::uuid AS seat_id,s.item,s.idx
         FROM games g CROSS JOIN LATERAL jsonb_array_elements(g.roster->'Seats') WITH ORDINALITY AS s(item,idx)
     ), history AS (
-        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,c.provider,c.request_id,c.revision,f.customer,f.amount AS request_amount,f.settled,f.released
+        SELECT game_id,seat_id,r.item,r.idx,c.actor,c.amount,c.provider,c.request_id,c.revision,f.customer,f.amount AS request_amount,f.settled,f.released,
+               row_number() OVER (PARTITION BY game_id ORDER BY r.idx NULLS LAST,seat_id) AS ordinal
         FROM roster r FULL JOIN charges c USING(game_id,seat_id)
         FULL JOIN requests f USING(game_id,seat_id)
     )
@@ -177,7 +179,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
              WHEN h.request_amount IS NOT NULL THEN 'requested'
              WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
         diagnosis.reason IS NULL, h.provider,
-        row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id), diagnosis.reason,g.id,h.seat_id
+        h.ordinal, diagnosis.reason,g.id,h.seat_id
     FROM games g JOIN history h ON g.id=h.game_id
     LEFT JOIN evidence o ON o.entry_id=g.id AND o.item_id=h.seat_id
     CROSS JOIN LATERAL (
@@ -201,10 +203,11 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
         END AS reason
         OFFSET 0
     ) diagnosis
-    ORDER BY g.starts,g.number,7 LIMIT 501
+    WHERE (g.starts,g.number,h.ordinal) > (first_slot,after_ref,after_seat)
+    ORDER BY g.starts,g.number,h.ordinal LIMIT 501
 $$;
-ALTER FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz) OWNER TO club_reports;
-REVOKE ALL ON FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz) FROM PUBLIC,club_runtime;
+ALTER FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz,bigint,bigint) OWNER TO club_reports;
+REVOKE ALL ON FUNCTION club.seat_review_rows(int,int,timestamptz,timestamptz,bigint,bigint) FROM PUBLIC,club_runtime;
 
 CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,

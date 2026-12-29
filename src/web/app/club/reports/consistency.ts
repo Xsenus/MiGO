@@ -35,7 +35,44 @@ function checkIssues(log: IssueLog) {
 
 export const reportStarts = Array.from({ length: 12 }, (_, i) => String(i + 9).padStart(2, "0") + ":00");
 
+export type PageInfo = { after: string; last: string | null; more: boolean };
+
+type PageRow = { date: string; start: string; number: string };
+
+// Compare bigint references as decimal strings, including seats 9 → 10.
+// Never round an identifier to a JavaScript number.
+function position(value: string, dates: string[], start?: string) {
+  requireComplete(typeof value === "string" && value.length <= 59);
+  const match = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)\/(MG|OP)-(\d{4}|[1-9]\d{4,18})(?:-([1-9]\d{0,18}))?$/.exec(value);
+  requireComplete(match && match[0] === value && dates.includes(match[1]) && reportStarts.includes(match[2]) &&
+    (!start || match[2] === start) && (match[3] === "OP") === !!match[5] && match[4] !== "0000");
+  const ref = match[4].padStart(19, "0");
+  const seat = (match[5] ?? "0").padStart(19, "0");
+  requireComplete(ref <= "9223372036854775807" && seat <= "9223372036854775807");
+  return match[1] + match[2] + ref + seat;
+}
+
+function checkPage(page: PageInfo | undefined, after: string | undefined, dates: string[], start: string | undefined,
+  rows: PageRow[], checked: number) {
+  if (after === undefined) {
+    requireComplete(page === undefined);
+    return;
+  }
+  requireComplete(page && page.after === after && typeof page.more === "boolean" &&
+    (!page.more || checked === 500) && (page.last === null) === (checked === 0));
+  let previous = after === "" ? "" : position(after, dates, start);
+  const last = page.last === null ? "" : position(page.last, dates, start);
+  requireComplete(!checked || last > previous);
+  for (const row of rows) {
+    const current = position(row.date + "T" + row.start + "/" + row.number, dates, start);
+    requireComplete(current > previous && current <= last);
+    previous = current;
+  }
+  if (checked && rows.length === checked) requireComplete(previous === last);
+}
+
 export type ReasonReport = {
+  page?: PageInfo;
   actor: "finance";
   start?: string;
   days: string[];
@@ -196,7 +233,7 @@ export function checkedSummary(report: OwnerSummary, date: string | null): Owner
   return report;
 }
 
-export function checkedReasons(report: ReasonReport, date: string | null, start?: string): ReasonReport {
+export function checkedReasons(report: ReasonReport, date: string | null, start?: string, after?: string): ReasonReport {
   const dates = reportDates(report, "finance", date, start);
   const { checkedRows, discrepancies, byReason } = report.total;
   requireComplete(count(checkedRows) && checkedRows <= 500 && checkedRows >= report.rows.length &&
@@ -209,6 +246,7 @@ export function checkedReasons(report: ReasonReport, date: string | null, start?
     if (row.issues !== undefined) checkIssues(row.issues);
     counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
   }
+  checkPage(report.page, after, dates, start, report.rows, checkedRows);
   requireComplete(Object.keys(byReason).length === counts.size);
   for (const [reason, n] of counts) requireComplete(byReason[reason] === n);
   return report;
@@ -216,9 +254,11 @@ export function checkedReasons(report: ReasonReport, date: string | null, start?
 
 // Validate once at the fetch boundary. Use the original server file only when
 // all fields match the display data, never silently generate a replacement.
-export function checkedReport(report: ReportData, actor: Role, date: string | null, start?: string): ReportData {
+export function checkedReport(report: ReportData, actor: Role, date: string | null, start?: string, after?: string): ReportData {
   const dates = reportDates(report, actor, date, start);
   const { csv } = report;
   const lines = report.actor === "owner" ? usageLines(report, dates) : financeLines(report, dates);
+  if (report.actor === "finance") checkPage(report.page, after, dates, start, report.rows, report.rows.length);
+  else requireComplete(after === undefined && !Object.hasOwn(report, "page"));
   return csv === lines.join("\r\n") + "\r\n" ? report : { ...report, csv: null };
 }
