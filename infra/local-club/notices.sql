@@ -143,7 +143,29 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
           AND club.lock_payment(t,v,'booking',e.id,e.id,p.actor,p.request_id,p.version,e.provider,e.price)
           AND p.snapshot @> jsonb_build_object('tenant',t,'venue',v,'number',e.number,
             'id',e.id,'customer',e.customer,'price',e.price,'currency',e.currency,
-            'provider',e.provider,'version',p.version,'status','confirmed','payment','paid'))
+            'provider',e.provider,'version',p.version,'status','confirmed','payment','paid')
+          -- The paid service is the immediately preceding book/move, even after a later transfer.
+          AND EXISTS (
+              SELECT FROM club.receipt q
+              WHERE (q.tenant,q.venue,q.entry_id,q.version)=(t,v,e.id,p.version-1)
+                AND q.action=CASE WHEN q.version=1 THEN 'book' ELSE 'move' END
+                AND q.actor IN (e.customer,'admin')
+                AND q.snapshot @> jsonb_build_object('payment','unpaid','version',q.version)
+                AND q.snapshot->>'provider' IS NULL
+                AND (q.snapshot - ARRAY['version','provider','payment','pricing'])
+                  = (p.snapshot - ARRAY['version','provider','payment'])
+                AND (NOT (q.snapshot ? 'pricing') OR (
+                    q.snapshot->'pricing' @> jsonb_build_object(
+                        'format',1,'tenant',t,'venue',v,'entry',e.id,'version',q.version,
+                        'amounts',jsonb_build_object('currency','RUB','total',e.price))
+                    AND q.snapshot @@ 'strict
+                        $.pricing.tariffRevision > 0 &&
+                        $.pricing.tariffRevision.floor() == $.pricing.tariffRevision &&
+                        $.pricing.amounts.court >= 1 && $.pricing.amounts.court <= 100000000 &&
+                        $.pricing.amounts.court.floor() == $.pricing.amounts.court &&
+                        (($.coach == false && $.pricing.amounts.coach == null && $.pricing.amounts.court == $.price) ||
+                         ($.coach == true && $.pricing.amounts.coach >= 0 && $.pricing.amounts.coach <= 100000000 &&
+                          $.pricing.amounts.court + $.pricing.amounts.coach == $.price))'))))
       AND NOT EXISTS (SELECT FROM club.refund_ack a WHERE (a.tenant,a.venue,a.entry_id)=(t,v,e.id))
     ORDER BY r.recorded_at,e.id LIMIT 8 ON CONFLICT DO NOTHING;
 

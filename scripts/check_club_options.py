@@ -73,11 +73,16 @@ def check_options(port, secret):
     calendar = api.read("player")
     require(calendar["providers"] == ["yookassa", "tbank"], "Route set lost")
     day = calendar["days"][-1]
-    free = [s for s in calendar["slots"] if s["date"] == day and s["available"]]
-    require(len(free) >= 3, "Need three open slots")
-    book = command("book", **choice(calendar, day, free[0]["start"], free[0]["court"]))
+    free = [s for s in calendar["slots"] if s["date"] == day and s["available"] and s["withCoach"]]
+    # Only the middle slot is the service paid for. A later move must not invalidate that sale.
+    target = next((s for s in free[3:] if s["coachedPrice"] == free[0]["coachedPrice"]), None)
+    require(target is not None, "Need two equal-priced slots besides the two games")
+    book = command("book", **choice(calendar, day, free[1]["start"], free[1]["court"]))
     booked = api.post("player", book)["result"]
-    pay = command("pay", booked, provider="yookassa")
+    before = command("move", booked, expectedCourtPrice=target["price"],
+                     **choice(calendar, day, target["start"], target["court"], True))
+    moved = api.post("player", before)["result"]
+    pay = command("pay", moved, provider="yookassa")
     for route in (None, "local", "unknown"):
         api.post("player", dict(pay, provider=route), statuses=(409,))
     paid = api.post("player", pay)
@@ -101,7 +106,12 @@ def check_options(port, secret):
     send("/play", actor="player", command=dict(join, key=str(uuid4()), revision=2), expected=409)
     send("/play", actor="player", command=game(free[2], 0))
     send("/play", actor="player", command=command("leave", id=join["id"], revision=2))
-    cancel = api.post("player", command("cancel", paid["result"]))["result"]
+    after = command("move", paid["result"], expectedCourtPrice=free[0]["price"],
+                    **choice(calendar, day, free[0]["start"], free[0]["court"], True))
+    final = api.post("player", after)["result"]
+    require(final["version"] == 4 and api.post("player", pay, lookup=True)["result"] == paid["result"],
+            "Paid receipt changed after the second move")
+    cancel = api.post("player", command("cancel", final))["result"]
     until = time.monotonic() + 32
     while True:
         row = find(api.read("player"), cancel)
@@ -114,7 +124,7 @@ def check_options(port, secret):
     require(row["provider"] == "yookassa", "Refund used another route")
     report = send("/report", actor="finance", date=day)
     for route, label, amount, seat_row in (("tbank", "Т-Банк", 50000, True),
-                                           ("yookassa", "ЮKassa", book["price"], False)):
+                                           ("yookassa", "ЮKassa", before["price"], False)):
         hits = [r for r in report["rows"] if r["provider"] == route and r["seat"] == seat_row]
         require(len(hits) == 1 and hits[0]["price"] == amount and hits[0]["payment"] == "refunded"
                 and hits[0]["matched"], "Finance lost the original provider")
@@ -132,4 +142,5 @@ def check_options(port, secret):
     api.headers["X-Club-Session"] = last
     send("", actor="player", expected=403)
     save(initial)
+    print("Payment origin: book, move, pay, move, disabled provider, replay, finance and refund OK.")
     print("LocalClub options: roles, revision conflicts, codes, sessions, provider choice, replay and refunds OK.")

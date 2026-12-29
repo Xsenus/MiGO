@@ -62,7 +62,29 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
                 AND r.snapshot @> jsonb_build_object(
                 'tenant',t,'venue',v,'number',e.number,'customer',e.customer,
                 'id',e.id,'version',r.version,'currency','RUB','price',e.price,
-                'status','confirmed','payment','paid','provider',e.provider)) AS valid_payments,
+                'status','confirmed','payment','paid','provider',e.provider)
+                -- The paid service is the immediately preceding book/move, even after a later transfer.
+                AND EXISTS (
+                    SELECT FROM club.receipt q
+                    WHERE (q.tenant,q.venue,q.entry_id,q.version)=(t,v,e.id,r.version-1)
+                      AND q.action=CASE WHEN q.version=1 THEN 'book' ELSE 'move' END
+                      AND q.actor IN (e.customer,'admin')
+                      AND q.snapshot @> jsonb_build_object('payment','unpaid','version',q.version)
+                      AND q.snapshot->>'provider' IS NULL
+                      AND (q.snapshot - ARRAY['version','provider','payment','pricing'])
+                        = (r.snapshot - ARRAY['version','provider','payment'])
+                      AND (NOT (q.snapshot ? 'pricing') OR (
+                          q.snapshot->'pricing' @> jsonb_build_object(
+                              'format',1,'tenant',t,'venue',v,'entry',e.id,'version',q.version,
+                              'amounts',jsonb_build_object('currency','RUB','total',e.price))
+                          AND q.snapshot @@ 'strict
+                              $.pricing.tariffRevision > 0 &&
+                              $.pricing.tariffRevision.floor() == $.pricing.tariffRevision &&
+                              $.pricing.amounts.court >= 1 && $.pricing.amounts.court <= 100000000 &&
+                              $.pricing.amounts.court.floor() == $.pricing.amounts.court &&
+                              (($.coach == false && $.pricing.amounts.coach == null && $.pricing.amounts.court == $.price) ||
+                               ($.coach == true && $.pricing.amounts.coach >= 0 && $.pricing.amounts.coach <= 100000000 &&
+                                $.pricing.amounts.court + $.pricing.amounts.coach == $.price))')))) AS valid_payments,
             (array_agg(r.request_id) FILTER (WHERE r.action='pay'))[1] AS paid_request,
             max(r.version) FILTER (WHERE r.action='pay') AS paid_version
         FROM club.receipt r JOIN entries e ON e.id=r.entry_id

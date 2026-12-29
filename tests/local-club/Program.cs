@@ -802,7 +802,8 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
                     set_config('club.venue',site.venue::text,true),set_config('club.actor','player',true);
                 INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot,recorded_at)
                 SELECT tenant,venue,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),x.action,id,x.v,
-                    to_jsonb(e)||jsonb_build_object('payment',x.payment,'status',x.state,'version',x.v),
+                    to_jsonb(e)||jsonb_build_object('payment',x.payment,'status',x.state,'version',x.v,
+                        'provider',CASE WHEN x.v>1 THEN e.provider END),
                     now()-interval '10 seconds'
                 FROM club.entry e CROSS JOIN (VALUES('book',1,'unpaid','confirmed'),('pay',2,'paid','confirmed'),
                     ('cancel',3,'requested','cancelled')) AS x(action,v,payment,state)
@@ -816,28 +817,69 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await VerifyReconciliation(false);
     await Run(init,"UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','120000') WHERE action='pay'");
     await VerifyReconciliation(true);
-    // Identical ids in three scopes must not let a neighboring command fill a gap in our evidence.
-    foreach (var action in new[] { "pay", "cancel" })
-    foreach (var patch in new[] { """{"customer":"guest"}""", """{"tenant":2}""", """{"venue":2}""", """{"number":-1}""" })
+    // Identical ids in three scopes. Change one receipt at a time, keeping all other evidence intact.
+    foreach (var action in new[] { "book", "pay", "cancel" })
+    {
+        await using var saved = new NpgsqlCommand("""
+            SELECT snapshot::text FROM club.receipt WHERE tenant=1 AND venue=1 AND action=$1
+            """,init);
+        saved.Parameters.AddWithValue(action);
+        if (await saved.ExecuteScalarAsync() is not string original) throw new InvalidOperationException("Missing receipt");
+        string[] common = ["""{"customer":"guest"}""", """{"tenant":2}""", """{"venue":2}""", """{"number":-1}"""];
+        string[] quote = ["""{"price":119999}""", """{"court":2}""", """{"coach":true}""", """{"payment":"paid"}""",
+            """{"provider":"tbank"}""", """{"version":2}""", """{"pricing":null}""", """{"pricing":{"format":2}}"""];
+        foreach (var patch in action=="book" ? common.Concat(quote) : common)
+        {
+            await using var mutate = new NpgsqlCommand("""
+                UPDATE club.receipt SET snapshot=snapshot || $1::jsonb
+                WHERE tenant=1 AND venue=1 AND action=$2
+                """,init);
+            mutate.Parameters.AddWithValue(patch);
+            mutate.Parameters.AddWithValue(action);
+            if (await mutate.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Missing receipt");
+            await VerifyReconciliation(false);
+            await queue.SettleTestRefunds(ct);
+            await Check(init,"SELECT NOT EXISTS(SELECT FROM club.refund_ack) AND NOT EXISTS(SELECT FROM club.refund_part)",true);
+            await using var restore = new NpgsqlCommand("""
+                UPDATE club.receipt SET snapshot=$1::jsonb WHERE tenant=1 AND venue=1 AND action=$2
+                """,init);
+            restore.Parameters.AddWithValue(original);
+            restore.Parameters.AddWithValue(action);
+            if (await restore.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Lost receipt");
+            await VerifyReconciliation(true);
+        }
+    }
+    // Legacy evidence above had no split. Test the same booking with a server price envelope.
+    await Run(init,"""
+        UPDATE club.receipt SET snapshot=snapshot || jsonb_build_object('pricing',jsonb_build_object(
+            'format',1,'tenant',tenant,'venue',venue,'entry',entry_id,'version',version,'tariffRevision',1,
+            'amounts',jsonb_build_object('currency','RUB','total',120000,'court',120000,'coach',null)))
+        WHERE tenant=1 AND venue=1 AND action='book'
+        """);
+    await VerifyReconciliation(true);
+    foreach (var amounts in new[] {
+        """{"court":119999,"coach":null}""", """{"court":119999,"coach":1}""",
+        """{"court":"120000","coach":null}""", """{"court":120000,"coach":0}""",
+        """{"court":120000}""", """{"court":120000,"coach":null,"total":120001}""" })
     {
         await using var mutate = new NpgsqlCommand("""
-            UPDATE club.receipt SET snapshot=snapshot || $1::jsonb
-            WHERE tenant=1 AND venue=1 AND action=$2 RETURNING entry_id
+            UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{pricing,amounts}',
+                jsonb_build_object('currency','RUB','total',120000)||$1::jsonb)
+            WHERE tenant=1 AND venue=1 AND action='book'
             """,init);
-        mutate.Parameters.AddWithValue(patch);
-        mutate.Parameters.AddWithValue(action);
-        if (await mutate.ExecuteScalarAsync() is not Guid) throw new InvalidOperationException("Missing receipt");
+        mutate.Parameters.AddWithValue(amounts);
+        if (await mutate.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Missing price");
         await VerifyReconciliation(false);
         await queue.SettleTestRefunds(ct);
-        await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
-        await Run(init,"""
-            UPDATE club.receipt r SET snapshot=r.snapshot || jsonb_build_object(
-                'customer',e.customer,'tenant',e.tenant,'venue',e.venue,'number',e.number)
-            FROM club.entry e WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id)
-              AND r.tenant=1 AND r.venue=1 AND r.action IN ('pay','cancel')
-            """);
-        await VerifyReconciliation(true);
+        await Check(init,"SELECT NOT EXISTS(SELECT FROM club.refund_ack) AND NOT EXISTS(SELECT FROM club.refund_part)",true);
     }
+    await Run(init,"""
+        UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{pricing,amounts}',
+            jsonb_build_object('currency','RUB','total',120000,'court',120000,'coach',null))
+        WHERE tenant=1 AND venue=1 AND action='book'
+        """);
+    await VerifyReconciliation(true);
+    Console.WriteLine("Payment origin: quote, actor, scope, paid version, amounts, legacy and refund guard OK.");
     // A chain with a gap must not settle, even if its payment and cancellation are intact.
     await Run(init,"UPDATE club.receipt SET version=4 WHERE tenant=1 AND venue=1 AND action='book'");
     await VerifyReconciliation(false);
