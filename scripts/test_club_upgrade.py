@@ -228,6 +228,51 @@ class UpgradeTests(unittest.TestCase):
                               b"INSERT INTO", b"DELETE FROM", b"-- include "):
                     self.assertNotIn(token, block)
 
+    def test_legacy_reports_preserve_positional_clients_in_one_transaction(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, legacy_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                     "summary_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "legacy_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, legacy_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, legacy_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"BEGIN;\n", b"COMMIT;\n", b";\n\n", b"CREATE OR REPLACE FUNCTION club.simulate_refunds(",
+                              b"CREATE OR REPLACE FUNCTION club.seat_reconciliation(",
+                              b"GRANT EXECUTE ON FUNCTION club.review_totals(",
+                              b"GRANT EXECUTE ON FUNCTION club.finance_reasons("):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertEqual(block.count(b"ALTER POLICY "), 6)
+                self.assertEqual(block.count(b"GRANT "), 2)
+                self.assertEqual(block.count(b"CREATE OR REPLACE FUNCTION club.reconciliation("), 2)
+                wrappers, reasons = block.rsplit(b"CREATE OR REPLACE FUNCTION club.reconciliation(", 1)[1].split(
+                    b"CREATE FUNCTION club.finance_reasons(")
+                self.assertNotIn(b"reason text", wrappers)
+                self.assertIn(b"provider text, seat_no bigint)", wrappers)
+                self.assertIn(b"WHERE club.actor()='finance' AND club.allowed(t,v)", reasons)
+                self.assertIn(b"ORDER BY r.slot,r.ref,r.seat_no LIMIT 501", reasons)
+                for token in (b"amount", b"provider"):
+                    self.assertNotIn(token, reasons.split(b"$$;")[0])
+                for token in (b"CREATE ROLE", b"ALTER ROLE", b"ALTER TABLE", b"DROP ", b"@legacy@", b"-- include "):
+                    self.assertNotIn(token, block)
+
+    def test_legacy_report_refusal_distinguishes_either_source_check_from_a_late_error(self):
+        with patch.object(subprocess, "run") as process:
+            for reason, expected in ((b"Expected earlier finance pair", copy.OwnerSummaryRefused),
+                                     (b"Expected classified LocalClub reports", copy.OwnerSummaryRefused),
+                                     (b"Unexpected owner summary metadata", ValueError)):
+                process.return_value = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason)
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, legacy_format=5)
+                self.assertIs(type(error.exception), expected)
+
     def test_summary_source_refusal_is_distinct_from_failed_execution(self):
         with patch.object(subprocess, "run") as process:
             for reason, expected in ((b"Expected classified LocalClub reports", copy.OwnerSummaryRefused),

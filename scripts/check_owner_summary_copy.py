@@ -1,11 +1,13 @@
 """Exercise an opt-in owner summary upgrade on synthetic PG18 clubs from a trusted earlier Release build."""
 import argparse
 from pathlib import Path
+import re
 import shutil
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import run_local_club as launcher
+import upgrade_local_club as copy
 from check_club_discrepancies import EXTRA
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
@@ -17,12 +19,15 @@ from club_state import reopen
 from upgrade_local_club import OwnerSummaryRefused, upgrade
 
 
-def refuse(source, version):
+def refuse(source, flags, *, failure=OwnerSummaryRefused):
     before = snapshot(source)
     destination = source.parent / "refused"
     try:
-        upgrade(source, destination, summary_format=version)
-    except OwnerSummaryRefused:
+        upgrade(source, destination, **flags)
+    except ValueError as error:
+        require(type(error) is failure, "Unexpected refusal")
+        if failure is ValueError:
+            require(str(error) == "PostgreSQL did not confirm the upgrade", "Expected a transaction failure")
         require(not destination.exists() and not list(source.parent.glob(".migo-copy-*")), "Partial publication")
         require(before == snapshot(source), "Refused source changed")
     else:
@@ -52,7 +57,7 @@ def prepare(old, clean, source, version):
     return own
 
 
-def reports(folder, clean, own, other, *, updated):
+def reports(folder, clean, own, other, *, updated, old_client=False, unclassified=False):
     results = {}
 
     def read(port, key):
@@ -68,11 +73,19 @@ def reports(folder, clean, own, other, *, updated):
         request = dict(actor="finance", date=own["day"])
         results["court"] = post("/report", dict(request, actor="owner"), owner)
         results["full"] = post("/report", request, finance)
-        results["detail"] = post("/report", dict(request, discrepanciesOnly=True), finance)
-        require(results["detail"]["total"] == dict(checkedRows=3, discrepancies=3,
-                byReason={"payment_evidence": 3}), "Unexpected previous detail")
+        if old_client:
+            return  # These clients have only the two complete reports.
+        detail = results["detail"] = post("/report", dict(request, discrepanciesOnly=True), finance)
+        reason = "unclassified" if unclassified else "payment_evidence"
+        require(detail["total"] == dict(checkedRows=3, discrepancies=3, byReason={reason: 3}),
+                "Unexpected detail")
+        require([row["number"] for row in detail["rows"]] ==
+                [row["number"] for row in results["full"]["rows"] if not row["matched"]] and
+                all(row["reason"] == reason for row in detail["rows"]), "Detail differs from full report")
+        summary = dict(actor="owner", date=own["day"], discrepancySummary=True)
+        if unclassified:
+            post("/report", summary, owner, 409)
         if updated:
-            summary = dict(actor="owner", date=own["day"], discrepancySummary=True)
             post("/report", summary, finance, 403)
             post("/report", summary, login(2), 403)
             post("/report", request, owner, 403)
@@ -85,7 +98,31 @@ def reports(folder, clean, own, other, *, updated):
     return results
 
 
-def check(old):
+def scope(folder, clean):
+    # The API always requests club 1, venue 1. Exercise the SQL entry point
+    # directly on this disposable copy with a different context, too.
+    sql = b"""BEGIN READ ONLY;
+    SET LOCAL ROLE club_runtime;
+    SET LOCAL club.tenant='1';
+    SET LOCAL club.venue='1';
+    SET LOCAL club.actor='finance';
+    SELECT count(*) AS visible FROM club.finance_reasons(1,1,now(),now()+interval '168 hours');
+    SET LOCAL club.tenant='2';
+    SELECT count(*) AS visible FROM club.finance_reasons(1,1,now(),now()+interval '168 hours');
+    SET LOCAL club.tenant='1';
+    SET LOCAL club.venue='2';
+    SELECT count(*) AS visible FROM club.finance_reasons(1,1,now(),now()+interval '168 hours');
+    SET LOCAL club.venue='1';
+    SET LOCAL club.actor='owner';
+    SELECT count(*) AS visible FROM club.finance_reasons(1,1,now(),now()+interval '168 hours');
+    SET LOCAL club.actor='admin';
+    SELECT count(*) AS visible FROM club.finance_reasons(1,1,now(),now()+interval '168 hours');
+    COMMIT;"""
+    counts = re.findall(rb'visible = "([0-9]+)"', offline(folder, clean, sql))
+    require(counts == [b"3", b"0", b"0", b"0", b"0"], "Legacy finance details out of scope")
+
+
+def check(old, *, legacy=False):
     clean = launcher.clean_environment()
     with TemporaryDirectory(prefix="migo-summary-copy-") as temp:
         base = Path(temp).resolve()
@@ -98,21 +135,37 @@ def check(old):
                 rollback, target = Path(scratch) / "rollback", Path(scratch) / "updated"
                 shutil.copytree(source, rollback)
                 expected = evidence(rollback, clean, EXTRA)
-                require(upgrade(source, target, summary_format=version) == version, "Format changed")
+                flags = {"legacy_format" if legacy else "summary_format": version}
+                refuse(source, {"summary_format" if legacy else "legacy_format": version})
+                require(upgrade(source, target, **flags) == version, "Format changed")
                 require(reopen(target) == reopen(source), "Saved configuration changed")
                 require(expected == evidence(target, clean, EXTRA), "History changed")
-                refuse(target, version)
+                refuse(target, flags)
                 after = reports(target, clean, own, other, updated=True)
                 require(expected == evidence(target, clean, EXTRA), "Reading changed history")
+                if legacy:
+                    scope(target, clean)
+                    prior = reports(rollback, clean, own, other, updated=False, unclassified=True)
+                    del prior["detail"], after["detail"]
+                    require(prior == after, "Prior finance or court report changed")
                 with patch.object(launcher, "ROOT", old):
-                    require(after == reports(rollback, clean, own, other, updated=False), "Reports or CSV changed")
+                    for folder in ((rollback, target) if legacy else (rollback,)):
+                        previous = reports(folder, clean, own, other, updated=False, old_client=legacy)
+                        require(previous == after, "Reports or CSV changed")
+                require(expected == evidence(target, clean, EXTRA), "Old client changed history")
+                # Fail after the last function definition, before the final metadata check.
+                ddl = copy.owner_summary_upgrade(legacy=legacy)
+                require(ddl.count("DO $result$") == 1, "Missing final verification")
+                with patch.object(copy, "owner_summary_upgrade",
+                                  return_value=ddl.replace("DO $result$", "SELECT 1/0;\nDO $result$")):
+                    refuse(source, flags, failure=ValueError)
                 for name, drift in (("role", b"REVOKE EXECUTE ON FUNCTION club.reconciliation(int,int,timestamptz,timestamptz) FROM club_runtime;"),
                                     ("policy", b"ALTER POLICY report_log ON club.play_log USING (false);"),
                                     ("function", b"ALTER FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) STRICT;")):
                     broken = Path(scratch) / name
                     shutil.copytree(source, broken)
                     offline(broken, clean, drift)
-                    refuse(broken, version)
+                    refuse(broken, flags)
             require(before == snapshot(source), "Original club changed")
             print(f"Owner summary copy {version}: 18 tables, links, receipts, totals, CSV, rollback and refusals OK.")
 
@@ -120,4 +173,6 @@ def check(old):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--old-root", type=Path, required=True)
-    check(parser.parse_args().old_root.resolve(strict=True))
+    parser.add_argument("--legacy-reports", action="store_true", help="Test the 7/8-column source and old client.")
+    options = parser.parse_args()
+    check(options.old_root.resolve(strict=True), legacy=options.legacy_reports)

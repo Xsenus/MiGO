@@ -1,15 +1,19 @@
 """Check read-only finance diagnostics on a new, disposable staff club only."""
+import argparse
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+import run_local_club as launcher
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
-from check_club_upgrade import credentials
+from check_club_upgrade import credentials, snapshot
 from check_coach_statement import offline
 from check_coach_upgrade import run
 from check_local_club import Club, choice, command, require
 from run_local_club import ROOT, clean_environment
+from upgrade_local_club import upgrade
 
 
 # The shared paid booking has the same ID in a second club and a second venue.
@@ -83,17 +87,24 @@ def shared_reason(folder, clean):
     print("Owner summary: two bookings and one seat grouped once, matching next day, 18 tables unchanged.")
 
 
-def check():
+def check(legacy_root=None):
     clean = clean_environment()
     with TemporaryDirectory(prefix="migo-reasons-") as temp:
         folder = Path(temp).resolve() / "club"
-        run(folder, clean, lambda *_: None, version=5)
+        with patch.object(launcher, "ROOT", legacy_root or ROOT):
+            run(folder, clean, lambda *_: None, version=5)
         codes = credentials(folder.with_suffix(".txt"))
         seed = (ROOT / "tests/local-club/report-limit.sql").read_text(encoding="utf-8")
         # Single-user PostgreSQL terminates input on a semicolon and a blank line.
         seed = "\n".join(line for line in seed.splitlines() if line.strip())
         offline(folder, clean, seed.encode("utf-8") + DIVERGENCE)
         before = evidence(folder, clean, EXTRA)
+        if legacy_root:
+            original = folder
+            files = snapshot(original)
+            folder = original.parent / "updated"
+            require(upgrade(original, folder, legacy_format=5) == 5, "Format changed")
+            require(before == evidence(folder, clean, EXTRA), "Legacy copy changed evidence")
 
         def verify(port, key):
             post, login = staff_client(Club(port, key), codes)
@@ -177,8 +188,15 @@ def check():
                 "Owner access change affected evidence")
         print("Owner summary: two owners, aggregate counts, filters, revocation and new session OK.")
         print("Finance reasons: 499 rows, 7 discrepancies, two staff, role checks, day filters and 18 tables OK.")
-        shared_reason(folder.parent / "shared", clean)
+        if legacy_root:
+            require(files == snapshot(original), "Original club changed")
+            print("Legacy copy: all original files unchanged after reading and staff revocation on the copy.")
+        else:
+            shared_reason(folder.parent / "shared", clean)
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--legacy-root", type=Path, help="Build the 499-row fixture with a trusted 7/8-column Release.")
+    old = parser.parse_args().legacy_root
+    check(old.resolve(strict=True) if old else None)

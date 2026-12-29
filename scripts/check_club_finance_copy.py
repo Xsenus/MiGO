@@ -41,7 +41,7 @@ def refuse(folder, version):
         raise AssertionError("Unexpected finance copy")
 
 
-def verify(folder, clean, own, other, *, cancel=False, mismatch=False):
+def verify(folder, clean, own, other, *, cancel=False, mismatch=False, classified=False):
     def check(port, key):
         api = Club(port, key)
         post, login = staff_client(api, own["codes"])
@@ -51,8 +51,9 @@ def verify(folder, clean, own, other, *, cancel=False, mismatch=False):
         finance = login(7)
         if cancel:
             owner = login(0)
-            require(post("/report", dict(actor="owner", discrepancySummary=True), owner, 409) ==
-                    {"error": "unsupported"}, "Saved club must not return zero discrepancies")
+            if not classified:
+                require(post("/report", dict(actor="owner", discrepancySummary=True), owner, 409) ==
+                        {"error": "unsupported"}, "Saved club must not return zero discrepancies")
             require(post("/report", dict(actor="owner"), owner)["rows"], "Lost owner court report")
         request = dict(actor="finance", date=own["day"])
         post("/report", request, login(2), 403)
@@ -79,10 +80,15 @@ def verify(folder, clean, own, other, *, cancel=False, mismatch=False):
                 require(f'{row["number"]};{own["day"]};{booking["start"]};{booking["price"]};'
                         f'{status};{label};{match};Не выпускался;Симулятор клуба' in csv, "CSV changed")
             require(result["total"]["discrepancies"] == int(mismatch), "Wrong discrepancy count")
-            if cancel:  # Updated API against a saved seven-column report.
+            if cancel:
                 details = post("/report", dict(request, discrepanciesOnly=True), finance)
+                cause = "payment_receipt" if classified else "unclassified"
                 require(details["total"] == dict(checkedRows=2, discrepancies=int(mismatch),
-                        byReason={"unclassified": 1} if mismatch else {}), "Guessed cause for a legacy club")
+                        byReason={cause: 1} if mismatch else {}), "Wrong legacy discrepancy cause")
+                if classified:
+                    summary = post("/report", dict(actor="owner", date=own["day"], discrepancySummary=True), owner)
+                    require(summary["rows"] == ([dict(reason=cause, bookings=1, seats=0)] if mismatch else []),
+                            "Owner summary differs from finance after the second upgrade")
                 require([r["number"] for r in details["rows"]] == ([moved["number"]] if mismatch else []),
                         "Legacy details lost the original discrepancy")
 
@@ -137,6 +143,14 @@ def negative(clean, source, own, other):
         target = base / "updated"
         upgrade(broken, target, finance_format=version)
         require(expected == evidence(target, clean), "Copy rewrote the bad quote")
+        # A second opt-in upgrade on a separate stopped copy must classify the bad
+        # receipt without changing either payment or how the simulator handles it.
+        classified = base / "classified"
+        unchanged = snapshot(target)
+        require(upgrade(target, classified, legacy_format=version) == version, "Format changed")
+        require(unchanged == snapshot(target), "Intermediate copy changed")
+        require(expected == evidence(classified, clean), "Legacy reports rewrote the bad quote")
+        verify(classified, clean, own, other, cancel=True, mismatch=True, classified=True)
         verify(target, clean, own, other, cancel=True, mismatch=True)
         # Replace just the report. Depending on the old build, the resulting
         # pair is either mixed or already current. Neither should be eligible.
@@ -148,7 +162,7 @@ def negative(clean, source, own, other):
         shutil.copytree(source, drift)
         offline(drift, clean, b"ALTER FUNCTION club.simulate_refunds(int,int) STRICT;")
         refuse(drift, version)
-        print(f"Finance copy {version}: divergent quote preserved, no ACK, valid neighbor refunded, drift refused.",
+        print(f"Finance copy {version}: both copies preserve quote, no ACK, valid neighbor refunded, drift refused.",
               flush=True)
     require(before == snapshot(source), "Original club changed")
 

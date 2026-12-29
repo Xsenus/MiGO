@@ -1,6 +1,6 @@
--- Opt-in, stopped private LocalClub copy only. 4d8ec8e / 229279a
--- already classify both kinds of discrepancies. Reject older unclassified
--- reports, mixed installations and any change to the affected policy set.
+-- Opt-in, stopped private LocalClub copy only. The legacy route requires
+-- the paired finance upgrade earlier in this same transaction. The normal
+-- route accepts only the classified pair from 4d8ec8e / 229279a.
 DO $source$
 DECLARE
     metadata jsonb;
@@ -27,11 +27,13 @@ BEGIN
 
     IF signatures IS DISTINCT FROM ARRAY[
         'fbc6bfa2829720eb3b0070a52a3ed567ebc86f4d505d895bbd0a16f0b7f198ad',
-        '5985685896c0b420e0aa178b0c945e5c1f5c2326881031d92475eb58696f697d',
+        CASE WHEN @legacy@ THEN 'f7c2c868a8d8a4e4de5c510d553a16214689e7805d8cbae69770dc9421c5c781'
+             ELSE '5985685896c0b420e0aa178b0c945e5c1f5c2326881031d92475eb58696f697d' END,
         '032f3bf8f02b5d6957e6ae61e7ad72a0d2af2c2d0db6fac5f69b712b54457520',
-        '55fca47683533ceb7db38865d618a05d89365d81c5c6a550ef8f6751e80cc4c4']
+        CASE WHEN @legacy@ THEN '84bccace1f506f07c4a51f67622b27b455160578147b2351f960a6ae7de48229'
+             ELSE '55fca47683533ceb7db38865d618a05d89365d81c5c6a550ef8f6751e80cc4c4' END]
         OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
-                   AND proname IN ('booking_review_rows','seat_review_rows','review_totals'))
+                   AND proname IN ('booking_review_rows','seat_review_rows','review_totals','finance_reasons'))
         OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname='club_runtime'
                        AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)
         OR EXISTS (SELECT FROM pg_auth_members WHERE roleid='club_reports'::regrole)
@@ -75,12 +77,13 @@ BEGIN
     SELECT count(*) INTO added FROM pg_proc p
     WHERE p.oid IN ('club.booking_review_rows(int,int,timestamptz,timestamptz)'::regprocedure,
                     'club.seat_review_rows(int,int,timestamptz,timestamptz)'::regprocedure,
-                    'club.review_totals(int,int,timestamptz,timestamptz)'::regprocedure)
-      AND p.proowner='club_reports'::regrole AND p.prosecdef=(p.proname='review_totals')
+                    'club.review_totals(int,int,timestamptz,timestamptz)'::regprocedure,
+                    to_regprocedure('club.finance_reasons(int,int,timestamptz,timestamptz)'))
+      AND p.proowner='club_reports'::regrole AND p.prosecdef=(p.proname IN ('review_totals','finance_reasons'))
       AND p.proconfig=ARRAY['search_path=pg_catalog, club']
-      AND p.proacl::text=CASE WHEN p.proname='review_totals'
+      AND p.proacl::text=CASE WHEN p.proname IN ('review_totals','finance_reasons')
           THEN '{club_reports=X/club_reports,club_runtime=X/club_reports}' ELSE '{club_reports=X/club_reports}' END
-      AND has_function_privilege('club_runtime',p.oid,'EXECUTE')=(p.proname='review_totals');
-    IF added<>3 OR metadata IS DISTINCT FROM current_setting('club.previous_reports')::jsonb
+      AND has_function_privilege('club_runtime',p.oid,'EXECUTE')=(p.proname IN ('review_totals','finance_reasons'));
+    IF added<>(3+@legacy@::int) OR metadata IS DISTINCT FROM current_setting('club.previous_reports')::jsonb
     THEN RAISE EXCEPTION 'Unexpected owner summary metadata'; END IF;
 END $result$;

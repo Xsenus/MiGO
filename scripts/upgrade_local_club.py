@@ -24,7 +24,7 @@ class FinanceCopyRefused(ValueError):
 
 
 class OwnerSummaryRefused(ValueError):
-    """The stopped copy lacks the expected classified reports or their policies."""
+    """The stopped copy lacks the expected report versions or their policies."""
 
 
 class CoachCopyRefused(ValueError):
@@ -91,9 +91,11 @@ def check_settings(db):
 
 
 def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
-          staff_format=None, pay_format=None, statement_format=None, history_format=None, finance_format=None, summary_format=None):
+          staff_format=None, pay_format=None, statement_format=None, history_format=None,
+          finance_format=None, summary_format=None, legacy_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
-                             finance_format, summary_format, 5 if recovery else None, 5 if login_settings else None) if v is not None]
+                             finance_format, summary_format, legacy_format, 5 if recovery else None,
+                             5 if login_settings else None) if v is not None]
     if additions:
         if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
             raise ValueError("Use one same-format option alone for LocalClub 3 or 5")
@@ -145,17 +147,17 @@ def finance_definition(filename, name):
     return "CREATE OR REPLACE FUNCTION club." + name + "(" + definition + end
 
 
-def finance_upgrade():
+def finance_upgrade(*, legacy=False):
     sql = (SQL / "upgrade-finance.sql").read_text(encoding="utf-8")
     for filename, name in (("reports.sql", "reconciliation"), ("notices.sql", "simulate_refunds")):
         ddl = finance_definition(filename, name)
         body = "\n".join(line for line in ddl.splitlines() if line.strip()).split("$$")[1]
         sql = sql.replace("-- include " + name + ".sql", ddl)
         sql = sql.replace("@" + name + "@", sha256(body.encode("utf-8")).hexdigest())
-    return sql
+    return sql.replace("@legacy@", "true" if legacy else "false")
 
 
-def owner_summary_upgrade():
+def owner_summary_upgrade(*, legacy=False):
     # Keep the six existing policy identities. Only the predicate comes
     # from the matching fresh-install policy, never its target or roles.
     rules, functions = [], []
@@ -184,6 +186,8 @@ def owner_summary_upgrade():
             if not end or definition.count("$$") != 1:
                 raise ValueError("Invalid summary function")
             if name in ("reconciliation", "seat_reconciliation"):
+                if legacy:
+                    continue  # The 7/8-column wrappers are defined together below.
                 # The public finance projections retain signatures, owners and ACLs.
                 functions.append("CREATE OR REPLACE FUNCTION club." + name + "(" + definition + end)
                 continue
@@ -192,16 +196,19 @@ def owner_summary_upgrade():
                               f"REVOKE ALL ON {signature} FROM PUBLIC,club_runtime;"])
             if name == "review_totals":
                 functions.append(f"GRANT EXECUTE ON {signature} TO club_runtime;")
+    if legacy:
+        functions.append((SQL / "legacy-reports.sql").read_text(encoding="utf-8"))
     sql = (SQL / "upgrade-owner-summary.sql").read_text(encoding="utf-8")
+    sql = sql.replace("@legacy@", "true" if legacy else "false")
     sql = sql.replace("-- include report-policies.sql", "\n".join(rules))
     return sql.replace("-- include report-functions.sql", "\n".join(functions))
 
 
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
-            finance_format=None, summary_format=None):
+            finance_format=None, summary_format=None, legacy_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                          staff_format, pay_format, statement_format, history_format, finance_format, summary_format)
+                          staff_format, pay_format, statement_format, history_format, finance_format, summary_format, legacy_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -211,7 +218,12 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if summary_format:
+    if legacy_format:
+        # Validate and normalize the booking/refund pair before installing
+        # the summary. Failure in either stage rolls back both on the copy.
+        reports = finance_upgrade(legacy=True) + "\n" + owner_summary_upgrade(legacy=True)
+        sql = sql.replace("-- include channels.sql", reports)
+    elif summary_format:
         sql = sql.replace("-- include channels.sql", owner_summary_upgrade())
     elif finance_format:
         sql = sql.replace("-- include channels.sql", finance_upgrade())
@@ -263,6 +275,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if legacy_format and any(message in (result.stderr or b"") for message in
+                                 (b"Expected earlier finance pair", b"Expected classified LocalClub reports")):
+            raise OwnerSummaryRefused("Expected compatible legacy LocalClub reports. No copy created.")
         if summary_format and b"Expected classified LocalClub reports" in (result.stderr or b""):
             raise OwnerSummaryRefused("Expected the earlier classified LocalClub reports. No copy created.")
         if finance_format and b"Expected earlier finance pair" in (result.stderr or b""):
@@ -281,14 +296,14 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
 
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
-            finance_format=None, summary_format=None):
+            finance_format=None, summary_format=None, legacy_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
             plain(source / name)
     with installation(source, None, ROOT) as state:
         start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
-                              staff_format, pay_format, statement_format, history_format, finance_format, summary_format)
+                              staff_format, pay_format, statement_format, history_format, finance_format, summary_format, legacy_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -306,7 +321,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                             login_settings=login_settings, device_format=device_format, reissue_format=reissue_format,
                             recovery=recovery, staff_format=staff_format, pay_format=pay_format,
                             statement_format=statement_format, history_format=history_format,
-                            finance_format=finance_format, summary_format=summary_format)
+                            finance_format=finance_format, summary_format=summary_format, legacy_format=legacy_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -362,13 +377,15 @@ if __name__ == "__main__":
                         help="Refresh booking reconciliation and simulated refunds on a stopped copy. Use alone.")
     parser.add_argument("--owner-summary", type=int, choices=(3, 5),
                         help="Enable grouped owner counts on a stopped copy with classified reports. Use alone.")
+    parser.add_argument("--legacy-reports", type=int, choices=(3, 5),
+                        help="Update legacy 7/8-column reports, simulated refunds and owner counts on a stopped copy. Use alone.")
     options = parser.parse_args()
     flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
                  login_settings=options.login_settings, device_format=options.staff_devices,
                  reissue_format=options.staff_reissue, recovery=options.channel_recovery,
                  staff_format=options.complete_staff, pay_format=options.coach_pay,
                  statement_format=options.coach_statement, history_format=options.staff_history,
-                 finance_format=options.finance, summary_format=options.owner_summary)
+                 finance_format=options.finance, summary_format=options.owner_summary, legacy_format=options.legacy_reports)
     try:
         version, _ = route(**flags)
     except ValueError as error:

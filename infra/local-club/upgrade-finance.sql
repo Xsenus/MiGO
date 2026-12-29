@@ -1,4 +1,4 @@
--- Only the two shipped pairs of SQL functions are eligible. Resolve the
+-- The standalone upgrade only accepts the first two pairs. Resolve the
 -- signatures, stored bodies and grants before replacing either function.
 DO $source$
 DECLARE
@@ -26,13 +26,22 @@ BEGIN
         AND (SELECT count(DISTINCT a.grantee) FROM aclexplode(p.proacl) a
              WHERE a.grantee IN (r.oid,c.oid) AND a.grantor=r.oid
                AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)=2;
-    IF bodies IS NULL OR bodies NOT IN (
+    IF bodies IS NULL OR (bodies NOT IN (
            -- 58d9598, before the payment origin check
            ARRAY['d5d2f4cd1dc69cfa1849baa3272c98a800e95aa5e83dd1cba1fb94dab7669912',
                  'b5cd0b07981e8d7f85e5120850de6bfa4948082d867b73b5b838611e15d27b03'],
            -- c3f8b22, before the bounded receipt and order lookups
            ARRAY['a01c66bb3f43ebb437639c4ce6a6b49ee8f4ec71cf3ffa08eccedc37bd6b5798',
                  'dfbd5165484d21015b72432a4405208345a6e241d14c294db218aefdc919e7e9'])
+       AND NOT (@legacy@ AND bodies IN (
+           -- f33c989..c808095 before and after the finance-only update
+           ARRAY['a58f2253f2c6228fb7e0add1ac5e8f070fc7ac9a20d4af2160cfc8f89655bc37',
+                 'dfbd5165484d21015b72432a4405208345a6e241d14c294db218aefdc919e7e9'],
+           ARRAY['a58f2253f2c6228fb7e0add1ac5e8f070fc7ac9a20d4af2160cfc8f89655bc37',
+                 '7b6f0eefbc476122599807e46b9ca5ce7f04938d7df8d31d6f55966e8e14ebc5'],
+           -- The current standalone --finance result is also a valid source.
+           ARRAY['f7c2c868a8d8a4e4de5c510d553a16214689e7805d8cbae69770dc9421c5c781',
+                 '7b6f0eefbc476122599807e46b9ca5ce7f04938d7df8d31d6f55966e8e14ebc5'])))
        OR (SELECT count(*) FROM pg_class WHERE relnamespace='club'::regnamespace
            AND relname IN ('entry','receipt','refund_ack','payment_order','payment_event','game',
                            'game_refund','game_refund_ack','play_log','access',

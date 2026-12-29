@@ -46,7 +46,9 @@ internal sealed partial class ClubStore
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var admission = await BindWeb(tx, filter.Actor, http, ct);
-        var today = ClubRules.Midnight(await Now(c,ct));
+        var (now, separateReasons) = filter.DiscrepanciesOnly
+            ? await ReasonSource(c,ct) : (await Now(c,ct), false);
+        var today = ClubRules.Midnight(now);
         var days = Enumerable.Range(0,7).Select(i => ClubRules.Date(today.AddDays(i))).ToArray();
         int offset = filter.Date is null ? 0 : Array.IndexOf(days,filter.Date);
         if (offset < 0) throw new ClubFailure("invalid");
@@ -55,7 +57,12 @@ internal sealed partial class ClubStore
         bool owner = filter.Actor == "owner";
         var query = filter.DiscrepancySummary
             ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
-            : owner ? "SELECT * FROM club.court_hours(1,1,$1,$2)" : FinanceQuery(filter.DiscrepanciesOnly);
+            : owner ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
+            : separateReasons ? """
+                SELECT ref,slot,NULL::bigint AS amount,state,payment_state,matched,NULL::text AS provider,seat_no,reason
+                FROM club.finance_reasons(1,1,$1,$2) ORDER BY slot,ref,seat_no LIMIT 501
+                """
+            : FinanceQuery(filter.DiscrepanciesOnly);
         await using var cmd = new NpgsqlCommand(query,c);
         cmd.Parameters.AddWithValue(first.UtcDateTime);
         cmd.Parameters.AddWithValue(first.AddDays(length).UtcDateTime);
@@ -112,6 +119,21 @@ internal sealed partial class ClubStore
             maintenance, cancelled = values.Sum(s => s.Cancelled), capacity = rows.Count * 12 - maintenance
         };
         return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };
+    }
+
+    // Older clients read both projections by position. Upgraded 7/8-column
+    // clubs supply reasons separately. Detect that route in the same snapshot
+    // and round trip as the clock, without caching a setting across clubs.
+    private static async Task<(DateTimeOffset Now, bool Separate)> ReasonSource(NpgsqlConnection c, CancellationToken ct)
+    {
+        const string sql = """
+            SELECT clock_timestamp(),
+                   to_regprocedure('club.finance_reasons(int,int,timestamptz,timestamptz)') IS NOT NULL
+            """;
+        await using var cmd = new NpgsqlCommand(sql,c);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) throw new ClubFailure("denied");
+        return (new DateTimeOffset(reader.GetDateTime(0)),reader.GetBoolean(1));
     }
 
     // Saved clubs can still have the earlier projections without a reason column.

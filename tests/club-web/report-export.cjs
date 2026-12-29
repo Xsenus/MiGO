@@ -596,6 +596,27 @@ async function scenario(engine, width) {
     await expect(overview).toHaveCount(0);
     await expect(button(owner,"Скачать CSV")).toHaveCount(0);
     await expect(button(owner,"Повторить")).toBeFocused();
+    const main = owner.getByRole("main");
+    const previous = /3 из 11|2 из 5|1 из 6|За этот период нет записей|Все записи за этот период совпадают/;
+    await expect(summaryDate).toHaveValue(day);
+    await expect(main).not.toContainText(previous);
+    let retried;
+    await owner.route(endpoint, route => {
+      retried = route.request().postDataJSON();
+      return route.fulfill({json:{...snapshot,rows:[{reason:"seat_log",bookings:0,seats:1}],
+        total:{checkedBookings:2,checkedSeats:2,bookingDiscrepancies:0,seatDiscrepancies:1}}});
+    }, {times:1});
+    await button(owner,"Повторить").press("Enter");
+    await expect(overview.locator("dd")).toHaveText(["1 из 4","0 из 2","1 из 2"]);
+    await expect(overview.getByRole("rowheader")).toHaveText("В журнале нет записи о вступлении в игру.");
+    assert.deepEqual(retried,{actor:"owner",date:day,discrepancySummary:true});
+    await expect(summaryDate).toHaveValue(day);
+    await expect(main).not.toContainText(previous);
+    await expect(main).not.toContainText("В этой версии клуба сводка ещё недоступна");
+    await expect(overview).not.toContainText("Для платежа не найден заказ.");
+    await expect(button(owner,"Обновить")).toBeFocused();
+    await expect(button(owner,"Скачать CSV")).toHaveCount(0);
+    console.log("Owner: unsupported summary discarded, selected day and new counts after explicit retry OK",engine.name(),width);
     await back.press("Enter");
     await expect(openSummary).toBeFocused();
     await expect(summaryDate).toHaveValue(day);
