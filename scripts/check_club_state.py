@@ -139,6 +139,10 @@ class PaidTariff:
     payment: dict
     receipt: dict
     lesson: dict
+    booking: dict
+
+
+SAVED_AMOUNT = dict(currency="RUB", court=157500, coach=62500, total=220000)
 
 
 def capture_tariff(api, post, owner):
@@ -156,8 +160,10 @@ def capture_tariff(api, post, owner):
     fields = choice(calendar, day, "10:00", 3, True)
     require(fields["price"] == 220000 and 5 in slot(calendar, day, "10:00", 3)["availableCoaches"],
             "Wrong price or coach at start of shift")
-    booked = api.post("player", command("book", coachId=5, **fields))["result"]
-    pay = command("pay", booked)
+    booking = command("book", coachId=5, **fields)
+    confirmed = api.post("player", booking)
+    require(confirmed.get("receiptPrice") == SAVED_AMOUNT, "Wrong breakdown at confirmation")
+    pay = command("pay", confirmed["result"])
     paid = api.post("player", pay)
     receipt = paid["result"]
     lesson = find(paid["calendar"], receipt)
@@ -165,7 +171,7 @@ def capture_tariff(api, post, owner):
             "Test payment did not match the quote")
     return PaidTariff(
         {k: changed[k] for k in ("revision", "rules", "history")}, pay, receipt,
-        {k: lesson[k] for k in ("id", "number", "version", "date", "start", "court", "coachId", "price", "payment")})
+        {k: lesson[k] for k in ("id", "number", "version", "date", "start", "court", "coachId", "price", "payment")}, booking)
 
 
 def verify_tariff(api, post, owner, saved):
@@ -173,7 +179,10 @@ def verify_tariff(api, post, owner, saved):
     require({k: actual[k] for k in saved.tariff} == saved.tariff, "Tariff rules or audit changed on restart")
     # Read the original receipt. Sending a payment again could mask a lost entry.
     reply = api.post("player", saved.payment, lookup=True)
-    require(reply["result"] == saved.receipt, "Payment receipt changed on restart")
+    require(reply["result"] == saved.receipt and "receiptPrice" not in reply, "Payment receipt changed on restart")
+    original = api.post("player", saved.booking, lookup=True)
+    require(original["result"] == dict(saved.receipt, version=1) and original.get("receiptPrice") == SAVED_AMOUNT,
+            "Booking price changed on restart")
     lesson = find(reply["calendar"], saved.receipt)
     require({k: lesson[k] for k in saved.lesson} == saved.lesson, "Paid lesson changed on restart")
 
@@ -534,6 +543,8 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         initial = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
         require(initial["revision"] == 1 and not initial["rules"] and not initial["history"],
                 "Other club inherited a tariff")
+        other = api.post("player", paid_tariff.booking, lookup=True)
+        require(other["result"] is None and "receiptPrice" not in other, "Other club inherited a booking price")
         lookup = api.post("player", paid_tariff.payment, lookup=True)
         require(lookup["result"] is None and not visible(lookup["calendar"], paid_tariff.receipt),
                 "Other club inherited the receipt or paid lesson")
@@ -621,6 +632,8 @@ def check_state(run, options, clean, repo):
             guest = Club(port, key)
             guest_post, _ = staff_client(guest, access)
             customer_login(guest, guest_post, "guest")
+            other = guest.post("guest", paid_tariff.booking, lookup=True)
+            require(other["result"] is None and "receiptPrice" not in other, "Guest saw the original booking price")
             require(guest.post("guest", paid_tariff.payment, lookup=True)["result"] is None,
                     "Guest saw the original payer's receipt")
             check_roster(roster, post("/staff", dict(action="team"), owner)["members"], extended=extended)
@@ -719,5 +732,6 @@ def check_state(run, options, clean, repo):
         print("D2 linked roles: namesake, A-B-A, old views, separate devices, revoke, rollback and restart OK.")
         require(marker.read_bytes() == original, "Restart rewrote settings")
         check_existing_links(run, args, clean, repo, root, codes, linked_codes, linked[1], extra, saved[2], paid_tariff, saved[5])
+        print("Saved price: 157500 + 62500 after restart, guest and second club isolated.")
         print("Saved tariff: quote, audit, paid lesson, read-only receipt, old device, guest and second club OK.")
     print("Saved club: shift bounds, conflict, coach isolation, race, game, move, suspension, restart, full roster, append, rollback and replay OK.")

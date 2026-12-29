@@ -11,6 +11,14 @@ from check_local_club import Club, choice, command, find, require, slot
 
 def check_tariffs(port, key, *, cutover=False):
     api = Club(port,key)
+
+    def priced(actor, cmd, court, coach=None, *, lookup=False):
+        reply = api.post(actor, cmd, lookup=lookup)
+        require(reply.get("receiptPrice") == dict(currency="RUB", court=court, coach=coach,
+                                                    total=court + (coach or 0)),
+                "Missing or incorrect original court/coach price on booking receipt")
+        return reply
+
     old = api.read("player")
     today, day, other = old["days"][:3]
 
@@ -50,7 +58,8 @@ def check_tariffs(port, key, *, cutover=False):
         before = api.read("player")
         original = command("book",**choice(before,switch,"15:00",2,True))
         stale = command("book",**choice(before,following,"15:00",2,True))
-        first = api.write("player",original)
+        first_reply = priced("player", original, 128000, 50000)
+        first = find(first_reply["calendar"], first_reply["result"])
         require(first["price"]==178000 and saved["saved"]==2,"Initial quote")
         revised = dict(rule,price=114444,**{"from":switch})
         change = write(2,"reprice",id=rule_id,band=revised)
@@ -70,7 +79,8 @@ def check_tariffs(port, key, *, cutover=False):
                     "Cutover day, hour or adjacent court")
         require(api.post("player",stale,statuses=(409,))["error"]=="stale","Accepted stale coached price")
         second_cmd = command("book",**choice(current,following,"15:00",2,True))
-        second = api.write("player",second_cmd)
+        second_reply = priced("player", second_cmd, 114444, 50000)
+        second = find(second_reply["calendar"], second_reply["result"])
         require(second["price"]==164444 and first["id"]!=second["id"],"New price not saved")
         # Page out the original addition. The audit still needs its previous terms to render v3.
         for revision in range(3,14):
@@ -91,6 +101,10 @@ def check_tariffs(port, key, *, cutover=False):
         for cmd, booked in ((original,first),(second_cmd,second)):
             require(find(now,booked)["price"]==booked["price"] and api.write("player",cmd)["id"]==booked["id"],
                     "Changed stored booking after stop or retry")
+        for saved_cmd, saved_reply, amount in ((original, first_reply, 128000), (second_cmd, second_reply, 114444)):
+            for lookup in (True, False):
+                again = priced("player", saved_cmd, amount, 50000, lookup=lookup)
+                require(again["result"] == saved_reply["result"], "Tariff change replaced the booking receipt")
         return first["id"],second["id"]
 
     read = dict(actor="owner",action="read")
@@ -111,7 +125,9 @@ def check_tariffs(port, key, *, cutover=False):
         send(write(1,band=dict(band,**bad)),(400,))
     before = choice(old,day,"16:00",1,True)
     stale = choice(old,day,"17:00",1)
-    original = api.write("player",command("book",**before))
+    original_cmd = command("book", **before)
+    original_reply = priced("player", original_cmd, 120000, 80000)
+    original = find(original_reply["calendar"], original_reply["result"])
     enabled = write(1,"policy",policy=policy)
     require(all(row.get("saved")==2 for row in race([enabled]*6)), "Policy replay")
     send(dict(enabled,policy=dict(policy,sameDay=True)),(400,))
@@ -132,7 +148,10 @@ def check_tariffs(port, key, *, cutover=False):
     queue = send(dict(actor="admin",command=line),path="/lines")
     require(queue["board"][0]["price"]==220000,"Wait list price drift")
     fresh = command("book",**choice(current,day,"17:00",1))
-    booked = api.write("player",fresh)
+    plain = priced("player", fresh, 157500)
+    booked = find(plain["calendar"], plain["result"])
+    api.post("player", dict(fresh, receiptPrice=plain["receiptPrice"]), statuses=(400,))
+    api.post("player", dict(fresh, price=180000), lookup=True, statuses=(400,))
     require(booked["price"]==157500,"Published price was not stored")
     adjacent = dict(band,start=18,end=20)
     another = dict(band,court=2)
@@ -151,6 +170,8 @@ def check_tariffs(port, key, *, cutover=False):
     require(slot(after,day,"17:00",1)["price"]==180000 and find(after,booked)["price"]==157500
             and api.write("player",fresh)["id"]==booked["id"],"Rate changed booking or replay")
     require(send(dict(actor="player"),path="/lines")["board"][0]["price"]==200000,"Stale queue quote")
+    priced("player", fresh, 157500, lookup=True)
+    priced("player", original_cmd, 120000, 80000, lookup=True)
     paid = api.write("player",command("pay",booked,provider="local"))
     require(paid["price"]==157500 and paid["payment"]=="paid","Payment lost original price")
     require(api.post("player", command("move",paid,**choice(after,other,"17:00",2)),statuses=(409,))["error"]=="stale",

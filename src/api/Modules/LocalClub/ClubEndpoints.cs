@@ -197,9 +197,15 @@ internal static class ClubEndpoints
                 }
                 catch (ClubFailure ex) when (ex.Code is "stale" or "busy") { error = ex.Code; }
                 var calendar = await store.Calendar(http, input.Actor, ct);
+                if (error is null && result?.ReceiptPrice is { } receiptPrice)
+                    return Results.Json(new { run, key = cmd?.Key, lookup, result, receiptPrice, calendar });
                 return error is null
                     ? Results.Json(new { run, key = cmd?.Key, lookup, result, calendar })
                     : Results.Json(new { run, key = cmd?.Key, lookup, error, calendar }, statusCode: 409);
+            }
+            catch (ClubFailure ex) when (ex.Code == "inconsistent")
+            {
+                return Results.Json(new { error = "unavailable" }, statusCode: 503);
             }
             catch (ClubFailure ex)
             {

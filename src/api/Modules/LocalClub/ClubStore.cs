@@ -5,7 +5,10 @@ using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
 
-internal sealed record ClubResult(Guid Id, string Number, int Version);
+internal sealed record ClubResult(Guid Id, string Number, int Version)
+{
+    internal ClubAmounts? ReceiptPrice { get; init; }
+}
 
 // A server-side assignment, never bound from a request DTO. The interactive pilot
 // still uses one fixed site. Tests exercise further assignments on the same connection.
@@ -216,16 +219,27 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
         ClubResult? prior = null;
         await using (var replay = new NpgsqlCommand("""
-            SELECT fingerprint,entry_id,(snapshot->>'number')::bigint,version
+            SELECT fingerprint,entry_id,(snapshot->>'number')::bigint,version,snapshot->'pricing',tariff_revision,
+                action=$2 AND snapshot @> jsonb_build_object('tenant',tenant,'venue',venue,'id',entry_id,
+                    'version',version,'currency','RUB','status','confirmed') AND
+                snapshot->'price'=snapshot#>'{pricing,amounts,total}' AND
+                snapshot->'coach'=to_jsonb((snapshot#>'{pricing,amounts,coach}')<>'null'::jsonb)
             FROM club.receipt WHERE tenant=1 AND venue=1 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$1
             """, c))
         {
             replay.Parameters.AddWithValue(cmd.Key);
+            replay.Parameters.AddWithValue(cmd.Action);
             await using var r = await replay.ExecuteReaderAsync(ct);
             if (await r.ReadAsync(ct))
             {
                 if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
-                prior = new(r.GetGuid(1), ClubEntry.Reference(r.GetInt64(2)), r.GetInt32(3));
+                var entryId = r.GetGuid(1);
+                var version = r.GetInt32(3);
+                prior = new(entryId, ClubEntry.Reference(r.GetInt64(2)), version)
+                {
+                    ReceiptPrice = ClubReceiptPrice.Read(r.IsDBNull(4) ? null : r.GetString(4), ClubSite.Home,
+                        cmd, entryId, version, r.IsDBNull(5) ? null : r.GetInt32(5), !r.IsDBNull(6) && r.GetBoolean(6))
+                };
             }
         }
         // A lookup takes the same authorization and request locks as a replay, but never starts a write.
@@ -281,6 +295,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
     internal static async Task<ClubResult> SaveEntry(NpgsqlConnection c, ClubCommand cmd, ClubEntry? old,
         ClubEntry next, string? provider, TariffSheet? sheet, byte[] fingerprint, CancellationToken ct)
     {
+        var price = ClubReceiptPrice.Capture(ClubSite.Home, cmd, next, sheet);
         var sql = old is null ? """
             INSERT INTO club.entry(tenant,venue,id,court,coach,starts,ends,price,status,payment,version,customer,coach_id)
             VALUES(1,1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING number
@@ -307,7 +322,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
 
         await using var audit = new NpgsqlCommand("""
             INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot,tariff_revision)
-            SELECT 1,1,club.actor(),$1,$2,$3,id,version,to_jsonb(e),nullif($5,0) FROM club.entry e
+            SELECT 1,1,club.actor(),$1,$2,$3,id,version,to_jsonb(e)||$6::jsonb,nullif($5,0) FROM club.entry e
             WHERE tenant=1 AND venue=1 AND id=$4
             """, c);
         audit.Parameters.AddWithValue(cmd.Key);
@@ -315,7 +330,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         audit.Parameters.AddWithValue(cmd.Action);
         audit.Parameters.AddWithValue(next.Id);
         audit.Parameters.AddWithValue(sheet?.Revision ?? 0);
+        audit.Parameters.AddWithValue(ClubReceiptPrice.Extension(price));
         if (await audit.ExecuteNonQueryAsync(ct) != 1) throw new ClubFailure("denied");
-        return new(next.Id, ClubEntry.Reference(number), next.Version);
+        return new(next.Id, ClubEntry.Reference(number), next.Version) { ReceiptPrice = price?.Amounts };
     }
 }

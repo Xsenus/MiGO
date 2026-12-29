@@ -106,7 +106,10 @@ def check_wait(api):
     booking = api.write("player", accept)
     require(booking["payment"] == "unpaid" and booking["coach"] and booking["price"] == bundle["price"],
             "A queue changed the ordinary booking or payment rules")
-    require(api.post("player", accept, lookup=True)["result"] == winners[0]["result"], "Missing acceptance receipt")
+    receipt = api.post("player", accept, lookup=True)
+    require(receipt["result"] == winners[0]["result"], "Missing acceptance receipt")
+    require(receipt.get("receiptPrice") == winners[0].get("receiptPrice") ==
+            dict(currency="RUB", court=120000, coach=80000, total=200000), "Invitation price differs from booking")
     owned = send("player")[0]
     require(owned["booked"] and not send("guest")[0]["booked"], "Own reservation projection escaped its profile")
     send("player", action("wait", owned), 409)

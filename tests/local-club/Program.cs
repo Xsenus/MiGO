@@ -166,7 +166,12 @@ if (args is ["--cutover-receipts",var firstId,var secondId])
     // Independent process and fresh connection, after both HTTP writes, retries and stop.
     await using var q=new NpgsqlCommand("""
         WITH saved AS (
-            SELECT e.id, e.starts, e.price, r.tariff_revision, r.snapshot=to_jsonb(e) AS exact
+            SELECT e.id, e.starts, e.price, r.tariff_revision,
+                r.snapshot=to_jsonb(e)||jsonb_build_object('pricing',jsonb_build_object(
+                    'format',1,'tenant',1,'venue',1,'entry',e.id,'version',e.version,
+                    'tariffRevision',r.tariff_revision,'amounts',jsonb_build_object(
+                        'currency','RUB','court',CASE WHEN e.id=$1 THEN 128000 ELSE 114444 END,
+                        'coach',50000,'total',e.price))) AS exact
             FROM club.receipt r JOIN club.entry e ON (e.tenant,e.venue,e.id)=(r.tenant,r.venue,r.entry_id)
             WHERE r.tenant=1 AND r.venue=1 AND r.actor='player' AND r.action='book'
               AND e.court=2 AND e.coach AND e.customer='player' AND e.status='confirmed'
@@ -184,6 +189,7 @@ if (args is ["--cutover-receipts",var firstId,var secondId])
     q.Parameters.AddWithValue(Guid.Parse(secondId));
     if(await q.ExecuteScalarAsync() is not true) throw new InvalidOperationException("Stored cutover receipts changed.");
     Console.WriteLine("Tariff cutover: fresh PG18 connection, two exact booking snapshots, 178000 v2 and 164444 v3, stop, audit and replay OK.");
+    Console.WriteLine("Receipt prices: exact court and coach amounts in both snapshots after reprice and stop.");
     return;
 }
 

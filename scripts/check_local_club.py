@@ -82,7 +82,8 @@ class Club:
                 if cmd is not None and not lookup:
                     require(reply.get("result"), "Successful command without a receipt")
             else:
-                require(not reply.get("result") and reply.get("error"), "Unexpected failed command receipt")
+                require(not reply.get("result") and reply.get("error") and "receiptPrice" not in reply,
+                        "Unexpected failed command receipt")
                 if response.status == 400:
                     require(reply["error"] == "invalid" and not reply.get("calendar"), "Invalid request leaked data")
                 if response.status == 409:

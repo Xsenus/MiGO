@@ -266,33 +266,39 @@ def equal_total(post, owner, player, days):
     def rows(day):
         return post("/coach-pay", dict(settings, action="read", day=day), owner)["preview"]["rows"]
 
+    def receipt(cmd, court, fee, lookup=False):
+        reply = player.post("player", cmd, lookup=lookup)
+        require(reply.get("receiptPrice") == dict(currency="RUB", court=court, coach=fee, total=cmd["price"]),
+                "Booking receipt lost the accepted court/coach amounts")
+        return reply["result"]
+
     rule = price(80000, revision)
     book = command("book", coachId=5, **choice(player.read("player"), first, "15:00", 2, True))
     require(book["price"] == 220000, "Initial total")
-    booked = player.write("player", book)
+    booked = receipt(book, 140000, 80000)
     paid = player.write("player", command("pay", booked, provider="local"))
     price(50000, revision+1, rule)
     old, = [r for r in rows(first) if r["id"] == paid["id"]]
     require(old["coachId"] == 5 and old["estimate"]["fee"] == 80000
             and old["tariffRevision"] == revision+1 and old["quoteVersion"] == 1, "Repriced first trainer")
     transfer = command("move", paid, coachId=6, **choice(player.read("player"), second, "16:00", 2, True))
-    moved = player.post("player", transfer)["result"]
+    moved = receipt(transfer, 170000, 50000)
     price(120000, revision+2, rule)
     current = choice(player.read("player"), last, "16:00", 2, True)
     court = choice(player.read("player"), last, "16:00", 2)
     require(current["price"] == transfer["price"] == 220000 and court["price"] == 100000,
             "Current quote not independently verified")
-    require(player.post("player", transfer)["result"] == moved and
-            player.post("player", book, lookup=True)["result"] ==
+    require(receipt(transfer, 170000, 50000) == moved and
+            receipt(book, 140000, 80000, lookup=True) ==
             dict(id=booked["id"], number=booked["number"], version=1), "Replay lost original result")
     require(not any(r["id"] == paid["id"] for r in rows(first)), "Previous trainer retained the lesson")
     actual, = [r for r in rows(second) if r["id"] == paid["id"]]
     require(actual["coachId"] == 6 and actual["tariffRevision"] == revision+2
             and actual["quoteVersion"] == actual["version"] == 3 and actual["estimate"]["fee"] == 50000,
             "Current 120000 replaced the accepted 50000")
-    plain = player.write("player", command("book", **court))
+    plain = receipt(command("book", **court), 100000, None)
     price(0, revision+3, rule)
-    free = player.write("player", command("book", coachId=5, **choice(player.read("player"), last, "15:00", 2, True)))
+    free = receipt(command("book", coachId=5, **choice(player.read("player"), last, "15:00", 2, True)), 220000, 0)
     last_rows = rows(last)
     zero, = [r for r in last_rows if r["id"] == free["id"]]
     require(not any(r["id"] == plain["id"] for r in last_rows) and zero["coachId"] == 5
