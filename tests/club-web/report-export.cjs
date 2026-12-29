@@ -27,9 +27,9 @@ async function deferredReports(page) {
     };
     window.fetch = (url,options) => {
       if (url !== "/club/reports/data") return original(url,options);
-      const {actor,date,start,cashNumber,after,issueNumber} = JSON.parse(options.body);
+      const {actor,date,start,cashNumber,cashReview,after,issueNumber} = JSON.parse(options.body);
       return new Promise(resolve => {
-        window.reportReads.push({actor,date,start,cashNumber,after,issueNumber,signal:options.signal,resolve});
+        window.reportReads.push({actor,date,start,cashNumber,cashReview,after,issueNumber,signal:options.signal,resolve});
       });
     };
   });
@@ -217,6 +217,7 @@ async function checkCash(page, report) {
     payment:"paid",price:120000,documents:[{kind:"sale",amount:120000,status:"confirmed",reason:null},
       {kind:"refund",amount:35001,status:"unknown",reason:null}],
     total:{sale:120000,verifiedSale:120000,refunds:35001,verifiedRefunds:0}};
+  await expect(toggle).toBeVisible();
   await send({error:"unavailable"},503);
   await toggle.press("Enter");
   await expect(message).toHaveText("Не удалось загрузить чеки.");
@@ -314,6 +315,73 @@ async function checkCashPair(page, report) {
     assert.deepEqual(await reads(),expected);
   } finally { await restore(); }
   console.log("Cash pair: three reads, second panel retried first, separate totals and keyboard focus OK");
+}
+
+async function checkCashReview(page, report) {
+  const {actor,date,days} = report;
+  const first = report.rows[0];
+  const pending = {sale:120000,refunds:0,verifiedSale:0,verifiedRefunds:0,
+    confirmed:0,pending:1,unknown:0,declined:0,flagged:0};
+  const disputed = {...pending,pending:0,flagged:1};
+  const review = {actor,date,days,rows:[{...first,cash:pending},
+    {...first,number:"OP-0002-1",seat:true,cash:disputed}],total:{...pending,sale:240000,flagged:1}};
+  const open = button(page,"Сверка чеков"), back = button(page,"К платежам");
+  const section = page.locator("[data-club-report=cash]");
+  const filter = section.locator("select[name=receipts]");
+  const payment = page.locator("[data-club-report=finance]");
+  const save = button(page,"Скачать CSV");
+  const reads = () => page.evaluate(() => window.reportReads.map(r =>
+    [r.actor,r.date,r.cashReview ?? false,r.cashNumber ?? null,r.signal.aborted]));
+  const {reply,restore} = await deferredReports(page);
+  try {
+    await open.press("Enter");
+    await expect.poll(reads).toEqual([[actor,date,true,null,false]]);
+    await expect(back).toBeFocused();
+    await expect(save).toHaveCount(0);
+    await back.press("Enter");
+    const switched = [[actor,date,true,null,true],[actor,date,false,null,false]];
+    await expect.poll(reads).toEqual(switched);
+    await reply(1,report);
+    await expect(save).toBeEnabled();
+    await reply(0,review);
+    await expect(section).toHaveCount(0);
+    await expect(payment.locator("tbody")).toHaveCount(1);
+    await expect(open).toBeFocused();
+    await open.press("Enter");
+    await expect.poll(reads).toHaveLength(3);
+    await reply(2,review);
+    await expect(section.locator("tbody")).toHaveCount(2);
+    await filter.focus();
+    await filter.selectOption("issues");
+    await expect(filter).toBeFocused();
+    await expect(section.locator("tbody")).toHaveCount(1);
+    await expect(section.locator("tbody")).toContainText("OP-0002-1");
+    await expect(section.locator("dd").first()).toHaveText("1");
+    const toggle = button(page,"Чеки по записи OP-0002-1");
+    await toggle.press("Enter");
+    await expect.poll(reads).toHaveLength(4);
+    await filter.selectOption("pending");
+    await expect(section.locator("tbody")).toContainText(first.number);
+    await filter.selectOption("issues");
+    await expect(toggle).toHaveAttribute("aria-expanded","false");
+    await toggle.press("Enter");
+    const item = [actor,first.date,false,"OP-0002-1"];
+    await expect.poll(reads).toEqual([switched[0],[actor,date,false,null,true],
+      [actor,date,true,null,false],[...item,true],[...item,false]]);
+    const response = {actor,date:first.date,start:first.start,number:"OP-0002-1",price:first.price,
+      payment:"paid",matched:true,documents:[{kind:"sale",amount:120000,status:"confirmed",reason:"reused"}],
+      total:{sale:120000,refunds:0,verifiedSale:0,verifiedRefunds:0}};
+    await reply(4,response);
+    await expect(section.locator("li")).toContainText("с одним номером события");
+    await reply(3,null);
+    await expect(section.locator("li")).toContainText("с одним номером события");
+    await expect(toggle).toBeFocused();
+    await back.press("Enter");
+    await expect.poll(reads).toHaveLength(6);
+    await reply(5,report);
+    await expect(save).toBeEnabled();
+  } finally { await restore(); }
+  console.log("Cash review UI: cancelled reads, filters, keyboard focus, reopened seat and separate CSV OK");
 }
 
 async function scenario(engine, width) {
@@ -428,6 +496,7 @@ async function scenario(engine, width) {
     await checkPages(page, original, changed, files);
     await checkCash(page, changed);
     await checkCashPair(page, changed);
+    await checkCashReview(page, changed);
     assert.equal(files.length,0);
     // Load the reasons as an independent snapshot. A partial response must
     // remove both the old rows and the ability to save an unrelated CSV.

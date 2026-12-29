@@ -9,7 +9,7 @@ BEGIN
 
     IF to_regclass('club.cash_event') IS NOT NULL OR EXISTS (
         SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
-        AND proname IN ('cash_expected','order_cash','finance_cash','record_cash_event'))
+        AND proname IN ('cash_expected','order_cash','finance_cash','finance_cash_page','record_cash_event'))
        OR (SELECT count(*) FROM pg_roles WHERE rolname IN
           ('club_reports','club_payments','club_runtime','club_payment_input')
           AND rolcanlogin=(rolname='club_runtime') AND NOT rolsuper AND NOT rolbypassrls)<>4
@@ -77,19 +77,25 @@ BEGIN
        OR has_any_column_privilege('club_payment_input','club.cash_event','SELECT,INSERT,UPDATE')
        OR has_table_privilege('club_payments','club.cash_event','UPDATE,DELETE,TRUNCATE')
        OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='club'::regnamespace
-          AND proname IN ('cash_expected','record_cash_event','order_cash','finance_cash')
-          AND proowner=CASE WHEN proname='finance_cash' THEN 'club_reports'::regrole ELSE 'club_payments'::regrole END
+          AND proname IN ('cash_expected','record_cash_event','order_cash','finance_cash','finance_cash_page')
+          AND proowner=CASE WHEN proname IN ('finance_cash','finance_cash_page') THEN 'club_reports'::regrole ELSE 'club_payments'::regrole END
           AND prosecdef=(proname<>'cash_expected') AND proconfig=ARRAY['search_path=pg_catalog, club']
           AND proacl::text=CASE proname
               WHEN 'cash_expected' THEN '{club_payments=X/club_payments}'
               WHEN 'record_cash_event' THEN '{club_payments=X/club_payments,club_payment_input=X/club_payments}'
               WHEN 'order_cash' THEN '{club_payments=X/club_payments,club_reports=X/club_payments}'
-              ELSE '{club_reports=X/club_reports,club_runtime=X/club_reports}' END)<>4
+              ELSE '{club_reports=X/club_reports,club_runtime=X/club_reports}' END)<>5
     THEN RAISE EXCEPTION 'Expected pre-cash LocalClub'; END IF;
 
     SET LOCAL club.tenant='1';
     SET LOCAL club.venue='1';
     SET LOCAL club.actor='finance';
+    SET LOCAL ROLE club_runtime;
+    IF EXISTS (SELECT FROM club.finance_cash_page(1,1,first_slot,first_slot+interval '168 hours',0,0)
+               WHERE verified_sale<>0 OR verified_refunds<>0 OR confirmed+unknown_count+declined+flagged<>0
+                  OR (pending=0)<>(sale=0))
+    THEN RAISE EXCEPTION 'Cash rows changed'; END IF;
+    RESET ROLE;
     -- Verify every order, including settled parts and orders outside the current
     -- week. There can be no known cash outcome before the first observation.
     IF EXISTS (

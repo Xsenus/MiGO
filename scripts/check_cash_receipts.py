@@ -121,9 +121,12 @@ def scope(folder, clean):
         sql += f"""SET LOCAL club.tenant='{tenant}'; SET LOCAL club.venue='{venue}'; SET LOCAL club.actor='{actor}';
         SELECT count(*) AS visible FROM club.finance_cash(1,1,current_setting('probe.slot')::timestamptz,
             current_setting('probe.number')::bigint,0);
+        SELECT count(*) AS listed FROM club.finance_cash_page(1,1,current_setting('probe.slot')::timestamptz,
+            current_setting('probe.slot')::timestamptz+interval '1 hour',0,0);
         """
     result = offline(folder, clean, (sql + "COMMIT;").encode())
     require(re.findall(rb'visible = "(\d+)"', result) == [b"3", b"0", b"0", b"0", b"0"]
+            and re.findall(rb'listed = "(\d+)"', result) == [b"1", b"0", b"0", b"0", b"0"]
             and all(key + b' = "f"' in result for key in (b"direct", b"helper", b"storage", b"direct_write", b"mutable")),
             "Cash read or write scope changed")
 
@@ -139,7 +142,18 @@ def check(folder, clean):
         finance, peer, owner = login(6), login(7), login(0)
         rows = post("/report", dict(actor="finance", date=day), finance)["rows"]
         unpaid = post("/report", dict(actor="finance", date=other), finance)["rows"][0]
-        for row in [*rows, unpaid]:
+        batch = dict(actor="finance", date=day, cashReview=True)
+        page = post("/report", batch, finance)
+        require(page == post("/report", batch, peer) and set(page) == {"actor", "date", "days", "total", "rows"}
+                and page["total"] == dict(sale=285000, refunds=50001, verifiedSale=120000, verifiedRefunds=35001,
+                                           confirmed=2, pending=0, unknown=1, declined=0, flagged=2),
+                "Cash review double counted a disputed document")
+        require([r["start"] for r in page["rows"] if r["matched"] and r["cash"]["flagged"]] == ["11:00", "14:00"],
+                "Matched payments hid cash disputes")
+        week = post("/report", dict(batch, date=None), peer)
+        require(len(week["rows"]) == 4 and len(page["rows"]) == 3 and week["total"] == page["total"],
+                "Unpaid record changed totals")
+        for index, row in enumerate([*rows, unpaid]):
             query = dict(actor="finance", date=row["date"], start=row["start"], cashNumber=row["number"])
             result = post("/report", query, finance)
             require(result == post("/report", query, peer) and set(result) == {
@@ -159,9 +173,20 @@ def check(folder, clean):
             require(result["total"] == dict(sale=expected[0][0] if expected else 0,
                     refunds=50001 if has_parts else 0, verifiedSale=120000 if has_parts else 0,
                     verifiedRefunds=35001 if has_parts else 0), "Cash totals differ")
+            counts = dict(confirmed=2 if has_parts else 0, pending=0, unknown=int(has_parts),
+                          declined=0, flagged=int(row["start"] in ("11:00", "14:00")))
+            reviewed = dict(row, cash=dict(result["total"], **counts))
+            require(week["rows"][index] == reviewed, "Weekly review differs from detail")
+            hourly = post("/report", dict(batch, date=row["date"], start=row["start"]), peer)
+            require(hourly["rows"] == [reviewed] and hourly["total"] == reviewed["cash"], "Wrong hour")
         for denied in (None, owner, login(2), login(4)):
+            post("/report", batch, denied, 403)
             post("/report", query, denied, 403)
         post("/report", dict(query, actor="owner"), owner, 403)
+        post("/report", dict(batch, actor="owner"), owner, 403)
+        for extra in (dict(tenant=2), dict(venue=2), dict(after="bad"), dict(discrepanciesOnly=True),
+                      dict(cashNumber="MG-0001", start="10:00"), dict(issueNumber="MG-0001"), dict(action="confirm")):
+            post("/report", dict(batch, **extra), finance, 400)
         for extra in (dict(date=None), dict(start=None), dict(cashNumber="MG-1"), dict(venue=2),
                       dict(discrepanciesOnly=True), dict(after=""), dict(action="confirm")):
             post("/report", dict(query, **extra), finance, 400)
@@ -175,14 +200,19 @@ def check(folder, clean):
         row = post("/report", dict(actor="finance", date=day), finance)["rows"][0]
         request = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
         original = post("/report", request, finance)
+        review = dict(actor="finance", cashReview=True)
+        previous = post("/report", review, finance)
         post("/staff", dict(action="access", person=7, role="finance", revision=1, enabled=False), login(0))
         post("/report", request, finance, 403)
+        post("/report", review, finance, 403)
+        require(post("/report", review, peer) == previous, "Other finance review affected")
         require(post("/report", request, peer) == original, "Other finance account affected")
 
     run(folder, clean, revoke)
 
     # Reproduce an earlier installation on this temporary fixture only.
-    offline(folder, clean, b"ALTER FUNCTION club.finance_cash(int,int,timestamptz,bigint,bigint) RENAME TO saved_cash;")
+    offline(folder, clean, b"""ALTER FUNCTION club.finance_cash(int,int,timestamptz,bigint,bigint) RENAME TO saved_cash;
+        ALTER FUNCTION club.finance_cash_page(int,int,timestamptz,timestamptz,bigint,bigint) RENAME TO saved_page;""")
 
     def legacy(port, key):
         post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
@@ -191,7 +221,11 @@ def check(folder, clean):
         request = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
         require(post("/report", request, peer, 409) == {"error": "unsupported"}, "Legacy cash status fabricated")
 
+        for request in (dict(actor="finance", cashReview=True), dict(actor="finance", cashReview=True, after="")):
+            require(post("/report", request, peer, 409) == {"error": "unsupported"}, "Empty legacy review")
+
     run(folder, clean, legacy)
+    print("Cash review: 5 documents, 2 flagged despite matched payments, 1 unknown, hour/day/week, D2 scope OK.")
     print("Cash receipts: two finance accounts, revocation, legacy club, booking, seat, unpaid, two partial returns, "
           "replay, isolation, rollback, conflicts and 19 unchanged tables OK.")
 

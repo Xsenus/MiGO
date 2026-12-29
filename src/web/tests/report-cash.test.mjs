@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedCash } from "../app/club/reports/consistency.ts";
+import { checkedCash, checkedCashReview, cashProblems } from "../app/club/reports/consistency.ts";
 
 const row = {number:"MG-0001",date:"2028-04-04",start:"10:00",price:120000,payment:"paid",matched:false};
 const sale = {kind:"sale",amount:120000,status:"confirmed",reason:null};
@@ -37,4 +37,34 @@ test("reject another row or period, internal fields, incomplete evidence and con
   ]) assert.throws(() => checkedCash({...data,...patch},row), /inconsistent/);
   for (const patch of [{price:100},{payment:"refunded"},{matched:true}])
     assert.throws(() => checkedCash({...data,...patch},row),/changed/);
+});
+
+const days = Array.from({length:7}, (_,i) => "2028-04-0" + (i+1));
+const cash = {...total,confirmed:2,pending:0,unknown:1,declined:0,flagged:0};
+const record = {...row,seat:false,status:"confirmed",provider:"local",cash};
+const review = {actor:"finance",date:null,days,rows:[record],total:cash};
+
+test("a cash page keeps the order, validates refund portions and counts a disputed document once", () => {
+  const seat = {...record,number:"OP-0002-10",seat:true,matched:true,cash:{...cash,flagged:1,unknown:0}};
+  const result = {...review,rows:[record,seat],total:{...cash,sale:240000,refunds:100002,verifiedSale:240000,
+    verifiedRefunds:70002,confirmed:4,flagged:1},page:{after:"",more:false,last:row.date+"T10:00/"+seat.number}};
+  assert.equal(checkedCashReview(result,null,undefined,""),result);
+  assert.equal(cashProblems(result.total),2);
+  assert.equal(checkedCash(data,record),data);
+  assert.throws(() => checkedCash({...data,documents:[sale,part,{...last,status:"pending"}]},record),/changed/);
+  assert.throws(() => checkedCash({...data,documents:[sale,part,{...last,reason:"reused"}]},record),/changed/);
+  for (const change of [{page:{...result.page,more:true}}, {rows:[seat,record]}, {rows:[record,record]},
+    {total:cash}, {csv:"file"}, {date:row.date}, {actor:"owner"}, {rows:[record,{...seat,id:1}]}])
+    assert.throws(() => checkedCashReview({...result,...change},null,undefined,""),/inconsistent/);
+});
+
+test("reject impossible cash totals even if rows and total agree", () => {
+  assert.equal(checkedCashReview(review,null),review);
+  for (const patch of [{confirmed:1},{flagged:1.5},{confirmed:3,unknown:0},{unknown:-1},{verifiedSale:100000},
+    {verifiedRefunds:50002},{verifiedRefunds:50001},{sale:49999},{pending:2**53},{unknown:0},
+    {flagged:"1"},{customer:"extra"},{verifiedRefunds:0}]) {
+    const changed = {...cash,...patch};
+    assert.throws(() => checkedCashReview({...review,rows:[{...record,cash:changed}],total:changed},null),/inconsistent/,JSON.stringify(patch));
+  }
+  assert.throws(() => checkedCashReview({...review,rows:[{...record,matched:true,payment:"unpaid"}]},null),/inconsistent/);
 });

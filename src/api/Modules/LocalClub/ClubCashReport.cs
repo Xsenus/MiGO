@@ -4,6 +4,23 @@ namespace MiGO.Api.Modules.LocalClub;
 
 internal sealed partial class ClubStore
 {
+    private sealed record CashTotals(long Sale = 0, long Refunds = 0, long VerifiedSale = 0, long VerifiedRefunds = 0,
+        long Confirmed = 0, long Pending = 0, long Unknown = 0, long Declined = 0, long Flagged = 0)
+    {
+        public static CashTotals Read(NpgsqlDataReader reader) => new(reader.GetInt64(8), reader.GetInt64(9),
+            reader.GetInt64(10), reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13), reader.GetInt64(14),
+            reader.GetInt64(15), reader.GetInt64(16));
+
+        // Keep every total exact in the browser as well as in PostgreSQL.
+        private static long Sum(long a, long b) =>
+            b < 0 || b > 9007199254740991 - a ? throw new ClubFailure("invalid") : a + b;
+
+        public CashTotals Add(CashTotals row) => new(Sum(Sale, row.Sale), Sum(Refunds, row.Refunds),
+            Sum(VerifiedSale, row.VerifiedSale), Sum(VerifiedRefunds, row.VerifiedRefunds),
+            Sum(Confirmed, row.Confirmed), Sum(Pending, row.Pending), Sum(Unknown, row.Unknown),
+            Sum(Declined, row.Declined), Sum(Flagged, row.Flagged));
+    }
+
     private sealed record CashDocument(string Kind, long Amount, string Status, string? Reason);
 
     private static async Task<object> CashReport(NpgsqlConnection c, ReportFilter filter, DateTimeOffset first,

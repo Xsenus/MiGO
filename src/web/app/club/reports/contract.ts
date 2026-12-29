@@ -1,5 +1,5 @@
 import { clubFetch } from "../contract";
-import { checkedCash, type CashRow, checkedIssuePage, type JournalRow, checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
+import { checkedCash, checkedCashReview, type CashRow, checkedIssuePage, type JournalRow, checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -52,19 +52,23 @@ export type ReportData = Period & (
 );
 
 async function requestReport(actor: Role, date: string | null, signal: AbortSignal,
-  mode?: "discrepanciesOnly" | "discrepancySummary", start?: string, after?: string) {
+  mode?: "discrepanciesOnly" | "discrepancySummary" | "cashReview", start?: string, after?: string) {
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(mode === "discrepancySummary"
       ? { actor, date, discrepancySummary: true, completeSummary: true }
-      : { actor, date, start, after, discrepanciesOnly: mode ? true : undefined }),
+      : { actor, date, start, after, ...(mode ? { [mode]:true } : {}) }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
-  if ((after !== undefined || mode === "discrepancySummary") && res.status === 409) throw new Error("unsupported");
+  if ((after !== undefined || mode === "discrepancySummary" || mode === "cashReview") && res.status === 409) throw new Error("unsupported");
   if (!res.ok) throw new Error(res.status === 413 ? "limit" : res.status === 403 ? "denied" : "unavailable");
   return res.json();
+}
+
+export async function loadCashReview(date: string | null, signal: AbortSignal, start?: string, after?: string) {
+  return checkedCashReview(await requestReport("finance", date, signal, "cashReview", start, after), date, start, after);
 }
 
 export async function loadCash(row: CashRow, signal: AbortSignal) {

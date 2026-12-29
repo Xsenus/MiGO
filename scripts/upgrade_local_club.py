@@ -401,7 +401,10 @@ def cash_upgrade():
                                        if line.strip())
             variants.append(f"({str(copied).lower()},'{function}','{fingerprint(definition.split('$$')[1])}')")
     template = template.replace("-- include cash-variants.sql", ",\n".join(variants))
-    return template.replace("-- include cash-receipts.sql", cash)
+    review = (SQL / "cash-review.sql").read_text(encoding="utf-8")
+    if review.count("_review_rows(") != 2 or "$cash$" in review:
+        raise ValueError("Unexpected cash review input")
+    return template.replace("-- include cash-receipts.sql", cash + "\n" + review)
 
 
 def issue_upgrade():

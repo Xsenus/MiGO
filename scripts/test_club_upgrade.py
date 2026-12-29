@@ -270,11 +270,12 @@ class UpgradeTests(unittest.TestCase):
                 block = process.call_args.kwargs["input"]
                 for token in (b"CREATE TABLE club.cash_event", b"CREATE FUNCTION club.finance_cash(",
                               b"CREATE FUNCTION club.record_cash_event(", b"CREATE FUNCTION club.cash_expected(",
-                              b"CREATE FUNCTION club.order_cash(", b"SET LOCAL ROLE club_runtime;", b"COMMIT;"):
+                              b"CREATE FUNCTION club.order_cash(", b"CREATE FUNCTION club.finance_cash_page(", b"COMMIT;"):
                     self.assertEqual(block.count(token), 1, token)
                 for token in (b"DROP ", b"CREATE OR REPLACE", b"-- include ", b"CREATE ROLE", b"ALTER ROLE",
                               b"CREATE FUNCTION club.finance_issue_page", b"UPDATE club.payment_order"):
                     self.assertNotIn(token, block)
+                self.assertEqual(block.count(b"SET LOCAL ROLE club_runtime;"), 2)
                 self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
 
     def test_cash_copy_errors_omit_database_details(self):

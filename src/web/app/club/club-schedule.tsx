@@ -14,7 +14,9 @@ const fullDate = new Intl.DateTimeFormat("ru-RU", {
   weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
 });
 export const day = (date: string) => dayLabel.format(new Date(date));
-export const price = (kopecks: number) => rubles.format(kopecks / 100);
+// Converting large integer amounts to binary fractions can change the last kopeck.
+export const price = (kopecks: number) => rubles.format(Number.isSafeInteger(kopecks)
+  ? `${kopecks}e-2` as `${number}` : kopecks / 100);
 export const period = (start: string) => start + "–" + String(Number(start.slice(0, 2)) + 1).padStart(2, "0") + ":00";
 
 export const clock = (value: number) => String(value).padStart(2, "0") + ":00";

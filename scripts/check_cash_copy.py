@@ -79,6 +79,15 @@ def check(old, install_pages):
                 post, login = staff_client(Club(port, key), codes)
                 finance = login(6)
                 report = post("/report", dict(actor="finance"), finance)
+                batch = dict(actor="finance", cashReview=True)
+                if reports:
+                    review = post("/report", batch, finance)
+                    require(review["total"] == dict(sale=285000, refunds=50001, verifiedSale=0, verifiedRefunds=0,
+                            confirmed=0, pending=5, unknown=0, declined=0, flagged=0)
+                            and [r["cash"]["pending"] for r in review["rows"]] == [3, 1, 1, 0],
+                            "Incorrect review after copy")
+                else:
+                    require(post("/report", batch, finance, 409) == {"error": "unsupported"}, "Unexpected review")
                 for row in report["rows"]:
                     query = dict(actor="finance", date=row["date"], start=row["start"], cashNumber=row["number"])
                     if not reports:

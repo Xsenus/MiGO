@@ -4,31 +4,32 @@ import { StaffHeader, useStaff } from "../staff/access";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccessChange } from "../access-change";
-import { CashDetails } from "./cash";
+import { CashDetails, CashStatus, CashSummary } from "./cash";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
-import { downloadReport, hasCsv, loadIssuePage, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
+import { cashProblems, type CashReview, type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
+import { downloadReport, hasCsv, loadCashReview, loadIssuePage, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
 
-type Query = { actor: Role; date: string | null; start?: string; details?: boolean; pages?: string[] };
+type Query = { actor: Role; date: string | null; start?: string; details?: boolean; cash?: boolean; pages?: string[] };
 type View = {
   query: Query;
   days: string[];
   report?: ReportData;
+  review?: CashReview;
   details?: ReasonReport;
   summary?: OwnerSummary;
   error?: "limit" | "denied" | "unavailable" | "inconsistent" | "unsupported";
 };
 
-function limitMessage({ actor, date, start, details }: Query) {
+function limitMessage({ actor, date, start, details, cash }: Query) {
   if (start) return "На это время приходится больше 500 записей.";
   if (date) return actor === "finance"
     ? "За этот день больше 500 строк. Для сверки одного часа выберите «Начало игры»."
     : "За этот день больше 500 строк. Сводка недоступна. Выберите другую дату.";
-  return details
+  return details || cash
     ? "Больше 500 строк. Чтобы увидеть итоги, выберите один день."
     : "Больше 500 строк. Чтобы увидеть полные итоги и скачать CSV, выберите один день.";
 }
@@ -110,8 +111,9 @@ function FinanceRow({ row, onDenied }: { row: CashRow; onDenied: () => void }) {
           </span>
         </td>
         <td className={s.num}><span className={s.label} aria-hidden="true">Стоимость</span>{price(row.price)}</td>
-        <td><span className={s.label} aria-hidden="true">Сверка</span>
-          <span className={row.matched ? s.match : s.warn}>{row.matched ? "Совпадает" : "Расхождение"}</span>
+        <td><span className={s.label} aria-hidden="true">{row.cash ? "Чеки" : "Сверка"}</span>
+          {row.cash ? <CashStatus cash={row.cash}/> :
+            <span className={row.matched ? s.match : s.warn}>{row.matched ? "Совпадает" : "Расхождение"}</span>}
           <button className={s.cashToggle} type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
             Чеки<span className={s.sr}> по записи {row.number}</span>
             <span aria-hidden="true">{open ? "−" : "+"}</span>
@@ -122,6 +124,49 @@ function FinanceRow({ row, onDenied }: { row: CashRow; onDenied: () => void }) {
         <td colSpan={6}><CashDetails row={row} onDenied={onDenied}/></td>
       </tr>}
     </tbody>
+  );
+}
+
+function FinanceTable({ rows, onDenied, cash }: { rows: CashRow[]; onDenied: () => void; cash?: boolean }) {
+  return (
+    <table className={s.table + " " + s.cash} aria-label={cash ? "Чеки по броням и местам" : "Сверка броней и платежей"}>
+      <thead><tr>
+        <th scope="col">Номер</th><th scope="col">Дата игры</th>
+        <th scope="col">Статус записи</th><th scope="col">Платёж</th>
+        <th scope="col" className={s.num}>Стоимость</th><th scope="col">{cash ? "Чеки" : "Сверка"}</th>
+      </tr></thead>
+      {rows.map(row => <FinanceRow key={row.number} row={row} onDenied={onDenied}/>)}
+    </table>
+  );
+}
+
+function ReceiptList({ report, onDenied, filter, setFilter }: {
+  report: CashReview; onDenied: () => void; filter: string; setFilter: (value: string) => void;
+}) {
+  const rows = report.rows.filter(({ cash }) => {
+    if (filter === "issues") return cashProblems(cash) > 0;
+    if (filter === "pending") return cash.pending > 0;
+    if (filter === "complete") return cash.confirmed > 0 && cashProblems(cash) + cash.pending === 0;
+    return true;
+  });
+  return (
+    <div data-club-report="cash">
+      <CashSummary report={report}/>
+      <div className={s.filters + " " + s.receiptFilter}>
+        <label>Записи
+          <select name="receipts" value={filter} onChange={event => setFilter(event.target.value)} autoComplete="off">
+            <option value="all">Все записи</option>
+            <option value="issues">Есть чеки к разбору</option>
+            <option value="pending">Ждут ответа</option>
+            <option value="complete">Все чеки подтверждены</option>
+          </select>
+        </label>
+        <span role="status">Показано записей — {rows.length} из {report.rows.length}. Фильтр не меняет итоги.</span>
+      </div>
+      {rows.length > 0 ? <FinanceTable rows={rows} onDenied={onDenied} cash/> :
+        <p className={s.empty}>{!report.rows.length ? report.page ? "В этой части больше нет записей." :
+          "За этот период записей нет." : "Подходящих записей нет. Измените фильтр."}</p>}
+    </div>
   );
 }
 
@@ -147,14 +192,7 @@ function Finance({ report, onDenied }: { report: Extract<ReportData, { actor: "f
         <span>Запрошен возврат на сумму <strong>{price(total.requested)}</strong>. Подтверждения ещё нет.</span>
       </p>}
       {rows.length === 0 ? <p className={s.empty}>За этот период нет записей для сверки. {report.start ? "Выберите другое время или весь день." : "Выберите другую дату."}</p> :
-        <table className={s.table + " " + s.cash} aria-label="Сверка броней и платежей">
-          <thead><tr>
-            <th scope="col">Номер</th><th scope="col">Дата игры</th>
-            <th scope="col">Статус записи</th><th scope="col">Платёж</th>
-            <th scope="col" className={s.num}>Стоимость</th><th scope="col">Сверка</th>
-          </tr></thead>
-          {rows.map(row => <FinanceRow key={row.number} row={row} onDenied={onDenied}/>)}
-        </table>}
+        <FinanceTable rows={rows} onDenied={onDenied}/>}
     </>
   );
 }
@@ -345,9 +383,10 @@ function PartButtons({ index, more, onTurn }: PartsProps) {
 
 export default function Report() {
   const staff = useStaff();
-  const [{ query, days, report, details, summary, error }, setView] = useState<View>({
+  const [{ query, days, report, details, summary, review, error }, setView] = useState<View>({
     query: { actor: staff?.actor === "finance" ? "finance" : "owner", date: null }, days: [],
   });
+  const [filter, setFilter] = useState("all");
   const [file, setFile] = useState<"idle" | "checking" | "changed" | "failed">("idle");
   const pending = useRef<AbortController | null>(null);
   const refresh = useRef<HTMLButtonElement>(null);
@@ -362,12 +401,12 @@ export default function Report() {
   }, []);
   const pages = query.pages;
   const after = pages?.at(-1);
-  const page = details?.page ?? (report?.actor === "finance" ? report.page : undefined);
+  const page = review?.page ?? details?.page ?? (report?.actor === "finance" ? report.page : undefined);
   const downloadLabel = pages ? "Скачать часть" : "Скачать CSV";
   const downloadable = !!report && hasCsv(report) && (!pages || report.rows.length > 0);
   const offerPages = error === "limit" && query.actor === "finance" && !pages;
   const ownerSummary = query.actor === "owner" && query.details;
-  const loading = !report && !details && !summary && !error;
+  const loading = !report && !details && !summary && !review && !error;
   useAccessChange(kind => {
     if (kind !== "access" && (query.actor === "finance" || ownerSummary)) select({ ...query });
   });
@@ -409,7 +448,9 @@ export default function Report() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const request = !query.details
+    const request = query.cash
+      ? loadCashReview(query.date, signal, query.start, after).then(review => ({ query, days: review.days, review }))
+      : !query.details
       ? loadReport(query.actor, query.date, signal, query.start, after).then(report => ({ query, days: report.days, report }))
       : query.actor === "owner"
         ? loadSummary(query.date, signal).then(summary => ({ query, days: summary.days, summary }))
@@ -478,7 +519,7 @@ export default function Report() {
       <main className={club.main} id="report" tabIndex={-1}>
         <div className={s.heading}>
           <div>
-            <h1 className={club.staffTitle}>{ownerSummary ? "Сводка расхождений" : query.actor === "owner" ? "Загрузка кортов" : "Сверка платежей"}</h1>
+            <h1 className={club.staffTitle}>{ownerSummary ? "Сводка расхождений" : query.actor === "owner" ? "Загрузка кортов" : query.cash ? "Сверка чеков" : "Сверка платежей"}</h1>
             <p className={s.period}>
               {query.date ? day(query.date) : days.length ? day(days[0]) + " — " + day(days[days.length - 1]) : "7 дней"}
               {query.start && " · " + query.start}{" · Время клуба"}
@@ -488,6 +529,13 @@ export default function Report() {
             {query.actor === "owner" && <button type="button" className={s.switchReport}
               onClick={() => select({ ...query, details: !query.details })}>
               {ownerSummary ? "К загрузке кортов" : "Сводка расхождений"}
+            </button>}
+            {query.actor === "finance" && !query.details && <button type="button" className={s.switchReport}
+              onClick={() => {
+                setFilter("all");
+                select({ ...query, cash: !query.cash });
+              }}>
+              {query.cash ? "К платежам" : "Сверка чеков"}
             </button>}
             <label>Дата игры
               {days.length === 0 && (error === "limit" || query.date || pages) ?
@@ -508,7 +556,7 @@ export default function Report() {
             <button type="button" ref={refresh} aria-disabled={loading} onClick={() => !loading && select({ ...query })}>
               {error ? "Повторить" : "Обновить"}
             </button>
-            {!ownerSummary && <button type="button" ref={exportButton} className={s.export} disabled={!downloadable} aria-disabled={file === "checking" || !downloadable}
+            {!ownerSummary && !query.cash && <button type="button" ref={exportButton} className={s.export} disabled={!downloadable} aria-disabled={file === "checking" || !downloadable}
               onClick={() => void download()}>
               <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
                 stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -521,7 +569,8 @@ export default function Report() {
         {pages && <nav aria-label="Части отчёта" className={s.parts}>
           <div>
             <h2>Часть {pages.length}{page && !page.more && " · последняя"}</h2>
-            <p>Суммы, расхождения и CSV относятся только к этой части. Между запросами записи могут измениться.</p>
+            <p>{query.cash ? "Итоги и фильтр чеков относятся только к этой части." :
+              "Суммы, расхождения и CSV относятся только к этой части."} Между запросами записи могут измениться.</p>
           </div>
           <PartButtons index={pages.length} more={!!page?.more} onTurn={turn}/>
           <button type="button" onClick={() => {
@@ -542,7 +591,8 @@ export default function Report() {
         {offerPages && <div className={s.offer}>
           <div role="status">
             <h2>{limitMessage(query)}</h2>
-            <p>Можно открыть до 500 записей за раз и скачать каждую часть отдельно.</p>
+            <p>{query.cash ? "Можно сверять до 500 записей за раз." :
+              "Можно открыть до 500 записей за раз и скачать каждую часть отдельно."}</p>
           </div>
           <button type="button" className={s.export} onClick={() => turn(0)}>Открыть по частям</button>
         </div>}
@@ -559,7 +609,8 @@ export default function Report() {
           {error && !offerPages && <p className={club.warning}>{error === "denied"
             ? "Доступ к отчёту закрыт. Войдите в кабинет и проверьте роль."
             : error === "unsupported"
-            ? pages ? "Эта версия клуба не поддерживает просмотр по частям. Выберите более короткий период."
+            ? query.cash ? "В этой версии клуба нет общей сверки чеков. Вернитесь к платежам."
+              : pages ? "Эта версия клуба не поддерживает просмотр по частям. Выберите более короткий период."
               : "В этой версии клуба сводка ещё недоступна. Можно вернуться к загрузке кортов."
             : error === "inconsistent"
             ? "Данные отчёта неполны или итоги не сходятся. Нажмите «Повторить», чтобы запросить их заново."
@@ -574,18 +625,19 @@ export default function Report() {
             {report.rows.length ? "Отчёт обновлён." : "За этот период нет записей."}
           </span>}
         </div>
+        {review && <ReceiptList report={review} filter={filter} setFilter={setFilter} onDenied={denied}/>}
         {summary && <OwnerReview data={summary}/>}
         {details && <div data-club-report="discrepancies"><Reasons data={details} onDenied={denied}/></div>}
         {report && <div data-club-report={report.actor}>
           {report.actor === "owner" ? <Usage report={report}/> : <Finance report={report} onDenied={denied}/>}
         </div>}
-        {pages && page && (report?.rows.length ?? details?.rows.length ?? 0) > 6 && (pages.length > 1 || page.more) &&
+        {pages && page && (report?.rows.length ?? review?.rows.length ?? details?.rows.length ?? 0) > 6 && (pages.length > 1 || page.more) &&
           <nav className={s.endParts} aria-label="Части после таблицы">
             <span>Часть {pages.length}</span>
             <PartButtons index={pages.length} more={page.more} onTurn={turn}/>
           </nav>}
       </main>
-      <footer className={club.footer}>Тестовые данные · {ownerSummary ? "Сводка по броням и местам в открытых играх" : pages ? "CSV содержит только строки выбранной части" : query.details ? "CSV доступен в полном отчёте" : "CSV содержит отчёт для выбранной роли и периода"}</footer>
+      <footer className={club.footer}>Тестовые данные · {query.cash ? "Учебная касса. Настоящие чеки не выпускаются" : ownerSummary ? "Сводка по броням и местам в открытых играх" : pages ? "CSV содержит только строки выбранной части" : query.details ? "CSV доступен в полном отчёте" : "CSV содержит отчёт для выбранной роли и периода"}</footer>
     </div>
   );
 }

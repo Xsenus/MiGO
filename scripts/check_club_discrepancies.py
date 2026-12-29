@@ -482,7 +482,7 @@ def seed_pages(folder, clean, *, bookings=502, seats=501):
     offline(folder, clean, "\n".join(line for line in seed.splitlines() if line.strip()).encode() + DIVERGENCE)
 
 
-def read_pages(folder, clean, codes):
+def read_pages(folder, clean, codes, *, cash=False):
     before = evidence(folder, clean, EXTRA)
 
     def verify(port, key):
@@ -506,6 +506,8 @@ def read_pages(folder, clean, codes):
 
         def collect(query, lengths):
             post("/report", query, finance, 413)
+            if cash:
+                post("/report", dict(query, cashReview=True), finance, 413)
             causes = Counter()
             after = ""
             numbers = []
@@ -514,6 +516,12 @@ def read_pages(folder, clean, codes):
                 body = dict(query, after=after)
                 data = post("/report", body, finance)
                 detail = post("/report", dict(body, discrepanciesOnly=True), peer)
+                if cash:
+                    audit = post("/report", dict(body, cashReview=True), peer)
+                    require(audit["page"] == data["page"] and "csv" not in audit
+                            and [{k: v for k, v in r.items() if k != "cash"} for r in audit["rows"]] == data["rows"]
+                            and all(sum(r["cash"][k] for r in audit["rows"]) == v for k, v in audit["total"].items()),
+                            "Cash review changed the public boundary, order or totals")
                 causes.update((item["reason"], item["seat"]) for item in detail["rows"])
                 rows = data["rows"]
                 require(len(rows) == length and detail["total"]["checkedRows"] == length, "Page size")
@@ -649,7 +657,7 @@ def page_checks(folder, clean):
     run(folder, clean, lambda *_: None, version=5)
     seed_pages(folder, clean)
     codes = credentials(folder.with_suffix(".txt"))
-    read_pages(folder, clean, codes)
+    read_pages(folder, clean, codes, cash=True)
     check_prior_pages(folder, clean, codes)
 
     # Rebuild the previous keyed projections on a second disposable fixture

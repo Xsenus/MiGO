@@ -3,7 +3,19 @@ import type { ReportData, Role } from "./contract";
 type Usage = Extract<ReportData, {actor: "owner"}>;
 type Finance = Extract<ReportData, {actor: "finance"}>;
 
-export type CashRow = Finance["rows"][number];
+const emptyCash = { sale:0, refunds:0, verifiedSale:0, verifiedRefunds:0,
+  confirmed:0, pending:0, unknown:0, declined:0, flagged:0 };
+const cashFields = Object.keys(emptyCash) as (keyof typeof emptyCash)[];
+export type CashTotals = typeof emptyCash;
+export type CashRow = Finance["rows"][number] & { cash?: CashTotals };
+export type CashReview = Pick<Finance, "actor" | "days" | "date" | "start" | "page"> & {
+  total: CashTotals;
+  rows: (CashRow & { cash: CashTotals })[];
+};
+
+export function cashProblems(cash: CashTotals) {
+  return cash.unknown + cash.declined + cash.flagged;
+}
 
 export const cashStates = {
   pending: "Ожидает подтверждения",
@@ -34,11 +46,13 @@ export function checkedCash(data: CashReport, row: CashRow) {
   if (data.price !== row.price || data.payment !== row.payment || data.matched !== row.matched)
     throw new Error("changed");
   let sale = 0, refunds = 0, verifiedSale = 0, verifiedRefunds = 0;
+  const tally = { ...emptyCash };
   for (const [i, item] of data.documents.entries()) {
     requireComplete(item && Object.keys(item).length === 4 && item.kind === (i === 0 ? "sale" : "refund")
       && Number.isSafeInteger(item.amount) && item.amount > 0
       && typeof item.status === "string" && Object.hasOwn(cashStates, item.status)
       && (item.reason === null || (typeof item.reason === "string" && Object.hasOwn(cashReasons, item.reason))));
+    tally[item.reason ? "flagged" : item.status]++;
     const verified = item.status === "confirmed" && !item.reason;
     if (i === 0) {
       sale = item.amount;
@@ -51,9 +65,55 @@ export function checkedCash(data: CashReport, row: CashRow) {
   }
   requireComplete(data.total.sale === sale && data.total.refunds === refunds &&
     data.total.verifiedSale === verifiedSale && data.total.verifiedRefunds === verifiedRefunds);
+  checkExpected(row, sale, refunds);
+  if (row.cash) {
+    const current = { ...tally, ...data.total };
+    if (cashFields.some(key => row.cash?.[key] !== current[key])) throw new Error("changed");
+  }
+  return data;
+}
+
+function checkExpected(row: CashRow, sale: number, refunds: number) {
   if (row.matched) requireComplete(row.payment === "unpaid" ? !sale :
     sale === row.price && (row.payment !== "refunded" || refunds === sale));
-  return data;
+}
+
+function checkCashTotals(c: CashTotals) {
+  requireComplete(c && Object.keys(c).length === cashFields.length && cashFields.every(key => count(c[key])));
+  const documents = c.confirmed + c.pending + cashProblems(c);
+  const verifiedParts = c.confirmed - Number(c.verifiedSale > 0);
+  const parts = documents - Number(c.sale > 0);
+  requireComplete(Number.isSafeInteger(documents) && (documents === 0) === (c.sale === 0) &&
+    c.refunds <= c.sale && (c.verifiedSale === 0 || c.verifiedSale === c.sale) &&
+    parts <= c.refunds && (parts === 0) === (c.refunds === 0) &&
+    verifiedParts >= 0 && verifiedParts <= parts && verifiedParts <= c.verifiedRefunds &&
+    (verifiedParts === 0) === (c.verifiedRefunds === 0) &&
+    c.refunds - c.verifiedRefunds >= parts - verifiedParts &&
+    (parts === verifiedParts) === (c.refunds === c.verifiedRefunds));
+}
+
+export function checkedCashReview(report: CashReview, date: string | null, start?: string, after?: string) {
+  const dates = reportDates(report, "finance", date, start);
+  requireComplete(Object.keys(report).length === 5 + Number(start !== undefined) + Number(after !== undefined)
+    && report.rows.length <= 500 && Object.keys(report.total).length === cashFields.length);
+  const sum = { ...emptyCash };
+  const seen = new Set<string>();
+  let previous = "";
+  for (const row of report.rows) {
+    checkReference(row, dates, seen, start);
+    const key = position(row.date + "T" + row.start + "/" + row.number, dates, start);
+    requireComplete(key > previous && Object.keys(row).length === 10 && count(row.price) &&
+      typeof row.matched === "boolean" && (row.provider === null ||
+        (typeof row.provider === "string" && Object.hasOwn(providers, row.provider))));
+    previous = key;
+    checkCashTotals(row.cash);
+    checkExpected(row, row.cash.sale, row.cash.refunds);
+    for (const field of cashFields) sum[field] += row.cash[field];
+  }
+  checkPage(report.page, after, dates, start, report.rows, report.rows.length);
+  if (report.page) requireComplete(Object.keys(report.page).length === 3);
+  totals(report.total, sum);
+  return report;
 }
 
 export const issueReasons = {
@@ -281,7 +341,7 @@ function financeLines({ rows, total, start: requestedStart }: Finance, dates: st
   return lines;
 }
 
-function reportDates(report: ReportData | ReasonReport | OwnerSummary, actor: Role, date: string | null, start?: string) {
+function reportDates(report: ReportData | ReasonReport | OwnerSummary | CashReview, actor: Role, date: string | null, start?: string) {
   requireComplete(report && report.actor === actor && report.date === date &&
     Array.isArray(report.rows) && report.total && Array.isArray(report.days) && report.days.length === 7);
   // Check the requested scope even for empty results and before accepting CSV.

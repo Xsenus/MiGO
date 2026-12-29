@@ -1,11 +1,49 @@
 import { useEffect, useRef, useState } from "react";
 import { price } from "../club-schedule";
-import { cashReasons, cashStates, type CashRow } from "./consistency";
+import { cashProblems, cashReasons, cashStates, type CashReview, type CashRow, type CashTotals } from "./consistency";
 import { loadCash } from "./contract";
 import s from "./report.module.css";
 
 type Props = { row: CashRow; onDenied: () => void };
 type Cash = Awaited<ReturnType<typeof loadCash>>;
+
+export function CashStatus({ cash }: { cash: CashTotals }) {
+  const issues = cashProblems(cash);
+
+  return (
+    <div className={s.receiptState}>
+      {!cash.sale && "Нет операций"}
+      {issues > 0 && <div className={s.warn}>К разбору · {issues}</div>}
+      {cash.pending > 0 && <div>Ожидают · {cash.pending}</div>}
+      {cash.confirmed > 0 && <div className={s.match}>Подтверждено · {cash.confirmed}</div>}
+    </div>
+  );
+}
+
+// Allow line breaks only between groups of digits, keeping the currency with the last one.
+function receiptAmount(value: number) {
+  return price(value).replace(/[\u00a0\u202f](?=\d)/g, " ");
+}
+
+export function CashSummary({ report }: { report: CashReview }) {
+  const { total: c, page } = report;
+  return (
+    <>
+      <dl aria-label={page ? "Чеки этой части" : "Чеки за период"} className={s.summary + " " + s.money + " " + s.receipts}>
+        <div><dt>Чеков к разбору</dt><dd>{cashProblems(c)}</dd></div>
+        <div><dt>Ждут ответа</dt><dd>{c.pending}</dd></div>
+        <div><dt>Подтверждено</dt><dd>{c.confirmed}</dd></div>
+        <div><dt>Продажи</dt><dd>{receiptAmount(c.verifiedSale)}<small>из {receiptAmount(c.sale)}</small></dd></div>
+        <div><dt>Возвраты</dt><dd>{receiptAmount(c.verifiedRefunds)}<small>из {receiptAmount(c.refunds)}</small></dd></div>
+      </dl>
+      <p className={s.help}>
+        Суммы показывают, сколько подтвердила учебная касса. Каждый частичный возврат учитывается отдельно.
+        {cashProblems(c) > 0 && <> К разбору отнесены спорные чеки ({c.flagged}), отказы ({c.declined})
+          и чеки с неизвестным результатом ({c.unknown}). Каждый чек учтён один раз.</>}
+      </p>
+    </>
+  );
+}
 
 function problem(code: string) {
   switch (code) {
