@@ -7,7 +7,7 @@ import { useAccessChange } from "../access-change";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { reasons, type OwnerSummary, type ReasonReport } from "./consistency";
+import { issueReasons, reasons, type IssueLog, type OwnerSummary, type ReasonReport } from "./consistency";
 import { downloadReport, hasCsv, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
@@ -169,6 +169,30 @@ function OwnerReview({ data }: { data: OwnerSummary }) {
   );
 }
 
+const issueTime = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "Asia/Novosibirsk", dateStyle: "short", timeStyle: "medium",
+});
+
+function PaymentHistory({ issues, number }: { issues: IssueLog; number: string }) {
+  // Instant native disclosure. Refresh or period changes unmount the entire snapshot.
+  const [expanded, setExpanded] = useState(false);
+  const label = issues.hasEarlier ? "Последние 10 событий" : "Журнал платежа";
+  return (
+    <details className={s.journal} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{label}<span className={s.sr}> по записи {number}</span></summary>
+      {expanded && <ol aria-label="События платежа по времени клуба">
+        {issues.entries.map(({ recorded, reason }, index) => (
+          <li key={index}>
+            <time dateTime={recorded}>{issueTime.format(new Date(recorded))}</time>
+            {issueReasons[reason]}
+          </li>
+        ))}
+      </ol>}
+      {expanded && issues.hasEarlier && <p>В журнале есть более ранние события.</p>}
+    </details>
+  );
+}
+
 function Reasons({ data }: { data: ReasonReport }) {
   return data.rows.length === 0
     ? <p className={s.empty}>{data.total.checkedRows
@@ -190,6 +214,7 @@ function Reasons({ data }: { data: ReasonReport }) {
             <td><span className={s.label} aria-hidden="true">Платёж</span>{payment[row.payment]}</td>
             <td><span className={s.label} aria-hidden="true">Что проверить</span>
               <span className={s.warn}>{reasons[row.reason]}</span>
+              {row.issues && <PaymentHistory issues={row.issues} number={row.number}/>}
             </td>
           </tr>
         ))}</tbody>

@@ -38,7 +38,7 @@ $$;
 -- A receipt is internal command evidence. It is never a fiscal receipt.
 -- Private input for both reports. Only club_reports can execute it.
 CREATE FUNCTION club.booking_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz)
-RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text)
+RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text, entry_key uuid)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
     -- Bound the page before touching receipts or orders. Scope checks stay inside the same statement.
     WITH entries AS MATERIALIZED (
@@ -52,7 +52,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
         CASE WHEN e.payment='requested' AND e.status='cancelled' AND ack.version=e.version
             AND ack.customer=e.customer AND ack.amount=e.price AND ack.currency='RUB' AND ack.provider=e.provider
             THEN 'refunded' ELSE e.payment END,
-        diagnosis.reason IS NULL, e.provider, diagnosis.reason
+        diagnosis.reason IS NULL, e.provider, diagnosis.reason, e.id
     FROM entries e
     -- An aggregate without GROUP BY always yields one row, even when all receipts are missing.
     -- Keep it keyed: a materialized history joined by nested loop scanned the whole page per booking.
@@ -143,7 +143,8 @@ REVOKE ALL ON FUNCTION club.booking_review_rows(int,int,timestamptz,timestamptz)
 CREATE FUNCTION club.reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
-    SELECT r.* FROM club.booking_review_rows(t,v,first_slot,until_slot) r
+    SELECT r.ref,r.slot,r.amount,r.state,r.payment_state,r.matched,r.provider,r.reason
+    FROM club.booking_review_rows(t,v,first_slot,until_slot) r
     WHERE club.actor()='finance' AND club.allowed(t,v)
 $$;
 ALTER FUNCTION club.reconciliation(int,int,timestamptz,timestamptz) OWNER TO club_reports;

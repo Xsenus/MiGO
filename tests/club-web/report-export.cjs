@@ -250,6 +250,43 @@ async function scenario(engine, width) {
     await expect(button(page,"К полному отчёту")).toBeFocused();
     await expect(save).toBeDisabled();
     await audit("reasons-day");
+    const issue = {recorded:date+"T09:10:11+07:00",reason:"reused"};
+    const disputed = issues => ({...reasons,total:{...reasons.total,byReason:{payment_evidence:1}},
+      rows:[{...reasons.rows[0], reason:"payment_evidence", issues}]});
+    await forDay(disputed({entries:[issue,{...issue,recorded:date+"T07:01:02+07:00",reason:"mismatch"}],hasEarlier:false}));
+    await reload.press("Enter");
+    const journal = diagnostic.locator("summary");
+    await expect(journal).toHaveAccessibleName(/Журнал платежа.*MG-0001/);
+    await journal.press("Enter");
+    await expect(journal).toBeFocused();
+    await expect(diagnostic.getByRole("listitem")).toHaveCount(2);
+    await expect(diagnostic.locator("li").first()).toContainText("09:10:11");
+    await expect(diagnostic.locator("li").last()).toContainText("сумма или валюта");
+    await audit("journal");
+    await journal.press("Space");
+    await expect(diagnostic.locator("details[open]")).toHaveCount(0);
+    await expect(journal).toBeFocused();
+    await journal.press("Enter");
+    await expect(diagnostic.locator("li")).toHaveCount(2);
+    await forDay(disputed({entries:[{...issue,reason:"unknown"}],hasEarlier:false}));
+    await reload.press("Enter");
+    await expect(status).toContainText("Данные отчёта неполны");
+    await expect(diagnostic).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await expect(button(page,"Повторить")).toBeFocused();
+    await forDay(disputed({entries:Array.from({length:10},()=>({...issue,reason:"refund_conflict"})),hasEarlier:true}));
+    await button(page,"Повторить").press("Enter");
+    await expect(journal).toContainText("Последние 10 событий");
+    await expect(reload).toBeFocused();
+    await expect(diagnostic.locator("details[open]")).toHaveCount(0);
+    await journal.press("Enter");
+    await expect(diagnostic.locator("li")).toHaveCount(10);
+    await expect(diagnostic).toContainText("есть более ранние события");
+    await expect(diagnostic).not.toContainText("сумма или валюта");
+    await expect(save).toBeDisabled();
+    await expect(filter).toHaveValue(date);
+    await audit("journal-limit");
+    console.log("Finance journal: keyboard, ten recent, invalid event, retry and no stale rows OK",engine.name(),width);
     await forDay(discrepancy);
     await button(page,"К полному отчёту").press("Enter");
     await expect(data).toContainText("MG-0001");
@@ -259,8 +296,8 @@ async function scenario(engine, width) {
     await expect(filter).toHaveValue(date);
     await expect(reload).toBeFocused();
     await expect(save).toBeEnabled();
-    assert.deepEqual(dayReads,[{actor:"finance",date},{actor:"finance",date,discrepanciesOnly:true},
-      {actor:"finance",date}]);
+    assert.deepEqual(dayReads,[{actor:"finance",date},
+      ...Array.from({length:4},()=>({actor:"finance",date,discrepanciesOnly:true})),{actor:"finance",date}]);
     await filter.selectOption("");
     await expect(status).toContainText("За этот период нет записей");
     await expect(period).toHaveText(week);

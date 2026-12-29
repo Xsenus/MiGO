@@ -43,6 +43,25 @@ test("reasons reject bad scope, dates, duplicates, unknown codes and totals", ()
   }
 });
 
+test("finance issues keep repeated times, a separate clock and no provider fields", () => {
+  const item = {recorded:"2028-02-28T23:59:59+07:00", reason:"mismatch"};
+  const entries = ["late","refund_conflict","conflict","reused","mismatch"].map(reason => ({...item,reason}));
+  const row = {...booking,reason:"payment_evidence"};
+  const read = issues => checkedReasons(report([{...row,issues}]),date);
+  for (const issues of [{entries,hasEarlier:false},{entries:[...entries,...entries],hasEarlier:true}]) {
+    assert.deepEqual(read(issues).rows[0].issues, issues);
+  }
+  for (const invalid of [null, {}, {entries:[],hasEarlier:false}, {entries,hasEarlier:true},
+      {entries,hasEarlier:0}, {entries,hasEarlier:false,orderId:"private"}, {entries:[...entries,...entries,item],hasEarlier:true}]) {
+    assert.throws(() => read(invalid),/inconsistent/);
+  }
+  for (const patch of [{reason:"unknown"}, {reason:"__proto__"}, {reason:["late"]}, {amount:100}, {eventId:"private"},
+      {provider:"local"}, {recorded:"2028-03-01T10:00:00+07:00"}, {recorded:"2028-02-30T12:00:00+07:00"},
+      {recorded:"2028-02-28T10:00:00Z"}, {recorded:"2028-02-27T30:00:00+07:00"}]) {
+    assert.throws(()=>read({entries:[item,{...item,...patch}],hasEarlier:false}), /inconsistent/);
+  }
+});
+
 test("owner summary validates counts, row scope, role and day without accepting individual operations", () => {
   const total = { checkedBookings: 250, checkedSeats: 250, bookingDiscrepancies: 3, seatDiscrepancies: 1 };
   const shared = { reason: "missing_order", bookings: 2, seats: 1 };

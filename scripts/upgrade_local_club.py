@@ -139,8 +139,8 @@ def finance_definition(filename, name):
     if name == "reconciliation":
         for expanded, original in (("SECURITY INVOKER", "SECURITY DEFINER"),
                                    ("club.actor() IN ('owner','finance')", "club.actor()='finance'"),
-                                   ("provider text, reason text)", "provider text)"),
-                                   ("e.provider, diagnosis.reason\n", "e.provider\n")):
+                                   ("provider text, reason text, entry_key uuid)", "provider text)"),
+                                   ("e.provider, diagnosis.reason, e.id\n", "e.provider\n")):
             if definition.count(expanded) != 1:
                 raise ValueError("Unexpected finance projection")
             definition = definition.replace(expanded, original)

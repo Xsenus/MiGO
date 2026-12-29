@@ -3,13 +3,43 @@ import type { ReportData, Role } from "./contract";
 type Usage = Extract<ReportData, {actor: "owner"}>;
 type Finance = Extract<ReportData, {actor: "finance"}>;
 
+export const issueReasons = {
+  mismatch: "Реквизиты, сумма или валюта платежа расходятся с заказом.",
+  conflict: "Для одного платежа получены разные итоговые статусы.",
+  reused: "Повторное сообщение об оплате содержит другие данные.",
+  late: "Оплата подтверждена по отменённой записи.",
+  refund_conflict: "Подтверждения возврата противоречат друг другу.",
+};
+
+export type IssueLog = {
+  entries: { recorded: string; reason: keyof typeof issueReasons }[];
+  hasEarlier: boolean;
+};
+
+function checkIssues(log: IssueLog) {
+  requireComplete(log && Object.keys(log).length === 2 && Array.isArray(log.entries) &&
+    log.entries.length > 0 && log.entries.length <= 10 && typeof log.hasEarlier === "boolean" &&
+    (!log.hasEarlier || log.entries.length === 10));
+  let last = Infinity;
+  for (const item of log.entries) {
+    requireComplete(item && Object.keys(item).length === 2 && typeof item.reason === "string" &&
+      Object.hasOwn(issueReasons, item.reason) && typeof item.recorded === "string" &&
+      /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d[+]07:00$/.test(item.recorded));
+    const date = item.recorded.slice(0,10);
+    const instant = Date.parse(item.recorded);
+    requireComplete(Number.isFinite(instant) && instant <= last &&
+      new Date(date).toISOString().slice(0,10) === date);
+    last = instant;
+  }
+}
+
 export type ReasonReport = {
   actor: "finance";
   days: string[];
   date: string | null;
   total: { checkedRows: number; discrepancies: number; byReason: Record<string, number> };
   rows: (Pick<Extract<ReportData, {actor: "finance"}>["rows"][number],
-    "number" | "date" | "start" | "seat" | "status" | "payment"> & { reason: keyof typeof reasons })[];
+    "number" | "date" | "start" | "seat" | "status" | "payment"> & { reason: keyof typeof reasons; issues?: IssueLog })[];
 };
 
 export type OwnerSummary = {
@@ -167,6 +197,7 @@ export function checkedReasons(report: ReasonReport, date: string | null): Reaso
   for (const row of report.rows) {
     checkReference(row, dates, seen);
     requireComplete(typeof row.reason === "string" && Object.hasOwn(reasons, row.reason));
+    if (row.issues !== undefined) checkIssues(row.issues);
     counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
   }
   requireComplete(Object.keys(byReason).length === counts.size);

@@ -52,6 +52,26 @@
 .reasons :is(th, td) { overflow-wrap: anywhere; }
 .reasons thead th:last-child { width: 34%; }
 
+.journal { margin-top: 4px; text-align: left; line-height: 1.45; }
+.journal summary {
+  touch-action: manipulation;
+  min-height: 44px;
+  padding-block: 12px;
+  font-weight: 650;
+  color: var(--ring);
+  cursor: pointer;
+  scroll-margin-block: 16px;
+}
+@media (hover: hover) {
+  .journal summary:hover { text-decoration: underline; text-underline-offset: .2em; }
+}
+.journal summary:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.journal ol { list-style: none; padding: 0; margin: 0; }
+.journal li { border-top: 1px solid var(--line); padding-block: 10px; }
+.journal time, .journal p { font-size: .8125rem; color: var(--muted); }
+.journal time { display: block; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+.reasons tr:has(.journal[open]) > * { vertical-align: top; }
+
 .summary {
   display: grid;
   grid-template-columns: 1.24fr repeat(3, minmax(0, 1fr));

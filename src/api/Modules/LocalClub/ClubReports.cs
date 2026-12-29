@@ -46,8 +46,8 @@ internal sealed partial class ClubStore
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var admission = await BindWeb(tx, filter.Actor, http, ct);
-        var (now, separateReasons) = filter.DiscrepanciesOnly
-            ? await ReasonSource(c,ct) : (await Now(c,ct), false);
+        var (now, reasonMode) = filter.DiscrepanciesOnly
+            ? await ReasonSource(c,ct) : (await Now(c,ct), ReasonMode.Standard);
         var today = ClubRules.Midnight(now);
         var days = Enumerable.Range(0,7).Select(i => ClubRules.Date(today.AddDays(i))).ToArray();
         int offset = filter.Date is null ? 0 : Array.IndexOf(days,filter.Date);
@@ -58,7 +58,11 @@ internal sealed partial class ClubStore
         var query = filter.DiscrepancySummary
             ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
             : owner ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
-            : separateReasons ? """
+            : reasonMode == ReasonMode.Journal ? """
+                SELECT ref,slot,NULL::bigint AS amount,state,payment_state,matched,NULL::text AS provider,seat_no,reason,codes,moments
+                FROM club.finance_journal(1,1,$1,$2) ORDER BY slot,ref,seat_no LIMIT 501
+                """
+            : reasonMode == ReasonMode.Separate ? """
                 SELECT ref,slot,NULL::bigint AS amount,state,payment_state,matched,NULL::text AS provider,seat_no,reason
                 FROM club.finance_reasons(1,1,$1,$2) ORDER BY slot,ref,seat_no LIMIT 501
                 """
@@ -121,19 +125,49 @@ internal sealed partial class ClubStore
         return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };
     }
 
-    // Older clients read both projections by position. Upgraded 7/8-column
-    // clubs supply reasons separately. Detect that route in the same snapshot
-    // and round trip as the clock, without caching a setting across clubs.
-    private static async Task<(DateTimeOffset Now, bool Separate)> ReasonSource(NpgsqlConnection c, CancellationToken ct)
+    // Unclassified installations and upgraded legacy projections retain their
+    // existing contracts. Resolve capabilities in the same snapshot as the page.
+    private enum ReasonMode { Standard, Separate, Journal }
+
+    private static async Task<(DateTimeOffset Now, ReasonMode Mode)> ReasonSource(NpgsqlConnection c, CancellationToken ct)
     {
         const string sql = """
             SELECT clock_timestamp(),
+                   to_regprocedure('club.finance_journal(int,int,timestamptz,timestamptz)') IS NOT NULL,
                    to_regprocedure('club.finance_reasons(int,int,timestamptz,timestamptz)') IS NOT NULL
             """;
         await using var cmd = new NpgsqlCommand(sql,c);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) throw new ClubFailure("denied");
-        return (new DateTimeOffset(reader.GetDateTime(0)),reader.GetBoolean(1));
+        return (new DateTimeOffset(reader.GetDateTime(0)),reader.GetBoolean(1) ? ReasonMode.Journal :
+            reader.GetBoolean(2) ? ReasonMode.Separate : ReasonMode.Standard);
+    }
+
+    private sealed record Issue(string Recorded, string Reason);
+    private sealed record IssueLog(List<Issue> Entries, bool HasEarlier);
+    private sealed record Discrepancy(string Number, string Date, string Start, bool Seat, string Status, string Payment,
+        string Reason, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IssueLog? Issues);
+
+    private static IssueLog? Issues(NpgsqlDataReader reader)
+    {
+        if (reader.FieldCount == 9) return null;
+        if (reader.IsDBNull(9) && reader.IsDBNull(10)) return null;
+        if (reader.IsDBNull(9) || reader.IsDBNull(10)) throw new ClubFailure("invalid");
+        var codes = reader.GetFieldValue<string[]>(9);
+        var times = reader.GetFieldValue<DateTime[]>(10);
+        if (codes.Length != times.Length || codes.Length is < 1 or > 11) throw new ClubFailure("invalid");
+        var entries = new List<Issue>();
+        for (var i = 0; i < codes.Length; i++)
+        {
+            if (codes[i] is not ("mismatch" or "conflict" or "reused" or "late" or "refund_conflict") ||
+                (i > 0 && times[i] > times[i-1])) throw new ClubFailure("invalid");
+            if (i < 10)
+            {
+                var recorded = ClubRules.Local(new DateTimeOffset(times[i]));
+                entries.Add(new(recorded.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture), codes[i]));
+            }
+        }
+        return new(entries, codes.Length > 10);
     }
 
     // Saved clubs can still have the earlier projections without a reason column.
@@ -186,7 +220,7 @@ internal sealed partial class ClubStore
     private static async Task<object> Discrepancies(NpgsqlDataReader reader, ReportFilter filter, string[] days,
         CancellationToken ct)
     {
-        var rows = new List<object>();
+        var rows = new List<Discrepancy>();
         var byReason = new SortedDictionary<string,int>(StringComparer.Ordinal);
         int checkedRows = 0;
         while (await reader.ReadAsync(ct))
@@ -197,11 +231,8 @@ internal sealed partial class ClubStore
             string reason = Cause(reader.IsDBNull(8) ? null : reader.GetString(8));
             byReason[reason] = byReason.GetValueOrDefault(reason) + 1;
             var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
-            rows.Add(new
-            {
-                number = ReportNumber(reader), date = ClubRules.Date(slot), start = ClubRules.Time(slot),
-                seat = !reader.IsDBNull(7), status = reader.GetString(3), payment = reader.GetString(4), reason
-            });
+            rows.Add(new(ReportNumber(reader), ClubRules.Date(slot), ClubRules.Time(slot), !reader.IsDBNull(7),
+                reader.GetString(3), reader.GetString(4), reason, Issues(reader)));
         }
         var total = new { checkedRows, discrepancies = rows.Count, byReason };
         return new { filter.Actor, filter.Date, days, total, rows };

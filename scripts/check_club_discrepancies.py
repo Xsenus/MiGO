@@ -1,5 +1,6 @@
 """Check read-only finance diagnostics on a new, disposable staff club only."""
 import argparse
+import re
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +21,9 @@ from upgrade_local_club import upgrade
 # Lose its first receipt and corrupt its last one. Only the gap should count.
 # The other scopes each have a different discrepancy and must stay invisible.
 DIVERGENCE = b"""
+INSERT INTO club.payment_issue(tenant,venue,order_id,event_id,reason,provider_payment,amount,currency,outcome)
+SELECT tenant,venue,id,gen_random_uuid(),'late',provider_payment,amount,currency,'confirmed'
+FROM club.payment_order WHERE tenant<>1 OR venue<>1;
 UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','119999') WHERE action='pay';
 DELETE FROM club.receipt r USING club.entry e
 WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id) AND (r.tenant,r.venue)=(1,1)
@@ -36,6 +40,114 @@ DELETE FROM club.play_log l USING club.game g WHERE l.game_id=g.id AND g.court=2
 UPDATE club.game SET roster=roster #- '{Seats,0}' WHERE court=3;
 """
 EXTRA = ("payment_issue", "refund_part", "refund_event", "game", "play_log", "game_refund", "game_refund_ack")
+
+
+# Use the training event handlers. Identical retries do not add another issue.
+ISSUES = b"""BEGIN;
+SET LOCAL club.tenant='1';
+SET LOCAL club.venue='1';
+DO $events$
+DECLARE ord club.payment_order%ROWTYPE;
+    event_key uuid;
+    part uuid := gen_random_uuid();
+BEGIN
+    FOR ord IN SELECT * FROM club.payment_order WHERE tenant=1 AND venue=1 LOOP
+        IF ord.kind='seat' THEN
+            PERFORM FROM club.reserve_refund(1,1,ord.id,part,100) WHERE decision='pending';
+            IF NOT FOUND THEN RAISE EXCEPTION 'Missing part'; END IF;
+            IF club.resolve_refund(1,1,ord.id,part,100,ord.provider,ord.environment,ord.merchant,
+                    ord.provider_payment,ord.currency,gen_random_uuid(),'declined')<>'declined'
+            THEN RAISE EXCEPTION 'Expected declined'; END IF;
+            IF club.resolve_refund(1,1,ord.id,part,100,ord.provider,ord.environment,ord.merchant,
+                    ord.provider_payment,ord.currency,gen_random_uuid(),'confirmed')<>'conflict'
+            THEN RAISE EXCEPTION 'Expected conflict'; END IF;
+        ELSIF ord.customer='player' THEN
+            event_key := gen_random_uuid();
+            FOR i IN 1..2 LOOP
+                PERFORM club.record_payment(1,1,ord.provider,ord.environment,ord.merchant,ord.id,
+                    ord.provider_payment,event_key,ord.amount+1,ord.currency,'confirmed');
+            END LOOP;
+            PERFORM club.record_payment(1,1,ord.provider,ord.environment,ord.merchant,ord.id,
+                ord.provider_payment,event_key,ord.amount+2,ord.currency,'confirmed');
+        ELSE
+            FOR i IN 1..11 LOOP
+                PERFORM club.record_payment(1,1,ord.provider,ord.environment,ord.merchant,ord.id,
+                    ord.provider_payment,gen_random_uuid(),ord.amount,ord.currency,'declined');
+            END LOOP;
+        END IF;
+    END LOOP;
+END $events$;
+SELECT count(*) AS stored_issues FROM club.payment_issue;
+COMMIT;"""
+
+
+def journal_scope(folder, clean):
+    # Exercise the report directly under the web role, independently of HTTP admission.
+    checks = [
+        ("finance", 1, 1, "codes"), ("owner", 1, 1, "*"), ("admin", 1, 1, "*"),
+        ("finance", 2, 1, "*"), ("finance", 1, 2, "*"),
+    ]
+    sql = "BEGIN READ ONLY; SET LOCAL ROLE club_runtime;\n"
+    for actor, tenant, venue, column in checks:
+        sql += f"""SET LOCAL club.tenant='{tenant}'; SET LOCAL club.venue='{venue}'; SET LOCAL club.actor='{actor}';
+            SELECT count({column}) AS visible FROM club.finance_journal(1,1,now(),now()+interval '168 hours');
+        """
+    result = offline(folder, clean, (sql + "COMMIT;").encode())
+    require(re.findall(rb'visible = "(\d+)"', result) == [b"3", b"0", b"0", b"0", b"0"],
+            "Unexpected journal visibility by role, club or venue")
+
+
+def late_issue(folder, clean):
+    # A pending order on the other day is closed by a normal cancellation.
+    offline(folder, clean, b"""INSERT INTO club.payment_order
+        (tenant,venue,kind,entry_id,item_id,customer,request_id,revision,amount,provider)
+        SELECT tenant,venue,'booking',id,id,customer,gen_random_uuid(),version,price,'local'
+        FROM club.entry WHERE tenant=1 AND venue=1 AND customer='guest' AND payment='unpaid';""")
+
+    def cancel(port, key):
+        api = Club(port, key)
+        booking, = [b for b in api.read("guest")["bookings"] if b["payment"] == "unpaid"]
+        api.write("guest", command("cancel", booking))
+
+    run(folder, clean, cancel)
+    result = offline(folder, clean, b"""BEGIN;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+        SELECT club.record_payment(tenant,venue,provider,environment,merchant,id,provider_payment,
+            gen_random_uuid(),amount,currency,'confirmed') AS decision
+        FROM club.payment_order WHERE tenant=1 AND venue=1 AND closed AND state='pending';
+        COMMIT;""")
+    require(result.count(b'decision = "late"') == 1, "Expected one late confirmation")
+    before = evidence(folder, clean, EXTRA)
+
+    def verify(port, key):
+        api = Club(port, key)
+        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        day = api.read("guest")["days"][4]
+        report = post("/report", dict(actor="finance", date=day, discrepanciesOnly=True), login(6))
+        row, = report["rows"]
+        item, = row["issues"]["entries"]
+        require(row["reason"] == "unexpected_charge" and item["reason"] == "late"
+                and row["status"] == "cancelled" and row["payment"] == "unpaid" and not row["issues"]["hasEarlier"],
+                "Late confirmation missing or changed the cancelled booking")
+
+    run(folder, clean, verify)
+    require(before == evidence(folder, clean, EXTRA), "Reading a late confirmation changed evidence")
+    print("Finance journal: late confirmation on cancelled booking, role, club and venue scope OK.")
+
+
+def check_issues(rows):
+    by_booking = {row["start"]: row["issues"] for row in rows}
+    for clock, expected in (("10:00", ["mismatch", "reused"]), ("11:00", ["conflict"] * 10),
+                            ("14:00", ["refund_conflict"])):
+        log = by_booking[clock]
+        require(set(log) == {"entries", "hasEarlier"} and log["hasEarlier"] == (clock == "11:00"),
+                "Incorrect journal bound or extra fields")
+        entries = log["entries"]
+        require(sorted(item["reason"] for item in entries) == expected, "Wrong event attribution or retry")
+        require(all(set(item) == {"recorded", "reason"} and item["recorded"].endswith("+07:00")
+                    for item in entries), "Private information or wrong zone in payment journal")
+        times = [item["recorded"] for item in entries]
+        require(times == sorted(times, reverse=True), "Events out of order")
 
 
 def shared_reason(folder, clean):
@@ -63,8 +175,9 @@ def shared_reason(folder, clean):
                 bookingDiscrepancies=0, seatDiscrepancies=0), "Expected four matching records")
 
     run(folder, clean, prepare, version=5)
-    offline(folder, clean, b"UPDATE club.payment_order SET disputed=true WHERE tenant=1 AND venue=1;")
+    require(b'stored_issues = "14"' in offline(folder, clean, ISSUES), "Wrong dispute count")
     before = evidence(folder, clean, EXTRA)
+    journal_scope(folder, clean)
 
     def verify(port, key):
         post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
@@ -73,7 +186,16 @@ def shared_reason(folder, clean):
         require(reasons["total"] == dict(checkedRows=4, discrepancies=3, byReason={"payment_evidence": 3})
                 and Counter((row["reason"], row["seat"]) for row in reasons["rows"]) ==
                 {("payment_evidence", False): 2, ("payment_evidence", True): 1}, "Wrong shared reason")
+        check_issues(reasons["rows"])
         day, other = dates
+        finance = login(7)
+        selected = post("/report", dict(actor="finance", date=day, discrepanciesOnly=True), finance)
+        require(selected["rows"] == reasons["rows"], "Other financial account saw different issues")
+        require(post("/report", dict(actor="finance", date=other, discrepanciesOnly=True), finance)["rows"] == [],
+                "Cross-day issue")
+        full = post("/report", dict(actor="finance"), finance)
+        require(all("issues" not in row for row in full["rows"]) and "refund_conflict" not in full["csv"],
+                "Issue journal leaked into full report")
         require({row["date"] for row in reasons["rows"]} == {day}, "Wrong finance date")
         for date, bookings, count, seats in ((None, 3, 2, 1), (day, 2, 2, 1), (other, 1, 0, 0)):
             rows = [dict(reason="payment_evidence", bookings=count, seats=seats)] if count else []
@@ -84,6 +206,7 @@ def shared_reason(folder, clean):
 
     run(folder, clean, verify)
     require(before == evidence(folder, clean, EXTRA), "Shared reason read changed evidence")
+    print("Finance journal: 14 events, retries, 10 recent, booking and seat attribution, two staff and CSV OK.")
     print("Owner summary: two bookings and one seat grouped once, matching next day, 18 tables unchanged.")
 
 
@@ -193,6 +316,7 @@ def check(legacy_root=None):
             print("Legacy copy: all original files unchanged after reading and staff revocation on the copy.")
         else:
             shared_reason(folder.parent / "shared", clean)
+            late_issue(folder.parent / "shared", clean)
 
 
 if __name__ == "__main__":

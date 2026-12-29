@@ -31,6 +31,7 @@
     <EmbeddedResource Include="../../infra/local-club/payments.sql" LogicalName="payments.sql" />
     <EmbeddedResource Include="../../infra/local-club/reports.sql" LogicalName="reports.sql" />
     <EmbeddedResource Include="../../infra/local-club/play.sql" LogicalName="play.sql" />
+    <EmbeddedResource Include="../../infra/local-club/issue-journal.sql" LogicalName="issue-journal.sql" />
     <EmbeddedResource Include="../../infra/local-club/directory.sql" LogicalName="directory.sql" />
     <EmbeddedResource Include="../../infra/local-club/notices.sql" LogicalName="notices.sql" />
     <EmbeddedResource Include="../../infra/local-club/channels.sql" LogicalName="channels.sql" />

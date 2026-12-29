@@ -137,7 +137,7 @@ GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON c
 -- Private input for both reports. Only club_reports can execute it.
 CREATE FUNCTION club.seat_review_rows(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
-              matched boolean, provider text, seat_no bigint, reason text)
+              matched boolean, provider text, seat_no bigint, reason text, entry_key uuid, item_key uuid)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
     WITH games AS (
         SELECT e.number,g.id,g.starts,g.roster,e.status FROM club.game g JOIN club.entry e
@@ -177,7 +177,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, club AS $$
              WHEN h.request_amount IS NOT NULL THEN 'requested'
              WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
         diagnosis.reason IS NULL, h.provider,
-        row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id), diagnosis.reason
+        row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id), diagnosis.reason,g.id,h.seat_id
     FROM games g JOIN history h ON g.id=h.game_id
     LEFT JOIN evidence o ON o.entry_id=g.id AND o.item_id=h.seat_id
     CROSS JOIN LATERAL (
@@ -210,7 +210,8 @@ CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, u
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
               matched boolean, provider text, seat_no bigint, reason text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
-    SELECT r.* FROM club.seat_review_rows(t,v,first_slot,until_slot) r
+    SELECT r.ref,r.slot,r.amount,r.state,r.payment_state,r.matched,r.provider,r.seat_no,r.reason
+    FROM club.seat_review_rows(t,v,first_slot,until_slot) r
     WHERE club.actor()='finance' AND club.allowed(t,v)
 $$;
 ALTER FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) OWNER TO club_reports;

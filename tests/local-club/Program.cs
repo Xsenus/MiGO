@@ -209,6 +209,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await reportSql.ReadToEndAsync());
     using var playSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("play.sql")!);
     await Run(init, await playSql.ReadToEndAsync());
+    using var issues = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("issue-journal.sql")!);
+    await Run(init, await issues.ReadToEndAsync());
     using var directorySql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("directory.sql")!);
     await Run(init, await directorySql.ReadToEndAsync());
     using var tariffs = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("tariffs.sql")!);
@@ -711,6 +713,8 @@ foreach (string actor in new[] {"finance","owner"})
     foreach (string helper in new[] {"booking_review_rows","seat_review_rows"})
         await Probe(1,1,actor,0,$"SELECT * FROM club.{helper}(1,1,'2001-01-01 00:00 Asia/Novosibirsk','2001-01-02 00:00 Asia/Novosibirsk')",
             "42501",report:true);
+await Probe(1,1,"finance",0,"SELECT * FROM club.order_issues(1,1,'booking',gen_random_uuid(),gen_random_uuid())","42501",report:true);
+await Probe(1,1,"finance",0,"SELECT * FROM club.payment_issue","42501",report:true);
 await Probe(1,1,"finance",0,insert,"42501",report:true);
 async Task VerifyReconciliation(string expected = "")
 {
