@@ -31,7 +31,8 @@ internal static class PaymentPairProof
                     PERFORM set_config('club.tenant',site.tenant::text,true),set_config('club.venue',site.venue::text,true),
                             set_config('club.actor','player',true);
                     INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version,provider)
-                    SELECT site.tenant,site.venue,gen_random_uuid(),'player',c,false,'2001-02-01 09:00Z','2001-02-01 10:00Z',
+                    SELECT site.tenant,site.venue,('00000000-0000-4000-8000-00000000000'||c::text)::uuid,
+                           'player',c,false,'2001-02-01 09:00Z','2001-02-01 10:00Z',
                            120000,'confirmed','paid',2,'local'
                     FROM generate_series(1,2) c;
                     INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
@@ -77,6 +78,22 @@ internal static class PaymentPairProof
 
         await CheckRows();
         await tx.SaveAsync("original");
+        // Both neighbors have the same entry IDs and prices. A missing local row must stay visible
+        // as a discrepancy. Looking up a neighbor or dropping the purchase would mask it.
+        await Execute("""
+            DELETE FROM club.receipt r USING club.entry e
+            WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id)
+              AND e.tenant=1 AND e.venue=1 AND e.number=$1
+            """,a.Reference);
+        await CheckRows(a.Reference);
+        await tx.RollbackAsync("original");
+
+        await Execute("DELETE FROM club.payment_event WHERE tenant=1 AND venue=1 AND order_id=$1",b.Order);
+        await Execute("DELETE FROM club.payment_order WHERE tenant=1 AND venue=1 AND id=$1",b.Order);
+        await CheckRows(b.Reference);
+        await tx.RollbackAsync("original");
+        Console.WriteLine("Finance page: missing receipt history or order remains visible, sibling IDs isolated.");
+
         await Execute("""
             UPDATE club.payment_event SET provider_payment=CASE WHEN order_id=$1 THEN $2 ELSE $3 END
             WHERE tenant=1 AND venue=1 AND order_id IN ($1,$4)
