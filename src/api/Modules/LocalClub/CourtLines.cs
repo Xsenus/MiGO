@@ -117,19 +117,34 @@ internal sealed partial class ClubStore
         return rows;
     }
 
-    private static async Task<HashSet<int>> TakenKeys(NpgsqlConnection c, DateTimeOffset from,
+    private sealed record Occupancy(int[] Keys, DateTimeOffset? Expires);
+
+    private static async Task<List<Occupancy>> ReadOccupancy(NpgsqlConnection c, DateTimeOffset from,
         DateTimeOffset until, CancellationToken ct)
     {
-        var busy = new HashSet<int>();
-        await using var q = Query(c, "SELECT * FROM club.occupied(1,1,$1,$2)",
-            from.UtcDateTime, until.UtcDateTime);
+        // occupied() includes invitations active at statement start. Tag those with their
+        // deadlines in the same snapshot. EXCEPT ALL preserves any matching booking.
+        await using var q = Query(c, """
+            WITH offers AS MATERIALIZED (
+                SELECT starts,court,coach,expires FROM club.court_line
+                WHERE tenant=1 AND venue=1 AND starts >= $1 AND starts < $2 AND expires > statement_timestamp()
+            )
+            SELECT slot,court_no,coached,NULL::timestamptz FROM (
+                SELECT slot,court_no,coached FROM club.occupied(1,1,$1,$2)
+                EXCEPT ALL SELECT starts,court,coach FROM offers
+            ) fixed
+            UNION ALL SELECT starts,court,coach,expires FROM offers
+            """, from.UtcDateTime, until.UtcDateTime);
+        var rows = new List<Occupancy>();
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
-        {
-            busy.UnionWith(SlotKeys(new(r.GetDateTime(0)), r.GetInt32(1), r.GetBoolean(2)));
-        }
-        return busy;
+            rows.Add(new(SlotKeys(new(r.GetDateTime(0)), r.GetInt32(1), r.GetBoolean(2)),
+                r.IsDBNull(3) ? null : new DateTimeOffset(r.GetDateTime(3))));
+        return rows;
     }
+
+    private static HashSet<int> TakenKeys(List<Occupancy> rows, DateTimeOffset now) =>
+        rows.Where(r => r.Expires is null || r.Expires > now).SelectMany(r => r.Keys).ToHashSet();
 
     // Resource lock keys deliberately share one coaching flag per hour. Ownership instead
     // comes from one confirmed reservation of this profile on this court and at this time.
@@ -154,9 +169,13 @@ internal sealed partial class ClubStore
         if (targets.Count == 0) return [];
         await LockKeys(c, targets.SelectMany(t => t.Keys()).Distinct().ToArray(), ct);
         var rows = await LoadLines(c, targets.Select(t => t.Id).ToArray(), ct);
+        var from = targets[0].Starts;
+        var until = targets[^1].Starts.AddHours(1);
+        var occupancy = await ReadOccupancy(c, from, until, ct);
+        var own = await OwnBookings(c, from, until, ct);
+        var sheet = await Prices(c, ClubSite.Home, ct);
         var now = await Now(c, ct);
-        var busy = await TakenKeys(c, targets[0].Starts, targets[^1].Starts.AddHours(1), ct);
-        var own = await OwnBookings(c, targets[0].Starts, targets[^1].Starts.AddHours(1), ct);
+        var busy = TakenKeys(occupancy, now);
         var current = new List<CourtLine>();
         foreach (var row in rows.Where(l => l.Starts > now))
         {
@@ -170,7 +189,6 @@ internal sealed partial class ClubStore
             }
             current.Add(offer == row.Queue.Offer ? row : await SaveLine(c, row, ct));
         }
-        var sheet = await Prices(c,ClubSite.Home,ct);
         return current.Select(l => l.Show(actor, !busy.Overlaps(l.Keys()), l.BookedBy(own), sheet)).ToArray();
     }
 
@@ -223,9 +241,12 @@ internal sealed partial class ClubStore
             target = (await LoadLines(c, [target.Id], ct)).SingleOrDefault() ?? throw new ClubFailure("stale");
             if (target.Revision != cmd.Revision) throw new ClubFailure("stale");
         }
+        var ownBooking = cmd.Action == "wait" &&
+            target.BookedBy(await OwnBookings(c, target.Starts, target.Starts.AddHours(1), ct));
+        var occupancy = await ReadOccupancy(c, target.Starts, target.Starts.AddHours(1), ct);
         var now = await Now(c, ct);
         if (target.Starts <= now || target.Starts >= ClubRules.Midnight(now).AddDays(7)) throw new ClubFailure("stale");
-        var busy = (await TakenKeys(c, target.Starts, target.Starts.AddHours(1), ct)).Overlaps(target.Keys());
+        var busy = TakenKeys(occupancy, now).Overlaps(target.Keys());
         if (cmd.Action == "create")
         {
             if (!busy) throw new ClubFailure("stale");
@@ -243,9 +264,7 @@ internal sealed partial class ClubStore
             switch (cmd.Action)
             {
                 case "wait":
-                    if (!busy && queue.Waiting.Count == 0) throw new ClubFailure("stale");
-                    var own = await OwnBookings(c, target.Starts, target.Starts.AddHours(1), ct);
-                    if (target.BookedBy(own)) throw new ClubFailure("stale");
+                    if (ownBooking || (!busy && queue.Waiting.Count == 0)) throw new ClubFailure("stale");
                     queue.Enqueue(target.Policy, actor);
                     break;
                 case "withdraw": queue.Withdraw(actor); break;
@@ -253,7 +272,7 @@ internal sealed partial class ClubStore
                 case "invite":
                     if (busy) throw new ClubFailure("busy");
                     await ClaimOffer(c, target.Starts, target.Court, target.Coach, null, ct);
-                    queue.Issue(target.Policy, now, target.Starts, cmd.Nominee);
+                    queue.Issue(target.Policy, await Now(c, ct), target.Starts, cmd.Nominee);
                     break;
                 default: throw new ClubFailure("invalid");
             }

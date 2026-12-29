@@ -59,7 +59,7 @@ internal static class GameDeadlineProof
             await hold.ExecuteNonQueryAsync(ct);
         var first = ClubStore.ProcessGameDeadlines(readers, null, ct);
         var second = ClubStore.ProcessGameDeadlines(readers, null, ct);
-        await WaitForBoth(fixture, tx, first, second, ct);
+        await WaitForReaders(fixture, tx, ct, first, second);
         // Both readers have already probed both rows. Expire the invitation during the wait
         // on the earlier game. This update must be visible to the ordered refresh.
         await using (var expire = new NpgsqlCommand("""
@@ -105,8 +105,8 @@ internal static class GameDeadlineProof
         if (await remove.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("Second game not removed.");
     }
 
-    private static async Task WaitForBoth(NpgsqlConnection fixture, NpgsqlTransaction tx,
-        Task first, Task second, CancellationToken ct)
+    internal static async Task WaitForReaders(NpgsqlConnection fixture, NpgsqlTransaction tx,
+        CancellationToken ct, params Task[] requests)
     {
         // The second waiter can be queued behind the first one's tuple lock.
         await using var waits = new NpgsqlCommand("""
@@ -114,15 +114,16 @@ internal static class GameDeadlineProof
                 SELECT pid,pg_blocking_pids(pid) blockers FROM pg_stat_activity
                 WHERE datname=current_database() AND usename='club_play'
             )
-            SELECT count(*)=2 FROM waiters w WHERE pg_backend_pid()=ANY(w.blockers)
+            SELECT count(*)=$1 FROM waiters w WHERE pg_backend_pid()=ANY(w.blockers)
                OR EXISTS (SELECT FROM waiters x WHERE x.pid=ANY(w.blockers)
                           AND pg_backend_pid()=ANY(x.blockers))
             """, fixture, tx);
+        waits.Parameters.AddWithValue(requests.Length);
         var timer = Stopwatch.StartNew();
         while (await waits.ExecuteScalarAsync(ct) is not true)
         {
-            if (first.IsCompleted || second.IsCompleted || timer.Elapsed > TimeSpan.FromSeconds(2))
-                throw new InvalidOperationException("Expected two blocked Open Play readers.");
+            if (requests.Any(r => r.IsCompleted) || timer.Elapsed > TimeSpan.FromSeconds(2))
+                throw new InvalidOperationException($"Expected {requests.Length} blocked club_play requests.");
             await Task.Delay(10, ct);
             await using var clear = new NpgsqlCommand("SELECT pg_stat_clear_snapshot()", fixture, tx);
             await clear.ExecuteNonQueryAsync(ct);
@@ -156,7 +157,7 @@ internal static class GameDeadlineProof
             await hold.ExecuteNonQueryAsync(ct);
         var first = Read("guest");
         var second = Read("guest");
-        await WaitForBoth(fixture, tx, first, second, ct);
+        await WaitForReaders(fixture, tx, ct, first, second);
         await using (var seed = new NpgsqlCommand("""
             UPDATE club.game SET roster=jsonb_set($2::jsonb,'{Queue,Offer,Until}',to_jsonb(clock_timestamp()))
             WHERE tenant=1 AND venue=1 AND revision=2 AND id=$1
