@@ -292,6 +292,17 @@ def check(legacy_root=None):
 
         run(folder, clean, verify)
         require(before == evidence(folder, clean, EXTRA), "Reading reasons changed evidence")
+        if legacy_root:
+            # Both neighbours have an issue for the very same booking UUID.
+            # The exact expected detail rows above exclude all of their events.
+            intermediate = snapshot(folder)
+            journal = folder.parent / "journal"
+            require(upgrade(folder, journal, journal_format=5) == 5, "Journal format changed")
+            run(journal, clean, verify)
+            require(before == evidence(journal, clean, EXTRA) and intermediate == snapshot(folder),
+                    "Journal changed evidence or the intermediate copy")
+            print("Journal copy: 499 rows, 7 reasons, other club and venue events excluded, 18 tables OK.")
+
         def revoke(port, key):
             post, login = staff_client(Club(port, key), codes)
             owner, deputy = login(0), login(1)

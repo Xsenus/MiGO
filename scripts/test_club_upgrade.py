@@ -200,6 +200,47 @@ class UpgradeTests(unittest.TestCase):
             self.assertFalse(self.dest.exists())
             self.assertFalse(list(self.root.glob(".migo-copy-*")))
 
+    def test_journal_copy_only_adds_private_inputs_and_scoped_history(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, journal_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                     "summary_format", "legacy_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "journal_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, journal_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, journal_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"BEGIN;\n", b"COMMIT;\n", b";\n\n", b"CREATE INDEX payment_issue_recent ",
+                              b"CREATE FUNCTION club.finance_journal(", b"CREATE FUNCTION club.order_issues(",
+                              b"SET LOCAL ROLE club_runtime;", b"DO $compare$", b"LIMIT 11"):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertEqual(block.count(b"GRANT "), 2)
+                self.assertLess(block.index(b"DO $source$"), block.index(b"CREATE INDEX"))
+                self.assertLess(block.index(b"DO $compare$"), block.index(b"COMMIT;"))
+                for name in (b"seat_journal_rows", b"booking_journal_rows"):
+                    self.assertIn(b"FROM club." + name + b"(t,v,first_slot,until_slot)", block)
+                    self.assertIn(b"REVOKE ALL ON FUNCTION club." + name +
+                                  b"(int,int,timestamptz,timestamptz) FROM PUBLIC,club_runtime;", block)
+                for token in (b"CREATE ROLE", b"ALTER ROLE", b"ALTER TABLE", b"ALTER POLICY", b"DROP ",
+                              b"CREATE OR REPLACE", b"INSERT INTO", b"DELETE FROM", b"-- include "):
+                    self.assertNotIn(token, block)
+
+    def test_journal_source_refusal_is_distinct_from_publication_failure(self):
+        with patch.object(subprocess, "run") as process:
+            for reason, expected in ((b"Expected pre-journal LocalClub reports", copy.JournalCopyRefused),
+                                     (b"Unexpected journal metadata", ValueError),
+                                     (b"Journal changed report rows", ValueError)):
+                process.return_value = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason)
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, journal_format=5)
+                self.assertIs(type(error.exception), expected)
+
     def test_owner_summary_is_opt_in_and_upgrades_only_the_classified_pair(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):
