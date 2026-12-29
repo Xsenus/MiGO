@@ -23,7 +23,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal async Task CheckPricesAsync(ServiceBooking booking, VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, bool occupied, CancellationToken ct)
     {
-        book ??= booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)));
+        book ??= CreateBook(booking);
         if (!occupied)
         {
             saved = await book.SearchAsync(a, choice, 1, 1, Terms(a, true), deadline, ct);
@@ -109,6 +109,27 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             offers.A.Price.MinorUnits != 1100)
             throw new ProofFailure("A quote must not reserve resources, follow another club or be overwritten.");
         Console.WriteLine("D5 service offers: 45 play minutes, A 1100, B 1800, foreign claim denied, occupied A declined, B still eligible, no write.");
+    }
+
+    internal sealed record Selection(ServiceOfferBook Book, VerifiedVenueCalendarContext Context,
+        BookingSelectionRequest Request, ServicePriceTerms Terms, ServiceStartView View)
+    {
+        internal ValueTask<ServicePriceOffer?> CheckAsync(CancellationToken ct) =>
+            Book.CheckAsync(Context, Request, Terms,
+                new(View.QuoteId, new(View.Start, View.End), View.Currency, View.MinorUnits), ct);
+    }
+
+    internal ServiceOfferBook CreateBook(ServiceBooking booking) =>
+        booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)));
+
+    internal async Task<Selection> SelectAsync(ServiceOfferBook shared, VerifiedVenueCalendarContext context,
+        bool split, CancellationToken ct)
+    {
+        var terms = Terms(context, split);
+        var page = await shared.SearchAsync(context, choice, 1, 1, terms, deadline, ct);
+        if (page is not [var view] || view.MinorUnits != (split ? 1100 : 1800))
+            throw new ProofFailure("Expected a single free afternoon with a price.");
+        return new(shared, context, choice with { Start = view.Start }, terms, view);
     }
 
     private static QuoteClaim Claim(ServicePriceOffer offer) =>

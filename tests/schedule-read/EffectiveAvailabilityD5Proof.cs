@@ -100,6 +100,7 @@ internal static class EffectiveAvailabilityD5Proof
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
 
             stage="D5 service edition changed while reading";
+            var selected = await services.SelectAfternoonsAsync(a, b, ct);
             Require(await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Eligible,
                 "The control slot must be free under the original service edition.");
             await using (var barrier = await publisher.BeginTransactionAsync(ct))
@@ -127,6 +128,7 @@ internal static class EffectiveAvailabilityD5Proof
             }
             Require(await LatestAsync(observe, siteA1, ct) == 2, "New service publication missing.");
             await services.CheckLaggingAsync(a, ct);
+            await services.CheckPublishedAfternoonsAsync(selected.A, selected.B, ct);
             Require(services.Reload() == ServiceReload.Unchanged &&
                 await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible &&
                 await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Unavailable &&

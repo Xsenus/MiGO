@@ -118,6 +118,32 @@ internal sealed class ServiceBookingProof
 
     internal ServiceReload Reload() => calendar.TryReload(replacement);
 
+    internal async Task<(ServicePriceOfferProof.Selection A, ServicePriceOfferProof.Selection B)>
+        SelectAfternoonsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b, CancellationToken ct)
+    {
+        // Both views belong to the same live operator book. Use the original service
+        // details for the initial search, before publishing A's new schedule.
+        var shared = currentOffers.CreateBook(booking);
+        var left = await laggingOffers.SelectAsync(shared, a, true, ct);
+        var right = await laggingOffers.SelectAsync(shared, b, false, ct);
+        if (await left.CheckAsync(ct) is null || await right.CheckAsync(ct) is null)
+            throw new ProofFailure("Afternoon selection missing before publication.");
+        return (left, right);
+    }
+
+    internal async Task CheckPublishedAfternoonsAsync(ServicePriceOfferProof.Selection a,
+        ServicePriceOfferProof.Selection b, CancellationToken ct)
+    {
+        var fresh = await currentOffers.SelectAsync(a.Book, a.Context, true, ct);
+        if (await a.CheckAsync(ct) is not null || fresh.View.QuoteId == a.View.QuoteId ||
+            (fresh.View with { QuoteId = a.View.QuoteId }) != a.View ||
+            !fresh.View.Start.EqualsExact(a.View.Start) || !fresh.View.End.EqualsExact(a.View.End) ||
+            (await fresh.CheckAsync(ct))?.Price.Id != fresh.View.QuoteId ||
+            (await b.CheckAsync(ct))?.Price.Id != b.View.QuoteId)
+            throw new ProofFailure("A stale price survived publication or B lost its unchanged selection.");
+        Console.WriteLine("D5 selection: same time and price, new ID required for A, original B still valid.");
+    }
+
     internal ValueTask<AvailabilityDecision> AfternoonAsync(VerifiedVenueCalendarContext context,
         bool changed, CancellationToken ct) =>
         booking.ReadAsync(context, changed ? CurrentAfternoon : afternoon, ct);

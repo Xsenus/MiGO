@@ -83,6 +83,12 @@ internal sealed partial class BookingServiceTimes
         return new(byService.ToDictionary(k => k.Key, k => k.Value.OrderByDescending(e => e.EffectiveFrom).ToArray()));
     }
 
+    // Parse enforces one publication per venue and TryReload never rolls it back.
+    // Read the immutable index without scanning editions or holding a lock across I/O.
+    internal long? Publication(Guid tenant, Guid venue, Guid service) =>
+        history.TryGetValue(new(tenant, venue, service), out var editions)
+            ? editions[0].Rule.ScheduleRevision : null;
+
     internal BookingWindow? Current(VerifiedVenueCalendarContext context, BookingSelectionRequest request) =>
         Resolve(context, request, historical: false);
 

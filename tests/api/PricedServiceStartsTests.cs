@@ -28,10 +28,12 @@ public sealed class PricedServiceStartsTests
     {
         internal DateTimeOffset Now = Deadline.AddMinutes(-5);
         internal TimeSpan Step;
+        internal Action<DateTimeOffset>? OnSample;
         public override DateTimeOffset GetUtcNow()
         {
             var value = Now;
             Now += Step;
+            OnSample?.Invoke(value);
             return value;
         }
     }
@@ -61,9 +63,9 @@ public sealed class PricedServiceStartsTests
         }
     }
 
-    private static ServicePriceTerms Terms(int minutes = 120, int discount = 100)
+    private static ServicePriceTerms Terms(int minutes = 120, int discount = 100, Guid? tenant = null)
     {
-        var scope = new TariffScope(Tenant, Venue, Guid.NewGuid());
+        var scope = new TariffScope(tenant ?? Tenant, Venue, Guid.NewGuid());
         var version = TariffVersion.Create(scope, Guid.NewGuid(), "XXX",
             [new(new(Start, Start.AddMinutes(30)), 1200),
              new(new(Start.AddMinutes(30), Start.AddMinutes(minutes)), 1800)]);
@@ -249,6 +251,67 @@ public sealed class PricedServiceStartsTests
         Assert.NotNull(await book.SearchAsync(Context, First, 1, 30, terms, Deadline.AddMinutes(1), default));
         clock.Now = Deadline.AddMinutes(-1);
         Assert.Null(await book.CheckAsync(Context, selected, terms, Claim(first), default));
+    }
+
+    [Fact]
+    public async Task NewPublicationFreesTheAccountLimitAcrossSessionsButNotAnotherClubsOffers()
+    {
+        var otherTenant = Guid.NewGuid();
+        var other = Context with { Session = Context.Session with { Scope = new(otherTenant, Account) } };
+        var second = Context with { Session = Context.Session with { SessionId = Guid.NewGuid() } };
+        var otherManifest = Manifest.Replace(Tenant.ToString(), otherTenant.ToString());
+        string Both(string first) => first[..^1] + "," + otherManifest[1..];
+        Assert.Equal(ServiceReload.Applied, calendar.TryReload(Both(Manifest)));
+        var book = Book();
+        var terms = Terms();
+        var otherTerms = Terms(tenant: otherTenant);
+        var control = (await book.SearchAsync(other, First, 3, 30, otherTerms, Deadline, default))![0];
+        source.Indices = [0, 1, 2];
+        var old = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
+        for (int i = 1; i < 128; i++)
+            Assert.NotNull(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
+        Assert.Null(await book.SearchAsync(second, First, 3, 30, terms, Deadline, default));
+        Assert.Equal(ServiceReload.Applied, calendar.TryReload(Both(Manifest.Replace("Revision\":1", "Revision\":2"))));
+
+        // No time elapsed. The previous edition can never be selected again.
+        var fresh = await book.SearchAsync(second, First, 3, 30, terms, Deadline, default);
+        Assert.NotNull(fresh);
+        Assert.Equal(3, fresh.Length);
+        Assert.NotEqual(old.QuoteId, fresh[0].QuoteId);
+        var selection = First with { Start = old.Start };
+        Assert.Null(await book.CheckAsync(Context, selection, terms, Claim(old), default));
+        Assert.Null(await book.CheckAsync(Context, selection, terms, Claim(fresh[0]), default));
+        Assert.NotNull(await book.CheckAsync(second, selection, terms, Claim(fresh[0]), default));
+        Assert.NotNull(await book.CheckAsync(other, selection, otherTerms, Claim(control), default));
+        Assert.Equal(2, source.Checks);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task ReloadAtFinalBookSampleRejectsSearchAndSelection(bool recheck, bool empty)
+    {
+        var book = Book();
+        var terms = Terms();
+        var view = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
+        if (empty) source.Indices = [];
+        // Advance the publication only at the book's clock sample under the lock,
+        // after the reader has already validated its answer against the old schedule.
+        var reloadAt = clock.Now.AddSeconds(3);
+        clock.Step = TimeSpan.FromSeconds(1);
+        bool applied = false;
+        clock.OnSample = instant =>
+        {
+            if (instant != reloadAt) return;
+            Assert.Equal(ServiceReload.Applied, calendar.TryReload(Manifest.Replace("Revision\":1", "Revision\":2")));
+            applied = true;
+        };
+        if (recheck)
+            Assert.Null(await book.CheckAsync(Context, First with { Start = view.Start }, terms, Claim(view), default));
+        else
+            Assert.Null(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
+        Assert.True(applied);
     }
 
     [Fact]

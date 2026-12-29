@@ -25,6 +25,12 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
         BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,
         DateTimeOffset expiresAt, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        var scope = context.Session.Scope;
+        long? Publication() => calendar.Publication(scope.TenantId, first.Venue, first.Service.ServiceId);
+        // Keep the publication even for an empty answer, where no individual offer carries it.
+        if (Publication() is not long expected)
+            return null;
         var page = await issuer.IssueAsync(context, first, count, stepMinutes, terms, expiresAt, ct);
         if (page is null)
             return null;
@@ -38,13 +44,19 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
             Expire(now);
             if (now >= expiresAt || page.Any(p => now < p.Offer.Price.IssuedAt))
                 return null;
-            var scope = context.Session.Scope;
-            if (offers.Count + page.Length > MaxOffers ||
-                offers.Keys.Count(k => k.Context.Session.Scope.TenantId == scope.TenantId) + page.Length > MaxPerTenant ||
-                offers.Keys.Count(k => k.Context.Session.Scope == scope) + page.Length > MaxPerAccount)
-                return null;
+            if (!Fits(scope, page.Length))
+            {
+                // A superseded price cannot be selected again. Reclaim it only under
+                // capacity pressure, without displacing live offers in any session.
+                foreach (var (key, stored) in offers)
+                    if (!Published(key, stored.Offer))
+                        offers.Remove(key);
+                if (!Fits(scope, page.Length))
+                    return null;
+            }
             var keys = views.Select(view => new Key(context, first.Venue, view.QuoteId)).ToArray();
-            if (keys.Distinct().Count() != keys.Length || keys.Any(offers.ContainsKey))
+            ct.ThrowIfCancellationRequested();
+            if (keys.Distinct().Count() != keys.Length || keys.Any(offers.ContainsKey) || Publication() != expected)
                 return null;
             for (int i = 0; i < keys.Length; i++)
                 offers.Add(keys[i], page[i]);
@@ -73,10 +85,21 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
         {
             ct.ThrowIfCancellationRequested();
             var now = clock.GetUtcNow();
+            ct.ThrowIfCancellationRequested();
             return now >= result.Price.IssuedAt && now < result.Price.ExpiresAt &&
-                offers.TryGetValue(key, out var active) && ReferenceEquals(stored, active) ? result : null;
+                offers.TryGetValue(key, out var active) && ReferenceEquals(stored, active) &&
+                Published(key, result) ? result : null;
         }
     }
+
+    private bool Published(Key key, ServicePriceOffer offer) =>
+        offer.Window.ExpectedPublication is long expected &&
+        calendar.Publication(key.Context.Session.Scope.TenantId, key.Venue, offer.Service.ServiceId) == expected;
+
+    private bool Fits(StandAccountScope scope, int count) =>
+        offers.Count + count <= MaxOffers &&
+        offers.Keys.Count(k => k.Context.Session.Scope.TenantId == scope.TenantId) + count <= MaxPerTenant &&
+        offers.Keys.Count(k => k.Context.Session.Scope == scope) + count <= MaxPerAccount;
 
     private void Expire(DateTimeOffset now)
     {
