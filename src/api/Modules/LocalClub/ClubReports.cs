@@ -10,7 +10,7 @@ namespace MiGO.Api.Modules.LocalClub;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
     bool DiscrepancySummary = false, string? Start = null, string? After = null, bool CompleteSummary = false,
-    string? IssueNumber = null, string? IssueBefore = null);
+    string? IssueNumber = null, string? IssueBefore = null, string? CashNumber = null);
 
 internal static class ClubReports
 {
@@ -21,7 +21,7 @@ internal static class ClubReports
             var filter = await http.Request.ReadFromJsonAsync<ReportFilter>(ct);
             if (filter?.Actor is not ("owner" or "finance") ||
                 (filter.DiscrepanciesOnly && filter.Actor != "finance") ||
-                (filter.IssueNumber is not null && filter.Actor != "finance") ||
+                ((filter.IssueNumber is not null || filter.CashNumber is not null) && filter.Actor != "finance") ||
                 ((filter.DiscrepancySummary || filter.CompleteSummary) && filter.Actor != "owner"))
                 throw new ClubFailure("denied");
             if ((filter.IssueNumber is not null && !filter.DiscrepanciesOnly) ||
@@ -99,6 +99,14 @@ internal sealed partial class ClubStore
             if (owner || filter.Date is null || start.Length != 5) throw new ClubFailure("invalid");
             first = ClubRules.SlotTime(filter.Date, start);
             until = first.AddHours(1);
+        }
+        if (filter.CashNumber is not null)
+        {
+            if (filter.DiscrepanciesOnly || filter.After is not null || filter.Start is null)
+                throw new ClubFailure("invalid");
+            var cash = await CashReport(c, filter, first, until, ct);
+            await CommitWeb(tx,admission,ct);
+            return cash;
         }
         if (filter.IssueNumber is not null)
         {

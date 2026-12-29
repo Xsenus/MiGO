@@ -3,6 +3,59 @@ import type { ReportData, Role } from "./contract";
 type Usage = Extract<ReportData, {actor: "owner"}>;
 type Finance = Extract<ReportData, {actor: "finance"}>;
 
+export type CashRow = Finance["rows"][number];
+
+export const cashStates = {
+  pending: "Ожидает подтверждения",
+  unknown: "Результат неизвестен",
+  confirmed: "Подтверждён",
+  declined: "Отклонён",
+};
+
+export const cashReasons = {
+  evidence: "Нет подтверждения операции.",
+  mismatch: "Сумма или валюта не совпадает.",
+  reused: "Получены разные данные с одним номером события.",
+  conflict: "Получены разные итоговые статусы.",
+};
+
+type CashReport = Pick<CashRow, "number" | "date" | "start" | "price" | "payment" | "matched"> & {
+  actor: "finance";
+  documents: { kind: "sale" | "refund"; amount: number; status: keyof typeof cashStates;
+    reason: keyof typeof cashReasons | null }[];
+  total: { sale: number; refunds: number; verifiedSale: number; verifiedRefunds: number };
+};
+
+export function checkedCash(data: CashReport, row: CashRow) {
+  requireComplete(data && Object.keys(data).length === 9 && data.actor === "finance" &&
+    data.date === row.date && data.start === row.start && data.number === row.number &&
+    data.total && Object.keys(data.total).length === 4 &&
+    Array.isArray(data.documents) && data.documents.length <= 500);
+  if (data.price !== row.price || data.payment !== row.payment || data.matched !== row.matched)
+    throw new Error("changed");
+  let sale = 0, refunds = 0, verifiedSale = 0, verifiedRefunds = 0;
+  for (const [i, item] of data.documents.entries()) {
+    requireComplete(item && Object.keys(item).length === 4 && item.kind === (i === 0 ? "sale" : "refund")
+      && Number.isSafeInteger(item.amount) && item.amount > 0
+      && typeof item.status === "string" && Object.hasOwn(cashStates, item.status)
+      && (item.reason === null || (typeof item.reason === "string" && Object.hasOwn(cashReasons, item.reason))));
+    const verified = item.status === "confirmed" && !item.reason;
+    if (i === 0) {
+      sale = item.amount;
+      if (verified) verifiedSale = sale;
+    } else {
+      requireComplete(item.amount <= sale - refunds);
+      refunds += item.amount;
+      if (verified) verifiedRefunds += item.amount;
+    }
+  }
+  requireComplete(data.total.sale === sale && data.total.refunds === refunds &&
+    data.total.verifiedSale === verifiedSale && data.total.verifiedRefunds === verifiedRefunds);
+  if (row.matched) requireComplete(row.payment === "unpaid" ? !sale :
+    sale === row.price && (row.payment !== "refunded" || refunds === sale));
+  return data;
+}
+
 export const issueReasons = {
   mismatch: "Реквизиты, сумма или валюта платежа расходятся с заказом.",
   conflict: "Для одного платежа получены разные итоговые статусы.",

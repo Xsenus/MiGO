@@ -4,10 +4,11 @@ import { StaffHeader, useStaff } from "../staff/access";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccessChange } from "../access-change";
+import { CashDetails } from "./cash";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
+import { type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
 import { downloadReport, hasCsv, loadIssuePage, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
@@ -92,7 +93,39 @@ function Usage({ report }: { report: Extract<ReportData, { actor: "owner" }> }) 
   );
 }
 
-function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }> }) {
+function FinanceRow({ row, onDenied }: { row: CashRow; onDenied: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <tbody>
+      <tr>
+        <th scope="row" translate="no">№ {row.number}</th>
+        <td><time dateTime={row.date + "T" + row.start}>{day(row.date)} · {row.start}</time></td>
+        <td><span className={s.label} aria-hidden="true">Статус записи</span>
+          {row.seat ? (row.status === "confirmed" ? "Место подтверждено" : "Место отменено") : status[row.status]}
+        </td>
+        <td><span className={s.label} aria-hidden="true">Платёж</span>
+          <span className={row.payment === "review" || row.payment === "requested" ? s.warn : undefined}>
+            {row.seat && !row.price && row.matched ? "Бесплатно" : payment[row.payment]}
+            {row.provider && <small> · {providers[row.provider]}</small>}
+          </span>
+        </td>
+        <td className={s.num}><span className={s.label} aria-hidden="true">Стоимость</span>{price(row.price)}</td>
+        <td><span className={s.label} aria-hidden="true">Сверка</span>
+          <span className={row.matched ? s.match : s.warn}>{row.matched ? "Совпадает" : "Расхождение"}</span>
+          <button className={s.cashToggle} type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+            Чеки<span className={s.sr}> по записи {row.number}</span>
+            <span aria-hidden="true">{open ? "−" : "+"}</span>
+          </button>
+        </td>
+      </tr>
+      {open && <tr className={s.cashExpanded}>
+        <td colSpan={6}><CashDetails row={row} onDenied={onDenied}/></td>
+      </tr>}
+    </tbody>
+  );
+}
+
+function Finance({ report, onDenied }: { report: Extract<ReportData, { actor: "finance" }>; onDenied: () => void }) {
   const { rows, total } = report;
   if (report.page && !rows.length) return <p className={s.empty}>В этой части больше нет записей. Вернитесь к предыдущей части или проверьте весь период.</p>;
   return (
@@ -108,36 +141,19 @@ function Finance({ report }: { report: Extract<ReportData, { actor: "finance" }>
         Номера MG относятся к броням, OP — к местам в открытых играх.
         Запрошенные возвраты и суммы на проверке пока входят в остаток.
         Платежи тестовые, кассовые чеки не выпускаются.
+        Итоги учитывают полные возвраты. Частичные возвраты и статусы учебной кассы смотрите в разделе «Чеки».
       </p>
       {total.requested > 0 && <p className={club.warning}>
         <span>Запрошен возврат на сумму <strong>{price(total.requested)}</strong>. Подтверждения ещё нет.</span>
       </p>}
       {rows.length === 0 ? <p className={s.empty}>За этот период нет записей для сверки. {report.start ? "Выберите другое время или весь день." : "Выберите другую дату."}</p> :
-        <table className={s.table} aria-label="Сверка броней и платежей">
+        <table className={s.table + " " + s.cash} aria-label="Сверка броней и платежей">
           <thead><tr>
             <th scope="col">Номер</th><th scope="col">Дата игры</th>
             <th scope="col">Статус записи</th><th scope="col">Платёж</th>
             <th scope="col" className={s.num}>Стоимость</th><th scope="col">Сверка</th>
           </tr></thead>
-          <tbody>{rows.map(row => (
-            <tr key={row.number}>
-              <th scope="row" translate="no">№ {row.number}</th>
-              <td><time dateTime={row.date + "T" + row.start}>{day(row.date)} · {row.start}</time></td>
-              <td><span className={s.label} aria-hidden="true">Статус записи</span>
-                {row.seat ? (row.status === "confirmed" ? "Место подтверждено" : "Место отменено") : status[row.status]}
-              </td>
-              <td><span className={s.label} aria-hidden="true">Платёж</span>
-                <span className={row.payment === "review" || row.payment === "requested" ? s.warn : undefined}>
-                  {row.seat && !row.price && row.matched ? "Бесплатно" : payment[row.payment]}
-                  {row.provider && <small> · {providers[row.provider]}</small>}
-                </span>
-              </td>
-              <td className={s.num}><span className={s.label} aria-hidden="true">Стоимость</span>{price(row.price)}</td>
-              <td><span className={s.label} aria-hidden="true">Сверка</span>
-                <span className={row.matched ? s.match : s.warn}>{row.matched ? "Совпадает" : "Расхождение"}</span>
-              </td>
-            </tr>
-          ))}</tbody>
+          {rows.map(row => <FinanceRow key={row.number} row={row} onDenied={onDenied}/>)}
         </table>}
     </>
   );
@@ -356,6 +372,14 @@ export default function Report() {
     if (kind !== "access" && (query.actor === "finance" || ownerSummary)) select({ ...query });
   });
 
+  const denied = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    setFile("idle");
+    refresh.current?.focus();
+    setView(current => current.query === query ? { query, days: current.days, error: "denied" } : current);
+  }, [query]);
+
   function select(next: Query) {
     // Переносим только список дат. Итоги, строки и CSV меняются одним снимком.
     pending.current?.abort();
@@ -551,12 +575,9 @@ export default function Report() {
           </span>}
         </div>
         {summary && <OwnerReview data={summary}/>}
-        {details && <div data-club-report="discrepancies"><Reasons data={details} onDenied={() => {
-          refresh.current?.focus();
-          setView(current => current.query === query ? { query, days, error: "denied" } : current);
-        }}/></div>}
+        {details && <div data-club-report="discrepancies"><Reasons data={details} onDenied={denied}/></div>}
         {report && <div data-club-report={report.actor}>
-          {report.actor === "owner" ? <Usage report={report}/> : <Finance report={report}/>}
+          {report.actor === "owner" ? <Usage report={report}/> : <Finance report={report} onDenied={denied}/>}
         </div>}
         {pages && page && (report?.rows.length ?? details?.rows.length ?? 0) > 6 && (pages.length > 1 || page.more) &&
           <nav className={s.endParts} aria-label="Части после таблицы">

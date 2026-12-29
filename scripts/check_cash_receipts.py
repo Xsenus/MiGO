@@ -1,0 +1,193 @@
+"""Exercise synthetic cash observations on a disposable LocalClub, never a saved installation."""
+
+import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from check_club_discrepancies import EXTRA, prepare_issue_orders
+from check_club_finance_copy import evidence
+from check_club_staff import staff_client
+from check_club_upgrade import credentials
+from check_coach_statement import offline
+from check_coach_upgrade import run
+from check_local_club import Club, require
+from run_local_club import clean_environment
+
+TABLES = EXTRA + ("cash_event",)
+INPUT = "club.record_cash_event(int,int,text,text,uuid,text,uuid,uuid,bigint,text,text)"
+
+
+def simulate(folder, clean):
+    # The temporary server is stopped. Locate the synthetic orders without
+    # exposing internal references outside PostgreSQL.
+    sql = """BEGIN;
+    SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+    SELECT set_config('probe.sale',id::text,true),set_config('probe.payment',provider_payment::text,true)
+      FROM club.payment_order WHERE (tenant,venue,kind,customer,state)=(1,1,'booking','player','confirmed');
+    SELECT set_config('probe.guest',id::text,true)
+      FROM club.payment_order WHERE (tenant,venue,kind,customer,state)=(1,1,'booking','guest','confirmed');
+    SELECT set_config('probe.seat',id::text,true)
+      FROM club.payment_order WHERE (tenant,venue,kind,state)=(1,1,'seat','confirmed');
+    """
+    sale, guest, seat = (f"current_setting('probe.{key}')::uuid" for key in ("sale", "guest", "seat"))
+    decisions = []
+
+    def record(order, amount, outcome, expected, *, part=None, event=None, currency="RUB",
+               env="training", merchant="club-1-1"):
+        nonlocal sql
+        kind = "refund" if part else "sale"
+        request = f"'{part}'" if part else order
+        sql += f"""SET LOCAL ROLE club_payment_input;
+        SELECT club.record_cash_event(1,1,'{env}','{merchant}',{order},'{kind}',{request},
+            '{event or uuid4()}',{amount},'{currency}','{outcome}') AS verdict;
+        RESET ROLE;
+        """
+        decisions.append(expected.encode())
+
+    record(sale, 120000, "confirmed", "denied", env="production")
+    record(sale, 120000, "confirmed", "denied", merchant="club-2-1")
+    record(sale, 120000, "confirmed", "denied", part=uuid4())
+    record("gen_random_uuid()", 120000, "confirmed", "denied")
+    sql += "SET LOCAL club.tenant='2';"
+    record(sale, 120000, "confirmed", "denied")
+    sql += "SET LOCAL club.tenant='1'; SET LOCAL club.venue='2';"
+    record(sale, 120000, "confirmed", "denied")
+    sql += "SET LOCAL club.venue='1'; SAVEPOINT trial;"
+    record(sale, 120000, "declined", "applied")
+    sql += "ROLLBACK TO trial;"
+    event = uuid4()
+    record(sale, 120000, "unknown", "applied")
+    record(sale, 120000, "confirmed", "applied", event=event)
+    record(sale, 120000, "confirmed", "duplicate", event=event)
+    record(sale, 120000, "unknown", "ignored")
+    record(sale, 120000, "confirmed", "ignored")
+    for amount, outcome in ((35001, "confirmed"), (15000, "unknown")):
+        part = uuid4()
+        sql += f"""SET LOCAL ROLE club_refund_probe;
+        SELECT decision FROM club.reserve_refund(1,1,{sale},'{part}',{amount});
+        RESET ROLE;
+        """
+        record(sale, amount, "confirmed", "denied", part=part)
+        sql += f"""SET LOCAL ROLE club_refund_probe;
+        SELECT club.resolve_refund(1,1,{sale},'{part}',{amount},'local','training','club-1-1',
+            current_setting('probe.payment')::uuid,'RUB',gen_random_uuid(),'confirmed');
+        RESET ROLE;
+        """
+        record(guest, amount, outcome, "denied", part=part)
+        record(sale, amount, outcome, "applied", part=part)
+    sql += "SAVEPOINT reused;"
+    record(guest, 120000, "confirmed", "reused", event=event)
+    record(guest, 120000, "confirmed", "duplicate", event=event)
+    sql += """SET LOCAL ROLE club_payments;
+    SELECT count(*) AS affected FROM club.payment_order o
+    CROSS JOIN LATERAL club.order_cash(1,1,o.kind,o.entry_id,o.item_id) c
+    WHERE o.tenant=1 AND o.venue=1 AND c.reason='reused' AND c.operation='sale';
+    RESET ROLE;
+    ROLLBACK TO reused;
+    """
+    record(guest, 120001, "confirmed", "mismatch")
+    record(guest, 120000, "confirmed", "mismatch", currency="USD")
+    record(seat, 45000, "declined", "applied")
+    record(seat, 45000, "confirmed", "conflict")
+    sql += "SELECT count(*) AS stored FROM club.cash_event; COMMIT;"
+    output = offline(folder, clean, sql.encode())
+    require(re.findall(rb'verdict = "([a-z]+)"', output) == decisions and b'stored = "10"' in output
+            and b'affected = "2"' in output,
+            "Cash decision, duplicate or rollback changed")
+
+
+def scope(folder, clean):
+    sql = f"""BEGIN READ ONLY;
+    SELECT set_config('probe.slot',starts::text,true),set_config('probe.number',number::text,true)
+      FROM club.entry WHERE tenant=1 AND venue=1 AND customer='player' AND payment='paid';
+    SET LOCAL ROLE club_runtime;
+    SELECT has_function_privilege(current_user,'{INPUT}','EXECUTE') AS direct,
+      has_function_privilege(current_user,'club.order_cash(int,int,text,uuid,uuid)','EXECUTE') AS helper,
+      has_any_column_privilege(current_user,'club.cash_event','SELECT') AS storage,
+      has_any_column_privilege('club_payment_input','club.cash_event','INSERT') AS direct_write,
+      has_table_privilege('club_payments','club.cash_event','UPDATE,DELETE') AS mutable;
+    """
+    for actor, tenant, venue in (("finance", 1, 1), ("owner", 1, 1), ("admin", 1, 1),
+                                 ("finance", 2, 1), ("finance", 1, 2)):
+        sql += f"""SET LOCAL club.tenant='{tenant}'; SET LOCAL club.venue='{venue}'; SET LOCAL club.actor='{actor}';
+        SELECT count(*) AS visible FROM club.finance_cash(1,1,current_setting('probe.slot')::timestamptz,
+            current_setting('probe.number')::bigint,0);
+        """
+    result = offline(folder, clean, (sql + "COMMIT;").encode())
+    require(re.findall(rb'visible = "(\d+)"', result) == [b"3", b"0", b"0", b"0", b"0"]
+            and all(key + b' = "f"' in result for key in (b"direct", b"helper", b"storage", b"direct_write", b"mutable")),
+            "Cash read or write scope changed")
+
+
+def check(folder, clean):
+    day, other = prepare_issue_orders(folder, clean, 5)
+    simulate(folder, clean)
+    scope(folder, clean)
+    before = evidence(folder, clean, TABLES)
+
+    def verify(port, key):
+        post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
+        finance, peer, owner = login(6), login(7), login(0)
+        rows = post("/report", dict(actor="finance", date=day), finance)["rows"]
+        unpaid = post("/report", dict(actor="finance", date=other), finance)["rows"][0]
+        for row in [*rows, unpaid]:
+            query = dict(actor="finance", date=row["date"], start=row["start"], cashNumber=row["number"])
+            result = post("/report", query, finance)
+            require(result == post("/report", query, peer) and set(result) == {
+                "actor", "date", "start", "number", "price", "payment", "matched", "total", "documents"}
+                and all(result[k] == row[k] for k in ("date", "start", "number", "price", "payment", "matched")),
+                "Wrong cash row or additional fields")
+            expected = {
+                "10:00": [(120000, "confirmed", None), (35001, "confirmed", None), (15000, "unknown", None)],
+                "11:00": [(120000, "pending", "mismatch")],
+                "14:00": [(45000, "declined", "conflict")],
+                "12:00": [],
+            }[row["start"]]
+            require(result["documents"] == [
+                dict(kind="refund" if i else "sale", amount=a, status=s, reason=r)
+                for i, (a, s, r) in enumerate(expected)], "Sale and refund status changed")
+            has_parts = row["start"] == "10:00"
+            require(result["total"] == dict(sale=expected[0][0] if expected else 0,
+                    refunds=50001 if has_parts else 0, verifiedSale=120000 if has_parts else 0,
+                    verifiedRefunds=35001 if has_parts else 0), "Cash totals differ")
+        for denied in (None, owner, login(2), login(4)):
+            post("/report", query, denied, 403)
+        post("/report", dict(query, actor="owner"), owner, 403)
+        for extra in (dict(date=None), dict(start=None), dict(cashNumber="MG-1"), dict(venue=2),
+                      dict(discrepanciesOnly=True), dict(after=""), dict(action="confirm")):
+            post("/report", dict(query, **extra), finance, 400)
+        post("/report", dict(query, start="09:00"), finance, 409)
+
+    run(folder, clean, verify)
+    require(before == evidence(folder, clean, TABLES), "Report changed stored evidence")
+    def revoke(port, key):
+        post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
+        finance, peer = login(6), login(7)
+        row = post("/report", dict(actor="finance", date=day), finance)["rows"][0]
+        request = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
+        original = post("/report", request, finance)
+        post("/staff", dict(action="access", person=7, role="finance", revision=1, enabled=False), login(0))
+        post("/report", request, finance, 403)
+        require(post("/report", request, peer) == original, "Other finance account affected")
+
+    run(folder, clean, revoke)
+
+    # Reproduce an earlier installation on this temporary fixture only.
+    offline(folder, clean, b"ALTER FUNCTION club.finance_cash(int,int,timestamptz,bigint,bigint) RENAME TO saved_cash;")
+
+    def legacy(port, key):
+        post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
+        peer = login(7)
+        row = post("/report", dict(actor="finance", date=day), peer)["rows"][0]
+        request = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
+        require(post("/report", request, peer, 409) == {"error": "unsupported"}, "Legacy cash status fabricated")
+
+    run(folder, clean, legacy)
+    print("Cash receipts: two finance accounts, revocation, legacy club, booking, seat, unpaid, two partial returns, "
+          "replay, isolation, rollback, conflicts and 19 unchanged tables OK.")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="migo-cash-") as tmp:
+        check(Path(tmp).resolve() / "club", clean_environment())

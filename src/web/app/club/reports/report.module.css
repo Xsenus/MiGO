@@ -106,6 +106,44 @@
 .journal time, .journal p { font-size: .8125rem; color: var(--muted); }
 .journal time { display: block; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
 .reasons tr:has(.journal[open]) > * { vertical-align: top; }
+.cash :is(th, td) { overflow-wrap: anywhere; }
+.cash thead th:last-child { width: 23%; }
+.cashToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-left: 8px;
+  padding: 8px 12px;
+  color: var(--ring);
+  font-size: .875rem;
+  touch-action: manipulation;
+}
+.cashToggle[aria-expanded="true"] { background: var(--selected); }
+.cashPanel {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr);
+  gap: 12px;
+  padding-block: 8px;
+  line-height: 1.5;
+}
+.cashPanel p { margin-block: 0 8px; color: var(--muted); font-size: .8125rem; scroll-margin-block: 16px; }
+.cashPanel button { min-height: 44px; touch-action: manipulation; }
+.cashPanel :focus-visible, .cashToggle:focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
+.cashPanel ol {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-content: start;
+  gap: 12px;
+  list-style: none;
+}
+.cashPanel li { border-inline-start: 2px solid var(--line); padding-inline-start: 12px; }
+.cash tbody:not(:last-child) td { border-radius: 0; }
+.cashTotal { display: grid; gap: 8px; margin-bottom: 12px; }
+.cashTotal strong { display: block; font-variant-numeric: tabular-nums; }
 
 .summary {
   display: grid;
@@ -264,6 +302,15 @@
   }
   .groups tbody tr td:nth-child(2) { border-top: 1px solid var(--line); padding-top: 8px; }
   .groups tbody tr td:nth-child(3) { border-top: 0; padding-top: 0; }
+  .table.cash { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 12px; }
+  .cash tbody { display: block; min-width: 0; }
+  .cash tbody:nth-child(n+51) { content-visibility: auto; contain-intrinsic-size: auto 17rem; }
+  .cash tbody tr:first-child:not(:last-child) { border-radius: 16px 16px 0 0; border-bottom: 0; }
+  .cash tbody .cashExpanded { border-radius: 0 0 16px 16px; padding-block: 8px; }
+  .cashExpanded td { grid-column: 1 / -1; }
+  .cashPanel { grid-template-columns: minmax(0, 1fr); gap: 0; text-align: left; }
+  .cash tbody td:has(.cashToggle) { flex-wrap: wrap; }
+  .cashToggle { flex: 1 0 100%; margin-left: 0; }
   .reasons tbody tr td:last-child {
     display: grid;
     gap: 4px;

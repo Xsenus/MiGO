@@ -203,6 +203,52 @@ async function checkPages(page, original, changed, files) {
   console.log("Finance pages: 500+1, late export ignored, cursor rechecked, wrong CSV blocked, retry and week OK");
 }
 
+async function checkCash(page, report) {
+  const endpoint = "**/club/reports/data";
+  const send = (json,status=200) => page.route(endpoint, route => route.fulfill({json,status}), {times:1});
+  await send(report);
+  await button(page,"Обновить").press("Enter");
+  const section = page.locator("[data-club-report=finance]");
+  const toggle = button(page,"Чеки по записи MG-0001");
+  const panel = section.locator("td[colspan]");
+  const message = panel.locator("[aria-live]");
+  const request = {actor:"finance",date:report.rows[0].date,start:"10:00",cashNumber:"MG-0001"};
+  const data = {actor:"finance",date:request.date,start:request.start,number:request.cashNumber,matched:true,
+    payment:"paid",price:120000,documents:[{kind:"sale",amount:120000,status:"confirmed",reason:null},
+      {kind:"refund",amount:35001,status:"unknown",reason:null}],
+    total:{sale:120000,verifiedSale:120000,refunds:35001,verifiedRefunds:0}};
+  await send({error:"unavailable"},503);
+  await toggle.press("Enter");
+  await expect(message).toHaveText("Не удалось загрузить чеки.");
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Tab");
+  const retry = panel.getByRole("button",{name:/Повторить/});
+  await expect(retry).toBeFocused();
+  await send(data);
+  const read = page.waitForRequest(r => r.url().endsWith("/reports/data"));
+  await retry.press("Enter");
+  assert.deepEqual((await read).postDataJSON(),request);
+  await expect(panel.locator("li")).toHaveCount(2);
+  await expect(panel).toContainText("350,01");
+  await expect(panel).toContainText("Результат неизвестен");
+  await expect(message).toBeFocused();
+  await toggle.press("Enter");
+  await expect(panel).toHaveCount(0);
+  await send({...data,number:"OP-0001-1"});
+  await toggle.press("Enter");
+  await expect(message).toHaveText("Не удалось сверить суммы чеков.");
+  await expect(panel.locator("li")).toHaveCount(0);
+  await send({error:"denied"},403);
+  await retry.press("Enter");
+  await expect(section).toHaveCount(0);
+  await expect(button(page,"Повторить")).toBeFocused();
+  await expect(button(page,"Скачать CSV")).toBeDisabled();
+  await send(report);
+  await button(page,"Повторить").press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded","false");
+  console.log("Cash UI: keyboard, retry, partial refund, stale response, denied read and focus OK");
+}
+
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
   try {
@@ -313,6 +359,7 @@ async function scenario(engine, width) {
       total:{...original.total,collected:120000,net:120000},
       csv:original.csv+"MG-0001;"+date+";10:00;120000;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
     await checkPages(page, original, changed, files);
+    await checkCash(page, changed);
     assert.equal(files.length,0);
     // Load the reasons as an independent snapshot. A partial response must
     // remove both the old rows and the ability to save an unrelated CSV.
