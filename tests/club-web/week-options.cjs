@@ -60,6 +60,7 @@ async function scenario(engine,width,index) {
     }
 
     // Keep club dates independent of the test host and the browser's day.
+    const originalCoach="Елена Александрова-Рождественская";
     let first="2026-12-29",empty=false,noPlayer=false;
     await p.route(base+"/gateway",async route=>{
       if (route.request().postDataJSON().command) return route.abort();
@@ -69,6 +70,7 @@ async function scenario(engine,width,index) {
       const days=c.days.map((_,i)=>new Date(Date.parse(first)+86400000*i).toISOString().slice(0,10));
       c.days=days;
       c.notices=[];
+      c.coaches.find(t=>t.id===5).name=originalCoach;
       if (noPlayer) c.players=[];
       c.bookings=[{id:"d39908ad-8fc7-4aeb-a740-817a78d91606",number:"MG-0014",date:days[1],
         start:"13:00",court:1,coach:true,coachId:5,price:180000,status:"confirmed",player:"Саша",
@@ -346,6 +348,17 @@ async function scenario(engine,width,index) {
     await dates.nth(1).check();
     await p.locator("select[name=record-court]").selectOption("");
     await button("Перенести").press("Enter");
+    const transfer=p.getByRole("group",{name:"Перенос № MG-0014",exact:true});
+    const trainerChoice=p.locator("select[name=coach]");
+    await expect(trainerChoice).toHaveValue("5");
+    await trainerChoice.selectOption("6");
+    await transfer.scrollIntoViewIfNeeded();
+    await capture("transfer");
+    await expect(transfer).toContainText("30 декабря · 13:00–14:00 · Корт 1");
+    await expect(transfer).toContainText(originalCoach);
+    await expect(transfer).not.toContainText("Павел Светлов");
+    await expect(trainerChoice).toHaveValue("6");
+    await trainerChoice.selectOption("5");
     await toggle.press("Enter");
     await expect(rows.nth(1)).toContainText("13:00–14:00 · Корт 2");
     await expect(rows.nth(3)).toContainText("10:00–11:00 · Корт 3");
@@ -355,12 +368,17 @@ async function scenario(engine,width,index) {
     await rows.nth(3).getByRole("button").press("Enter");
     await expect(slot("10:00",3)).toBeFocused();
     await expect(dates.nth(3)).toBeChecked();
+    await expect(transfer).toContainText("30 декабря · 13:00–14:00 · Корт 1");
+    await expect(transfer).toContainText(originalCoach);
     await p.getByRole("button",{name:/К проверке/}).press("Enter");
     const dialog=p.getByRole("dialog");
     await expect(dialog).toContainText("1 января");
     await expect(dialog).toContainText(/1\s?800\s*₽/);
     await p.keyboard.press("Escape");
     await button("Оставить как есть").press("Enter");
+    await expect(dates.nth(3)).toBeFocused();
+    await expect(transfer).toHaveCount(0);
+    assert.deepEqual(writes,[]);
     await button("Ремонт").press("Enter");
     await toggle.press("Enter");
     await expect(week).not.toContainText("₽");
@@ -429,6 +447,8 @@ async function scenario(engine,width,index) {
     const card=admin.getByRole("article");
     await expect(card).toContainText(time+"–");
     await expect(card).toContainText("Корт "+court);
+    const bookingId=await card.getAttribute("id");
+    assert.match(bookingId,/^booking-[a-f0-9-]+$/);
     await expect(admin.locator("input[name=date]:checked")).toHaveValue(date);
     await admin.close();
     await other.getByRole("button",{name:"Обновить",exact:true}).press("Enter");
@@ -471,6 +491,16 @@ async function scenario(engine,width,index) {
     if (width===320) await expect(playerSummary).toHaveCSS("position","sticky");
     await expect(player.locator("input[name=slot]:checked")).toBeFocused();
     await expect(player.locator("input[name=slot]:checked")).toHaveValue(alternative);
+    // The real booking was for a court only. Trying a coach must not relabel it.
+    await player.locator("#"+bookingId).getByRole("button",{name:"Перенести",exact:true}).press("Enter");
+    const plain=player.getByRole("group",{name:/^Перенос № /});
+    await expect(plain).toContainText("Без тренера");
+    await player.locator("select[name=coach]").selectOption("6");
+    await expect(plain).toContainText("Без тренера");
+    await expect(plain).not.toContainText("Павел Светлов");
+    await plain.getByRole("button",{name:"Оставить как есть"}).press("Enter");
+    await expect(player.locator("input[name=date]:checked")).toBeFocused();
+    await expect(plain).toHaveCount(0);
     assert.deepEqual(writes,["book"]);
     assert.deepEqual(errors,[]);
     console.log("Club week, year and leap day, filters, paid move, repair, retry, real admin booking, second admin refresh, player and axe OK",engine,width);

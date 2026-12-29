@@ -129,6 +129,8 @@ async function scenario(engine, width, day) {
     await button(dialog, "Подтвердить тестовую оплату").click();
     await expect(record).toContainText("Оплачено");
     await button(record, "Перенести").click();
+    const transfer = player.getByRole("group", { name: /^Перенос № / });
+    await expect(transfer).toContainText("Тренер в брони · Алексей");
     await choose("13:00");
     await check();
     await reprice("1500", "0");
@@ -137,8 +139,12 @@ async function scenario(engine, width, day) {
     await expect(notice).toContainText(/Для переноса выберите время за 1\s?400,99\s?₽/);
     await expect(review).toHaveCount(0);
     await expect(button(player, "К проверке")).toBeDisabled();
+    await expect(transfer).toContainText(dateLabel + " · 12:00–13:00 · Корт 2");
+    await expect(transfer).toContainText("Тренер в брони · Алексей");
     await capture("paid-move");
-    await button(player, "Оставить как есть").click();
+    await button(player, "Оставить как есть").press("Enter");
+    await expect(transfer).toHaveCount(0);
+    await expect(date).toBeFocused();
     await expect(notice).toHaveCount(0);
     await expect(record).toContainText(/1\s?400,99\s?₽/);
     assert.deepEqual(writes.map(w => w.action), ["book", "book", "pay", "move"]);

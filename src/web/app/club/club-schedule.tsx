@@ -196,6 +196,9 @@ export function Schedule({ calendar, draft, change, admin, moving, reveal }: Pro
     .filter(b => b.date === draft.date && b.status !== "cancelled")
     .map(b => [b.start + "/" + b.court, b]));
   const trainer = calendar.coaches?.find(t => t.id === draft.coachId);
+  // A new selection must never relabel the confirmed lesson.
+  const bookedCoach = moving?.coach && (moving.coachId == null && !calendar.coaches
+    ? calendar.coachName : calendar.coaches?.find(t => t.id === moving.coachId)?.name);
   const count = slots.filter(slot => available(slot, draft, moving)).length;
   return (
     <>
@@ -206,11 +209,15 @@ export function Schedule({ calendar, draft, change, admin, moving, reveal }: Pro
           <button type="button" aria-pressed={draft.repair}
             onClick={() => change({ ...draft, repair: true, coach: false, coachId: undefined })}>Ремонт</button>
         </div>}
-      {moving && <div className={s.transfer}>
-        <strong>Перенос № {moving.number}</strong>
+      {moving && <div className={s.transfer} role="group" aria-labelledby="transfer-title">
+        <strong id="transfer-title">Перенос № {moving.number}</strong>
         <p>{day(moving.date)} · {period(moving.start)} · Корт {moving.court}</p>
+        <p>{bookedCoach ? "Тренер в брони · " + bookedCoach : moving.coach ? "С тренером" : "Без тренера"}</p>
         <p>Выберите новое время или корт.{moving.payment === "paid" && " Сумма должна остаться прежней."}</p>
-        <button type="button" onClick={() => change({ ...draft, move: undefined, start: undefined })}>
+        <button type="button" onClick={() => {
+          change({ ...draft, move: undefined, start: undefined });
+          document.querySelector<HTMLInputElement>('[data-club-calendar] input[name="date"]:checked')?.focus();
+        }}>
           Оставить как есть
         </button>
       </div>}
