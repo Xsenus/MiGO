@@ -93,7 +93,14 @@
 @media (hover: hover) {
   .journal summary:hover { text-decoration: underline; text-underline-offset: .2em; }
 }
-.journal summary:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.journal summary:focus-visible, .journal button:focus-visible, .journal p:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
+.journalActions { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
+.journal button { min-height: 44px; padding: 8px 12px; font-size: .875rem; touch-action: manipulation; }
+.journal button[aria-disabled="true"] { cursor: progress; color: var(--muted); }
+.journal p, .journal button { scroll-margin-block: 16px; }
 .journal ol { list-style: none; padding: 0; margin: 0; }
 .journal li { border-top: 1px solid var(--line); padding-block: 10px; }
 .journal time, .journal p { font-size: .8125rem; color: var(--muted); }

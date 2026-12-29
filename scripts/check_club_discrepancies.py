@@ -210,6 +210,142 @@ def shared_reason(folder, clean):
     print("Owner summary: two bookings and one seat grouped once, matching next day, 18 tables unchanged.")
 
 
+# Cross a page boundary inside a group sharing both a timestamp and an event
+# identifier. Only the issue reason distinguishes the twentieth and next rows.
+HISTORY = b"""WITH series AS (
+    SELECT o.*,n FROM club.payment_order o CROSS JOIN generate_series(1,21) n
+    WHERE (o.tenant,o.venue)=(1,1) AND (o.kind='seat' OR o.customer='guest' AND o.state='confirmed')
+)
+INSERT INTO club.payment_issue(tenant,venue,order_id,event_id,reason,provider_payment,amount,currency,outcome,recorded_at)
+SELECT tenant,venue,id,('00000000-0000-0000-0000-'||lpad(least(n,20)::text,12,'0'))::uuid,
+       CASE WHEN n=21 THEN 'reused' WHEN kind='seat' THEN 'refund_conflict' ELSE 'mismatch' END,
+       provider_payment,amount,currency,'declined','2080-03-01 10:11:12.123456Z'
+FROM series;
+"""
+
+
+def issue_page_scope(folder, clean):
+    sql = """BEGIN READ ONLY;
+    SELECT set_config('probe.slot',starts::text,true),set_config('probe.number',number::text,true)
+    FROM club.entry WHERE tenant=1 AND venue=1 AND customer='guest' AND payment='paid';
+    SET LOCAL ROLE club_runtime;
+    SELECT has_function_privilege(current_user,
+        'club.order_issue_page(int,int,text,uuid,uuid,timestamptz,bytea)','EXECUTE') AS direct,
+        has_any_column_privilege(current_user,'club.payment_issue','SELECT') AS storage;
+    """
+    for actor, tenant, venue in (("finance", 1, 1), ("owner", 1, 1), ("admin", 1, 1),
+                                 ("finance", 2, 1), ("finance", 1, 2)):
+        sql += f"""SET LOCAL club.tenant='{tenant}'; SET LOCAL club.venue='{venue}'; SET LOCAL club.actor='{actor}';
+        SELECT count(*) AS history_count FROM club.finance_issue_page(1,1,current_setting('probe.slot')::timestamptz,
+            current_setting('probe.number')::bigint,0,NULL,NULL);
+        """
+    result = offline(folder, clean, (sql + "COMMIT;").encode())
+    require(re.findall(rb'history_count = "(\d+)"', result) == [b"1", b"0", b"0", b"0", b"0"]
+            and b'direct = "f"' in result and b'storage = "f"' in result, "History scope or privileges changed")
+    print("Issue access: private helper and columns denied, finance only, other club and venue isolated.")
+
+
+def issue_pages(folder, clean):
+    issue_page_scope(folder, clean)
+    codes = credentials(folder.with_suffix(".txt"))
+    queries = {}
+
+    def first(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        finance = login(6)
+        for row in post("/report", dict(actor="finance", discrepanciesOnly=True), finance)["rows"]:
+            query = dict(actor="finance", date=row["date"], start=row["start"], discrepanciesOnly=True,
+                         issueNumber=row["number"])
+            result = post("/report", query, finance)
+            require(set(result) == {"actor", "date", "start", "number", "before", "entries", "next"}
+                    and result["number"] == row["number"] and result["date"] == row["date"]
+                    and result["start"] == row["start"] and result["actor"] == "finance"
+                    and result["before"] is None and result["next"] is None
+                    and result["entries"][:10] == row["issues"]["entries"], "Unexpected initial issue page")
+            require(len(result["entries"]) == {"10:00": 2, "11:00": 11, "12:00": 1, "14:00": 1}[row["start"]], "Missing event")
+            queries[row["start"]] = query
+        require(len(queries) == 4, "Missing journal fixture")
+        booking = queries["11:00"]
+        for denied in (None, login(0), login(2), (finance[0], login(7)[1])):
+            post("/report", booking, denied, 403)
+        post("/report", dict(booking, actor="owner", discrepanciesOnly=False), login(0), 403)
+        for change in (dict(after=""), dict(tenant=2), dict(venue=2), dict(discrepanciesOnly=False),
+                       dict(date=None), dict(start=None), dict(issueNumber="OP-0001-0"), dict(issueNumber="MG-1"),
+                       dict(issueNumber=None, issueBefore="a"), dict(issueBefore=""), dict(issueBefore="z"*84)):
+            post("/report", dict(booking, **change), finance, 400)
+        for wrong in (dict(start="10:00"), dict(issueNumber="MG-9999"), dict(issueNumber="OP-9999-1")):
+            require(post("/report", dict(booking, **wrong), finance, 409) == {"error": "changed"}, "Leaked issues")
+
+    before = evidence(folder, clean, EXTRA)
+    run(folder, clean, first)
+    require(before == evidence(folder, clean, EXTRA), "First issue page changed evidence")
+    offline(folder, clean, HISTORY)
+    markers = {}
+
+    def read_more(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        finance, peer = login(6), login(7)
+        for hour in ("11:00", "14:00"):
+            query = queries[hour]
+            head = post("/report", query, finance)
+            marker = head["next"]
+            require(re.fullmatch("20800301101112123456[0-9a-f]{64}", marker) and len(head["entries"]) == 20,
+                    "Unexpected journal boundary")
+            rest = post("/report", dict(query, issueBefore=marker), peer)
+            require(rest["before"] == marker and len(rest["entries"]) == (10 if hour == "11:00" else 2),
+                    "Unexpected second batch")
+            entries = head["entries"] + rest["entries"]
+            if hour == "11:00":
+                require(rest["next"] and rest["next"] != marker, "Missing continuation")
+                tail = post("/report", dict(query, issueBefore=rest["next"]), finance)
+                require(len(tail["entries"]) == 2 and tail["next"] is None, "Missing final two")
+                entries.extend(tail["entries"])
+                require([item["reason"] for item in entries[21:]] == ["conflict"] * 11, "Original history changed")
+            else:
+                require(rest["next"] is None and entries[-1]["reason"] == "refund_conflict", "Wrong seat tail")
+            require(all(set(r) == {"recorded", "reason"} for r in entries), "Private journal fields")
+            require(all(r["recorded"] == "2080-03-01T17:11:12+07:00" for r in entries[:21]) and
+                    [r["reason"] for r in entries[:21]] ==
+                    (["mismatch" if hour == "11:00" else "refund_conflict"] * 20 + ["reused"]), "Order of ties")
+            markers[hour] = marker, rest
+        for hour, other in (("11:00", "14:00"), ("14:00", "11:00")):
+            for marker in (markers[other][0], markers[hour][0][:20] + "0"*64):
+                require(post("/report", dict(queries[hour], issueBefore=marker), finance, 409)
+                        == {"error": "changed"}, "Foreign boundary")
+
+    before = evidence(folder, clean, EXTRA)
+    run(folder, clean, read_more)
+    require(before == evidence(folder, clean, EXTRA), "Journal read changed evidence")
+    offline(folder, clean, HISTORY.replace(b"1,21", b"1,1").replace(b"00000000-", b"10000000-").replace(b"2080-", b"2081-"))
+
+    def resume(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        finance = login(6)
+        for hour, (marker, rest) in markers.items():
+            body = dict(queries[hour], issueBefore=marker)
+            require(post("/report", body, finance) == rest, "Newer event shifted continuation")
+            require(post("/report", queries[hour], finance)["entries"][0]["recorded"].startswith("2081-"), "No refresh")
+        post("/staff", dict(action="access", person=7, role="finance", revision=1, enabled=False), login(0))
+        post("/report", body, finance, 403)
+        require(post("/report", body, login(7)) == rest, "Revocation affected peer")
+
+    run(folder, clean, resume)
+
+    # Mimic a saved preview-only installation in this disposable fixture.
+    offline(folder, clean, b"DROP FUNCTION club.finance_issue_page(int,int,timestamptz,bigint,bigint,timestamptz,bytea);")
+
+    def legacy(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        peer = login(7)
+        require(post("/report", queries["11:00"], peer, 409) == {"error": "unsupported"}, "Saved club fallback")
+        rows = post("/report", dict(actor="finance", discrepanciesOnly=True), peer)["rows"]
+        preview = next(row["issues"] for row in rows if row["start"] == "11:00")
+        require(len(preview["entries"]) == 10 and preview["hasEarlier"], "Older preview changed")
+
+    run(folder, clean, legacy)
+    print("Issue pages: booking and seat, 11th event, tied boundaries, restart, new event and D2 revocation OK.")
+
+
 def hourly(folder, clean):
     # Same booking UUID in another club and venue. This copy deliberately
     # puts 252 bookings and 249 historical seats on the same local date.
@@ -613,6 +749,7 @@ def check(legacy_root=None):
         else:
             shared_reason(folder.parent / "shared", clean)
             late_issue(folder.parent / "shared", clean)
+            issue_pages(folder.parent / "shared", clean)
             hourly(folder.parent / "hours", clean)
             page_checks(folder.parent / "pages", clean)
 

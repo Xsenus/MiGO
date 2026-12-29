@@ -20,8 +20,12 @@ function checkIssues(log: IssueLog) {
   requireComplete(log && Object.keys(log).length === 2 && Array.isArray(log.entries) &&
     log.entries.length > 0 && log.entries.length <= 10 && typeof log.hasEarlier === "boolean" &&
     (!log.hasEarlier || log.entries.length === 10));
+  checkEntries(log.entries);
+}
+
+function checkEntries(entries: IssueLog["entries"]) {
   let last = Infinity;
-  for (const item of log.entries) {
+  for (const item of entries) {
     requireComplete(item && Object.keys(item).length === 2 && typeof item.reason === "string" &&
       Object.hasOwn(issueReasons, item.reason) && typeof item.recorded === "string" &&
       /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d[+]07:00$/.test(item.recorded));
@@ -38,6 +42,39 @@ export const reportStarts = Array.from({ length: 12 }, (_, i) => String(i + 9).p
 export type PageInfo = { after: string; last: string | null; more: boolean };
 
 type PageRow = { date: string; start: string; number: string };
+
+export type JournalRow = Pick<PageRow, "number" | "date" | "start"> & { issues: IssueLog };
+type HistoryReply = PageRow & { actor: "finance"; before: string | null; next: string | null; entries: IssueLog["entries"] };
+
+export function checkedIssuePage(data: HistoryReply, row: JournalRow, before: string | null) {
+  requireComplete(data && Object.keys(data).length === 7 && data.actor === "finance" &&
+    data.date === row.date && data.start === row.start && data.number === row.number && data.before === before);
+  const limit = before === null ? 20 : 10;
+  requireComplete(Array.isArray(data.entries) && data.entries.length > 0 && data.entries.length <= limit);
+  const more = data.next !== null;
+  if (more) {
+    requireComplete(data.entries.length === limit && typeof data.next === "string" && data.next.length === 84 &&
+      /^\d{20}[0-9a-f]{64}$/.test(data.next) && data.next !== before);
+  }
+  checkEntries(data.entries);
+  // Logged times are local to the second. The boundary retains microseconds
+  // in UTC to distinguish events that share the same displayed second.
+  const second = (item: IssueLog["entries"][number]) =>
+    new Date(item.recorded).toISOString().slice(0, 19).replace(/[-T:]/g, "");
+  if (before !== null) requireComplete(second(data.entries[0]) <= before.slice(0, 14));
+  if (data.next !== null) {
+    requireComplete(second(data.entries[limit - 1]) === data.next.slice(0, 14) &&
+      (before === null || data.next.slice(0, 20) <= before.slice(0, 20)));
+  }
+  if (before === null) {
+    // Re-read the visible preview with the first continuation in a single
+    // snapshot. An intervening event must not push an item across our cut.
+    if (data.entries.length <= 10 || row.issues.entries.length !== 10 ||
+      row.issues.entries.some((item, i) => item.reason !== data.entries[i].reason ||
+        item.recorded !== data.entries[i].recorded)) throw new Error("changed");
+  }
+  return { entries: data.entries, next: data.next };
+}
 
 // Compare bigint references as decimal strings, including seats 9 → 10.
 // Never round an identifier to a JavaScript number.

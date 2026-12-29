@@ -160,6 +160,27 @@ async function checkPages(page, original, changed, files) {
     await reply(0,first);
     await checkLast();
     assert.deepEqual(await reads(),[["",true],[first.page.last,false]]);
+
+    // Check the reverse trip too. A pending single-row download cannot
+    // survive a return to the first 500 rows.
+    await save.press("Enter");
+    await expect.poll(async () => (await reads()).slice(2)).toEqual([[first.page.last,false]]);
+    await part.getByRole("button",{name:"Предыдущая"}).press("Enter");
+    await expect.poll(async () => (await reads()).slice(2)).toEqual([[first.page.last,true],["",false]]);
+    await reply(3,first);
+    async function checkFirst() {
+      await checkBoundary("Часть 1");
+      await expect(status).toContainText("Отчёт обновлён");
+      await expect(button(page,"Обновить")).toBeFocused();
+      await expect(save).toBeEnabled();
+    }
+    await checkFirst();
+    await reply(2,last);
+    await checkFirst();
+    await part.getByRole("button",{name:"Следующая"}).press("Enter");
+    await expect.poll(async () => (await reads()).slice(4)).toEqual([[first.page.last,false]]);
+    await reply(4,last);
+    await checkLast();
   } finally { await restore(); }
   await expect(part.getByRole("button",{name:"Следующая"})).toBeDisabled();
   let request;
@@ -460,6 +481,45 @@ async function scenario(engine, width) {
     await expect(save).toBeDisabled();
     await expect(filter).toHaveValue(date);
     await audit("journal-limit");
+    const feed = await deferredReports(page);
+    try {
+      const reads = () => page.evaluate(() => window.reportReads.map(r => r.signal.aborted));
+      const older = button(page,"Более ранние");
+      const message = diagnostic.locator("details [aria-live]");
+      const history = {actor:"finance",number:"MG-0001",date,start:reasons.rows[0].start,before:null,next:null,
+        entries:[...Array.from({length:10},()=>({...issue,reason:"refund_conflict"})),{...issue,reason:"late"}]};
+      await older.press("Enter");
+      await expect.poll(reads).toEqual([false]);
+      await journal.press("Enter");
+      await expect.poll(reads).toEqual([true]);
+      await expect(message).toHaveCount(0);
+      await journal.press("Enter");
+      await expect(diagnostic.locator("li")).toHaveCount(10);
+      await older.press("Enter");
+      await expect.poll(reads).toEqual([true,false]);
+      await feed.reply(1,history);
+      async function checkEarlier() {
+        await expect(message).toBeFocused();
+        await expect(message).toHaveText("Часть 2 · начало истории");
+        await expect(diagnostic.locator("li")).toHaveCount(1);
+        await expect(diagnostic.locator("li")).toContainText("по отменённой записи");
+        await expect(save).toBeDisabled();
+      }
+      await checkEarlier();
+      await feed.reply(0,{...history,entries:[...history.entries,issue]});
+      await checkEarlier();
+      await audit("journal-older");
+    } finally { await feed.restore(); }
+    await journal.press("Enter");
+    await expect(diagnostic.locator("li")).toHaveCount(0);
+    await journal.press("Enter");
+    await expect(diagnostic.locator("li")).toHaveCount(10);
+    await page.route(endpoint, route => route.fulfill({status:409,json:{error:"unsupported"}}), {times:1});
+    await button(page,"Более ранние").press("Enter");
+    await expect(diagnostic.locator("details [aria-live]")).toContainText("доступны только последние 10 событий");
+    await expect(diagnostic.locator("li")).toHaveCount(10);
+    await expect(button(page,"Более ранние")).toHaveCount(0);
+    await expect(save).toBeDisabled();
     console.log("Finance journal: keyboard, ten recent, invalid event, retry and no stale rows OK",engine.name(),width);
     await forDay(discrepancy);
     await button(page,"К полному отчёту").press("Enter");

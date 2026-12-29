@@ -1,5 +1,5 @@
 import { clubFetch } from "../contract";
-import { checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
+import { checkedIssuePage, type JournalRow, checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -65,6 +65,23 @@ async function requestReport(actor: Role, date: string | null, signal: AbortSign
   if ((after !== undefined || mode === "discrepancySummary") && res.status === 409) throw new Error("unsupported");
   if (!res.ok) throw new Error(res.status === 413 ? "limit" : res.status === 403 ? "denied" : "unavailable");
   return res.json();
+}
+
+export async function loadIssuePage(row: JournalRow, before: string | null, signal: AbortSignal) {
+  const response = await clubFetch("/club/reports/data", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor:"finance", date:row.date, start:row.start, discrepanciesOnly:true,
+      issueNumber:row.number, issueBefore:before }),
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (response.status === 409) {
+    const problem = await response.json();
+    throw new Error(problem?.error === "unsupported" ? "unsupported" : "changed");
+  }
+  if (!response.ok) throw new Error(response.status === 403 ? "denied" : "unavailable");
+  return checkedIssuePage(await response.json(), row, before);
 }
 
 export async function loadReport(actor: Role, date: string | null, signal: AbortSignal, start?: string, after?: string): Promise<ReportData> {

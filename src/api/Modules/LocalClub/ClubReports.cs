@@ -9,7 +9,8 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
-    bool DiscrepancySummary = false, string? Start = null, string? After = null, bool CompleteSummary = false);
+    bool DiscrepancySummary = false, string? Start = null, string? After = null, bool CompleteSummary = false,
+    string? IssueNumber = null, string? IssueBefore = null);
 
 internal static class ClubReports
 {
@@ -20,15 +21,18 @@ internal static class ClubReports
             var filter = await http.Request.ReadFromJsonAsync<ReportFilter>(ct);
             if (filter?.Actor is not ("owner" or "finance") ||
                 (filter.DiscrepanciesOnly && filter.Actor != "finance") ||
+                (filter.IssueNumber is not null && filter.Actor != "finance") ||
                 ((filter.DiscrepancySummary || filter.CompleteSummary) && filter.Actor != "owner"))
                 throw new ClubFailure("denied");
+            if ((filter.IssueNumber is not null && !filter.DiscrepanciesOnly) ||
+                (filter.IssueBefore is not null && filter.IssueNumber is null)) throw new ClubFailure("invalid");
             if (filter.CompleteSummary && !filter.DiscrepancySummary) throw new ClubFailure("invalid");
             return Results.Json(await store.Report(http, filter, ct));
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
         catch (ClubFailure error)
         {
-            var status = error.Code switch { "limit" => 413, "denied" => 403, "unsupported" => 409, _ => 400 };
+            var status = error.Code switch { "limit" => 413, "denied" => 403, "unsupported" or "changed" => 409, _ => 400 };
             return Results.Json(new { error = error.Code }, statusCode: status);
         }
         catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
@@ -95,6 +99,12 @@ internal sealed partial class ClubStore
             if (owner || filter.Date is null || start.Length != 5) throw new ClubFailure("invalid");
             first = ClubRules.SlotTime(filter.Date, start);
             until = first.AddHours(1);
+        }
+        if (filter.IssueNumber is not null)
+        {
+            var history = await IssuePage(c, filter, first, until, ct);
+            await CommitWeb(tx,admission,ct);
+            return history;
         }
         if (owner && filter.After is not null) throw new ClubFailure("invalid");
         var cursor = filter.After is null ? null : FinanceCursor.Parse(filter.After, first, until);
@@ -200,6 +210,60 @@ internal sealed partial class ClubStore
     private sealed record Discrepancy(string Number, string Date, string Start, bool Seat, string Status, string Payment,
         string Reason, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IssueLog? Issues);
 
+    private const string BoundaryPattern = "yyyyMMddHHmmssffffff";
+
+    private static async Task<object> IssuePage(NpgsqlConnection c, ReportFilter filter, DateTimeOffset first,
+        DateTimeOffset until, CancellationToken ct)
+    {
+        if (filter.Date is null || filter.Start is null || filter.After is not null ||
+            filter.IssueNumber is not { Length: > 0 and <= 42 } number)
+            throw new ClubFailure("invalid");
+        var target = FinanceCursor.Parse($"{filter.Date}T{filter.Start}/{number}", first, until);
+        DateTime? boundary = null;
+        byte[]? marker = null;
+        if (filter.IssueBefore is { } before)
+        {
+            if (before.Length != 84 || !DateTime.TryParseExact(before[..20], BoundaryPattern,
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var at) || !before[20..].All(char.IsAsciiHexDigitLower))
+                throw new ClubFailure("invalid");
+            boundary = at;
+            marker = Convert.FromHexString(before[20..]);
+        }
+
+        await using var cmd = new NpgsqlCommand("SELECT * FROM club.finance_issue_page(1,1,$1,$2,$3,$4,$5)",c);
+        cmd.Parameters.AddWithValue(target.Slot.UtcDateTime);
+        cmd.Parameters.AddWithValue(target.Ref);
+        cmd.Parameters.AddWithValue(target.Seat);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz,(object?)boundary ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bytea,(object?)marker ?? DBNull.Value);
+        try
+        {
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct)) throw new ClubFailure("changed");
+            int limit = boundary.HasValue ? 10 : 20;
+            var codes = reader.GetFieldValue<string[]>(0);
+            var moments = reader.GetFieldValue<DateTime[]>(1);
+            var log = ReadIssues(codes, moments, limit);
+            if (reader.IsDBNull(2) == log.HasEarlier || (boundary.HasValue && moments[0] > boundary.Value))
+                throw new ClubFailure("invalid");
+            string? next = null;
+            if (log.HasEarlier)
+            {
+                var token = reader.GetFieldValue<byte[]>(2);
+                if (token.Length != 32) throw new ClubFailure("invalid");
+                next = moments[limit-1].ToString(BoundaryPattern, CultureInfo.InvariantCulture)
+                     + Convert.ToHexStringLower(token);
+            }
+            if (await reader.ReadAsync(ct)) throw new ClubFailure("invalid");
+            return new { filter.Actor, filter.Date, filter.Start, number, before = filter.IssueBefore, log.Entries, next };
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UndefinedFunction)
+        {
+            throw new ClubFailure("unsupported");
+        }
+    }
+
     private static IssueLog? Issues(NpgsqlDataReader reader)
     {
         if (reader.FieldCount == 9) return null;
@@ -207,19 +271,24 @@ internal sealed partial class ClubStore
         if (reader.IsDBNull(9) || reader.IsDBNull(10)) throw new ClubFailure("invalid");
         var codes = reader.GetFieldValue<string[]>(9);
         var times = reader.GetFieldValue<DateTime[]>(10);
-        if (codes.Length != times.Length || codes.Length is < 1 or > 11) throw new ClubFailure("invalid");
+        return ReadIssues(codes, times, 10);
+    }
+
+    private static IssueLog ReadIssues(string[] codes, DateTime[] times, int limit)
+    {
+        if (codes.Length != times.Length || codes.Length < 1 || codes.Length > limit+1) throw new ClubFailure("invalid");
         var entries = new List<Issue>();
         for (var i = 0; i < codes.Length; i++)
         {
             if (codes[i] is not ("mismatch" or "conflict" or "reused" or "late" or "refund_conflict") ||
                 (i > 0 && times[i] > times[i-1])) throw new ClubFailure("invalid");
-            if (i < 10)
+            if (i < limit)
             {
                 var recorded = ClubRules.Local(new DateTimeOffset(times[i]));
                 entries.Add(new(recorded.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture), codes[i]));
             }
         }
-        return new(entries, codes.Length > 10);
+        return new(entries, codes.Length > limit);
     }
 
     // Saved clubs can still have the earlier projections without a reason column.

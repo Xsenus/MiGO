@@ -7,8 +7,8 @@ import { useAccessChange } from "../access-change";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { issueReasons, reasons, reportStarts, type IssueLog, type OwnerSummary, type ReasonReport } from "./consistency";
-import { downloadReport, hasCsv, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
+import { issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
+import { downloadReport, hasCsv, loadIssuePage, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
 
@@ -184,27 +184,105 @@ const issueTime = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "Asia/Novosibirsk", dateStyle: "short", timeStyle: "medium",
 });
 
-function PaymentHistory({ issues, number }: { issues: IssueLog; number: string }) {
-  // Instant native disclosure. Refresh or period changes unmount the entire snapshot.
-  const [expanded, setExpanded] = useState(false);
-  const label = issues.hasEarlier ? "Последние 10 событий" : "Журнал платежа";
+type JournalProps = { row: JournalRow; onDenied: () => void };
+
+type JournalPath = (string | null)[];
+type JournalProblem = { message: string; path?: JournalPath; preview?: boolean };
+
+function journalProblem(code: string, path: JournalPath): JournalProblem {
+  if (code === "changed") return { message: "Запись изменилась. Обновите отчёт." };
+  if (code === "unsupported") return { message: "В этой версии клуба доступны только последние 10 событий.", preview: true };
+  return { message: code === "inconsistent" ? "Не удалось сверить события." : "Не удалось загрузить события.", path };
+}
+
+function journalLabel(busy: boolean, problem: JournalProblem | undefined, part: number, more: boolean) {
+  if (busy) return "Загружаем события…";
+  if (problem) return problem.message;
+  if (part === 0) return "В журнале есть более ранние события.";
+  return `Часть ${part + 1}${more ? "" : " · начало истории"}`;
+}
+
+function JournalEntries({ row, onDenied }: JournalProps) {
+  // Save boundaries only. Every turn checks the current assignment and public
+  // row again, including a return to the newest events.
+  const [page, setPage] = useState<{ path: JournalPath; entries: IssueLog["entries"]; next: string | null }>({
+    path: [], entries: row.issues.entries, next: null,
+  });
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<JournalProblem>();
+  const request = useRef<AbortController | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const status = useRef<HTMLParagraphElement>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function turn(path: JournalPath) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    // The retry button disappears during the read. Keep keyboard focus on
+    // a stable target and let the user leave it while the request runs.
+    if (panel.current?.contains(document.activeElement)) status.current?.focus();
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      const result = await loadIssuePage(row, path.at(-1) ?? null, controller.signal);
+      if (controller.signal.aborted) return;
+      const entries = path.length === 0 ? result.entries.slice(0, 10)
+        : path.length === 1 ? result.entries.slice(10) : result.entries;
+      if (result.next && path.includes(result.next)) throw new Error("inconsistent");
+      setPage({ path, entries, next: result.next });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const code = error instanceof Error ? error.message : "";
+      if (code === "denied") { onDenied(); return; }
+      setProblem(journalProblem(code, path));
+    } finally {
+      request.current = null;
+      setBusy(false);
+    }
+  }
+
+  const retry = problem?.path;
+  const visible = problem?.preview ? row.issues.entries : problem || busy ? null : page.entries;
+  const part = page.path.length;
+  const more = part === 0 ? row.issues.hasEarlier : !!page.next;
   return (
-    <details className={s.journal} onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary>{label}<span className={s.sr}> по записи {number}</span></summary>
-      {expanded && <ol aria-label="События платежа по времени клуба">
-        {issues.entries.map(({ recorded, reason }, index) => (
-          <li key={index}>
+    <div ref={panel}>
+      {row.issues.hasEarlier && <p ref={status} aria-live="polite" aria-atomic="true" tabIndex={-1}>
+        {journalLabel(busy, problem, part, more)}
+      </p>}
+      {retry && <button type="button" onClick={() => void turn(retry)}>Повторить загрузку</button>}
+      {!problem && row.issues.hasEarlier && <div className={s.journalActions}>
+        {part > 0 && <button type="button" aria-disabled={busy}
+          onClick={() => void turn(page.path.slice(0, -1))}>Более новые</button>}
+        {more && <button type="button" aria-disabled={busy}
+          onClick={() => void turn([...page.path, part === 0 ? null : page.next])}>Более ранние</button>}
+      </div>}
+      {visible && <ol aria-label="События платежа по времени клуба">
+        {visible.map(({ recorded, reason }, index) => (
+          <li key={`${part}-${index}-${recorded}-${reason}`}>
             <time dateTime={recorded}>{issueTime.format(new Date(recorded))}</time>
             {issueReasons[reason]}
           </li>
         ))}
       </ol>}
-      {expanded && issues.hasEarlier && <p>В журнале есть более ранние события.</p>}
+    </div>
+  );
+}
+
+function PaymentHistory({ row, onDenied }: JournalProps) {
+  // Closing the native disclosure drops all boundaries and cancels pending reads.
+  const [expanded, setExpanded] = useState(false);
+  const label = row.issues.hasEarlier && !expanded ? "Последние 10 событий" : "Журнал платежа";
+  return (
+    <details className={s.journal} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{label}<span className={s.sr}> по записи {row.number}</span></summary>
+      {expanded && <JournalEntries row={row} onDenied={onDenied}/>}
     </details>
   );
 }
 
-function Reasons({ data }: { data: ReasonReport }) {
+function Reasons({ data, onDenied }: { data: ReasonReport; onDenied: () => void }) {
   if (data.page && !data.rows.length) return <p className={s.empty}>{data.total.checkedRows
     ? "В этой части нет расхождений." : "В этой части больше нет записей."}</p>;
   return data.rows.length === 0
@@ -227,7 +305,7 @@ function Reasons({ data }: { data: ReasonReport }) {
             <td><span className={s.label} aria-hidden="true">Платёж</span>{payment[row.payment]}</td>
             <td><span className={s.label} aria-hidden="true">Что проверить</span>
               <span className={s.warn}>{reasons[row.reason]}</span>
-              {row.issues && <PaymentHistory issues={row.issues} number={row.number}/>}
+              {row.issues && <PaymentHistory row={{ ...row, issues: row.issues }} onDenied={onDenied}/>}
             </td>
           </tr>
         ))}</tbody>
@@ -473,7 +551,10 @@ export default function Report() {
           </span>}
         </div>
         {summary && <OwnerReview data={summary}/>}
-        {details && <div data-club-report="discrepancies"><Reasons data={details}/></div>}
+        {details && <div data-club-report="discrepancies"><Reasons data={details} onDenied={() => {
+          refresh.current?.focus();
+          setView(current => current.query === query ? { query, days, error: "denied" } : current);
+        }}/></div>}
         {report && <div data-club-report={report.actor}>
           {report.actor === "owner" ? <Usage report={report}/> : <Finance report={report}/>}
         </div>}

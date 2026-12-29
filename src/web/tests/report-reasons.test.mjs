@@ -1,11 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedReasons, checkedSummary, reasons } from "../app/club/reports/consistency.ts";
+import { checkedIssuePage, checkedReasons, checkedSummary, reasons } from "../app/club/reports/consistency.ts";
 
 const days = ["2028-02-27", "2028-02-28", "2028-02-29", "2028-03-01", "2028-03-02", "2028-03-03", "2028-03-04"];
 const date = days[2];
 const booking = { number:"MG-0001",date,start:"09:00",seat:false,status:"confirmed",payment:"paid",reason:"missing_order" };
 const seat = { number:"OP-0011-1",date,start:"20:00",seat:true,status:"cancelled",payment:"requested",reason:"seat_log" };
+
+test("older events are bound to one finance row and a stable preview", () => {
+  const item = { recorded:"2028-02-29T11:22:33+07:00", reason:"mismatch" };
+  const entries = Array.from({length:10}, () => ({...item}));
+  const row = {...seat, issues:{ entries, hasEarlier:true }};
+  const stamp = "20280229042233000000";
+  const cursor = stamp + "d".repeat(64);
+  const first = {actor:"finance",date,start:seat.start,number:seat.number,before:null,next:cursor,
+    entries:[...entries,...entries]};
+  const last = {...first,before:cursor,next:null,entries:[item]};
+  assert.deepEqual(checkedIssuePage(first,row,null),{entries:first.entries,next:cursor});
+  assert.deepEqual(checkedIssuePage(last,row,cursor),{entries:[item],next:null});
+  const invalid = patch => assert.throws(() => checkedIssuePage({...first,...patch},row,null), /inconsistent/);
+  for (const patch of [{date:days[0]}, {start:"09:00"}, {actor:"owner"}, {number:booking.number},
+    {before:cursor}, {next:cursor.toUpperCase()}, {next:""}, {next:"0".repeat(85)}, {next:"0".repeat(84)}, {provider:"local"},
+    {entries:[...entries,item]}, {entries:[...first.entries,item]}, {entries:[]},
+    {entries:[...first.entries.slice(1),{...item,eventId:"private"}]},
+    {entries:[...first.entries.slice(1),{...item,reason:"__proto__"}]},
+    {entries:[...first.entries.slice(1),{...item,recorded:"2028-02-29T11:22:34+07:00"}]}]) invalid(patch);
+  assert.throws(() => checkedIssuePage({...last,entries:[...entries,item]},row,cursor),/inconsistent/);
+  assert.throws(() => checkedIssuePage({...last,next:cursor,entries},row,cursor),/inconsistent/);
+  assert.throws(() => checkedIssuePage({...last,next:cursor.replace("33000000","33000001"),entries},row,cursor),/inconsistent/);
+  assert.throws(() => checkedIssuePage({...last,entries:[{...item,recorded:"2028-02-29T11:22:34+07:00"}]},row,cursor),
+    /inconsistent/);
+  assert.throws(() => checkedIssuePage({...first,next:null,entries},row,null),/changed/);
+  assert.throws(() => checkedIssuePage({...first,entries:[{...item,reason:"reused"},...first.entries.slice(1)]},
+    row,null),/changed/);
+});
 
 function report(rows) {
   const byReason = {};
