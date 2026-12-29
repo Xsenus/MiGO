@@ -104,6 +104,23 @@ test("finance issues keep repeated times, a separate clock and no provider field
   }
 });
 
+test("owner receipt counts are independent from payments and cannot carry transaction data", () => {
+  const total = { checkedBookings: 2, checkedSeats: 1, bookingDiscrepancies: 0, seatDiscrepancies: 0 };
+  const cash = { documents: 5, confirmed: 2, pending: 0, unknown: 1, declined: 0, flagged: 2 };
+  const data = { actor: "owner", date, days, total, rows: [], cash };
+  const check = patch => checkedSummary({ ...data, ...patch }, date);
+  assert.deepEqual(check({}), data);
+  assert.deepEqual(check({ complete: true, total: { ...total, checkedBookings: 501 } }).cash, cash);
+  assert.equal(check({ cash: { ...cash, pending: 2, flagged: 0 } }).cash.pending, 2);
+  for (const bad of [null, undefined, {}, [], { ...cash, confirmed: null }, { ...cash, flagged: -1, declined: 1 },
+    { ...cash, documents: 4 }, { ...cash, documents: "5" }, { ...cash, declined: .5, unknown: .5 },
+    { ...cash, number: "MG-0001" }, { ...cash, sale: 120000 }, { ...cash, documents: 2 ** 53, flagged: 2 ** 53 }]) {
+    assert.throws(() => check({ cash: bad }), /inconsistent/);
+  }
+  assert.throws(() => check({ total: { ...total, checkedBookings: 0, checkedSeats: 0 } }), /inconsistent/);
+  assert.throws(() => check({ csv: "private" }), /inconsistent/);
+});
+
 test("owner summary validates counts, row scope, role and day without accepting individual operations", () => {
   const total = { checkedBookings: 250, checkedSeats: 250, bookingDiscrepancies: 3, seatDiscrepancies: 1 };
   const shared = { reason: "missing_order", bookings: 2, seats: 1 };

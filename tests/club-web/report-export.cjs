@@ -518,6 +518,105 @@ async function checkCashReview(page, report) {
   console.log("Cash review UI: cancelled reads, filters, keyboard focus, reopened seat and separate CSV OK");
 }
 
+// Two equal prices must keep their original provider labels across a day change.
+async function paymentLabels(page, empty, original) {
+  const date = page.locator("select[name=date]");
+  const rows = page.locator("[data-club-report=finance] tbody tr");
+  const item = original.rows[0];
+  const a = item.date, b = original.days[3];
+  const second = {...item, number:"MG-0002", start:"11:00", provider:"tbank"};
+  const pair = {...original, date:a, rows:[item,second],
+    total:{...original.total,collected:240000,net:240000},
+    csv:original.csv+original.csv.slice(empty.csv.length).replace(item.number,second.number)
+      .replace(item.start,second.start).replace("Симулятор клуба","Т-Банк")};
+  const {reply,restore} = await deferredReports(page);
+  const reads = () => page.evaluate(() => window.reportReads.map(r=>r.date));
+  const expected = [];
+  async function pick(value, response) {
+    await date.focus();
+    await date.selectOption(value ?? "");
+    expected.push(value);
+    await expect.poll(reads).toEqual(expected);
+    await expect(rows).toHaveCount(0);
+    await reply(expected.length-1,response);
+    await expect(date).toBeFocused();
+    await expect(date).toHaveValue(value ?? "");
+  }
+  async function checkPair() {
+    await expect(rows).toHaveCount(2);
+    const byId = id => rows.filter({has:page.getByRole("rowheader",{name:"№ "+id,exact:true})});
+    const one = byId(item.number), two = byId(second.number);
+    await expect(one.locator("small")).toHaveText("· Симулятор клуба");
+    await expect(two.locator("small")).toHaveText("· Т-Банк");
+    await expect(one).not.toContainText("Т-Банк");
+    await expect(two).not.toContainText("Симулятор клуба");
+    for (const row of [one,two]) {
+      await expect(row.locator("small")).toBeVisible();
+      await expect(row.locator("td").nth(3)).toContainText("1 200 ₽",{useInnerText:true});
+    }
+    await expect(button(page,"Скачать CSV")).toBeEnabled();
+  }
+  try {
+    await pick(a,pair);
+    await checkPair();
+    await pick(b,{...empty,date:b});
+    await expect(page.getByRole("status")).toContainText("За этот период нет записей");
+    await expect(rows).toHaveCount(0);
+    await pick(a,pair);
+    await checkPair();
+    await pick(null,original);
+    await expect(rows).toHaveCount(1);
+    assert.deepEqual(await reads(),[a,b,a,null]);
+  } finally { await restore(); }
+  console.log("Payment labels: equal amounts, two distinct numbers and providers, empty day and return OK");
+}
+
+async function ownerCashDays(page, snapshot) {
+  const date = page.locator("select[name=date]");
+  const view = page.locator("[data-club-report=owner-summary]");
+  const receipts = view.locator('dl[aria-label="Чеки за период"] dd');
+  const status = page.getByRole("status");
+  const {reply,restore} = await deferredReports(page);
+  const reads = () => page.evaluate(() => window.reportReads.map(r=>[r.date,r.signal.aborted]));
+  const a = snapshot.date, b = snapshot.days[3];
+  const current = {...snapshot, total:{...snapshot.total,checkedBookings:2,checkedSeats:1},
+    cash:{documents:3, confirmed:0, pending:1, unknown:0, declined:1, flagged:1}};
+  try {
+    await date.focus();
+    await date.selectOption(b);
+    await expect.poll(reads).toEqual([[b,false]]);
+    await date.selectOption(a);
+    await expect.poll(reads).toEqual([[b,true],[a,false]]);
+    await expect(view).toHaveCount(0);
+    await reply(1,current);
+    await expect(view).toContainText("По платежам расхождений нет.");
+    await expect(receipts).toHaveText(["2 из 3","1","0"]);
+    await reply(0,{...snapshot,date:b});
+    await expect(date).toHaveValue(a);
+    await expect(date).toBeFocused();
+    await expect(receipts).toHaveText(["2 из 3","1","0"]);
+    await expect(status).toContainText("Чеков к разбору");
+    await expect(view).toContainText("Спорных чеков — 1, отказов — 1");
+    assert.deepEqual((await new AxeBuilder({page}).analyze()).violations.map(v=>v.id),[]);
+    await button(page,"Обновить").press("Enter");
+    await expect.poll(reads).toHaveLength(3);
+    await expect(view).toHaveCount(0);
+    await reply(2,{...current,cash:{...current.cash,documents:2}});
+    await expect(status).toContainText("Данные отчёта неполны");
+    await expect(view).toHaveCount(0);
+    await button(page,"Повторить").press("Enter");
+    await expect.poll(reads).toHaveLength(4);
+    const {cash, ...legacy} = current;
+    await reply(3,legacy);
+    await expect(view).toContainText("В этой версии клуба сводка по чекам недоступна");
+    await expect(receipts).toHaveCount(0);
+    await expect(view).not.toContainText("2 из 3");
+    await expect(button(page,"Обновить")).toBeFocused();
+    await expect(button(page,"Скачать CSV")).toHaveCount(0);
+  } finally { await restore(); }
+  console.log("Owner cash UI: separate payment counts, stale day ignored, totals checked, legacy fallback OK");
+}
+
 async function scenario(engine, width) {
   const browser = await engine.launch(engine === chromium ? {channel:"chrome"} : {});
   try {
@@ -631,6 +730,7 @@ async function scenario(engine, width) {
     await checkCash(page, changed);
     await checkCashPair(page, changed);
     await checkCashReview(page, changed);
+    await paymentLabels(page,original,changed);
     assert.equal(files.length,0);
     // Load the reasons as an independent snapshot. A partial response must
     // remove both the old rows and the ability to save an unrelated CSV.
@@ -1203,13 +1303,16 @@ async function scenario(engine, width) {
     await button(owner,"Повторить").press("Enter");
     const snapshot = await (await fresh).json();
     assert.deepEqual(snapshot,{actor:"owner",date:day,days:original.days,rows:[],
+      cash:{documents:0,confirmed:0,pending:0,unknown:0,declined:0,flagged:0},
       total:{checkedBookings:0,checkedSeats:0,bookingDiscrepancies:0,seatDiscrepancies:0}});
     await expect(overview).toContainText("За этот период нет записей");
+    await expect(overview).toContainText("За этот период чеков нет.");
     await expect(button(owner,"Обновить")).toBeFocused();
+    await ownerCashDays(owner, snapshot);
     await owner.route(endpoint, route => route.fulfill({json:{...snapshot,
       total:{...snapshot.total,checkedBookings:5,checkedSeats:6}}}), {times:1});
     await button(owner,"Обновить").press("Enter");
-    await expect(overview).toContainText("Все записи за этот период совпадают с журналом.");
+    await expect(overview).toContainText("По платежам расхождений нет.");
     await expect(overview.locator("dd")).toHaveText(["0 из 11","0 из 5","0 из 6"]);
     await expect(overview.getByRole("table")).toHaveCount(0);
     await owner.route(endpoint, route => route.fulfill({json:{...snapshot,
@@ -1243,7 +1346,7 @@ async function scenario(engine, width) {
     await expect(button(owner,"Скачать CSV")).toHaveCount(0);
     await expect(button(owner,"Повторить")).toBeFocused();
     const main = owner.getByRole("main");
-    const previous = /0 из 501|0 из 250|0 из 251|3 из 11|2 из 5|1 из 6|За этот период нет записей|Все записи за этот период совпадают/;
+    const previous = /0 из 501|0 из 250|0 из 251|3 из 11|2 из 5|1 из 6|За этот период нет записей|По платежам расхождений нет/;
     await expect(summaryDate).toHaveValue(day);
     await expect(main).not.toContainText(previous);
     let retried;
@@ -1255,7 +1358,7 @@ async function scenario(engine, width) {
     await button(owner,"Повторить").press("Enter");
     await expect(overview.locator("dd")).toHaveText(["1 из 4","0 из 2","1 из 2"]);
     await expect(overview.getByRole("rowheader")).toHaveText("В журнале нет записи о вступлении в игру.");
-    assert.deepEqual(retried,{actor:"owner",date:day,discrepancySummary:true,completeSummary:true});
+    assert.deepEqual(retried,{actor:"owner",date:day,discrepancySummary:true,completeSummary:true,includeCash:true});
     await expect(summaryDate).toHaveValue(day);
     await expect(main).not.toContainText(previous);
     await expect(main).not.toContainText("В этой версии клуба сводка ещё недоступна");

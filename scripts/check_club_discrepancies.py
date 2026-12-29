@@ -509,6 +509,7 @@ def read_pages(folder, clean, codes, *, cash=False):
             if cash:
                 post("/report", dict(query, cashReview=True), finance, 413)
             causes = Counter()
+            receipts = Counter()
             after = ""
             numbers = []
             discrepancies = 0
@@ -518,6 +519,8 @@ def read_pages(folder, clean, codes, *, cash=False):
                 detail = post("/report", dict(body, discrepanciesOnly=True), peer)
                 if cash:
                     audit = post("/report", dict(body, cashReview=True), peer)
+                    receipts.update({key: audit["total"][key]
+                                     for key in ("confirmed", "pending", "unknown", "declined", "flagged")})
                     require(audit["page"] == data["page"] and "csv" not in audit
                             and [{k: v for k, v in r.items() if k != "cash"} for r in audit["rows"]] == data["rows"]
                             and all(sum(r["cash"][k] for r in audit["rows"]) == v for k, v in audit["total"].items()),
@@ -553,6 +556,11 @@ def read_pages(folder, clean, codes, *, cash=False):
                                        rows=grouped, total=dict(checkedBookings=502, checkedSeats=1503,
                                                                 bookingDiscrepancies=4, seatDiscrepancies=3)),
                         "Owner summary differs from finance pages")
+                if cash:
+                    with_cash = post("/report", dict(whole, includeCash=True), owner)
+                    require(with_cash == dict(result, cash=dict(receipts, documents=sum(receipts.values()))),
+                            "Owner cash counts differ from the combined finance pages")
+                    print("Owner cash pages: 2005 records, 5 parts OK. Documents:", sum(receipts.values()))
                 for denied in (finance, peer, login(4), None):
                     post("/report", whole, denied, 403)
                 for bad in (dict(after=""), dict(start="11:00"), dict(tenant=2), dict(venue=2),

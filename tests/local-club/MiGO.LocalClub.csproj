@@ -34,6 +34,7 @@
     <EmbeddedResource Include="../../infra/local-club/issue-journal.sql" LogicalName="issue-journal.sql" />
     <EmbeddedResource Include="../../infra/local-club/issue-page.sql" LogicalName="issue-page.sql" />
     <EmbeddedResource Include="../../infra/local-club/cash-receipts.sql" LogicalName="cash-receipts.sql" />
+    <EmbeddedResource Include="../../infra/local-club/owner-cash.sql" LogicalName="owner-cash.sql" />
     <EmbeddedResource Include="../../infra/local-club/cash-review.sql" LogicalName="cash-review.sql" />
     <EmbeddedResource Include="../../infra/local-club/finance-page.sql" LogicalName="finance-page.sql" />
     <EmbeddedResource Include="../../infra/local-club/complete-review.sql" LogicalName="complete-review.sql" />

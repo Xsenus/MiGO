@@ -219,6 +219,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await cashSql.ReadToEndAsync());
     using var cashReviewSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("cash-review.sql")!);
     await Run(init, await cashReviewSql.ReadToEndAsync());
+    using var ownerCashSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("owner-cash.sql")!);
+    await Run(init, await ownerCashSql.ReadToEndAsync());
     using var totals = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("complete-review.sql")!);
     await Run(init, await totals.ReadToEndAsync());
     using var directorySql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("directory.sql")!);
@@ -720,8 +722,15 @@ await using (var c = await pool.OpenConnectionAsync())
     await Check(c,"SELECT count(*)::int" + complete.Replace("(1,1,", "(1,2,"),0);
     await Check(c,"SELECT count(*)::int" + complete.Replace("00:00", "01:00"),0);
     await Check(c,"SELECT count(*)::int" + complete.Replace("01-02", "01-03"),0);
+    string receipts = summary.Replace("review_totals", "owner_cash_review");
+    await Check(c,"SELECT seats=1 AND bookings=0 AND documents IS NULL" + receipts + " WHERE reason='seat_log'",true);
+    await Check(c,"SELECT count(*)::int" + receipts.Replace("(1,1,", "(2,1,"),0);
+    await Check(c,"SELECT count(*)::int" + receipts.Replace("(1,1,", "(1,2,"),0);
+    await Check(c,"SELECT count(*)::int" + receipts.Replace("00:00", "01:00"),0);
+    await Check(c,"SELECT count(*)::int" + receipts.Replace("01-02", "01-03"),0);
     await Run(c,"SET LOCAL club.actor='finance'");
     await Check(c,"SELECT count(*)::int" + complete,0);
+    await Check(c,"SELECT count(*)::int" + receipts,0);
     await Run(c,"SET LOCAL club.actor='owner'");
     await Check(c,"SELECT count(*)::int" + statements,0);
     await Run(c,"SET LOCAL club.actor='player'");

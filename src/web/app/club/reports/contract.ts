@@ -57,7 +57,7 @@ async function requestReport(actor: Role, date: string | null, signal: AbortSign
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(mode === "discrepancySummary"
-      ? { actor, date, discrepancySummary: true, completeSummary: true }
+      ? { actor, date, discrepancySummary: true, completeSummary: true, includeCash: true }
       : { actor, date, start, after, ...(mode ? { [mode]:true } : {}) }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),

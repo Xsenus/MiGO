@@ -21,6 +21,23 @@ internal sealed partial class ClubStore
             Sum(Declined, row.Declined), Sum(Flagged, row.Flagged));
     }
 
+    private sealed record OwnerCash(long Documents, long Confirmed, long Pending, long Unknown, long Declined, long Flagged)
+    {
+        public static OwnerCash Read(NpgsqlDataReader reader, bool emptyPeriod)
+        {
+            // Validate the partition before crossing the API boundary, even on a saved installation.
+            for (var i = 3; i <= 8; i++)
+                if (reader.IsDBNull(i) || reader.GetInt64(i) is < 0 or > 9007199254740991)
+                    throw new ClubFailure("invalid");
+            var result = new OwnerCash(reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5),
+                reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8));
+            if ((emptyPeriod && result.Documents != 0) ||
+                result.Documents != result.Confirmed + result.Pending + result.Unknown + result.Declined + result.Flagged)
+                throw new ClubFailure("invalid");
+            return result;
+        }
+    }
+
     private sealed record CashDocument(string Kind, long Amount, string Status, string? Reason);
 
     private static async Task<object> CashReport(NpgsqlConnection c, ReportFilter filter, DateTimeOffset first,

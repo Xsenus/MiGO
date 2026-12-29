@@ -197,20 +197,40 @@ function Finance({ report, onDenied }: { report: Extract<ReportData, { actor: "f
   );
 }
 
+function OwnerReceipts({ cash }: Pick<OwnerSummary, "cash">) {
+  if (!cash) return <p className={s.help}>В этой версии клуба сводка по чекам недоступна.</p>;
+  if (cash.documents === 0) return <p className={s.help}>За этот период чеков нет.</p>;
+  const issues = cashProblems(cash);
+  return (
+    <>
+      <dl className={s.summary + " " + s.overview} aria-label="Чеки за период">
+        <div><dt>К разбору</dt><dd>{count(issues)} из {count(cash.documents)}</dd></div>
+        <div><dt>Ждут ответа</dt><dd>{count(cash.pending)}</dd></div>
+        <div><dt>Подтверждено</dt><dd>{count(cash.confirmed)}</dd></div>
+      </dl>
+      {issues > 0 && <p className={s.help}>
+        Спорных чеков — {count(cash.flagged)}, отказов — {count(cash.declined)},
+        с неизвестным результатом — {count(cash.unknown)}. Каждый чек учтён один раз.
+      </p>}
+    </>
+  );
+}
+
 function OwnerReview({ data }: { data: OwnerSummary }) {
   const { checkedBookings, checkedSeats, bookingDiscrepancies, seatDiscrepancies } = data.total;
   const checked = checkedBookings + checkedSeats;
   const errors = bookingDiscrepancies + seatDiscrepancies;
   return (
     <div data-club-report="owner-summary">
-      <dl className={s.summary + " " + s.overview}>
+      <h2 className={s.reportTitle}>Платежи</h2>
+      <dl className={s.summary + " " + s.overview} aria-label="Платежи за период">
         <div><dt>Расхождения</dt><dd>{count(errors)} из {count(checked)}</dd></div>
         <div><dt>По броням</dt><dd>{count(bookingDiscrepancies)} из {count(checkedBookings)}</dd></div>
         <div><dt>По местам в играх</dt><dd>{count(seatDiscrepancies)} из {count(checkedSeats)}</dd></div>
       </dl>
       {errors === 0
-        ? <p className={s.empty}>{checked === 0 ? "За этот период нет записей для сверки."
-          : "Все записи за этот период совпадают с журналом."}</p>
+        ? <p className={s.help}>{checked === 0 ? "За этот период нет записей для сверки."
+          : "По платежам расхождений нет."}</p>
         : <>
           <p className={s.help}>
             Для каждой записи указана одна причина. Номера записей и платежи может проверить сотрудник с ролью «Финансы».
@@ -230,6 +250,8 @@ function OwnerReview({ data }: { data: OwnerSummary }) {
             ))}</tbody>
           </table>
         </>}
+      <h2 className={s.reportTitle}>Чеки учебной кассы</h2>
+      <OwnerReceipts cash={data.cash}/>
     </div>
   );
 }
@@ -600,7 +622,9 @@ export default function Report() {
           {pages && <span className={s.sr}>Часть {pages.length}. </span>}
           {summary && <span className={s.sr}>
             Проверено записей — {count(summary.total.checkedBookings + summary.total.checkedSeats)}.
-            Расхождений — {count(summary.total.bookingDiscrepancies + summary.total.seatDiscrepancies)}.
+            Расхождений по платежам — {count(summary.total.bookingDiscrepancies + summary.total.seatDiscrepancies)}.{" "}
+            {summary.cash ? <>Чеков к разбору — {count(cashProblems(summary.cash))} из {count(summary.cash.documents)}.
+              Ждут ответа — {count(summary.cash.pending)}.</> : "Сводка по чекам недоступна."}
           </span>}
           {details && <p className={s.checked}>
             Проверено записей — {count(details.total.checkedRows)}. Расхождений — {count(details.total.discrepancies)}.

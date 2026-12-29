@@ -13,7 +13,8 @@ export type CashReview = Pick<Finance, "actor" | "days" | "date" | "start" | "pa
   rows: (CashRow & { cash: CashTotals })[];
 };
 
-export function cashProblems(cash: CashTotals) {
+type ReceiptCounts = Pick<CashTotals, "confirmed" | "pending" | "unknown" | "declined" | "flagged">;
+export function cashProblems(cash: ReceiptCounts) {
   return cash.unknown + cash.declined + cash.flagged;
 }
 
@@ -234,6 +235,7 @@ export type ReasonReport = {
 
 export type OwnerSummary = {
   actor: "owner";
+  cash?: ReceiptCounts & { documents: number };
   complete?: true;
   days: string[];
   date: string | null;
@@ -371,7 +373,15 @@ export function checkedSummary(report: OwnerSummary, date: string | null): Owner
   requireComplete(count(checkedBookings) && checkedBookings <= 2_147_483_647 &&
     count(checkedSeats) && checkedSeats <= 2_147_483_647);
   const large = checkedBookings + checkedSeats > 500;
-  requireComplete(Object.keys(report).length === (large ? 6 : 5) && Object.keys(report.total).length === 4 &&
+  const hasCash = Object.hasOwn(report, "cash");
+  if (hasCash) {
+    const c = report.cash;
+    requireComplete(c && Object.keys(c).length === 6 && count(c.documents) && count(c.confirmed) &&
+      count(c.pending) && count(c.unknown) && count(c.declined) && count(c.flagged) &&
+      c.documents === c.confirmed + c.pending + cashProblems(c) &&
+      (c.documents === 0 || checkedBookings + checkedSeats > 0));
+  }
+  requireComplete(Object.keys(report).length === (large ? 6 : 5) + Number(hasCash) && Object.keys(report.total).length === 4 &&
     (large ? report.complete === true : !Object.hasOwn(report, "complete")) &&
     count(bookingDiscrepancies) && bookingDiscrepancies <= checkedBookings &&
     count(seatDiscrepancies) && seatDiscrepancies <= checkedSeats);

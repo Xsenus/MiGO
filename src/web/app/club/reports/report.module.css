@@ -154,7 +154,9 @@
 }
 
 .overview { grid-template-columns: 1.24fr repeat(2, minmax(0, 1fr)); }
-.overview + .empty { margin-top: 20px; }
+.reportTitle { padding-bottom: 12px; text-wrap: balance; }
+.reportTitle:not(:first-child) { margin-top: 24px; }
+.overview dd { min-width: 0; overflow-wrap: anywhere; }
 .groups, .overview dd { font-variant-numeric: tabular-nums; }
 .groups thead th:first-child { width: 60%; }
 .groups tbody th { overflow-wrap: anywhere; }
