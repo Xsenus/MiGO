@@ -45,6 +45,7 @@ internal sealed record ClubReceiptPrice(int Format, int Tenant, int Venue, Guid 
          command.Action == "move" && command.Id == id && command.Version == version - 1) &&
         Amounts is { Currency: "RUB", Court: >= 1 and <= 100_000_000, Coach: null or >= 0 and <= 100_000_000 } &&
         Amounts.Coach.HasValue == command.Coach && Amounts.Total == command.Price &&
+        (command.ExpectedCourtPrice is null || command.ExpectedCourtPrice == Amounts.Court) &&
         Amounts.Total == Amounts.Court + (Amounts.Coach ?? 0);
 
     internal static string Extension(ClubReceiptPrice? price) =>

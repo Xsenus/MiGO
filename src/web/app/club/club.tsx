@@ -3,7 +3,7 @@
 import { StaffHeader, useStaff } from "./staff/access";
 
 import { useEffect, useRef, useState } from "react";
-import type { Actor, Booking, ClubNotice, Command, Provider } from "./contract";
+import type { Actor, Booking, ClubNotice, Command, Provider, ReceiptPrice } from "./contract";
 import { actions, amount, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
 import { useAccessChange } from "./access-change";
 import { Payment, providers } from "./payment";
@@ -73,6 +73,18 @@ function RequestSummary({ command, booking }: { command: Command; booking?: Book
   </strong>;
 }
 
+function BookingCost({ court, coach, total }: Pick<ReceiptPrice, "court" | "coach" | "total">) {
+  return <dl className={s.costs} aria-label="Стоимость занятия">
+    {coach != null && <>
+      <div><dt>Аренда корта</dt><dd>{price(court)}</dd></div>
+      <div><dt>Тренер</dt><dd>{coach === 0 ? "Без доплаты" : price(coach)}</dd></div>
+    </>}
+    <div className={coach == null ? undefined : s.costSum}>
+      <dt>{coach == null ? "Корт без тренера" : "Итого"}</dt><dd>{price(total)}</dd>
+    </div>
+  </dl>;
+}
+
 function ReviewDialog({ review, coachName, options, close, submit }: {
   review: Review; coachName: string; options: Provider[]; close: () => void; submit: (command: Command) => void;
 }) {
@@ -117,8 +129,9 @@ function ReviewDialog({ review, coachName, options, close, submit }: {
         {customer && !repair && <div><dt>Игрок</dt><dd>{customer}</dd></div>}
         {!repair && <div><dt>Тренер</dt><dd>{(command.coach ?? booking?.coach) ? coachName : "Без тренера"}</dd></div>}
       </dl>
-      {!repair && total != null &&
-        <div className={s.total}><span>Итого</span><strong>{price(total)}</strong></div>}
+      {!repair && total != null && (command.expectedCourtPrice != null
+        ? <BookingCost court={command.expectedCourtPrice} coach={total - command.expectedCourtPrice} total={total}/>
+        : <div className={s.total}><span>Итого</span><strong>{price(total)}</strong></div>)}
       {action === "cancel" && <p>
         {repair ? "Корт снова появится в расписании." : "Время освободится для других игроков."}
         {booking?.payment === "paid" && (booking.fullRefund
@@ -308,7 +321,8 @@ export default function Club() {
   function check() {
     if (!slot || locked || wrongPrice) return;
     const time = { date: slot.date, start: slot.start, court: slot.court };
-    const quote = { ...time, coach: draft.coach, coachId: draft.coachId, price: total };
+    const quote = { ...time, coach: draft.coach, coachId: draft.coachId, price: total,
+      expectedCourtPrice: draft.coach ? slot.price : undefined };
     if (draft.repair && admin) setReview({ command: { ...time, action: "repair" } });
     else if (draft.move && moving) {
       setReview({ booking: moving, command: { ...quote, action: "move", id: moving.id, version: moving.version } });
@@ -372,7 +386,11 @@ export default function Club() {
                     <strong>{notice.text}</strong>
                     <p>{day(slot.date)} · {period(slot.start)} · Корт {slot.court}
                       {" · "}{draft.coach ? coachName(draft.coachId) ?? calendar?.coachName : "Без тренера"}</p>
-                    <p>Было {price(notice.previousPrice)} · Теперь {price(total)}</p>
+                    {notice.previousCourtPrice != null ? <>
+                      <p>Корт · было {price(notice.previousCourtPrice)}, теперь {price(slot.price)}</p>
+                      <p>Тренер · было {price(notice.previousPrice - notice.previousCourtPrice)}, теперь {price(total - slot.price)}</p>
+                      <p>Итого без изменений · {price(total)}</p>
+                    </> : <p>Было {price(notice.previousPrice)} · Теперь {price(total)}</p>}
                     {wrongPrice && <p>Для переноса выберите время за {price(moving.price)}.</p>}
                   </div>
                   {!wrongPrice && <button type="button" disabled={locked} aria-haspopup="dialog" onClick={check}>
@@ -387,9 +405,18 @@ export default function Club() {
                 ) : target && notice?.receiptVersion != null && target.version !== notice.receiptVersion ? (
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
+                    {notice.receiptPrice && <>
+                      <p>Стоимость по исходной квитанции</p>
+                      <BookingCost {...notice.receiptPrice}/>
+                    </>}
                     <p>После этого запись изменили.</p>
                     <p>Сейчас · {statuses[target.status]}</p>
                     <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
+                  </div>
+                ) : notice?.receiptPrice ? (
+                  <div className={s.request}>
+                    <strong>{notice.text}</strong>
+                    <BookingCost {...notice.receiptPrice}/>
                   </div>
                 ) : <p>{notice?.text}</p>}
                 {target && <a tabIndex={0} href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>}

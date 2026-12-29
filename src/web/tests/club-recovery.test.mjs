@@ -52,6 +52,40 @@ test("a booking receipt must agree with the selected trainer even if the price i
   assert.throws(() => checkedReply(200, outcome({ ...entry, coachId: null }), { run, command: cmd }, true));
 });
 
+test("coached booking and move receipts bind both components to the reviewed quote", () => {
+  const cmd = { ...pending.command, action: "move", coach: true, price: booking.price, expectedCourtPrice: 120000 };
+  const entry = { ...booking, coach: true };
+  const receiptPrice = { currency: "RUB", court: 120000, coach: 60000, total: booking.price };
+  const response = { ...reply, calendar: { ...calendar, bookings: [entry] }, receiptPrice };
+  const check = (price, command = cmd) => checkedReply(200, { ...response, receiptPrice: price }, { run, command }, true);
+  assert.deepEqual(check(receiptPrice).receiptPrice, receiptPrice);
+  for (const change of [{ currency: "USD" }, { total: 1 }, { court: 130000, coach: 50000 },
+    { coach: 60001 }, { coach: null }, { coach: -1 }, { court: 0 }, { court: "120000" }, { coach: 0.1 },
+    { coach: undefined }, { tariffRevision: 7 }]) {
+    assert.throws(() => check({ ...receiptPrice, ...change }));
+  }
+  assert.throws(() => check(null));
+  assert.throws(() => check(undefined));
+  const { expectedCourtPrice, ...legacy } = cmd;
+  assert.equal(check(undefined, legacy).receiptPrice, undefined);
+  const updated = { ...response, calendar: { ...calendar, bookings: [{ ...entry, version: 3, price: 210000 }] } };
+  assert.deepEqual(checkedReply(200, updated, { run, command: cmd }, true).receiptPrice, receiptPrice);
+  assert.throws(() => checkedReply(200, { ...response, result: null }, { run, command: cmd }, true));
+  assert.throws(() => checkedReply(200, { ...reply, receiptPrice }, pending, true));
+});
+
+test("zero coaching fee and a court without a coach stay different", () => {
+  for (const coach of [false, true]) {
+    const cmd = { key, action: "book", coach, price: booking.price, ...(coach && { expectedCourtPrice: booking.price }) };
+    const receiptPrice = { currency: "RUB", court: booking.price, coach: coach ? 0 : null, total: booking.price };
+    const response = { ...reply, lookup: false, result: { ...result, version: 1 }, receiptPrice,
+      calendar: { ...calendar, bookings: [{ ...booking, coach, version: 1 }] } };
+    assert.deepEqual(checkedReply(200, response, { run, command: cmd }).receiptPrice, receiptPrice);
+    assert.throws(() => checkedReply(200, { ...response, receiptPrice: { ...receiptPrice, coach: coach ? null : 0 } },
+      { run, command: cmd }));
+  }
+});
+
 test("a previous run can only return a reset with a fresh calendar", () => {
   const reset = { ...reply, result: undefined, error: "reset" };
   assert.throws(() => checkedReply(409, reset, pending, true));

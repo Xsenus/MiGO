@@ -275,13 +275,20 @@ def equal_total(post, owner, player, days):
     rule = price(80000, revision)
     book = command("book", coachId=5, **choice(player.read("player"), first, "15:00", 2, True))
     require(book["price"] == 220000, "Initial total")
+    book["expectedCourtPrice"] = 140000
+    player.post("player", dict(book, expectedCourtPrice=0), statuses=(400,))
     booked = receipt(book, 140000, 80000)
+    player.post("player", dict(book, expectedCourtPrice=170000), lookup=True, statuses=(400,))
     paid = player.write("player", command("pay", booked, provider="local"))
     price(50000, revision+1, rule)
     old, = [r for r in rows(first) if r["id"] == paid["id"]]
     require(old["coachId"] == 5 and old["estimate"]["fee"] == 80000
             and old["tariffRevision"] == revision+1 and old["quoteVersion"] == 1, "Repriced first trainer")
     transfer = command("move", paid, coachId=6, **choice(player.read("player"), second, "16:00", 2, True))
+    stale = dict(transfer, expectedCourtPrice=140000)
+    require(player.post("player", stale, statuses=(409,))["error"] == "stale", "Equal total hid a new coach fee")
+    require(player.post("player", stale, lookup=True)["result"] is None, "Stale move left a receipt")
+    transfer.update(key=str(uuid4()), expectedCourtPrice=170000)
     moved = receipt(transfer, 170000, 50000)
     price(120000, revision+2, rule)
     current = choice(player.read("player"), last, "16:00", 2, True)

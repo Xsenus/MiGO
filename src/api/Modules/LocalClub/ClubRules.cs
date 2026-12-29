@@ -12,9 +12,16 @@ internal sealed record ClubRequest(string Actor, ClubCommand? Command, ClubComma
 internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Version, string? Date, string? Start,
     int? Court, bool? Coach, long? Price, string? Customer, Guid? Invitation = null, string? Provider = null, int? CoachId = null)
 {
+    // Older commands have no split. Omitting the null field preserves their serialized fingerprint.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ExpectedCourtPrice { get; init; }
+
     internal bool ValidFor(string actor)
     {
         if (Key == Guid.Empty || actor == "coach" || Provider != null && Action != "pay") return false;
+        if (ExpectedCourtPrice is { } courtPrice &&
+            (Action is not ("book" or "move") || Coach != true || courtPrice is < 1 or > 100_000_000 ||
+             Price is null || Price < courtPrice || Price - courtPrice > 100_000_000)) return false;
         if (CoachId is not null && (Coach != true || CoachId<=0 || Invitation is not null)) return false;
         if (Invitation is { } token && (token == Guid.Empty || Action != "book" || actor is not ("player" or "guest")))
             return false;
@@ -124,10 +131,15 @@ internal static class ClubRules
         if (starts <= now || starts >= Midnight(now).AddDays(7)) throw new ClubFailure("stale");
 
         bool repair = cmd.Action == "repair";
-        long price = repair ? 0 : sheet?.Total(starts,cmd.Court!.Value,cmd.Coach==true)
-            ?? Price(starts) + (cmd.Coach == true ? Coaching : 0);
-        if (!repair && (cmd.Price != price || old?.Payment == "paid" && price != old.Price))
-            throw new ClubFailure("stale");
+        long price = 0;
+        if (!repair)
+        {
+            var rates = sheet?.Quote(Local(starts), cmd.Court!.Value) ?? (Court: Price(starts), Coach: Coaching);
+            price = rates.Court + (cmd.Coach == true ? rates.Coach : 0);
+            if (cmd.Price != price || old?.Payment == "paid" && price != old.Price ||
+                cmd.ExpectedCourtPrice is { } expected && expected != rates.Court)
+                throw new ClubFailure("stale");
+        }
         return new(old?.Id ?? Guid.NewGuid(), old?.Number ?? 0, old?.Customer ?? cmd.Customer ?? actor,
             starts.ToUniversalTime(), cmd.Court!.Value, cmd.Coach ?? false, price, repair ? "maintenance" : "confirmed",
             old?.Payment ?? "unpaid", (old?.Version ?? 0) + 1, cmd.CoachId);

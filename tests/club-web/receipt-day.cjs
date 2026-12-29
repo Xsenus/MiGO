@@ -78,6 +78,9 @@ async function check(engine, width, index) {
     // Another move changes the version, even though the status remains confirmed.
     await expect(receipt).not.toContainText("Статус записи изменился");
     await expect(receipt).toContainText("После этого запись изменили.");
+    await expect(receipt).toContainText("Стоимость по исходной квитанции");
+    await expect(receipt).toContainText(/Аренда корта\s*1\s?200\s?₽/);
+    await expect(receipt).toContainText(/Тренер\s*800\s?₽/);
     await expect(receipt).toContainText("Сейчас · Подтверждена");
     const currentDate = new Intl.DateTimeFormat("ru-RU", {day:"numeric",month:"long",timeZone:"UTC"})
       .format(new Date(await day(index+2).inputValue()));

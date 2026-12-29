@@ -44,6 +44,45 @@ public sealed class ClubPriceReceiptTests
         Reject(() => ClubReceiptPrice.Read(original, Site, transfer, moved.Id, 2, 5, true));
     }
 
+    [Theory]
+    [InlineData("player")]
+    [InlineData("admin")]
+    public void EqualTotalWithDifferentSplitRequiresReviewForBookingAndPaidMove(string actor)
+    {
+        var cmd = Book with { ExpectedCourtPrice = 120000, Customer = actor == "admin" ? "player" : null };
+        var snapshot = Sheet with { HistoricalBase = new(140000, 180000, 17, 60000) };
+        var old = ClubRules.Apply(cmd, actor, null, Now, Sheet) with { Payment = "paid", Version = 2 };
+        var move = cmd with { Customer = null, Action = "move", Id = old.Id, Version = 2, Start = "11:00" };
+        foreach (var request in new[] { cmd, move })
+        {
+            var current = request.Id is null ? null : old;
+            Assert.True(request.ValidFor(actor));
+            Assert.Equal("stale", Assert.Throws<ClubFailure>(() =>
+                ClubRules.Apply(request, actor, current, Now, snapshot)).Code);
+            var revised = request with { ExpectedCourtPrice = 140000 };
+            var accepted = ClubRules.Apply(revised, actor, current, Now, snapshot);
+            Assert.Equal(200000, accepted.Price);
+            var receipt = Assert.IsType<ClubReceiptPrice>(ClubReceiptPrice.Capture(Site, revised, accepted, snapshot));
+            Assert.Equal(new ClubAmounts("RUB", 140000, 60000, 200000), receipt.Amounts);
+            Reject(() => ClubReceiptPrice.Read(Encode(receipt), Site, request, accepted.Id, accepted.Version, 4, true));
+        }
+    }
+
+    [Fact]
+    public void OptionalCourtExpectationDoesNotChangeTheLegacyCommand()
+    {
+        var wire = JsonSerializer.Serialize(Book);
+        Assert.DoesNotContain("ExpectedCourtPrice", wire);
+        var cmd = Book with { ExpectedCourtPrice = 120000 };
+        Assert.NotEqual(wire, JsonSerializer.Serialize(cmd));
+        Assert.False((cmd with { Coach = false }).ValidFor("player"));
+        Assert.False((cmd with { ExpectedCourtPrice = 0 }).ValidFor("player"));
+        Assert.False((cmd with { ExpectedCourtPrice = 200001 }).ValidFor("player"));
+        Assert.False(new ClubCommand(Guid.NewGuid(), "pay", Entry.Id, 1, null, null, null, null, null, null)
+            { ExpectedCourtPrice = 120000 }.ValidFor("player"));
+        Assert.True((cmd with { ExpectedCourtPrice = cmd.Price }).ValidFor("player"));
+    }
+
     [Fact]
     public void LegacyReceiptHasNoInferredPrice()
     {

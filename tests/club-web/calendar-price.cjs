@@ -99,13 +99,17 @@ async function scenario(engine, width, day) {
     await expect(review).toBeFocused();
     assert.equal(writes.length, 1);
 
-    // A refresh compares the displayed total, not the components of the tariff.
+    // A refresh must also detect a new court/coach split when the total stays the same.
     await reprice("1600,50", "600");
     const refreshed = player.waitForResponse(base + "/gateway");
     await button(player, "Обновить расписание").click();
     assert.equal((await refreshed).status(), 200);
     await expect(player.locator("[data-club-calendar]")).toHaveAttribute("aria-busy", "false");
     await expect(notice).toHaveCount(0);
+    const changed = player.getByRole("status").filter({ hasText: "Изменилась доплата за тренера." });
+    await expect(changed).toBeFocused();
+    await expect(changed).toContainText(/Тренер · было 625\s?₽, теперь 600\s?₽/);
+    await expect(changed).toContainText(/Итого без изменений · 2\s?200,5\s?₽/);
     await reprice("1400,99", "0");
     await button(player, "Обновить").click();
     await expect(notice).toBeFocused();
@@ -113,6 +117,7 @@ async function scenario(engine, width, day) {
     await expect(notice).not.toContainText("Бронь не создана");
     await review.press("Enter");
     await expect(dialog).toContainText(/1\s?400,99\s?₽/);
+    await expect(dialog).toContainText("Без доплаты");
     assert.equal(writes.length, 1);
     await button(dialog, "Забронировать корт").click();
     await expect(player.getByRole("status").filter({ hasText: "Бронь подтверждена" })).toBeFocused();
@@ -120,7 +125,9 @@ async function scenario(engine, width, day) {
     const [first, second] = writes;
     assert.notEqual(first.key, second.key);
     assert.equal(first.price, 200000);
-    assert.deepEqual(second, { ...first, price: 140099, key: second.key });
+    assert.equal(first.expectedCourtPrice, 120000);
+    assert.deepEqual(second, { ...first, price: 140099, expectedCourtPrice: 140099, key: second.key });
+    await expect(player.getByRole("status").filter({ hasText: "Бронь подтверждена" })).toContainText("Без доплаты");
     const record = player.getByRole("article").filter({ hasText: dateLabel + " · 12:00–13:00" });
     await expect(record).toContainText(/1\s?400,99\s?₽/);
 

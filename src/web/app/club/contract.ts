@@ -76,11 +76,14 @@ export type Command = {
   coach?: boolean;
   coachId?: number;
   price?: number;
+  expectedCourtPrice?: number;
   customer?: "player" | "guest";
   invitation?: string;
 };
 export type Pending = { run: string; command: Command };
+export type ReceiptPrice = { currency: "RUB"; court: number; coach: number | null; total: number };
 type Reply = {
+  receiptPrice?: ReceiptPrice;
   unresolved?: boolean;
   run?: string;
   key?: string | null;
@@ -105,7 +108,8 @@ function validCalendar(c: Calendar | undefined) {
   const slot = (s: Slot | Booking) => days.has(s.date) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s.start) &&
     Number.isInteger(s.court) && s.court > 0 && money(s.price);
   return c.days.every(d => typeof d === "string" && /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d))) &&
-    c.slots.every(s => slot(s) && money(s.coachedPrice) && flags(s.available, s.elapsed, s.withCoach) &&
+    c.slots.every(s => slot(s) && money(s.coachedPrice) && s.coachedPrice >= s.price &&
+      flags(s.available, s.elapsed, s.withCoach) &&
       (c.coaches == null || Array.isArray(s.availableCoaches) && s.availableCoaches.every((id: number) => coaches.has(id)))) &&
     c.bookings.every(b => slot(b) && uuid.test(b.id) && /^MG-\d+$/.test(b.number) &&
       Number.isSafeInteger(b.version) && b.version > 0 && typeof b.player === "string" &&
@@ -114,10 +118,25 @@ function validCalendar(c: Calendar | undefined) {
       ["unpaid", "paid", "requested", "refunded", "review"].includes(b.payment));
 }
 
+// Bind the stored amounts to this command. A later calendar may show a different price.
+function validReceiptPrice(price: ReceiptPrice | undefined, cmd: Command) {
+  if (price === undefined) return cmd.expectedCourtPrice === undefined; // Legacy command and receipt.
+  if (!price || (cmd.action !== "book" && cmd.action !== "move") || Object.keys(price).length !== 4 ||
+      price.currency !== "RUB" || !money(price.court) || price.court < 1 || price.court > 100_000_000 ||
+      !money(price.total) || price.total !== cmd.price) return false;
+  if (cmd.expectedCourtPrice !== undefined && price.court !== cmd.expectedCourtPrice) return false;
+  if (cmd.coach === true) {
+    return price.coach !== null && money(price.coach) && price.coach <= 100_000_000 &&
+      price.court + price.coach === price.total;
+  }
+  return cmd.coach === false && price.coach === null && price.court === price.total;
+}
+
 // An ambiguous response must leave the saved request intact. A lookup never sends a write.
 export function checkedReply(status: number, reply: Reply, pending?: Pending, lookup = false): Reply {
   const { calendar, result, error, key, run } = reply;
   const cmd = pending?.command;
+  if (reply.receiptPrice !== undefined && (!result || status !== 200)) throw new Error("unbound price");
   if ((status === 400 && error === "invalid" || status === 403 && error === "denied") &&
       !calendar && !result) return pending ? { error, unresolved: true } : { error };
   if (!run || !uuid.test(run) || !validCalendar(calendar) || key !== (cmd?.key ?? null) ||
@@ -129,6 +148,7 @@ export function checkedReply(status: number, reply: Reply, pending?: Pending, lo
   if (!cmd || !result || !uuid.test(result.id) || !/^MG-\d+$/.test(result.number) ||
       (cmd.id && cmd.id !== result.id) || result.version !== (cmd.version ?? 0) + 1)
     throw new Error("wrong receipt");
+  if (!validReceiptPrice(reply.receiptPrice, cmd)) throw new Error("inconsistent receipt price");
   const row = calendar!.bookings.find(b => b.id === result.id);
   if (row && (row.number !== result.number || row.version < result.version)) throw new Error("stale calendar");
   if (row && row.version === result.version) {

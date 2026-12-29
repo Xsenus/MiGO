@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
-import type { Actor, Booking, Calendar, Command, Pending, Slot } from "./contract";
+import type { Actor, Booking, Calendar, Command, Pending, ReceiptPrice, Slot } from "./contract";
 
 export const roles = {
   player: "Игрок · Саша", guest: "Второй игрок · Женя", admin: "Администратор", coach: "Тренер",
@@ -40,7 +40,9 @@ type Notice = {
   id?: string;
   shifted?: boolean;
   previousPrice?: number;
+  previousCourtPrice?: number;
   receiptVersion?: number;
+  receiptPrice?: ReceiptPrice;
 };
 
 export const amount = (slot: Slot, draft: Draft) => draft.coach ? slot.coachedPrice : slot.price;
@@ -60,19 +62,24 @@ export function selected(calendar: Calendar, draft: Draft) {
 }
 
 // A stale command can refer to a different choice after a receipt lookup.
-// Compare only the same lesson, using the total the player actually submitted.
+// Compare only the same lesson, using the amounts reviewed for this exact command.
 function changedPrice(updated: Calendar, draft: Draft, previous?: Calendar, command?: Command) {
   const slot = selected(updated, draft);
-  if (!slot || slot.elapsed) return;
+  if (!slot || slot.elapsed || draft.repair) return;
   if (command) {
     if (command.action !== (draft.move ? "move" : "book") ||
         command.id !== draft.move?.id || command.version !== draft.move?.version ||
         command.date !== slot.date || command.start !== slot.start || command.court !== slot.court ||
-        command.coach !== draft.coach || command.coachId !== draft.coachId) return;
+        command.coach !== draft.coach || command.coachId !== draft.coachId ||
+        (command.customer != null && command.customer !== draft.customer)) return;
   }
   const old = previous && selected(previous, draft);
   const before = command ? command.price : old && amount(old, draft);
-  if (before != null && Number.isSafeInteger(before) && before >= 0 && before !== amount(slot, draft)) return before;
+  if (before == null || !Number.isSafeInteger(before) || before < 0) return;
+  if (before !== amount(slot, draft)) return { previousPrice: before };
+  const court = command ? command.expectedCourtPrice : old?.price;
+  if (draft.coach && court != null && Number.isSafeInteger(court) && court > 0 && court <= before &&
+      court !== slot.price) return { previousPrice: before, previousCourtPrice: court };
 }
 
 // Вкладки независимы. В хранилище только выбор и неподтверждённая команда
@@ -222,7 +229,7 @@ export function useCalendar() {
     setBusy(true);
     setNotice(undefined);
     try {
-      const { calendar: updated, error, result, run: current, unresolved } = await requestClub(role, attempt, lookup);
+      const { calendar: updated, error, result, receiptPrice, run: current, unresolved } = await requestClub(role, attempt, lookup);
       if (token !== seq.current) return;
       const previous = role === actor && current === session.current ? calendar : undefined;
       if (unresolved) {
@@ -256,7 +263,7 @@ export function useCalendar() {
             "Запись отменена. Возврат запрошен. Обновите расписание через несколько секунд" :
           command.action === "cancel" && row.payment === "refunded" ? "Запись отменена. Тестовая сумма возвращена" :
           outcomes[command.action];
-        setNotice({ text: outcome + " · № " + result.number, id: result.id, receiptVersion: result.version });
+        setNotice({ text: outcome + " · № " + result.number, id: result.id, receiptVersion: result.version, receiptPrice });
         if (command.date) next = { ...initial, date: command.date };
       } else if (error) {
         const row = error === "stale" ? changedBooking(role, updated, command) : undefined;
@@ -284,12 +291,13 @@ export function useCalendar() {
           setNotice({ text: warning, error: true, id });
         } else if (shifted && !result && !error) {
           setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
-        } else if (!warning && (role === "player" || role === "guest") &&
+        } else if (!warning && role !== "coach" &&
             (error === "stale" || (!command && !error && previous))) {
-          const previousPrice = changedPrice(updated, checked, previous, command);
-          if (previousPrice != null) {
+          const difference = changedPrice(updated, checked, previous, command);
+          if (difference) {
             const outcome = !command ? "" : command.action === "move" ? " Перенос не выполнен." : " Бронь не создана.";
-            setNotice({ text: "Цена изменилась." + outcome, error: true, previousPrice });
+            const title = difference.previousCourtPrice == null ? "Цена изменилась." : "Изменилась доплата за тренера.";
+            setNotice({ text: title + outcome, error: true, ...difference });
           }
         }
       }

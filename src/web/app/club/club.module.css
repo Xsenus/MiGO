@@ -532,7 +532,7 @@
 .success { color: var(--ring); background: var(--selected); font-weight: 650; }
 .warning button { flex-shrink: 0; }
 .request { flex: 1 1 28rem; min-width: 0; overflow-wrap: anywhere; }
-.request strong { display: block; margin-bottom: 4px; }
+.request strong { display: block; margin-bottom: 4px; text-wrap: balance; }
 
 .review {
   color: var(--ink);
@@ -562,6 +562,26 @@
 .details dd { font-weight: 600; }
 .total { padding: 12px; background: var(--paper); border-radius: 12px; font-weight: 600; }
 .total strong { font-size: 1.25rem; }
+.costs {
+  display: grid;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.costs > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+.costs dd { margin-left: auto; font-weight: 650; }
+.costs > div:last-child { font-weight: 700; }
+.costSum { border-top: 1px solid var(--line); padding-top: 8px; }
+.review .costs { --total-size: 1.25rem; padding: 12px; border-radius: 12px; background: var(--paper); }
+.costSum dd { font-size: var(--total-size, 1rem); }
+.success .costs { max-width: 24rem; margin-block: 8px 4px; }
+.success .costSum { border-color: color-mix(in srgb, currentColor 25%, transparent); }
 
 @keyframes reveal {
   from { transform: translateY(4px); }
