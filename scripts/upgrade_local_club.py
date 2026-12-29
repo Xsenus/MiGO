@@ -36,7 +36,7 @@ class PageCopyRefused(ValueError):
 
 
 class CashCopyRefused(ValueError):
-    """The copy needs a recognized journal without a previous cash installation."""
+    """The copy needs the known source for the selected receipt upgrade."""
 
 
 class CashRowsChanged(ValueError):
@@ -125,10 +125,10 @@ def check_settings(db):
 def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
           staff_format=None, pay_format=None, statement_format=None, history_format=None,
           finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
-          complete_format=None, seat_format=None, issue_format=None, cash_format=None):
+          complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
                              finance_format, summary_format, legacy_format, journal_format, page_format,
-                             complete_format, seat_format, issue_format, cash_format, 5 if recovery else None,
+                             complete_format, seat_format, issue_format, cash_format, review_format, 5 if recovery else None,
                              5 if login_settings else None) if v is not None]
     if additions:
         if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
@@ -377,9 +377,11 @@ def page_upgrade(*, complete=False):
     return sql.replace("-- include finance-page.sql", "" if complete else page)
 
 
-def cash_upgrade():
+def cash_upgrade(*, existing=False):
     """Accept the original or the copied journal with earlier-event support."""
-    template = checked_report_template("upgrade-cash.sql", check_versions=False)
+    name = "upgrade-cash-review.sql" if existing else "upgrade-cash.sql"
+    template = checked_report_template(name, check_versions=False)
+    template = template.replace("-- include cash-source.sql", (SQL / "cash-source.sql").read_text(encoding="utf-8"))
     page = (SQL / "issue-page.sql").read_text(encoding="utf-8")
     cash = (SQL / "cash-receipts.sql").read_text(encoding="utf-8")
     if page.count("_review_rows(") != 2 or cash.count("_review_rows(") != 2 or "$cash$" in cash:
@@ -404,7 +406,24 @@ def cash_upgrade():
     review = (SQL / "cash-review.sql").read_text(encoding="utf-8")
     if review.count("_review_rows(") != 2 or "$cash$" in review:
         raise ValueError("Unexpected cash review input")
-    return template.replace("-- include cash-receipts.sql", cash + "\n" + review)
+    if not existing:
+        return template.replace("-- include cash-receipts.sql", cash + "\n" + review)
+
+    # Compact the full source just as --single does, before extracting each
+    # body. In PL/pgSQL the closing delimiter can share the last line with END.
+    compact_cash = "\n".join(line for line in cash.splitlines() if line.strip())
+    variants = []
+    for copied in (False, True):
+        for function in ("cash_expected", "record_cash_event", "order_cash", "finance_cash"):
+            bodies = []
+            for source in (cash, compact_cash):
+                body = report_definition(source, function, paged=True).split("$$")[1]
+                if copied:
+                    body = body.replace("_review_rows(", "_issue_rows(")
+                bodies.append(fingerprint(body))
+            variants.append(f"({str(copied).lower()},'{function}','{bodies[0]}','{bodies[1]}')")
+    template = template.replace("-- include receipt-variants.sql", ",\n".join(variants))
+    return template.replace("-- include cash-review.sql", review)
 
 
 def issue_upgrade():
@@ -464,10 +483,10 @@ def journal_upgrade():
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
-            complete_format=None, seat_format=None, issue_format=None, cash_format=None):
+            complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                           staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
-                          legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format)
+                          legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -477,7 +496,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if cash_format:
+    if review_format:
+        sql = sql.replace("-- include channels.sql", cash_upgrade(existing=True))
+    elif cash_format:
         sql = sql.replace("-- include channels.sql", cash_upgrade())
     elif issue_format:
         sql = sql.replace("-- include channels.sql", issue_upgrade())
@@ -546,8 +567,12 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
-        if cash_format and b"Cash rows changed" in (result.stderr or b""):
+        if (cash_format or review_format) and b"Cash rows changed" in (result.stderr or b""):
             raise CashRowsChanged("The new receipt totals disagree with the original orders. No copy created.")
+        if review_format and any(message in (result.stderr or b"") for message in
+                                  (b"Expected pre-journal LocalClub reports", b"Expected pre-cash LocalClub",
+                                   b"Expected earlier cash module")):
+            raise CashCopyRefused("Expected a recognized cash ledger without a receipt summary. No copy created.")
         if cash_format and any(message in (result.stderr or b"") for message in
                                (b"Expected pre-journal LocalClub reports", b"Expected pre-cash LocalClub")):
             raise CashCopyRefused("Expected an earlier journal with paging and no cash records. No copy created.")
@@ -592,7 +617,7 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
-            complete_format=None, seat_format=None, issue_format=None, cash_format=None):
+            complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
@@ -600,7 +625,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
     with installation(source, None, ROOT) as state:
         start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                               staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
-                              legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format)
+                              legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -620,7 +645,8 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                             statement_format=statement_format, history_format=history_format,
                             finance_format=finance_format, summary_format=summary_format, legacy_format=legacy_format,
                             journal_format=journal_format, page_format=page_format, complete_format=complete_format,
-                            seat_format=seat_format, issue_format=issue_format, cash_format=cash_format)
+                            seat_format=seat_format, issue_format=issue_format, cash_format=cash_format,
+                            review_format=review_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -690,6 +716,8 @@ if __name__ == "__main__":
                         help="Read earlier events on a stopped copy with an existing payment journal. Use alone.")
     parser.add_argument("--cash-receipts", type=int, choices=(3, 5),
                         help="Enable synthetic receipt reconciliation on a stopped copy with issue pages. Use alone.")
+    parser.add_argument("--cash-review", type=int, choices=(3, 5),
+                        help="Add a read-only summary on a stopped copy with existing synthetic receipts. Use alone.")
     options = parser.parse_args()
     flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
                  login_settings=options.login_settings, device_format=options.staff_devices,
@@ -699,7 +727,7 @@ if __name__ == "__main__":
                  finance_format=options.finance, summary_format=options.owner_summary, legacy_format=options.legacy_reports,
                  journal_format=options.issue_journal, page_format=options.finance_pages,
                  complete_format=options.complete_summary, seat_format=options.seat_reports, issue_format=options.issue_pages,
-                 cash_format=options.cash_receipts)
+                 cash_format=options.cash_receipts, review_format=options.cash_review)
     try:
         version, _ = route(**flags)
     except ValueError as error:

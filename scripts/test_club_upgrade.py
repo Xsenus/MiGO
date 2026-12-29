@@ -278,6 +278,56 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(block.count(b"SET LOCAL ROLE club_runtime;"), 2)
                 self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
 
+    def test_cash_review_copy_only_adds_one_projection(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, review_format=version)
+        for option in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                       "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                       "summary_format", "legacy_format", "journal_format", "page_format", "complete_format",
+                       "seat_format", "issue_format", "cash_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "review_format": 5}, **{option: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, review_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, review_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE FUNCTION ", b"CREATE FUNCTION club.finance_cash_page(",
+                              b"SET LOCAL ROLE club_runtime;", b"SET LOCAL ROLE club_reports;", b"COMMIT;"):
+                    self.assertEqual(block.count(token), 1, token)
+                for token in (b"DROP ", b"CREATE OR REPLACE", b"-- include ", b"CREATE ROLE", b"ALTER ROLE",
+                              b"CREATE TABLE", b"GRANT SELECT", b"INSERT INTO", b"DELETE FROM", b"UPDATE club.cash"):
+                    self.assertNotIn(token, block)
+                self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
+
+    def test_receipt_upgrade_recognizes_exact_single_user_bodies(self):
+        from hashlib import sha256
+        sql = copy.cash_upgrade(existing=True)
+        for copied in (False, True):
+            module = (copy.SQL / "cash-receipts.sql").read_text(encoding="utf-8")
+            if copied:
+                module = module.replace("_review_rows(", "_issue_rows(")
+            for source in (module, "\n".join(line for line in module.splitlines() if line.strip())):
+                for name in ("cash_expected", "record_cash_event", "order_cash", "finance_cash"):
+                    body = source.split(f"CREATE FUNCTION club.{name}(")[1].split("$$")[1]
+                    self.assertIn(sha256(body.encode("utf-8")).hexdigest(), sql)
+                    self.assertNotIn(sha256((body + "\n").encode("utf-8")).hexdigest(), sql)
+
+    def test_cash_review_refusal_omits_database_details(self):
+        for reason, expected in ((b"Expected pre-journal LocalClub reports", copy.CashCopyRefused),
+                                 (b"Expected pre-cash LocalClub", copy.CashCopyRefused),
+                                 (b"Expected earlier cash module", copy.CashCopyRefused),
+                                 (b"Cash rows changed", copy.CashRowsChanged), (b"Other", ValueError)):
+            result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason + b" private details")
+            with self.subTest(reason=reason), patch.object(subprocess, "run", return_value=result):
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, review_format=5)
+                self.assertIs(type(error.exception), expected)
+                self.assertNotIn("private details", str(error.exception))
+
     def test_cash_copy_errors_omit_database_details(self):
         for reason, expected in ((b"Expected pre-journal LocalClub reports", copy.CashCopyRefused),
                                  (b"Expected pre-cash LocalClub", copy.CashCopyRefused),

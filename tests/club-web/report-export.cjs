@@ -197,10 +197,69 @@ async function checkPages(page, original, changed, files) {
   await send(last);
   await button(page,"Повторить").press("Enter");
   await expect(rows).toHaveCount(1);
+  await checkReceiptPages(page,first,last);
   await button(page,"Весь период").press("Enter");
   await expect(part).toHaveCount(0);
   await expect(button(page,"Скачать CSV")).toBeEnabled();
   console.log("Finance pages: 500+1, late export ignored, cursor rechecked, wrong CSV blocked, retry and week OK");
+}
+
+async function checkReceiptPages(page, first, last) {
+  const part = page.getByRole("navigation",{name:"Части отчёта",exact:true});
+  const section = page.locator("[data-club-report=cash]");
+  const filter = section.locator("select[name=receipts]");
+  const reload = button(page,"Обновить");
+  const pending = {sale:120000,refunds:0,verifiedSale:0,verifiedRefunds:0,
+    confirmed:0,pending:1,unknown:0,declined:0,flagged:0};
+  const failed = {...pending,pending:0,declined:1};
+  const receipts = ({actor,date,days,page,rows},cash) => ({actor,date,days,page,
+    rows:rows.map(row=>({...row,cash})),
+    total:{...cash,sale:cash.sale*rows.length,pending:cash.pending*rows.length}});
+  const {reply,restore} = await deferredReports(page);
+  const reads = () => page.evaluate(() => window.reportReads.map(r => [!!r.cashReview,r.after]));
+  try {
+    await button(page,"Сверка чеков").press("Enter");
+    const requests = [[true,first.page.last]];
+    await expect.poll(reads).toEqual(requests);
+    await reply(0,receipts(last,failed));
+    await filter.selectOption("issues");
+    await expect(section.locator("tbody")).toHaveCount(1);
+    await expect(section).toContainText("MG-0501");
+    await expect(section.locator("dd").first()).toHaveText("1");
+    await button(part,"Предыдущая").press("Enter");
+    requests.push([true,""]);
+    await expect.poll(reads).toEqual(requests);
+    await expect(section).toHaveCount(0);
+    await reply(1,receipts(first,pending));
+    await expect(filter).toHaveValue("issues");
+    await expect(section.locator("tbody")).toHaveCount(0);
+    await expect(section).toContainText("0 из 500");
+    await expect(section.locator("dd").first()).toHaveText("0");
+    await expect(section.locator("dd").nth(1)).toHaveText("500");
+    await expect(button(page,"Скачать часть")).toHaveCount(0);
+    await expect(reload).toBeFocused();
+    await button(part,"Следующая").press("Enter");
+    requests.push([true,first.page.last]);
+    await expect.poll(reads).toEqual(requests);
+    await reply(2,receipts(first,pending));
+    await expect(section).toHaveCount(0);
+    await expect(page.getByRole("status")).toContainText("неполны");
+    await button(page,"Повторить").press("Enter");
+    requests.push([true,first.page.last]);
+    await expect.poll(reads).toEqual(requests);
+    await reply(3,receipts(last,failed));
+    await expect(filter).toHaveValue("issues");
+    await expect(section).toContainText("MG-0501");
+    await expect(reload).toBeFocused();
+    await button(page,"К платежам").press("Enter");
+    requests.push([false,first.page.last]);
+    await expect.poll(reads).toEqual(requests);
+    await reply(4,last);
+    await expect(button(page,"Скачать часть")).toBeEnabled();
+    await expect(part.getByRole("heading")).toHaveText("Часть 2 · последняя");
+    await expect(section).toHaveCount(0);
+  } finally { await restore(); }
+  console.log("Cash pages: 500 pending plus 1 declined, empty filter, wrong boundary, retry and payment page OK");
 }
 
 async function checkCash(page, report) {
@@ -315,6 +374,44 @@ async function checkCashPair(page, report) {
     assert.deepEqual(await reads(),expected);
   } finally { await restore(); }
   console.log("Cash pair: three reads, second panel retried first, separate totals and keyboard focus OK");
+  // Keep the second row open while the first is closed and reopened. A late
+  // result from the unmounted panel must never attach to its replacement.
+  for (const row of [first,second]) await toggle(row).press("Enter");
+  const reopen = await deferredReports(page);
+  try {
+    await toggle(first).press("Enter");
+    await expect(a).toHaveText("Загружаем чеки…");
+    await page.keyboard.press("Tab");
+    await expect(toggle(second)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(reads).toEqual([key(first),key(second)]);
+    await reopen.reply(1,result(second));
+    await expect(b.locator("li")).toHaveCount(1);
+    await page.keyboard.press("Shift+Tab");
+    await expect(toggle(first)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(toggle(first)).toHaveAttribute("aria-expanded","false");
+    await expect(a).toHaveCount(0);
+    await expect(b.locator("div > strong")).toHaveText(amount(80123)+" из "+amount(80123));
+    await expect.poll(() => page.evaluate(() => window.reportReads[0].signal.aborted)).toBe(true);
+    await page.keyboard.press("Enter");
+    const expected = [key(first),key(second),key(first)];
+    await expect.poll(reads).toEqual(expected);
+    await expect(a).toHaveText("Загружаем чеки…");
+    await page.keyboard.press("Tab");
+    for (const [index,refund] of [[2,0],[0,35001]]) {
+      await reopen.reply(index,result(first,refund));
+      await expect(a.locator("li")).toHaveCount(1);
+      await expect(a.locator("div > strong")).toHaveText(amount(120000)+" из "+amount(120000));
+      await expect(a).not.toContainText(amount(35001));
+      await expect(b.locator("li")).toHaveCount(1);
+      await expect(b.locator("div > strong")).toHaveText(amount(80123)+" из "+amount(80123));
+      for (const row of [first,second]) await expect(toggle(row)).toHaveAttribute("aria-expanded","true");
+      await expect(toggle(second)).toBeFocused();
+    }
+    assert.deepEqual(await reads(),expected);
+  } finally { await reopen.restore(); }
+  console.log("Cash reopen: late first reply discarded, second panel, totals, focus and three reads OK");
 }
 
 async function checkCashReview(page, report) {
