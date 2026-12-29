@@ -24,13 +24,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         FROM checked c
         GROUP BY GROUPING SETS ((c.reason),())
         HAVING GROUPING(c.reason)=1 OR c.reason IS NOT NULL
+    ), orders AS MATERIALIZED (
+        -- This view contains a row for every order, even without an applied
+        -- event. Require the scoped key only. Filtering on verified would
+        -- suppress disputed sales and partial returns.
+        SELECT c.kind,c.entry_key,c.item_key FROM checked c
+        WHERE EXISTS (SELECT FROM club.payment_evidence p
+                      WHERE (p.tenant,p.venue,p.kind,p.entry_id,p.item_id)=(t,v,c.kind,c.entry_key,c.item_key))
     ), receipts AS (
         SELECT count(*),count(*) FILTER (WHERE d.status='confirmed' AND d.reason IS NULL),
                count(*) FILTER (WHERE d.status='pending' AND d.reason IS NULL),
                count(*) FILTER (WHERE d.status='unknown' AND d.reason IS NULL),
                count(*) FILTER (WHERE d.status='declined' AND d.reason IS NULL),
                count(*) FILTER (WHERE d.reason IS NOT NULL)
-        FROM checked c CROSS JOIN LATERAL club.order_cash(t,v,c.kind,c.entry_key,c.item_key) d
+        FROM orders c CROSS JOIN LATERAL club.order_cash(t,v,c.kind,c.entry_key,c.item_key) d
     )
     SELECT r.reason,r.bookings,r.seats,d.*
     FROM records r LEFT JOIN receipts d ON r.reason IS NULL

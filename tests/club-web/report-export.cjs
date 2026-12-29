@@ -613,6 +613,35 @@ async function ownerCashDays(page, snapshot) {
     await expect(view).not.toContainText("2 из 3");
     await expect(button(page,"Обновить")).toBeFocused();
     await expect(button(page,"Скачать CSV")).toHaveCount(0);
+    await expect(status).toContainText("Сводка по чекам недоступна.");
+
+    // Missing data on a legacy site and a day with no documents are distinct.
+    await date.focus();
+    await date.selectOption(b);
+    await expect.poll(reads).toEqual([[b,true],[a,true],[a,true],[a,true],[b,false]]);
+    await expect(view).toHaveCount(0);
+    await expect(status).toContainText("Загружаем отчёт");
+    await reply(4,{...snapshot,date:b});
+    await expect(view).toContainText("За этот период чеков нет.");
+    await expect(view).not.toContainText("сводка по чекам недоступна");
+    await expect(receipts).toHaveCount(0);
+    await expect(status).toContainText("Чеков к разбору — 0 из 0");
+    await expect(date).toBeFocused();
+
+    await date.selectOption(a);
+    const expected = [[b,true],[a,true],[a,true],[a,true],[b,true],[a,false]];
+    await expect.poll(reads).toEqual(expected);
+    await expect(view).toHaveCount(0);
+    await expect(status).not.toContainText("Чеков к разбору");
+    await reply(5,current);
+    await expect(receipts).toHaveText(["2 из 3","1","0"]);
+    await expect(view.locator('dl[aria-label="Платежи за период"] dd')).toHaveText(["0 из 3","0 из 2","0 из 1"]);
+    await expect(status).toContainText("Чеков к разбору — 2 из 3");
+    await expect(status).toContainText("Ждут ответа — 1");
+    await expect(date).toHaveValue(a);
+    await expect(date).toBeFocused();
+    assert.deepEqual(await reads(),expected);
+    console.log("Owner days: legacy to empty to current, counters, focus and live status OK");
   } finally { await restore(); }
   console.log("Owner cash UI: separate payment counts, stale day ignored, totals checked, legacy fallback OK");
 }

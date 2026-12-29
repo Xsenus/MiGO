@@ -131,11 +131,43 @@ def scope(folder, clean):
             "Cash read or write scope changed")
 
 
+def check_owner_proof(folder, clean):
+    # Only rewrite an observation in the disposable fixture, then roll back.
+    # Neither a late confirmation nor absent proof may hide the order's three documents.
+    sql = """BEGIN;
+    SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='owner';
+    SELECT set_config('probe.start',date_trunc('day',e.starts,'Asia/Novosibirsk')::text,true),
+           set_config('probe.order',o.id::text,true) FROM club.entry e JOIN club.payment_order o
+        ON (o.tenant,o.venue,o.kind,o.entry_id,o.item_id)=(e.tenant,e.venue,'booking',e.id,e.id)
+        WHERE (e.tenant,e.venue,e.customer,e.payment)=(1,1,'player','paid');
+    """
+    for decision in ("late", "ignored"):
+        sql += f"""SAVEPOINT observed;
+        UPDATE club.payment_event SET decision='{decision}'
+          WHERE (tenant,venue,order_id,outcome,decision)=(1,1,current_setting('probe.order')::uuid,'confirmed','applied');
+        SET LOCAL ROLE club_runtime;
+        SELECT concat_ws(',',documents,confirmed,pending,unknown_count,declined,flagged) AS counts
+          FROM club.owner_cash_review(1,1,current_setting('probe.start')::timestamptz,
+                                        current_setting('probe.start')::timestamptz+interval '24 hours')
+          WHERE reason IS NULL;
+        SELECT count(*) AS outside FROM (VALUES (1,2),(2,1)) site(t,v)
+          CROSS JOIN LATERAL club.owner_cash_review(site.t,site.v,current_setting('probe.start')::timestamptz,
+                                        current_setting('probe.start')::timestamptz+interval '24 hours') report;
+        ROLLBACK TO observed;
+        """
+    result = offline(folder, clean, (sql + "ROLLBACK;").encode())
+    require(re.findall(rb'counts = "([0-9,]+)"', result) == [b"5,2,0,1,0,2", b"5,0,0,0,0,5"]
+            and re.findall(rb'outside = "(\d+)"', result) == [b"0", b"0"],
+            "Late or missing proof hid receipts, attributed a refund twice or changed scope")
+    print("Owner orders: late and missing payment proof, two partial returns, five receipts and two outside scopes OK.")
+
+
 def check(folder, clean):
     day, other = prepare_issue_orders(folder, clean, 5)
     simulate(folder, clean)
     scope(folder, clean)
     before = evidence(folder, clean, TABLES)
+    check_owner_proof(folder, clean)
 
     def verify(port, key):
         post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))

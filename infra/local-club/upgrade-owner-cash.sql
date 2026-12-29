@@ -1,5 +1,5 @@
--- On a stopped copy only. Install a grouped projection without replacing
--- any report on which an earlier client depends.
+-- On a stopped copy only. Install the grouped projection or explicitly
+-- refresh the original body while preserving its signature and grants.
 DO $source$
 DECLARE
     rules int;
@@ -9,8 +9,38 @@ BEGIN
 -- include cash-source.sql
 -- include cash-ledger-source.sql
 
-    IF EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace AND proname='owner_cash_review')
-       OR NOT EXISTS (SELECT FROM pg_proc p
+    -- An order without a successful event must still appear. Only the
+    -- unfiltered security-barrier view shipped with LocalClub has this shape.
+    IF NOT EXISTS (SELECT FROM pg_class c
+        WHERE c.oid=to_regclass('club.payment_evidence') AND c.relkind='v'
+          AND c.relowner='club_payments'::regrole AND c.reloptions=ARRAY['security_barrier=true']
+          AND has_table_privilege('club_reports',c.oid,'SELECT')
+          AND NOT has_any_column_privilege('club_runtime',c.oid,'SELECT')
+          AND NOT has_any_column_privilege('club_payment_input',c.oid,'SELECT')
+          AND encode(sha256(convert_to(pg_get_viewdef(c.oid,false),'UTF8')),'hex')=
+              '3a0b458123ec1830e40eb1cc3daa7c18cf860759ce7e821db685c0cab36e52d4')
+    THEN RAISE EXCEPTION 'Expected earlier cash module'; END IF;
+
+    IF @refresh_owner@ THEN
+        -- Only replace the initial 93bcc46 projection (standard or separate
+        -- private helpers). A second refresh, overload or drift is refused.
+        IF NOT EXISTS (SELECT FROM pg_proc p
+            WHERE p.oid=to_regprocedure('club.owner_cash_review(int,int,timestamptz,timestamptz)')
+              AND p.prokind='f' AND NOT p.proleakproof AND NOT p.proisstrict AND p.proparallel='u'
+              AND p.pronargdefaults=0 AND p.proowner='club_reports'::regrole AND p.prosecdef AND p.provolatile='s'
+              AND p.proconfig=ARRAY['search_path=pg_catalog, club']
+              AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='sql')
+              AND p.proacl::text='{club_reports=X/club_reports,club_runtime=X/club_reports}'
+              AND encode(sha256(convert_to(replace(prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')=
+                  CASE WHEN copied THEN '9c816852a1c9bee43e86e5c595b3b5698fc38009c24187bc3f74924821fd5884'
+                       ELSE '62946789980269116f2ec51e5d6662f545f2181ef2d247c6c1346fb11a348867' END
+              AND NOT EXISTS (SELECT FROM pg_proc q WHERE q.pronamespace=p.pronamespace
+                              AND q.proname=p.proname AND q.oid<>p.oid))
+        THEN RAISE EXCEPTION 'Expected earlier cash module'; END IF;
+    ELSIF EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace AND proname='owner_cash_review')
+    THEN RAISE EXCEPTION 'Expected earlier cash module'; END IF;
+
+    IF NOT EXISTS (SELECT FROM pg_proc p
           WHERE p.oid=to_regprocedure('club.finance_cash_page(int,int,timestamptz,timestamptz,bigint,bigint)')
             AND p.prokind='f' AND NOT p.proleakproof AND NOT p.proisstrict AND p.proparallel='u'
             AND p.pronargdefaults=0 AND p.proowner='club_reports'::regrole AND p.prosecdef AND p.provolatile='s'
