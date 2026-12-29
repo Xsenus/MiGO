@@ -35,6 +35,14 @@ class PageCopyRefused(ValueError):
     """The copy needs a known payment journal without paging."""
 
 
+class IssuePageRefused(ValueError):
+    """The copy requires a recognized preview-only issue journal."""
+
+
+class IssueHistoryChanged(ValueError):
+    """The copied journal disagrees with the original payment evidence."""
+
+
 class SeatCopyRefused(ValueError):
     """The source must have a known, complete report set with the old seat query."""
 
@@ -109,10 +117,10 @@ def check_settings(db):
 def route(accounts, channels, login_settings=False, device_format=None, reissue_format=None, recovery=False,
           staff_format=None, pay_format=None, statement_format=None, history_format=None,
           finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
-          complete_format=None, seat_format=None):
+          complete_format=None, seat_format=None, issue_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
                              finance_format, summary_format, legacy_format, journal_format, page_format,
-                             complete_format, seat_format, 5 if recovery else None,
+                             complete_format, seat_format, issue_format, 5 if recovery else None,
                              5 if login_settings else None) if v is not None]
     if additions:
         if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
@@ -284,15 +292,15 @@ def owner_summary_upgrade(*, legacy=False):
     return sql.replace("-- include report-functions.sql", "\n".join(functions))
 
 
-def checked_report_template(filename, *, complete=False, seats=False):
+def checked_report_template(filename, *, complete=False, check_versions=True):
     sql = (SQL / filename).read_text(encoding="utf-8")
     checks = (SQL / "report-source.sql").read_text(encoding="utf-8").rstrip()
     if sql.count("-- include report-source.sql") != 1 or not checks:
         raise ValueError("Missing report checks")
     paged = (SQL / "paged-reports.sql").read_text(encoding="utf-8") if complete else ""
-    versions = "" if seats else (SQL / "report-versions.sql").read_text(encoding="utf-8")
+    versions = "" if not check_versions else (SQL / "report-versions.sql").read_text(encoding="utf-8")
     versions = versions.replace("@before_legacy@", paged).replace("@after_legacy@", "    END IF;" if complete else "")
-    if checks.count("-- include report-versions.sql") != 1 or (not seats and not versions.strip()):
+    if checks.count("-- include report-versions.sql") != 1 or (check_versions and not versions.strip()):
         raise ValueError("Missing report versions")
     checks = checks.replace("-- include report-versions.sql", versions.rstrip())
     return sql.replace("-- include report-source.sql", checks)
@@ -300,7 +308,7 @@ def checked_report_template(filename, *, complete=False, seats=False):
 
 def seat_upgrade():
     """Only packaged function definitions are executable. Match exact input shapes first."""
-    sql = checked_report_template("upgrade-seat-reports.sql", seats=True)
+    sql = checked_report_template("upgrade-seat-reports.sql", check_versions=False)
     full = report_definition((SQL / "play.sql").read_text(encoding="utf-8"), "seat_review_rows", paged=True)
     keyed = prior_review("seat_review_rows", full)
     plain = keyed.replace(", entry_key uuid, item_key uuid)", ")").replace(
@@ -361,6 +369,42 @@ def page_upgrade(*, complete=False):
     return sql.replace("-- include finance-page.sql", "" if complete else page)
 
 
+def issue_upgrade():
+    """Add a separate pair of private, seekable projections without replacing earlier ones."""
+    sql = checked_report_template("upgrade-issue-page.sql", check_versions=False)
+    page = (SQL / "issue-page.sql").read_text(encoding="utf-8")
+    helpers, variants = [], []
+    for filename, stem, keys in (("reports.sql", "booking", 1), ("play.sql", "seat", 2)):
+        old, new = f"{stem}_review_rows", f"{stem}_issue_rows"
+        current = report_definition((SQL / filename).read_text(encoding="utf-8"), old, paged=True)
+        if page.count(f"club.{old}(") != 1 or "entry_key uuid" not in current or "whole_period boolean" not in current:
+            raise ValueError("Unexpected issue history input")
+        helpers.extend(private_report(new, current, ",bigint" * keys + ",boolean"))
+        page = page.replace(f"club.{old}(", f"club.{new}(")
+
+        # Early four-argument journals, then seekable and complete reports.
+        # Either version of the seat projection may already be installed.
+        for arity, definition in ((4, prior_review(old, current)), (4 + keys, prior_page(current)), (5 + keys, current)):
+            types = "integer, integer, timestamp with time zone, timestamp with time zone"
+            defaults = []
+            if arity > 4:
+                types += ", bigint" * keys
+                defaults.extend(["0"] * keys)
+            if arity == 5 + keys:
+                types += ", boolean"
+                defaults.append("false")
+            args = "'" + ", ".join(defaults) + "'" if defaults else "NULL"
+            bodies = [definition]
+            if stem == "seat":
+                bodies.append(seat_game_facts(definition, previous=arity == 7))
+            for body in bodies:
+                fingerprint = sha256(body.split("$$")[1].encode("utf-8")).hexdigest()
+                variants.append(f"('{stem}',{arity},'{types}',{args},'{fingerprint}')")
+    sql = sql.replace("-- include journal-variants.sql", ",\n".join(variants))
+    sql = sql.replace("-- include issue-rows.sql", "\n".join(helpers))
+    return sql.replace("-- include issue-page.sql", page)
+
+
 def journal_upgrade():
     # Keep every existing function, including SELECT * callers on pre-key
     # copies. Give the journal its own two private, keyed inputs taken from
@@ -382,10 +426,10 @@ def journal_upgrade():
 def migrate(db, identity, clean, *, channels, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
-            complete_format=None, seat_format=None):
+            complete_format=None, seat_format=None, issue_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                           staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
-                          legacy_format, journal_format, page_format, complete_format, seat_format)
+                          legacy_format, journal_format, page_format, complete_format, seat_format, issue_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -395,7 +439,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if seat_format:
+    if issue_format:
+        sql = sql.replace("-- include channels.sql", issue_upgrade())
+    elif seat_format:
         sql = sql.replace("-- include channels.sql", seat_upgrade())
     elif complete_format:
         sql = sql.replace("-- include channels.sql", page_upgrade(complete=True))
@@ -460,6 +506,11 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if issue_format and b"Issue history changed" in (result.stderr or b""):
+            raise IssueHistoryChanged("The payment journal no longer matches the original evidence. No copy created.")
+        if issue_format and any(message in (result.stderr or b"") for message in
+                                (b"Expected pre-journal LocalClub reports", b"Expected earlier issue journal")):
+            raise IssuePageRefused("Expected an earlier journal with the original access rules. No copy created.")
         if seat_format and b"Seat rows changed" in (result.stderr or b""):
             raise SeatRowsChanged("The updated seat report differs from the original. No copy created.")
         if seat_format and any(message in (result.stderr or b"") for message in
@@ -496,7 +547,7 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
 def upgrade(source, destination, *, channels=False, accounts=False, login_settings=False, device_format=None,
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
-            complete_format=None, seat_format=None):
+            complete_format=None, seat_format=None, issue_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
@@ -504,7 +555,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
     with installation(source, None, ROOT) as state:
         start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                               staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
-                              legacy_format, journal_format, page_format, complete_format, seat_format)
+                              legacy_format, journal_format, page_format, complete_format, seat_format, issue_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -524,7 +575,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                             statement_format=statement_format, history_format=history_format,
                             finance_format=finance_format, summary_format=summary_format, legacy_format=legacy_format,
                             journal_format=journal_format, page_format=page_format, complete_format=complete_format,
-                            seat_format=seat_format)
+                            seat_format=seat_format, issue_format=issue_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -590,6 +641,8 @@ if __name__ == "__main__":
                         help="Enable complete owner totals on a stopped copy with earlier finance pages. Use alone.")
     parser.add_argument("--seat-reports", type=int, choices=(3, 5),
                         help="Read game terms once per game on a copy with complete owner reports. Use alone.")
+    parser.add_argument("--issue-pages", type=int, choices=(3, 5),
+                        help="Read earlier events on a stopped copy with an existing payment journal. Use alone.")
     options = parser.parse_args()
     flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
                  login_settings=options.login_settings, device_format=options.staff_devices,
@@ -598,7 +651,7 @@ if __name__ == "__main__":
                  statement_format=options.coach_statement, history_format=options.staff_history,
                  finance_format=options.finance, summary_format=options.owner_summary, legacy_format=options.legacy_reports,
                  journal_format=options.issue_journal, page_format=options.finance_pages,
-                 complete_format=options.complete_summary, seat_format=options.seat_reports)
+                 complete_format=options.complete_summary, seat_format=options.seat_reports, issue_format=options.issue_pages)
     try:
         version, _ = route(**flags)
     except ValueError as error:
@@ -606,7 +659,7 @@ if __name__ == "__main__":
     try:
         result = upgrade(options.source, options.destination, **flags)
     except (CoachCopyRefused, FinanceCopyRefused, OwnerSummaryRefused, JournalCopyRefused, PageCopyRefused,
-            SeatCopyRefused, SeatRowsChanged) as error:
+            SeatCopyRefused, SeatRowsChanged, IssuePageRefused, IssueHistoryChanged) as error:
         raise SystemExit(str(error)) from None
     except StaffAlreadyCurrent:
         raise SystemExit("Staff modules are up to date for this format. No copy created.") from None

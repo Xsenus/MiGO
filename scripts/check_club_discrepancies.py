@@ -150,7 +150,7 @@ def check_issues(rows):
         require(times == sorted(times, reverse=True), "Events out of order")
 
 
-def shared_reason(folder, clean):
+def prepare_issue_orders(folder, clean, version):
     # A fresh club created here, separate from the 499-row fixture. Issue
     # actual training orders before simulating a dispute on the stopped copy.
     dates = []
@@ -174,7 +174,12 @@ def shared_reason(folder, clean):
         require(initial["rows"] == [] and initial["total"] == dict(checkedBookings=3, checkedSeats=1,
                 bookingDiscrepancies=0, seatDiscrepancies=0), "Expected four matching records")
 
-    run(folder, clean, prepare, version=5)
+    run(folder, clean, prepare, version=version)
+    return dates
+
+
+def shared_reason(folder, clean, version=5):
+    dates = prepare_issue_orders(folder, clean, version)
     require(b'stored_issues = "14"' in offline(folder, clean, ISSUES), "Wrong dispute count")
     before = evidence(folder, clean, EXTRA)
     journal_scope(folder, clean)
@@ -332,18 +337,75 @@ def issue_pages(folder, clean):
     run(folder, clean, resume)
 
     # Mimic a saved preview-only installation in this disposable fixture.
-    offline(folder, clean, b"DROP FUNCTION club.finance_issue_page(int,int,timestamptz,bigint,bigint,timestamptz,bytea);")
+    offline(folder, clean, b"""DROP FUNCTION club.finance_issue_page(int,int,timestamptz,bigint,bigint,timestamptz,bytea);
+    DROP FUNCTION club.order_issue_page(int,int,text,uuid,uuid,timestamptz,bytea);""")
+    verify_issue_copy(folder, clean, 5, codes, newer=True)
+    print("Issue pages: booking and seat, 11th event, tied boundaries, restart, new event and D2 revocation OK.")
 
-    def legacy(port, key):
+
+def verify_issue_copy(source, clean, version, codes, *, newer=False):
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import IssuePageRefused
+
+    def report(port, key):
         post, login = staff_client(Club(port, key), codes)
         peer = login(7)
-        require(post("/report", queries["11:00"], peer, 409) == {"error": "unsupported"}, "Saved club fallback")
-        rows = post("/report", dict(actor="finance", discrepanciesOnly=True), peer)["rows"]
-        preview = next(row["issues"] for row in rows if row["start"] == "11:00")
-        require(len(preview["entries"]) == 10 and preview["hasEarlier"], "Older preview changed")
+        preview = post("/report", dict(actor="finance", discrepanciesOnly=True), peer)
+        return preview, post, peer
 
-    run(folder, clean, legacy)
-    print("Issue pages: booking and seat, 11th event, tied boundaries, restart, new event and D2 revocation OK.")
+    def query(row):
+        return dict(actor="finance", date=row["date"], start=row["start"],
+                    discrepanciesOnly=True, issueNumber=row["number"])
+
+    snapshots = []
+
+    def legacy(port, key):
+        preview, post, peer = report(port, key)
+        snapshots.append(preview)
+        for row in preview["rows"]:
+            if row["start"] in ("11:00", "14:00"):
+                require(post("/report", query(row), peer, 409) == {"error": "unsupported"}, "Saved club fallback")
+                require(len(row["issues"]["entries"]) == 10 and row["issues"]["hasEarlier"], "Older preview changed")
+
+    def verify(port, key):
+        preview, post, peer = report(port, key)
+        require(preview == snapshots[0], "Preview changed during copy")
+        counts = {}
+        for row in preview["rows"]:
+            if row["start"] not in ("11:00", "14:00"):
+                continue
+            body = query(row)
+            result = post("/report", body, peer)
+            entries = list(result["entries"])
+            require(entries[:10] == row["issues"]["entries"], "Copied preview mismatch")
+            seen = set()
+            while result["next"]:
+                marker = result["next"]
+                require(marker not in seen and len(seen) < 2, "Unexpected continuation on copy")
+                seen.add(marker)
+                result = post("/report", dict(body, issueBefore=marker), peer)
+                require(result["before"] == marker and len(result["entries"]) <= 10, "Copied boundary")
+                entries.extend(result["entries"])
+            expected = (["mismatch" if not row["seat"] else "refund_conflict"] * (20 + int(newer))
+                        + ["reused"] + (["refund_conflict"] if row["seat"] else ["conflict"] * 11))
+            require([item["reason"] for item in entries] == expected, "Missing or reordered copied events")
+            counts[row["start"]] = len(entries)
+        require(counts == {"11:00": 32 + int(newer), "14:00": 22 + int(newer)}, "Missing journal rows")
+
+    run(source, clean, legacy)
+    before = evidence(source, clean, EXTRA)
+    frozen = snapshot(source)
+    target = source.with_suffix(".history")
+    flags = dict(issue_format=version)
+    require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source), "Changed format or access")
+    refuse(target, flags, failure=IssuePageRefused)
+    issue_page_scope(target, clean)
+    run(target, clean, verify)
+    require(before == evidence(target, clean, EXTRA), "History copy changed evidence")
+    require(frozen == snapshot(source), "History copy changed source files")
+    print(f"Issue copy: format {version}, booking, seat, preview, earlier events, 18 tables, repeat and source files OK.",
+          flush=True)
 
 
 def hourly(folder, clean):

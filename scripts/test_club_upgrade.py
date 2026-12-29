@@ -251,6 +251,47 @@ class UpgradeTests(unittest.TestCase):
                 self.assertIn(b"FROM club.complete_review(", compare)
                 self.assertIn(b"Owner totals changed", compare)
 
+    def test_issue_pages_keep_existing_journal_and_use_separate_projections(self):
+        for version in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, issue_format=version)
+        for flag in ("accounts", "channels", "login_settings", "device_format", "reissue_format", "recovery",
+                     "staff_format", "pay_format", "statement_format", "history_format", "finance_format",
+                     "summary_format", "legacy_format", "journal_format", "page_format", "complete_format", "seat_format"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "issue_format": 5}, **{flag: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, issue_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, issue_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE FUNCTION club.order_issue_page(", b"CREATE FUNCTION club.finance_issue_page(",
+                              b"CREATE FUNCTION club.booking_issue_rows(", b"CREATE FUNCTION club.seat_issue_rows(",
+                              b"IF NOT FOUND OR visible IS DISTINCT FROM part", b"COMMIT;"):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertEqual(block.count(b"SET LOCAL ROLE club_reports;"), 2)
+                self.assertEqual(block.count(b"SET LOCAL ROLE club_runtime;"), 2)
+                self.assertEqual(block.count(b"RESET ROLE;"), 4)
+                self.assertEqual(block.count(b"GRANT EXECUTE"), 2)
+                for token in (b"GRANT SELECT", b"DROP ", b"CREATE OR REPLACE", b"\nCREATE INDEX", b"-- include ",
+                              b"EXECUTE input.", b"CREATE ROLE", b"ALTER ROLE", b"CREATE TABLE"):
+                    self.assertNotIn(token, block)
+                self.assertLess(block.rindex(b"Issue history changed"), block.index(b"COMMIT;"))
+
+    def test_issue_copy_refusals_do_not_return_database_text(self):
+        for reason, expected in ((b"Expected pre-journal LocalClub reports", copy.IssuePageRefused),
+                                 (b"Expected earlier issue journal", copy.IssuePageRefused),
+                                 (b"Issue history changed", copy.IssueHistoryChanged),
+                                 (b"Something else", ValueError)):
+            result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=reason + b" private details")
+            with self.subTest(reason=reason), patch.object(subprocess, "run", return_value=result):
+                with self.assertRaises(ValueError) as error:
+                    copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, issue_format=5)
+                self.assertIs(type(error.exception), expected)
+                self.assertNotIn("private details", str(error.exception))
+
     def test_seat_update_preserves_signatures_and_rejects_mixed_paths(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):
