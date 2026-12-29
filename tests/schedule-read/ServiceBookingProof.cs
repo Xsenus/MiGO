@@ -123,7 +123,7 @@ internal sealed class ServiceBookingProof
     {
         // Both views belong to the same live operator book. Use the original service
         // details for the initial search, before publishing A's new schedule.
-        var shared = currentOffers.CreateBook(booking);
+        var shared = currentOffers.CreateBook(booking, a, b);
         var left = await laggingOffers.SelectAsync(shared, a, true, ct);
         var right = await laggingOffers.SelectAsync(shared, b, false, ct);
         if (await left.CheckAsync(ct) is null || await right.CheckAsync(ct) is null)
@@ -131,7 +131,7 @@ internal sealed class ServiceBookingProof
         return (left, right);
     }
 
-    internal async Task CheckPublishedAfternoonsAsync(ServicePriceOfferProof.Selection a,
+    internal async Task<ServicePriceOfferProof.Selection> CheckPublishedAfternoonsAsync(ServicePriceOfferProof.Selection a,
         ServicePriceOfferProof.Selection b, CancellationToken ct)
     {
         var fresh = await currentOffers.SelectAsync(a.Book, a.Context, true, ct);
@@ -142,6 +142,7 @@ internal sealed class ServiceBookingProof
             (await b.CheckAsync(ct))?.Price.Id != b.View.QuoteId)
             throw new ProofFailure("A stale price survived publication or B lost its unchanged selection.");
         Console.WriteLine("D5 selection: same time and price, new ID required for A, original B still valid.");
+        return fresh;
     }
 
     internal ValueTask<AvailabilityDecision> AfternoonAsync(VerifiedVenueCalendarContext context,

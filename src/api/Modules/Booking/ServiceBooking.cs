@@ -1,4 +1,5 @@
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Pricing;
 using MiGO.Api.Modules.Schedule;
 using Npgsql;
 
@@ -46,7 +47,8 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
     }
 
     internal ServicePriceOffer.StartReader PricedStarts(TimeProvider clock) => new(calendar, availability, clock);
-    internal ServiceOfferBook CreateOfferBook(TimeProvider clock) => new(calendar, availability, availability, clock);
+    internal ServiceOfferBook CreateOfferBook(TimeProvider clock, IReadOnlyList<TariffVersion> initialTariffs) =>
+        new(calendar, availability, availability, clock, initialTariffs);
 
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, string key, CancellationToken ct) =>

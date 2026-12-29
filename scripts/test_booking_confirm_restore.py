@@ -272,14 +272,15 @@ class ConfirmRecoveryTest(TestCase):
 
 class PriceSelectionEvidenceTest(TestCase):
     selection = "D5 selection: same time and price, new ID required for A, original B still valid."
+    tariff = "D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged."
 
-    def check_run(self, *selection):
+    def check_run(self, *selection, tariff=(tariff,)):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
-            d5.DECISIONS, "ignored fixture detail",
+            *tariff, d5.DECISIONS, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -298,7 +299,14 @@ class PriceSelectionEvidenceTest(TestCase):
     def test_exact_selection_is_visible_but_unrelated_output_is_not(self):
         logged = self.check_run(self.selection)
         self.assertEqual(logged.count(self.selection), 1)
+        self.assertEqual(logged.count(self.tariff), 1)
         self.assertNotIn("ignored fixture detail", logged)
+
+    def test_tariff_wait_proof_is_mandatory_and_unique(self):
+        for case in ((), (self.tariff + " changed",), (self.tariff, self.tariff),
+                     (self.tariff, "D5 tariff: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, tariff=case)
 
     def test_rejects_missing_changed_or_repeated_selection(self):
         for case in ((), (self.selection + " changed",), (self.selection, self.selection),

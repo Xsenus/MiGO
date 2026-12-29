@@ -23,7 +23,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal async Task CheckPricesAsync(ServiceBooking booking, VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, bool occupied, CancellationToken ct)
     {
-        book ??= CreateBook(booking);
+        book ??= CreateBook(booking, a, b);
         if (!occupied)
         {
             saved = await book.SearchAsync(a, choice, 1, 1, Terms(a, true), deadline, ct);
@@ -36,7 +36,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         var match = await book.CheckAsync(a, selected, Terms(a, true), submitted, ct);
         if ((occupied ? match is not null : match?.Price.Id != view.QuoteId) ||
             await book.CheckAsync(b, selected, Terms(b, false), submitted, ct) is not null ||
-            await booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)))
+            await CreateBook(booking, a, b)
                 .CheckAsync(a, selected, Terms(a, true), submitted, ct) is not null)
             throw new ProofFailure("Stored selection survived occupation, a club switch or process state loss.");
 
@@ -114,13 +114,37 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal sealed record Selection(ServiceOfferBook Book, VerifiedVenueCalendarContext Context,
         BookingSelectionRequest Request, ServicePriceTerms Terms, ServiceStartView View)
     {
+        internal ServicePriceTerms ReplaceRates()
+        {
+            var rates = Terms.Version.Rates;
+            var revised = TariffVersion.Create(Terms.Scope.Tariff, Guid.NewGuid(), "XXX",
+                [new(rates[0].Window, 1600), new(rates[1].Window, 1300)]);
+            if (revised is null || !Book.TryPublishTariff(Terms.Scope.Tariff, 1, revised))
+                throw new ProofFailure("Failed to publish the next tariff.");
+            return Terms with { Version = revised };
+        }
+
+        internal async Task CheckNewPriceAsync(ServicePriceTerms revised, Selection other, CancellationToken ct)
+        {
+            var page = await Book.SearchAsync(Context, Request, 1, 1, revised, View.ExpiresAt, ct);
+            if (page is not [var replacement] || replacement.QuoteId == View.QuoteId ||
+                (replacement with { QuoteId = View.QuoteId }) != View ||
+                await CheckAsync(ct) is not null ||
+                await (this with { Terms = revised }).CheckAsync(ct) is not null ||
+                (await (this with { Terms = revised, View = replacement }).CheckAsync(ct))?.Price.BasePrice.VersionId
+                    != revised.Version.Id ||
+                (await other.CheckAsync(ct))?.Price.Id != other.View.QuoteId)
+                throw new ProofFailure("Failed to separate tariff publications with the same total across two clubs.");
+        }
+
         internal ValueTask<ServicePriceOffer?> CheckAsync(CancellationToken ct) =>
             Book.CheckAsync(Context, Request, Terms,
                 new(View.QuoteId, new(View.Start, View.End), View.Currency, View.MinorUnits), ct);
     }
 
-    internal ServiceOfferBook CreateBook(ServiceBooking booking) =>
-        booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)));
+    internal ServiceOfferBook CreateBook(ServiceBooking booking, VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b) =>
+        booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)), [Terms(a, true).Version, Terms(b, false).Version]);
 
     internal async Task<Selection> SelectAsync(ServiceOfferBook shared, VerifiedVenueCalendarContext context,
         bool split, CancellationToken ct)

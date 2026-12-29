@@ -59,6 +59,7 @@ public sealed class PricedServiceStartsTests
             BookingWindow window, CancellationToken ct)
         {
             Checks++;
+            Wait?.Invoke();
             return ValueTask.FromResult(Decision);
         }
     }
@@ -178,13 +179,14 @@ public sealed class PricedServiceStartsTests
     private static QuoteClaim Claim(ServiceStartView view) =>
         new(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
 
-    private ServiceOfferBook Book() => new(calendar, source, source, clock);
+    private ServiceOfferBook Book(params ServicePriceTerms[] plans) =>
+        new(calendar, source, source, clock, plans.Select(p => p.Version).ToArray());
 
     [Fact]
     public async Task OnlyTheOriginalSessionAndOriginalTermsCanRecheckASelection()
     {
-        var book = Book();
         var terms = Terms();
+        var book = Book(terms);
         var page = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))!;
         var view = page[0];
         var selected = First with { Start = view.Start };
@@ -194,7 +196,7 @@ public sealed class PricedServiceStartsTests
         var otherSession = Context with { Session = Context.Session with { SessionId = Guid.NewGuid() } };
         foreach (var other in new[] { otherClub, otherSession, Context with { RegisteredPublicId = "fixture-b" } })
             Assert.Null(await book.CheckAsync(other, selected, terms, claim, default));
-        Assert.Null(await Book().CheckAsync(Context, selected, terms, claim, default));
+        Assert.Null(await Book(terms).CheckAsync(Context, selected, terms, claim, default));
         Assert.Null(await book.CheckAsync(Context, selected, Terms(), claim, default));
         Assert.Null(await book.CheckAsync(Context, selected, terms, claim with { MinorUnits = 0 }, default));
         Assert.Null(await book.CheckAsync(Context, selected, terms, claim with
@@ -215,10 +217,10 @@ public sealed class PricedServiceStartsTests
         var instant = new DateTimeOffset(2044, 10, 30, 0, 30, 0, TimeSpan.Zero);
         var first = First with { Start = instant };
         source.RepeatedHour = true;
-        var book = Book();
         var terms = Terms();
         terms = terms with { Version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX",
             [new(new(instant, instant.AddHours(2)), 1800)])! };
+        var book = Book(terms);
         var page = (await book.SearchAsync(Context, first, 3, 30, terms, Deadline, default))!;
         Assert.Equal(page[0].Start.DateTime, page[1].Start.DateTime);
         Assert.NotEqual(page[0].Start.Offset, page[1].Start.Offset);
@@ -234,8 +236,8 @@ public sealed class PricedServiceStartsTests
     [Fact]
     public async Task AFullAccountCannotEvictLiveOffersOrSavePartOfAPage()
     {
-        var book = Book();
         var terms = Terms();
+        var book = Book(terms);
         var first = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
         source.Indices = [0, 1, 2];
         for (int i = 0; i < 127; i++)
@@ -262,9 +264,9 @@ public sealed class PricedServiceStartsTests
         var otherManifest = Manifest.Replace(Tenant.ToString(), otherTenant.ToString());
         string Both(string first) => first[..^1] + "," + otherManifest[1..];
         Assert.Equal(ServiceReload.Applied, calendar.TryReload(Both(Manifest)));
-        var book = Book();
         var terms = Terms();
         var otherTerms = Terms(tenant: otherTenant);
+        var book = Book(terms, otherTerms);
         var control = (await book.SearchAsync(other, First, 3, 30, otherTerms, Deadline, default))![0];
         source.Indices = [0, 1, 2];
         var old = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
@@ -292,8 +294,8 @@ public sealed class PricedServiceStartsTests
     [InlineData(true, false)]
     public async Task ReloadAtFinalBookSampleRejectsSearchAndSelection(bool recheck, bool empty)
     {
-        var book = Book();
         var terms = Terms();
+        var book = Book(terms);
         var view = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
         if (empty) source.Indices = [];
         // Advance the publication only at the book's clock sample under the lock,
@@ -314,16 +316,239 @@ public sealed class PricedServiceStartsTests
         Assert.True(applied);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task RepricingDuringAvailabilityRejectsOldResponses(bool recheck, bool empty)
+    {
+        var terms = Terms();
+        var replacement = terms with { Version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX",
+            [new(new(Start, Start.AddMinutes(30)), 1800),
+             new(new(Start.AddMinutes(30), Start.AddMinutes(120)), 1200)])! };
+        var book = Book(terms);
+        var original = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
+        var selected = First with { Start = original.Start };
+        if (empty) source.Indices = [];
+        var current = terms;
+        source.Wait = () =>
+        {
+            Assert.True(book.TryPublishTariff(terms.Scope.Tariff, 1, replacement.Version));
+            current = replacement;
+        };
+        object? result = recheck
+            ? await book.CheckAsync(Context, selected, current, Claim(original), default)
+            : await book.SearchAsync(Context, First, 3, 30, current, Deadline, default);
+        Assert.Same(replacement, current);
+        Assert.Null(result);
+        source.Wait = null;
+        source.Indices = [0];
+        var fresh = Assert.Single((await book.SearchAsync(Context, First, 1, 1, current, Deadline, default))!);
+        Assert.Equal(original.MinorUnits, fresh.MinorUnits);
+        Assert.NotEqual(original.QuoteId, fresh.QuoteId);
+        Assert.NotNull(await book.CheckAsync(Context, selected, current, Claim(fresh), default));
+        Assert.Null(await book.CheckAsync(Context, selected, terms, Claim(original), default));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TariffSuspensionAtFinalClockSampleCannotLeakAPrice(bool recheck)
+    {
+        var terms = Terms();
+        var book = Book(terms);
+        var view = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
+        var changeAt = clock.Now.AddSeconds(3);
+        clock.Step = TimeSpan.FromSeconds(1);
+        bool applied = false;
+        clock.OnSample = instant =>
+        {
+            if (instant == changeAt)
+                applied = book.TryPublishTariff(terms.Scope.Tariff, 1, null);
+        };
+        if (recheck)
+            Assert.Null(await book.CheckAsync(Context, First with { Start = view.Start }, terms, Claim(view), default));
+        else
+            Assert.Null(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
+        Assert.True(applied);
+    }
+
+    [Fact]
+    public async Task RepricingIsScopedAndSuspensionCannotReviveAnOldSelection()
+    {
+        var tenantB = Guid.NewGuid();
+        var venueB = Guid.NewGuid();
+        string Extra(Guid tenant, Guid venue) =>
+            Manifest[1..^1].Replace(Tenant.ToString(), tenant.ToString()).Replace(Venue.ToString(), venue.ToString());
+        Assert.Equal(ServiceReload.Applied, calendar.TryReload(
+            $"[{Extra(Tenant, Venue)},{Extra(tenantB, Venue)},{Extra(Tenant, venueB)}]"));
+        var initial = Terms();
+        var scope = initial.Scope.Tariff;
+        // The same version ID is valid in a different club, venue or plan.
+        ServicePriceTerms Clone(TariffScope key) => initial with
+        {
+            Scope = new(key, Account),
+            Version = TariffVersion.Create(key, initial.Version.Id, "XXX", initial.Version.Rates)!
+        };
+        var alternatives = new[]
+        {
+            Clone(scope with { TenantId = tenantB }), Clone(scope with { VenueId = venueB }),
+            Clone(scope with { PlanId = Guid.NewGuid() })
+        };
+        var book = Book([initial, .. alternatives]);
+        source.Indices = [0];
+        var controls = new List<(VerifiedVenueCalendarContext Who, BookingSelectionRequest What,
+            ServicePriceTerms Terms, ServiceStartView View)>();
+        foreach (var terms in alternatives.Prepend(initial))
+        {
+            var key = terms.Scope.Tariff;
+            var who = Context with { Session = Context.Session with { Scope = new(key.TenantId, Account) } };
+            var what = First with { Venue = key.VenueId };
+            var view = Assert.Single((await book.SearchAsync(who, what, 1, 1, terms, Deadline, default))!);
+            controls.Add((who, what with { Start = view.Start }, terms, view));
+        }
+
+        Assert.False(book.TryPublishTariff(scope, 1, alternatives[0].Version));
+        Assert.False(book.TryPublishTariff(scope, 2, null));
+        Assert.False(book.TryPublishTariff(scope with { PlanId = Guid.NewGuid() }, 1, null));
+        Assert.NotNull(await book.CheckAsync(Context, controls[0].What, initial, Claim(controls[0].View), default));
+        Assert.True(book.TryPublishTariff(scope, 1, null));
+        Assert.Null(await book.SearchAsync(Context, First, 1, 1, initial, Deadline, default));
+        Assert.False(book.TryPublishTariff(scope, 2, null));
+        Assert.False(book.TryPublishTariff(scope, 2, initial.Version));
+        var next = initial with { Version = TariffVersion.Create(scope, Guid.NewGuid(), "XXX", initial.Version.Rates)! };
+        Assert.True(book.TryPublishTariff(scope, 2, next.Version));
+        Assert.Null(await book.CheckAsync(Context, controls[0].What, next, Claim(controls[0].View), default));
+        Assert.NotNull(await book.SearchAsync(Context, First, 1, 1, next, Deadline, default));
+        foreach (var (who, what, terms, view) in controls.Skip(1))
+            Assert.Equal(view.QuoteId, (await book.CheckAsync(who, what, terms, Claim(view), default))?.Price.Id);
+    }
+
+    [Fact]
+    public async Task ReusedIdsAndUnpublishedPlansDoNotReachAvailability()
+    {
+        var terms = Terms();
+        var book = Book(terms);
+        var key = terms.Scope.Tariff;
+        var id = terms.Version.Id;
+        var changed = TariffVersion.Create(key, id, "XXX",
+            [.. terms.Version.Rates, new(new(Start.AddDays(1), Start.AddDays(2)), 1234)])!;
+        Assert.False(book.TryPublishTariff(key, 1, changed));
+        foreach (var candidate in new[] { terms with { Version = changed }, Terms(),
+                     terms with { Version = TariffVersion.Create(key, id, "YYY", terms.Version.Rates)! } })
+            Assert.Null(await book.SearchAsync(Context, First, 3, 30, candidate, Deadline, default));
+        Assert.Equal(0, source.Searches);
+        var equivalent = terms with { Version = TariffVersion.Create(key, id, "XXX", terms.Version.Rates)! };
+        Assert.NotNull(await book.SearchAsync(Context, First, 3, 30, equivalent, Deadline, default));
+        Assert.Equal(1, source.Searches);
+    }
+
+    [Fact]
+    public async Task OnlyOneConcurrentPublisherCanReplaceAPlan()
+    {
+        var terms = Terms();
+        var book = Book(terms);
+        var scope = terms.Scope.Tariff;
+        var versions = Enumerable.Range(1, 8).Select(i =>
+            TariffVersion.Create(scope, Guid.NewGuid(), "XXX", [new(new(Start, Start.AddHours(2)), 1200 + i)])!)
+            .ToArray();
+        var updates = await Task.WhenAll(versions.Select(version =>
+            Task.Run(() => book.TryPublishTariff(scope, 1, version))));
+        Assert.Single(updates, ok => ok);
+        source.Indices = [0];
+        for (int i = 0; i < versions.Length; i++)
+        {
+            var page = await book.SearchAsync(Context, First, 1, 1, terms with { Version = versions[i] },
+                Deadline, default);
+            if (updates[i])
+                Assert.Equal(1101 + i, Assert.Single(page!).MinorUnits);
+            else
+                Assert.Null(page);
+        }
+        Assert.Equal(1, source.Searches);
+        Assert.True(book.TryPublishTariff(scope, 2, versions[Array.IndexOf(updates, false)]));
+    }
+
     [Fact]
     public async Task ParallelReadersCannotPublishMoreThanTheAccountLimit()
     {
-        var book = Book();
         var terms = Terms();
+        var book = Book(terms);
         source.Indices = [0, 1, 2];
         var replies = await Task.WhenAll(Enumerable.Range(0, 140).Select(_ => Task.Run(async () =>
             await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))));
         var accepted = replies.OfType<ServiceStartView[]>().ToArray();
         Assert.Equal(128, accepted.Length);
         Assert.Equal(384, accepted.SelectMany(a => a).Select(v => v.QuoteId).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task ReclaimOnlySupersededPricesAtClubAndProcessLimits()
+    {
+        var clubs = new[] { Tenant, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        var users = new[] { Account, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        var manifests = clubs.Select(id => Manifest.Replace(Tenant.ToString(), id.ToString())).ToArray();
+        string History() => "[" + string.Join(",", manifests.Select(m => m[1..^1])) + "]";
+        Assert.Equal(ServiceReload.Applied, calendar.TryReload(History()));
+        VerifiedVenueCalendarContext Who(int club, int user) => Context with
+        {
+            Session = Context.Session with { Scope = new(clubs[club], users[user]) }
+        };
+        var prices = clubs.Select(c => Terms(minutes: 150, tenant: c)).ToArray();
+        var book = Book(prices);
+        ServicePriceTerms Price(int club, int user) => prices[club] with
+        {
+            Scope = prices[club].Scope with { SubjectId = users[user] }
+        };
+        ValueTask<ServiceStartView[]?> Search(int club, int user) =>
+            book.SearchAsync(Who(club, user), First, 64, 1, Price(club, user), Deadline, default);
+        ValueTask<ServicePriceOffer?> Check(int club, int user, ServiceStartView v) =>
+            book.CheckAsync(Who(club, user), First with { Start = v.Start }, Price(club, user), Claim(v), default);
+
+        var controls = new List<(int Club, int User, ServiceStartView View)>();
+        for (int c = 0; c < 4; c++)
+        {
+            source.Indices = Enumerable.Range(0, 64).ToArray();
+            for (int page = 0; page < 15; page++)
+            {
+                var issued = await Search(c, page % 4);
+                Assert.NotNull(issued);
+                Assert.Equal(64, issued.Length);
+                controls.Add((c, page % 4, issued[^1]));
+            }
+            source.Indices = Enumerable.Range(0, 63).ToArray();
+            Assert.Equal(63, (await Search(c, 3))!.Length);
+            // 1023 in this club, 4095 in the process for the final club.
+            source.Indices = [0, 1];
+            Assert.Null(await Search(c, 0));
+            source.Indices = [0];
+            var last = Assert.Single((await Search(c, 0))!);
+            controls.Add((c, 0, last));
+            Assert.Null(await Search(c, 0));
+        }
+
+        Assert.Null(await Search(4, 0)); // Empty club cannot displace any live prices.
+        foreach (var (c, u, v) in controls)
+            Assert.Equal(v.QuoteId, (await Check(c, u, v))?.Price.Id);
+
+        manifests[0] = manifests[0].Replace("Revision\":1", "Revision\":2");
+        Assert.Equal(ServiceReload.Applied, calendar.TryReload(History()));
+        source.Indices = Enumerable.Range(0, 64).ToArray();
+        var pages = await Task.WhenAll(Enumerable.Range(0, 20).Select(i =>
+            Task.Run(async () => await Search(4, i % 4))));
+        var accepted = pages.OfType<ServiceStartView[]>().ToArray();
+        Assert.Equal(16, accepted.Length);
+        Assert.All(accepted, page => Assert.Equal(64, page.Length));
+        Assert.Equal(1024, accepted.SelectMany(page => page).Select(v => v.QuoteId).Distinct().Count());
+        for (int i = 0; i < pages.Length; i++)
+            if (pages[i] is { } page)
+                Assert.Equal(page[0].QuoteId, (await Check(4, i % 4, page[0]))?.Price.Id);
+        foreach (var (c, u, v) in controls)
+            if (c == 0)
+                Assert.Null(await Check(c, u, v));
+            else
+                Assert.Equal(v.QuoteId, (await Check(c, u, v))?.Price.Id);
+        source.Indices = [0];
+        Assert.Null(await Search(0, 0));
     }
 }

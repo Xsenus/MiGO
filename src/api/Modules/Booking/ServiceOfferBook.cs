@@ -10,7 +10,7 @@ internal readonly record struct ServiceStartView(Guid QuoteId, string Zone, Date
 // Short-lived, process-local offers for the internal operator flow. Losing this book requires
 // a new search and explicit selection, never a replacement quote or an implicit confirmation.
 internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceStartReader starts,
-    IBookingAvailability availability, TimeProvider clock)
+    IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffVersion> initialTariffs)
 {
     private const int MaxOffers = 4096;
     private const int MaxPerTenant = 1024;
@@ -20,6 +20,49 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
     private readonly Lock gate = new();
     private readonly ServicePriceOffer.StartReader issuer = new(calendar, starts, clock);
     private readonly ServicePriceOffer.Reader verifier = new(calendar, availability, clock);
+
+    // Server configuration only. A scope is provisioned at startup, never by a search.
+    // Versions are immutable and may not be recycled even after a plan was suspended.
+    private sealed class Plan(TariffVersion initial)
+    {
+        internal TariffVersion? Active = initial;
+        internal long Revision = 1;
+        internal readonly HashSet<Guid> Seen = [initial.Id];
+    }
+
+    private readonly Dictionary<TariffScope, Plan> tariffs = initialTariffs.ToDictionary(v => v.Scope, v => new Plan(v));
+
+    internal bool TryPublishTariff(TariffScope scope, long expectedRevision, TariffVersion? next)
+    {
+        lock (gate)
+        {
+            if (!tariffs.TryGetValue(scope, out var plan) || expectedRevision != plan.Revision ||
+                plan.Revision == long.MaxValue)
+                return false;
+            if (next is null)
+            {
+                if (plan.Active is null)
+                    return false;
+            }
+            else if (next.Scope != scope || !plan.Seen.Add(next.Id))
+                return false;
+
+            plan.Active = next;
+            plan.Revision++;
+            // All operators share this plan. No other plan in the venue loses capacity.
+            foreach (var (key, stored) in offers)
+                if (stored.Offer.Price.Scope.Tariff == scope)
+                    offers.Remove(key);
+            return true;
+        }
+    }
+
+    // Called under gate. An independently loaded copy must describe the entire published plan.
+    private bool CurrentTariff(ServicePriceTerms? terms) =>
+        terms?.Version is { } version && tariffs.TryGetValue(terms.Scope.Tariff, out var plan) &&
+        plan.Active is { } active && (ReferenceEquals(active, version) ||
+            active.Id == version.Id && active.Scope == version.Scope && active.Currency == version.Currency &&
+            active.Rates.SequenceEqual(version.Rates));
 
     internal async ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,
@@ -31,6 +74,9 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
         // Keep the publication even for an empty answer, where no individual offer carries it.
         if (Publication() is not long expected)
             return null;
+        lock (gate)
+            if (!CurrentTariff(terms))
+                return null;
         var page = await issuer.IssueAsync(context, first, count, stepMinutes, terms, expiresAt, ct);
         if (page is null)
             return null;
@@ -56,7 +102,8 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
             }
             var keys = views.Select(view => new Key(context, first.Venue, view.QuoteId)).ToArray();
             ct.ThrowIfCancellationRequested();
-            if (keys.Distinct().Count() != keys.Length || keys.Any(offers.ContainsKey) || Publication() != expected)
+            if (keys.Distinct().Count() != keys.Length || keys.Any(offers.ContainsKey) ||
+                !CurrentTariff(terms) || Publication() != expected)
                 return null;
             for (int i = 0; i < keys.Length; i++)
                 offers.Add(keys[i], page[i]);
@@ -73,7 +120,7 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
         lock (gate)
         {
             Expire(clock.GetUtcNow());
-            if (!offers.TryGetValue(key, out stored))
+            if (!offers.TryGetValue(key, out stored) || !CurrentTariff(current))
                 return null;
         }
         if (!claim.Window.Start.EqualsExact(stored.Slot.Start) || !claim.Window.End.EqualsExact(stored.Slot.End))
@@ -86,6 +133,7 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
             ct.ThrowIfCancellationRequested();
             var now = clock.GetUtcNow();
             ct.ThrowIfCancellationRequested();
+            // A tariff publication removes affected entries under this same lock, even at equal totals.
             return now >= result.Price.IssuedAt && now < result.Price.ExpiresAt &&
                 offers.TryGetValue(key, out var active) && ReferenceEquals(stored, active) &&
                 Published(key, result) ? result : null;

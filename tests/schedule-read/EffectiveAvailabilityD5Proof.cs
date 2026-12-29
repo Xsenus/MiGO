@@ -128,7 +128,7 @@ internal static class EffectiveAvailabilityD5Proof
             }
             Require(await LatestAsync(observe, siteA1, ct) == 2, "New service publication missing.");
             await services.CheckLaggingAsync(a, ct);
-            await services.CheckPublishedAfternoonsAsync(selected.A, selected.B, ct);
+            var fresh = await services.CheckPublishedAfternoonsAsync(selected.A, selected.B, ct);
             Require(services.Reload() == ServiceReload.Unchanged &&
                 await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible &&
                 await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Unavailable &&
@@ -139,6 +139,20 @@ internal static class EffectiveAvailabilityD5Proof
                 "free and busy hidden, current price accepted, B unchanged.");
             Console.WriteLine("D5 service reload: confirmation held its edition, same-process update accepted after commit, " +
                 "stale read suppressed, current A and unchanged B eligible.");
+
+            stage="D5 tariff changed during a selection";
+            await using (var barrier = await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher, barrier, A, ct);
+                var checking = fresh.CheckAsync(ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, checking, ct);
+                var revised = fresh.ReplaceRates();
+                await barrier.RollbackAsync(ct);
+                Require(await checking is null, "A waiting selection survived a change in tariff.");
+                await fresh.CheckNewPriceAsync(revised, selected.B, ct);
+            }
+            Require(await AuditedSnapshotAsync(observe, ct) == onlyPair, "A tariff update affected the ledger.");
+            Console.WriteLine("D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged.");
 
             stage="перерыв/исключение/сутки/целая пара";
             var pauseEdge=At(Venue1,Resource1,siteA1.Start.AddHours(10),siteA1.Start.AddHours(10.5),"fixture-d5-pause",false);
