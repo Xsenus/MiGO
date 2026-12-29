@@ -224,6 +224,8 @@ class UpgradeTests(unittest.TestCase):
                     self.assertNotIn(verb, block)
                 self.assertIn(f"UPDATE club.installation SET format={version} ".encode(), block)
                 self.assertIn(b"LEFT JOIN LATERAL", block)
+                self.assertIn(b"diagnosis.reason IS NULL, e.provider\n", block)
+                self.assertNotIn(b"provider text, reason text)", block)
                 for alias in (b"r", b"p"):
                     self.assertIn(b"q.version)=(t,v,e.id," + alias + b".version-1)", block)
 

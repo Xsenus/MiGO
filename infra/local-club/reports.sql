@@ -37,7 +37,7 @@ $$;
 -- Compare actual state against the receipt of the latest transition and the payment event.
 -- A receipt is internal command evidence. It is never a fiscal receipt.
 CREATE FUNCTION club.reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
-RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text)
+RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text, matched boolean, provider text, reason text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     -- Bound the page before touching receipts or orders. Scope checks stay inside the same statement.
     WITH entries AS MATERIALIZED (
@@ -51,23 +51,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         CASE WHEN e.payment='requested' AND e.status='cancelled' AND ack.version=e.version
             AND ack.customer=e.customer AND ack.amount=e.price AND ack.currency='RUB' AND ack.provider=e.provider
             THEN 'refunded' ELSE e.payment END,
-        coalesce(history.last_matches
-            AND CASE e.status
-                WHEN 'cancelled' THEN history.last_action='cancel' AND e.payment IN ('unpaid','review','requested')
-                WHEN 'attended' THEN history.last_action='attend' AND e.payment IN ('unpaid','paid')
-                WHEN 'confirmed' THEN (history.last_action='book' AND e.payment='unpaid' AND e.version=1)
-                    OR (history.last_action='move' AND e.payment IN ('unpaid','paid'))
-                    OR (history.last_action='pay' AND e.payment='paid')
-                ELSE false END
-            AND (ack.entry_id IS NULL OR (e.payment='requested' AND e.status='cancelled'
-                AND ack.customer=e.customer AND ack.version=e.version AND ack.amount=e.price AND ack.currency='RUB' AND ack.provider=e.provider))
-            AND history.events=e.version AND history.first_version=1 AND history.last_version=e.version
-            AND CASE WHEN e.payment='unpaid' THEN history.payments=0 AND (o.entry_id IS NULL OR o.no_charge)
-                ELSE history.payments=1 AND history.valid_payments=1 AND o.verified
-                    AND o.returned=CASE WHEN ack.entry_id IS NOT NULL THEN e.price ELSE 0 END
-                    AND (o.customer,o.request_id,o.revision,o.provider,o.amount)=
-                        (e.customer,history.paid_request,history.paid_version,e.provider,e.price)
-                END, false), e.provider
+        diagnosis.reason IS NULL, e.provider, diagnosis.reason
     FROM entries e
     -- An aggregate without GROUP BY always yields one row, even when all receipts are missing.
     -- Keep it keyed: a materialized history joined by nested loop scanned the whole page per booking.
@@ -120,6 +104,35 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
         WHERE (p.tenant,p.venue,p.kind,p.entry_id,p.item_id)=(t,v,'booking',e.id,e.id)
         LIMIT 1
     ) o ON true
+    -- One deterministic cause per row. Unknown evidence must not pass a check.
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN (history.events=e.version AND history.first_version=1 AND history.last_version=e.version)
+                IS NOT TRUE THEN 'receipt_history'
+            WHEN history.last_matches IS NOT TRUE THEN 'latest_receipt'
+            WHEN (CASE e.status
+                WHEN 'cancelled' THEN history.last_action='cancel' AND e.payment IN ('unpaid','review','requested')
+                WHEN 'attended' THEN history.last_action='attend' AND e.payment IN ('unpaid','paid')
+                WHEN 'confirmed' THEN (history.last_action='book' AND e.payment='unpaid' AND e.version=1)
+                    OR (history.last_action='move' AND e.payment IN ('unpaid','paid'))
+                    OR (history.last_action='pay' AND e.payment='paid')
+                ELSE false END) IS NOT TRUE THEN 'transition'
+            WHEN ack.entry_id IS NOT NULL AND (e.payment='requested' AND e.status='cancelled'
+                AND ack.customer=e.customer AND ack.version=e.version AND ack.amount=e.price
+                AND ack.currency='RUB' AND ack.provider=e.provider) IS NOT TRUE THEN 'refund_ack'
+            WHEN e.payment='unpaid' THEN CASE
+                WHEN (history.payments=0 AND (o.entry_id IS NULL OR o.no_charge)) IS NOT TRUE
+                    THEN 'unexpected_charge' END
+            WHEN history.payments<>1 OR history.valid_payments<>1 THEN 'payment_receipt'
+            WHEN o.entry_id IS NULL THEN 'missing_order'
+            WHEN ((o.customer,o.request_id,o.revision,o.provider,o.amount)=
+                (e.customer,history.paid_request,history.paid_version,e.provider,e.price)) IS NOT TRUE THEN 'order_details'
+            WHEN o.verified IS NOT TRUE THEN 'payment_evidence'
+            WHEN (o.returned=CASE WHEN ack.entry_id IS NOT NULL THEN e.price ELSE 0 END) IS NOT TRUE
+                THEN 'refund_balance'
+        END AS reason
+        OFFSET 0
+    ) diagnosis
     ORDER BY e.starts,e.id
 $$;
 ALTER FUNCTION club.court_hours(int,int,timestamptz,timestamptz) OWNER TO club_reports;

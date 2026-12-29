@@ -105,6 +105,7 @@ def check_people(port, secret):
     slot = dict(date=day, start="13:00", court=2, coach=True)
     send(**change("finance"))
     send("/report", expected=(403,), actor="finance", date=day)
+    send("/report", expected=(403,), actor="finance", date=day, discrepanciesOnly=True)
     send(**change("finance", True))
     send(**change("coach"))
     api.denied("coach")

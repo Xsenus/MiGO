@@ -136,7 +136,7 @@ GRANT SELECT(tenant,venue,game_id,seat_id,customer,amount,release_revision) ON c
 
 CREATE FUNCTION club.seat_reconciliation(t int, v int, first_slot timestamptz, until_slot timestamptz)
 RETURNS TABLE(ref bigint, slot timestamptz, amount bigint, state text, payment_state text,
-              matched boolean, provider text, seat_no bigint)
+              matched boolean, provider text, seat_no bigint, reason text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     WITH games AS (
         SELECT e.number,g.id,g.starts,g.roster,e.status FROM club.game g JOIN club.entry e
@@ -175,20 +175,31 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
                AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount) THEN 'refunded'
              WHEN h.request_amount IS NOT NULL THEN 'requested'
              WHEN h.amount>0 THEN 'paid' ELSE 'unpaid' END,
-        coalesce(h.item IS NOT NULL AND h.amount IS NOT NULL
-            AND (h.amount=0 OR (o.verified AND o.returned=CASE WHEN h.settled THEN h.amount ELSE 0 END
-                AND (o.customer,o.request_id,o.revision,o.provider,o.amount)=(h.actor,h.request_id,h.revision,h.provider,h.amount)))
-            AND h.item @> jsonb_build_object('Amount',h.amount,'Actor',h.actor)
-            AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount)
-            AND (g.status='cancelled')=(g.roster->>'Phase'='cancelled')
-            AND CASE h.item->>'State'
+        diagnosis.reason IS NULL, h.provider,
+        row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id), diagnosis.reason
+    FROM games g JOIN history h ON g.id=h.game_id
+    LEFT JOIN evidence o ON o.entry_id=g.id AND o.item_id=h.seat_id
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN h.item IS NULL THEN 'seat_roster'
+            WHEN h.amount IS NULL THEN 'seat_log'
+            WHEN (h.item @> jsonb_build_object('Amount',h.amount,'Actor',h.actor)
+                AND g.roster->'Terms' @> jsonb_build_object('Fee',h.amount)) IS NOT TRUE THEN 'seat_details'
+            WHEN ((g.status='cancelled')=(g.roster->>'Phase'='cancelled')) IS NOT TRUE THEN 'game_phase'
+            WHEN (CASE h.item->>'State'
                 WHEN 'confirmed' THEN g.status='confirmed' AND h.request_amount IS NULL
                 WHEN 'cancelled' THEN h.amount=0 AND h.request_amount IS NULL
                 WHEN 'refund_requested' THEN h.released AND h.amount>0 AND h.request_amount=h.amount AND h.customer=h.actor
-                ELSE false END, false),
-        h.provider, row_number() OVER (PARTITION BY g.id ORDER BY h.idx NULLS LAST,h.seat_id)
-    FROM games g JOIN history h ON g.id=h.game_id
-    LEFT JOIN evidence o ON o.entry_id=g.id AND o.item_id=h.seat_id
+                ELSE false END) IS NOT TRUE THEN 'seat_release'
+            WHEN h.amount=0 THEN NULL
+            WHEN o.entry_id IS NULL THEN 'missing_order'
+            WHEN ((o.customer,o.request_id,o.revision,o.provider,o.amount)=
+                (h.actor,h.request_id,h.revision,h.provider,h.amount)) IS NOT TRUE THEN 'order_details'
+            WHEN o.verified IS NOT TRUE THEN 'payment_evidence'
+            WHEN (o.returned=CASE WHEN h.settled THEN h.amount ELSE 0 END) IS NOT TRUE THEN 'refund_balance'
+        END AS reason
+        OFFSET 0
+    ) diagnosis
     ORDER BY g.starts,g.number,7 LIMIT 501
 $$;
 ALTER FUNCTION club.seat_reconciliation(int,int,timestamptz,timestamptz) OWNER TO club_reports;

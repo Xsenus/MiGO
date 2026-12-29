@@ -14,13 +14,13 @@ from check_coach_statement import offline
 from check_coach_upgrade import original, run
 from check_local_club import Club, command, find, require
 from club_state import reopen
-from upgrade_local_club import FinanceCopyRefused, upgrade
+from upgrade_local_club import FinanceCopyRefused, finance_definition, upgrade
 
 
-def evidence(folder, clean):
+def evidence(folder, clean, extra=()):
     # Compare every field, including private replay keys, without printing any row.
     tables = ("entry", "receipt", "payment_order", "payment_event", "refund_ack", "tariff_log",
-              "coach_calendar", "staff_assignment", "staff_identity", "coach_policy", "coach_accrual")
+              "coach_calendar", "staff_assignment", "staff_identity", "coach_policy", "coach_accrual") + extra
     statements = [f"""SELECT encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text,
                           '[]'),'UTF8')),'hex') AS digest FROM club.{table} t;""" for table in tables]
     sql = "BEGIN READ ONLY;\nSET LOCAL TIME ZONE 'UTC';\n" + "\n".join(statements) + "\nCOMMIT;"
@@ -74,6 +74,12 @@ def verify(folder, clean, own, other, *, cancel=False, mismatch=False):
                 require(f'{row["number"]};{own["day"]};{booking["start"]};{booking["price"]};'
                         f'{status};{label};{match};Не выпускался;Симулятор клуба' in csv, "CSV changed")
             require(result["total"]["discrepancies"] == int(mismatch), "Wrong discrepancy count")
+            if cancel:  # Updated API against a saved seven-column report.
+                details = post("/report", dict(request, discrepanciesOnly=True), finance)
+                require(details["total"] == dict(checkedRows=2, discrepancies=int(mismatch),
+                        byReason={"unclassified": 1} if mismatch else {}), "Guessed cause for a legacy club")
+                require([r["number"] for r in details["rows"]] == ([moved["number"]] if mismatch else []),
+                        "Legacy details lost the original discrepancy")
 
         report(False)
         if cancel:
@@ -131,10 +137,7 @@ def negative(clean, source, own, other):
         # pair is either mixed or already current. Neither should be eligible.
         partial = base / "partial"
         shutil.copytree(source, partial)
-        sql = (launcher.ROOT / "infra/local-club/reports.sql").read_text(encoding="utf-8")
-        name = "FUNCTION club.reconciliation("
-        definition = sql.split("CREATE " + name)[1].split("$$;")[0]
-        offline(partial, clean, ("CREATE OR REPLACE " + name + definition + "$$;").encode("utf-8"))
+        offline(partial, clean, finance_definition("reports.sql", "reconciliation").encode("utf-8"))
         refuse(partial, version)
         drift = base / "drift"
         shutil.copytree(source, drift)

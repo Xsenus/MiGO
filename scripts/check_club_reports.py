@@ -21,6 +21,10 @@ def read_report(api, actor, expected=200, **options):
             if expected == 413:
                 require(data == {"error": "limit"}, "Wrong overflow response")
             return
+        if options.get("discrepanciesOnly"):
+            require(set(data) == {"actor", "date", "days", "total", "rows"} and data["actor"] == "finance",
+                    "Unexpected discrepancy fields")
+            return data
         exported = list(csv.reader(StringIO(data["csv"]), delimiter=";"))
         require(len(exported) == len(data["rows"]) + 1 and all(len(r) == len(exported[0]) for r in exported),
                 "CSV and on-screen report disagree")
@@ -42,6 +46,10 @@ def check_reports(api, day, cancelled, replacement):
 
     for actor in ("player", "guest", "coach", "admin", "unknown"):
         read(actor, 403)
+    for actor in ("owner", "admin", "player", "guest", "coach", "unknown"):
+        read_report(api, actor, 403, discrepanciesOnly=True)
+    for invalid in (dict(tenant=2), dict(venue=2), dict(date="2001-01-01"), dict(action="close")):
+        read_report(api, "finance", 400, discrepanciesOnly=True, **invalid)
     for actor in ("owner", "finance"):
         read(actor, 400, tenant=2)
         read(actor, 400, date="2001-01-01")
@@ -63,6 +71,9 @@ def check_reports(api, day, cancelled, replacement):
     require(week["total"]["capacity"] == 252 and len(week["rows"]) == 21, "Seven-day capacity")
     empty, _ = read("finance", date=week["days"][-1])
     require(not empty["rows"] and not any(empty["total"].values()), "Nonempty report for unused day")
+    details = read_report(api, "finance", discrepanciesOnly=True, date=day)
+    require(details == dict(actor="finance", date=day, days=week["days"], rows=[],
+                            total=dict(checkedRows=3, discrepancies=0, byReason={})), "Unexpected reasons")
     print("LocalClub reports: RLS profiles, court capacity, refund, replacement, CSV and empty periods OK.")
 
 
@@ -109,6 +120,9 @@ def check_report_limit(port, key):
                                   "Совпадает", "Не выпускался", "Симулятор клуба" if charged else ""],
                     "JSON and CSV row disagree at the combined limit")
         require(sum(r["price"] for r in rows if r["payment"] == "paid") == paid, "Wrong individual payments")
+        details = read_report(api, "finance", discrepanciesOnly=True, **filters)
+        require(not details["rows"] and details["total"] == dict(checkedRows=len(rows), discrepancies=0, byReason={}),
+                "Wrong discrepancy limit")
         return rows
 
     initial = verify(250, 249, 0)
@@ -129,6 +143,7 @@ def check_report_limit(port, key):
     for _ in range(2):
         play("guest", second)
         read_report(api, "finance", 413)
+        read_report(api, "finance", 413, discrepanciesOnly=True)
     read_report(api, "guest", 403)
     read_report(api, "finance", 400, tenant=2)
     combined = verify(250, 0, 0, date=booking_day) + verify(0, 251, 2, date=seat_day)

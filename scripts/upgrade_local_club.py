@@ -116,19 +116,30 @@ def statement_upgrade():
     return sql.replace("@projection@", sha256(body.encode("utf-8")).hexdigest())
 
 
+def finance_definition(filename, name):
+    source = (SQL / filename).read_text(encoding="utf-8")
+    start = "CREATE FUNCTION club." + name + "("
+    if source.count(start) != 1:
+        raise ValueError("Missing finance function")
+    # Stop before any ownership or grant statements. CREATE OR REPLACE cannot
+    # change the return type of the original seven-column report. Omit only the
+    # extra output, retaining the same predicate for matched as new clubs.
+    definition, end, _ = source.split(start)[1].partition("$$;")
+    if not end or definition.count("$$") != 1:
+        raise ValueError("Invalid finance function")
+    if name == "reconciliation":
+        for expanded, original in (("provider text, reason text)", "provider text)"),
+                                   ("e.provider, diagnosis.reason\n", "e.provider\n")):
+            if definition.count(expanded) != 1:
+                raise ValueError("Unexpected finance projection")
+            definition = definition.replace(expanded, original)
+    return "CREATE OR REPLACE FUNCTION club." + name + "(" + definition + end
+
+
 def finance_upgrade():
     sql = (SQL / "upgrade-finance.sql").read_text(encoding="utf-8")
     for filename, name in (("reports.sql", "reconciliation"), ("notices.sql", "simulate_refunds")):
-        source = (SQL / filename).read_text(encoding="utf-8")
-        start = "CREATE FUNCTION club." + name + "("
-        if source.count(start) != 1:
-            raise ValueError("Missing finance function")
-        # Use the same SQL as a fresh club. Stop before any ownership or grant
-        # statements. Single-user input below omits all blank lines.
-        definition, end, _ = source.split(start)[1].partition("$$;")
-        if not end or definition.count("$$") != 1:
-            raise ValueError("Invalid finance function")
-        ddl = "CREATE OR REPLACE FUNCTION club." + name + "(" + definition + end
+        ddl = finance_definition(filename, name)
         body = "\n".join(line for line in ddl.splitlines() if line.strip()).split("$$")[1]
         sql = sql.replace("-- include " + name + ".sql", ddl)
         sql = sql.replace("@" + name + "@", sha256(body.encode("utf-8")).hexdigest())

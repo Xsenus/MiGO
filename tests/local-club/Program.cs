@@ -658,24 +658,26 @@ await using (var c = await pool.OpenConnectionAsync())
     const string statements = " FROM club.seat_reconciliation(1,1,'2001-01-01 10:00Z','2001-01-01 11:00Z')";
     await Run(c,"SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'");
     await Check(c,"SELECT count(*)::int" + statements,1);
-    await Check(c,"SELECT matched AND payment_state='requested' AND amount=500" + statements,true);
+    await Check(c,"SELECT matched AND reason IS NULL AND payment_state='requested' AND amount=500" + statements,true);
     await using (var swap = await init.BeginTransactionAsync())
     {
         await Run(init,"""
             SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
             UPDATE club.play_log SET request_id=gen_random_uuid() WHERE tenant=1 AND venue=1 AND action='join';
             """);
-        await Check(init,"SELECT NOT matched" + statements,true);
+        await Check(init,"SELECT NOT matched AND reason='order_details'" + statements,true);
+        await Run(init,"UPDATE club.game SET roster=roster-'Phase' WHERE tenant=1 AND venue=1");
+        await Check(init,"SELECT NOT matched AND reason='game_phase'" + statements,true);
         await swap.RollbackAsync();
     }
     await Check(c,"SELECT count(*)::int" + statements.Replace("(1,1,", "(2,1,"),0);
     await Check(c,"SELECT count(*)::int" + statements.Replace("(1,1,", "(1,2,"),0);
     await Run(init,"UPDATE club.game_refund SET amount=499 WHERE tenant=1 AND venue=1");
-    await Check(c,"SELECT matched" + statements,false);
+    await Check(c,"SELECT NOT matched AND reason='seat_release'" + statements,true);
     await Run(init,"DELETE FROM club.game_refund WHERE tenant=1 AND venue=1");
-    await Check(c,"SELECT matched" + statements,false);
+    await Check(c,"SELECT NOT matched AND reason='seat_release'" + statements,true);
     await Run(init,"DELETE FROM club.play_log WHERE tenant=1 AND venue=1");
-    await Check(c,"SELECT matched" + statements,false);
+    await Check(c,"SELECT NOT matched AND reason='seat_log'" + statements,true);
     await Run(c,"SET LOCAL club.actor='owner'");
     await Check(c,"SELECT count(*)::int" + statements,0);
     await Run(c,"SET LOCAL club.actor='player'");
@@ -692,15 +694,17 @@ await Run(init,clearSeats);
 await Probe(1,1,"admin",1);
 await Probe(1,1,"owner",0,insert,"42501",report:true);
 await Probe(1,1,"finance",0,insert,"42501",report:true);
-async Task VerifyReconciliation(bool expected)
+async Task VerifyReconciliation(string expected = "")
 {
     await using var c = await pool.OpenConnectionAsync();
     await using var tx = await c.BeginTransactionAsync();
     await Run(c, "SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'");
-    await Check(c, "SELECT matched FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",expected);
+    const string source = " FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')";
+    await Check(c, "SELECT matched AND reason IS NULL OR NOT matched AND reason IS NOT NULL" + source,true);
+    await Check(c, "SELECT coalesce(reason,'')" + source,expected);
     await tx.RollbackAsync();
 }
-await VerifyReconciliation(true);
+await VerifyReconciliation();
 // Corrupt the disposable fixture as its owner. A matching latest snapshot alone is insufficient.
 await Run(init, """
     SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
@@ -709,27 +713,27 @@ await Run(init, """
     SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'pay',id,version,to_jsonb(e)
     FROM club.entry e WHERE tenant=1 AND venue=1;
     """);
-await VerifyReconciliation(true);
+await VerifyReconciliation();
 // A provider receipt must identify the original command, even when every monetary field matches.
 await using (var substitution = await init.BeginTransactionAsync())
 {
     await Run(init,"SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='finance'; UPDATE club.receipt SET request_id=gen_random_uuid() WHERE action='pay'");
-    await Check(init,"SELECT NOT matched FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",true);
+    await Check(init,"SELECT NOT matched AND reason='order_details' FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",true);
     await substitution.RollbackAsync();
 }
 await Run(init, """
     UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','"bad"') WHERE version=2;
     """);
-await VerifyReconciliation(false);
+await VerifyReconciliation("latest_receipt");
 await Run(init,"UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','120000') WHERE version=2");
-await VerifyReconciliation(true);
+await VerifyReconciliation();
 await Run(init, """
     UPDATE club.entry SET status='cancelled',version=3 WHERE tenant=1 AND venue=1;
     INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
     SELECT 1,1,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),'cancel',id,version,to_jsonb(e)
     FROM club.entry e WHERE tenant=1 AND venue=1;
     """);
-await VerifyReconciliation(false);
+await VerifyReconciliation("transition");
 await Probe(2,1,"owner",0);
 await Probe(1,2,"owner",0);
 await Probe(2,1,"finance",0);
@@ -838,9 +842,9 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
         """);
     await queue.SettleTestRefunds(ct);
     await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
-    await VerifyReconciliation(false);
+    await VerifyReconciliation("payment_receipt");
     await Run(init,"UPDATE club.receipt SET snapshot=jsonb_set(snapshot,'{price}','120000') WHERE action='pay'");
-    await VerifyReconciliation(true);
+    await VerifyReconciliation();
     // Identical ids in three scopes. Change one receipt at a time, keeping all other evidence intact.
     foreach (var action in new[] { "book", "pay", "cancel" })
     {
@@ -861,7 +865,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
             mutate.Parameters.AddWithValue(patch);
             mutate.Parameters.AddWithValue(action);
             if (await mutate.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Missing receipt");
-            await VerifyReconciliation(false);
+            await VerifyReconciliation(action=="cancel" ? "latest_receipt" : "payment_receipt");
             await queue.SettleTestRefunds(ct);
             await Check(init,"SELECT NOT EXISTS(SELECT FROM club.refund_ack) AND NOT EXISTS(SELECT FROM club.refund_part)",true);
             await using var restore = new NpgsqlCommand("""
@@ -870,7 +874,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
             restore.Parameters.AddWithValue(original);
             restore.Parameters.AddWithValue(action);
             if (await restore.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Lost receipt");
-            await VerifyReconciliation(true);
+            await VerifyReconciliation();
         }
     }
     // Legacy evidence above had no split. Test the same booking with a server price envelope.
@@ -880,7 +884,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
             'amounts',jsonb_build_object('currency','RUB','total',120000,'court',120000,'coach',null)))
         WHERE tenant=1 AND venue=1 AND action='book'
         """);
-    await VerifyReconciliation(true);
+    await VerifyReconciliation();
     foreach (var amounts in new[] {
         """{"court":119999,"coach":null}""", """{"court":119999,"coach":1}""",
         """{"court":"120000","coach":null}""", """{"court":120000,"coach":0}""",
@@ -893,7 +897,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
             """,init);
         mutate.Parameters.AddWithValue(amounts);
         if (await mutate.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Missing price");
-        await VerifyReconciliation(false);
+        await VerifyReconciliation("payment_receipt");
         await queue.SettleTestRefunds(ct);
         await Check(init,"SELECT NOT EXISTS(SELECT FROM club.refund_ack) AND NOT EXISTS(SELECT FROM club.refund_part)",true);
     }
@@ -902,21 +906,21 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
             jsonb_build_object('currency','RUB','total',120000,'court',120000,'coach',null))
         WHERE tenant=1 AND venue=1 AND action='book'
         """);
-    await VerifyReconciliation(true);
+    await VerifyReconciliation();
     Console.WriteLine("Payment origin: quote, actor, scope, paid version, amounts, legacy and refund guard OK.");
     // A chain with a gap must not settle, even if its payment and cancellation are intact.
     await Run(init,"UPDATE club.receipt SET version=4 WHERE tenant=1 AND venue=1 AND action='book'");
-    await VerifyReconciliation(false);
+    await VerifyReconciliation("receipt_history");
     await queue.SettleTestRefunds(ct);
     await Check(init,"SELECT count(*)::int FROM club.refund_ack",0);
     await Run(init,"UPDATE club.receipt SET version=1 WHERE tenant=1 AND venue=1 AND action='book'");
-    await VerifyReconciliation(true);
+    await VerifyReconciliation();
     // Each mutation is committed so the worker and reporting connection see exactly the same change.
     foreach (var field in new[] { "currency='USD'", "provider='tbank'", "merchant='club-1-2'",
                  "provider_payment=gen_random_uuid()", "amount=119999" })
     {
         await Run(init,$"UPDATE club.payment_event SET {field} WHERE tenant=1 AND venue=1");
-        await VerifyReconciliation(false);
+        await VerifyReconciliation("payment_evidence");
         await queue.SettleTestRefunds(ct);
         await Check(init,"SELECT NOT EXISTS(SELECT FROM club.refund_ack) AND NOT EXISTS(SELECT FROM club.refund_part)",true);
         await Run(init,"""
@@ -925,7 +929,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
             FROM club.payment_order o WHERE (ev.tenant,ev.venue,ev.order_id)=(o.tenant,o.venue,o.id)
               AND ev.tenant=1 AND ev.venue=1
             """);
-        await VerifyReconciliation(true);
+        await VerifyReconciliation();
     }
     // A concurrent reservation may hold the order. The worker must leave this item for a later pass.
     await using (var locked = await init.BeginTransactionAsync())
@@ -938,7 +942,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     await Task.WhenAll(queue.SettleTestRefunds(ct),queue.SettleTestRefunds(ct));
     await Check(init,"SELECT count(*)::int FROM club.refund_ack",1);
     await Check(init,"SELECT tenant=1 AND venue=1 AND amount=120000 AND provider='yookassa' FROM club.refund_ack",true);
-    await VerifyReconciliation(true);
+    await VerifyReconciliation();
     await using (var read = await pool.OpenConnectionAsync())
     {
         await using var tx = await read.BeginTransactionAsync();
@@ -955,11 +959,17 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     }
     await Check(init,"SELECT count(*)=1 AND bool_and(amount=120000 AND state='confirmed') FROM club.refund_part",true);
     await Run(init,"UPDATE club.refund_event SET amount=119999");
-    await VerifyReconciliation(false);
+    await VerifyReconciliation("payment_evidence");
     await Run(init,"UPDATE club.refund_event SET amount=120000");
-    await VerifyReconciliation(true);
+    await VerifyReconciliation();
+    await using (var missing = await init.BeginTransactionAsync())
+    {
+        await Run(init,"SET LOCAL club.actor='finance'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; DELETE FROM club.refund_ack");
+        await Check(init,"SELECT NOT matched AND reason='refund_balance' FROM club.reconciliation(1,1,'2001-01-01 09:00Z','2001-01-01 10:00Z')",true);
+        await missing.RollbackAsync();
+    }
     await Run(init,"UPDATE club.refund_ack SET amount=119999");
-    await VerifyReconciliation(false);
+    await VerifyReconciliation("refund_ack");
     await Run(init,resetPayments+"DELETE FROM club.refund_ack; DELETE FROM club.receipt; DELETE FROM club.entry; DELETE FROM club.outbox");
     Console.WriteLine("Local refund: payment amount, two clubs, branch isolation, concurrent ACK and discrepancy OK.");
     await Run(init,paidSeatFixture);
@@ -1034,7 +1044,7 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
         const string paid = " FROM club.seat_reconciliation(1,1,'2001-01-01 10:00Z','2001-01-01 11:00Z')";
         await Check(read,"SELECT matched AND payment_state='refunded' AND amount=500" + paid,true);
         await Run(init,"UPDATE club.play_log SET amount=499 WHERE action='join' AND tenant=1 AND venue=1");
-        await Check(read,"SELECT NOT matched AND payment_state<>'refunded'" + paid,true);
+        await Check(read,"SELECT NOT matched AND reason='seat_details' AND payment_state<>'refunded'" + paid,true);
         await tx.RollbackAsync();
     }
     await Check(init,"SELECT count(*)::int FROM club.outbox WHERE kind='refund_requested' AND tenant=1 AND venue=1",1);

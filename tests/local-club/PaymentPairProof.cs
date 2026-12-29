@@ -57,20 +57,21 @@ internal static class PaymentPairProof
             a.Reference==b.Reference) throw new InvalidOperationException("Expected two independent purchases");
 
         const string period = ",'2001-02-01 09:00Z','2001-02-01 10:00Z')";
-        async Task CheckRows(params long[] failures)
+        async Task CheckRows(string cause = "", params long[] failures)
         {
             await Execute("SET LOCAL ROLE club_runtime");
             await Require("wrong rows marked for review","""
                 SELECT count(*)=2 AND count(DISTINCT ref)=2 AND bool_and(ref IN ($2,$3))
                     AND bool_and(matched IS NOT DISTINCT FROM (ref<>ALL($1)))
+                    AND bool_and(reason IS NOT DISTINCT FROM CASE WHEN ref=ANY($1) THEN $4::text END)
                     AND count(*) FILTER(WHERE NOT matched)=cardinality($1) FROM club.reconciliation(1,1
-                """ + period,failures,a.Reference,b.Reference);
+                """ + period,failures,a.Reference,b.Reference,cause);
             foreach (var (tenant,venue) in new[] { (1,2),(2,1) })
             {
                 await Execute("SELECT set_config('club.tenant',$1,true),set_config('club.venue',$2,true)",
                     tenant.ToString(),venue.ToString());
                 await Require("foreign scope","SELECT count(*)=0 FROM club.reconciliation(1,1" + period);
-                await Require("neighbor changed","SELECT count(*)=2 AND count(*) FILTER(WHERE matched)=2 " +
+                await Require("neighbor changed","SELECT count(*)=2 AND count(*) FILTER(WHERE matched AND reason IS NULL)=2 " +
                     "FROM club.reconciliation($1,$2" + period,tenant,venue);
             }
             await Execute("RESET ROLE; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'");
@@ -78,6 +79,18 @@ internal static class PaymentPairProof
 
         await CheckRows();
         await tx.SaveAsync("original");
+        // A consistent unpaid move still disagrees with a confirmed charge.
+        await Execute("""
+            UPDATE club.entry SET payment='unpaid',provider=NULL WHERE tenant=1 AND venue=1 AND number=$1
+            """,a.Reference);
+        await Execute("""
+            UPDATE club.receipt r SET action='move',snapshot=to_jsonb(e) FROM club.entry e
+            WHERE (r.tenant,r.venue,r.entry_id,r.version)=(e.tenant,e.venue,e.id,e.version)
+              AND e.tenant=1 AND e.venue=1 AND e.number=$1
+            """,a.Reference);
+        await CheckRows("unexpected_charge",a.Reference);
+        await tx.RollbackAsync("original");
+
         // Both neighbors have the same entry IDs and prices. A missing local row must stay visible
         // as a discrepancy. Looking up a neighbor or dropping the purchase would mask it.
         await Execute("""
@@ -85,12 +98,12 @@ internal static class PaymentPairProof
             WHERE (r.tenant,r.venue,r.entry_id)=(e.tenant,e.venue,e.id)
               AND e.tenant=1 AND e.venue=1 AND e.number=$1
             """,a.Reference);
-        await CheckRows(a.Reference);
+        await CheckRows("receipt_history",a.Reference);
         await tx.RollbackAsync("original");
 
         await Execute("DELETE FROM club.payment_event WHERE tenant=1 AND venue=1 AND order_id=$1",b.Order);
         await Execute("DELETE FROM club.payment_order WHERE tenant=1 AND venue=1 AND id=$1",b.Order);
-        await CheckRows(b.Reference);
+        await CheckRows("missing_order",b.Reference);
         await tx.RollbackAsync("original");
         Console.WriteLine("Finance page: missing receipt history or order remains visible, sibling IDs isolated.");
 
@@ -98,11 +111,11 @@ internal static class PaymentPairProof
             UPDATE club.payment_event SET provider_payment=CASE WHEN order_id=$1 THEN $2 ELSE $3 END
             WHERE tenant=1 AND venue=1 AND order_id IN ($1,$4)
             """,a.Order,b.Payment,a.Payment,b.Order);
-        await CheckRows(a.Reference,b.Reference);
+        await CheckRows("payment_evidence",a.Reference,b.Reference);
         await tx.RollbackAsync("original");
 
         await Execute("DELETE FROM club.payment_event WHERE tenant=1 AND venue=1 AND order_id=$1",b.Order);
-        await CheckRows(b.Reference);
+        await CheckRows("payment_evidence",b.Reference);
         await tx.RollbackAsync("original");
 
         // First change both the order and transaction. Then change only the order.
@@ -113,7 +126,7 @@ internal static class PaymentPairProof
                 SELECT club.record_payment(1,1,'local','training','club-1-1',$1,$2,$3,120000,'RUB','confirmed')='reused'
                 """,b.Order,payment,a.Event);
             await Execute("RESET ROLE");
-            await CheckRows(b.Reference);
+            await CheckRows("payment_evidence",b.Reference);
             await Require("original evidence changed","""
                 SELECT count(*)=1 FROM club.payment_event WHERE event_id=$1 AND order_id=$2 AND provider_payment=$3
                 """,a.Event,a.Order,a.Payment);
@@ -164,7 +177,7 @@ internal static class PaymentPairProof
                   AND returned=CASE WHEN id=$2 THEN 40000 ELSE 0 END AND disputed=(id=$1))
                 FROM club.payment_order
                 """,other.Order,a.Order);
-            await CheckRows(other==a ? [a.Reference] : [a.Reference,b.Reference]);
+            await CheckRows("payment_evidence",other==a ? [a.Reference] : [a.Reference,b.Reference]);
             await tx.RollbackAsync("original");
         }
         await CheckRows();
