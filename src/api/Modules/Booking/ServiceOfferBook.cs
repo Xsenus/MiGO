@@ -9,7 +9,7 @@ internal readonly record struct ServiceStartView(Guid QuoteId, string Zone, Date
 
 // Short-lived, process-local offers for the internal operator flow. Losing this book requires
 // a new search and explicit selection, never a replacement quote or an implicit confirmation.
-internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceStartReader starts,
+internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, IServiceStartReader starts,
     IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffVersion> initialTariffs)
 {
     private const int MaxOffers = 4096;
@@ -18,6 +18,7 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
     private readonly record struct Key(VerifiedVenueCalendarContext Context, Guid Venue, Guid QuoteId);
     private readonly Dictionary<Key, ServicePriceOffer.PricedStart> offers = [];
     private readonly Lock gate = new();
+    private readonly IBookingAvailability source = availability;
     private readonly ServicePriceOffer.StartReader issuer = new(calendar, starts, clock);
     private readonly ServicePriceOffer.Reader verifier = new(calendar, availability, clock);
 
@@ -27,6 +28,7 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
     {
         internal TariffVersion? Active = initial;
         internal long Revision = 1;
+        internal int Committing;
         internal readonly HashSet<Guid> Seen = [initial.Id];
     }
 
@@ -37,7 +39,7 @@ internal sealed class ServiceOfferBook(BookingServiceTimes calendar, IServiceSta
         lock (gate)
         {
             if (!tariffs.TryGetValue(scope, out var plan) || expectedRevision != plan.Revision ||
-                plan.Revision == long.MaxValue)
+                plan.Revision == long.MaxValue || plan.Committing != 0)
                 return false;
             if (next is null)
             {

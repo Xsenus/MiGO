@@ -21,6 +21,8 @@ internal sealed class ServiceBookingProof
     private readonly ServicePriceOfferProof laggingOffers;
     private readonly ServiceConfirmationLookup recovery;
     private PreparedServicePrice? prepared;
+    private PreparedServicePrice? alternative;
+    private PreparedServicePrice Original => prepared ?? throw new ProofFailure("No prepared selection.");
 
     internal ServicePriceOfferProof Offers { get; }
 
@@ -116,6 +118,23 @@ internal sealed class ServiceBookingProof
             Console.WriteLine("D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked.");
     }
 
+    internal ConfirmBookingCommand SelectedIntent(VerifiedVenueCalendarContext context) =>
+        Intent(context) with { PriceChecksum = Original.Checksum };
+
+    internal async Task<ConfirmBookingCommand> ExpirePendingAsync(VerifiedVenueCalendarContext context, CancellationToken ct)
+    {
+        alternative = await Offers.ExpirePendingAsync(booking, context, Key, ct);
+        if (alternative.Checksum == Original.Checksum ||
+            alternative.Source.Offer.Price.Id == Original.Source.Offer.Price.Id ||
+            alternative.Source.Offer.Price.MinorUnits != Original.Source.Offer.Price.MinorUnits)
+            throw new ProofFailure("Expected two independent selections with equal totals.");
+        return Intent(context) with { PriceChecksum = alternative.Checksum };
+    }
+
+    internal ValueTask<ObservedConfirm> ConfirmSelectionAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
+        booking.ConfirmSelectionAsync(context, choice with { Start = Original.Source.Slot.Start }, Key,
+            Offers.ActiveBook, Original, ct);
+
     internal ValueTask<ObservedConfirm> ConfirmAsync(VerifiedVenueCalendarContext context,CancellationToken ct) =>
         booking.ConfirmObservedAsync(context,choice,Key,ct);
 
@@ -147,6 +166,15 @@ internal sealed class ServiceBookingProof
         Console.WriteLine("D5 selection: same time and price, new ID required for A, original B still valid.");
         return fresh;
     }
+
+    internal Task<ServicePriceOfferProof.Selection> SelectForConfirmationAsync(VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b, CancellationToken ct) =>
+        currentOffers.SelectAsync(currentOffers.CreateBook(booking, a, b), a, true, ct);
+
+    internal ValueTask<ObservedConfirm> ConfirmAfternoonAsync(ServicePriceOfferProof.Selection selected,
+        string key, PreparedServicePrice price, CancellationToken ct) =>
+        booking.ConfirmSelectionAsync(selected.Context, selected.Request, key, selected.Book, price, ct,
+            (_, _) => throw new ProofFailure("A superseded selection reached the pending ledger."));
 
     internal ValueTask<AvailabilityDecision> AfternoonAsync(VerifiedVenueCalendarContext context,
         bool changed, CancellationToken ct) =>
@@ -209,19 +237,21 @@ internal sealed class ServiceBookingProof
         if (calendar.Current(a,choice) is not null || calendar.Current(a,current) is null ||
             await booking.ConfirmAsync(a,choice,Key,ct) is not { Status:ConfirmBookingStatus.Unavailable, Receipt:null } ||
             await booking.ConfirmObservedAsync(a,current,Key,ct) is not { Phase:ConfirmBookingPhase.ReceiptMismatch } ||
-            (await recovery.LookupAsync(a,choice,Key,ct)).Receipt != oldA ||
+            await recovery.LookupAsync(a,choice,Key,ct) is not { Status:ConfirmationLookupStatus.Indeterminate, Receipt:null } ||
             (await recovery.LookupAsync(b,choice,Key,ct)).Receipt != oldB ||
             await recovery.LookupAsync(a,current,Key,ct) is not { Status:ConfirmationLookupStatus.Indeterminate, Receipt:null } ||
             await recovery.LookupAsync(revoked,choice,Key,ct) is not { Status:ConfirmationLookupStatus.Unavailable, Receipt:null })
             throw new ProofFailure("Wrong service receipt after a rule change.");
         // Synthetic order link only. D4 stores the receipt, never the price in this fixture.
-        var price = prepared ?? throw new ProofFailure("Missing prepared price.");
+        var price = Original;
+        var second = alternative ?? throw new ProofFailure("Missing alternative selection.");
         var reference = new ServicePriceReference(oldA, price.Checksum);
         var history = await recovery.ReadPriceAsync(a, choice, Key, reference, price.Payload, ct);
         if (history is not { MinorUnits: 1100, BaseMinorUnits: 1100, DiscountMinorUnits: null,
                 Currency: "XXX", Publication: 1, Zone: "Europe/Berlin",
                 Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } ||
             !history.Start.EqualsExact(choice.Start.ToOffset(TimeSpan.FromHours(1))) ||
+            await recovery.ReadPriceAsync(a, choice, Key, new(oldA, second.Checksum), second.Payload, ct) is not null ||
             await recovery.ReadPriceAsync(a, choice, Key, reference with { Receipt = oldB }, price.Payload, ct) is not null ||
             await recovery.ReadPriceAsync(b, choice, Key, reference with { Receipt = oldB }, price.Payload, ct) is not null ||
             await recovery.ReadPriceAsync(revoked, choice, Key, reference, price.Payload, ct) is not null)

@@ -9,7 +9,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
 {
     private sealed class Clock(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        internal DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private readonly ServicePriceOffer.Reader reader = new(calendar, gate, new Clock(choice.Start.AddHours(-2)));
@@ -78,6 +79,31 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 ?? throw new ProofFailure("Invalid page tariff.");
             return terms with { Version = tariff };
         }
+    }
+
+    internal ServiceOfferBook ActiveBook => book ?? throw new ProofFailure("No operator book.");
+
+    internal async Task<PreparedServicePrice> ExpirePendingAsync(ServiceBooking booking,
+        VerifiedVenueCalendarContext context, string key, CancellationToken ct)
+    {
+        var clock = new Clock(choice.Start.AddHours(-2));
+        var testBook = booking.CreateOfferBook(clock, [Terms(context, true).Version]);
+        var alternative = await SelectAsync(testBook, context, true, ct);
+        var price = await alternative.PrepareAsync(key, ct);
+        var observed = false;
+        var result = await booking.ConfirmSelectionAsync(context, alternative.Request, key, testBook, price, ct,
+            (attempt, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (observed || attempt.Xid.Length == 0)
+                    throw new ProofFailure("No pending price confirmation.");
+                observed = true;
+                clock.Now = deadline;
+                return ValueTask.CompletedTask;
+            });
+        if (!observed || result is not { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null })
+            throw new ProofFailure("Expiry at the last price check failed to reject the pending writes.");
+        return price;
     }
 
     internal async Task<PreparedServicePrice> PrepareHistoryAsync(VerifiedVenueCalendarContext context,
@@ -150,6 +176,11 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 (await other.CheckAsync(ct))?.Price.Id != other.View.QuoteId)
                 throw new ProofFailure("Failed to separate tariff publications with the same total across two clubs.");
         }
+
+        internal async ValueTask<PreparedServicePrice> PrepareAsync(string key, CancellationToken ct) =>
+            await Book.PreparePriceAsync(Context, Request, Terms,
+                new(View.QuoteId, new(View.Start, View.End), View.Currency, View.MinorUnits), key, ct)
+            ?? throw new ProofFailure("Could not prepare displayed price.");
 
         internal ValueTask<ServicePriceOffer?> CheckAsync(CancellationToken ct) =>
             Book.CheckAsync(Context, Request, Terms,

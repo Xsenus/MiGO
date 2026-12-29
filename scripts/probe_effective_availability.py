@@ -29,6 +29,7 @@ GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
 PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
 PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+CONFIRM_PRICE_RESULT = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
 HISTORY_RESULT = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 TARIFF_RESULT = "D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged."
 SELECTION_RESULT = "D5 selection: same time and price, new ID required for A, original B still valid."
@@ -139,10 +140,12 @@ def run(db,dotnet,contract,d4):
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
         results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
-                   SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT, HISTORY_RESULT, DECISIONS)
+                   SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT, HISTORY_RESULT,
+                   CONFIRM_PRICE_RESULT, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and all(lines.count(marker) == 1 for marker in results)
                 and sum(line.startswith("D5 selection:") for line in lines) == 1
+                and sum(line.startswith("D5 priced confirmation:") for line in lines) == 1
                 and sum(line.startswith("D5 price history:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff:") for line in lines) == 1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")

@@ -276,13 +276,15 @@ class PriceSelectionEvidenceTest(TestCase):
 
     history = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 
-    def check_run(self, *selection, tariff=(tariff,), history=(history,)):
+    priced = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
+
+    def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,)):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
-            *tariff, *history, d5.DECISIONS, "ignored fixture detail",
+            *tariff, *history, *priced, d5.DECISIONS, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -303,7 +305,14 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.selection), 1)
         self.assertEqual(logged.count(self.tariff), 1)
         self.assertEqual(logged.count(self.history), 1)
+        self.assertEqual(logged.count(self.priced), 1)
         self.assertNotIn("ignored fixture detail", logged)
+
+    def test_priced_confirmation_requires_one_exact_result(self):
+        for case in ((), (self.priced + " changed",), (self.priced, self.priced),
+                     (self.priced, "D5 priced confirmation: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, priced=case)
 
     def test_price_history_requires_one_exact_result(self):
         for case in ((), (self.history + " changed",), (self.history, self.history),

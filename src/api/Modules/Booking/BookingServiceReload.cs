@@ -55,9 +55,13 @@ internal sealed partial class BookingServiceTimes
                 return ServiceReload.Conflict;
             if (!advanced && changes.Count == 0 && before.Count == next.Count)
                 return ServiceReload.Unchanged;
-            foreach (var (scope, start) in pending.Values)
-                if (changes.TryGetValue(scope, out var from) && from <= start)
+            foreach (var (lease, entry) in pending)
+            {
+                var (scope, start) = entry;
+                if (changes.TryGetValue(scope, out var from) && from <= start ||
+                    lease.PublicationPinned && next[scope][0].Rule.ScheduleRevision != lease.Window.ExpectedPublication)
                     return ServiceReload.InUse;
+            }
             history = next;
             return ServiceReload.Applied;
         }
@@ -89,6 +93,19 @@ internal sealed partial class BookingServiceTimes
     internal sealed class Confirmation(BookingServiceTimes owner, BookingWindow window) : IDisposable
     {
         internal BookingWindow Window { get; } = window;
+        internal bool PublicationPinned { get; private set; }
+
+        internal bool TryPinPublication()
+        {
+            lock (owner.publication)
+            {
+                if (!owner.pending.TryGetValue(this, out var entry) ||
+                    owner.history[entry.Scope][0].Rule.ScheduleRevision != Window.ExpectedPublication)
+                    return false;
+                PublicationPinned = true;
+                return true;
+            }
+        }
 
         public void Dispose()
         {

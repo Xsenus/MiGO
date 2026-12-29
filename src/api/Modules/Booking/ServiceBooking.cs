@@ -64,6 +64,19 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
         return await confirm.ConfirmObservedAsync(context, Command(selection.Window, request.Service, key), ct);
     }
 
+    // Synthetic D5 only. Historical replay uses the original command and never re-issues a quote.
+    internal async ValueTask<ObservedConfirm> ConfirmSelectionAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, string key, ServiceOfferBook book, PreparedServicePrice prepared,
+        CancellationToken ct, Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var selection = ServiceOfferBook.PriceConfirmation.Begin(book, calendar, availability, context,
+            request, key, prepared);
+        if (selection is null)
+            return new(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.PriceChanged);
+        return await confirm.ConfirmSelectionAsync(selection, ct, pending);
+    }
+
     internal static ConfirmBookingCommand Command(BookingWindow window, BookingServiceVersion version, string key) =>
         new(window.Venue, window.Court, window.Coach, window.Start, window.End, key)
         {

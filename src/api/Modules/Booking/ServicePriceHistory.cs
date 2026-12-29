@@ -20,8 +20,13 @@ internal sealed class PreparedServicePrice
 {
     internal string Payload { get; }
     internal string Checksum { get; }
-    private PreparedServicePrice(string payload, string key) =>
-        (Payload, Checksum) = (payload, Digest(payload, key));
+    internal ServicePriceOffer.PricedStart Source { get; }
+    internal DateTimeOffset CheckedAt { get; }
+
+    private PreparedServicePrice(string payload, string key, ServicePriceOffer.PricedStart source, DateTimeOffset checkedAt) =>
+        (Payload, Checksum, Source, CheckedAt) = (payload, Digest(payload, key), source, checkedAt);
+
+    internal bool MatchesKey(string key) => Digest(Payload, key) == Checksum;
 
     private const int MaxLength = 65536;
     private sealed record Slice(long From, long To, long PerHour);
@@ -66,7 +71,7 @@ internal sealed class PreparedServicePrice
             price.BasePrice.Slices.Select(r =>
                 new Slice(r.Window.Start.UtcTicks, r.Window.End.UtcTicks, r.MinorUnitsPerHour)).ToArray());
         var payload = JsonSerializer.Serialize(data, Settings);
-        return payload.Length <= MaxLength ? new(payload, key) : null;
+        return payload.Length <= MaxLength ? new(payload, key, selected, now) : null;
     }
 
     private static bool ValidZone(string? zone) =>
@@ -82,7 +87,7 @@ internal sealed class PreparedServicePrice
         if (!original.Valid || original.Service is null || expected.Receipt.Venue != original.Venue ||
             payload is not { Length: > 0 and <= MaxLength } || Digest(payload, original.Key) != expected.Checksum)
             return null;
-        var result = await reader.LookupAsync(context, original, ct);
+        var result = await reader.LookupAsync(context, original with { PriceChecksum = expected.Checksum }, ct);
         ct.ThrowIfCancellationRequested();
         if (result.Status != ConfirmationLookupStatus.Confirmed || result.Receipt != expected.Receipt)
             return null;

@@ -79,12 +79,22 @@ internal static class EffectiveAvailabilityD5Proof
             stage="D5 service offers before booking";
             var offers = await services.Offers.BeforeAsync(a, b, ct);
             Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"Offers must not create bookings.");
+            stage="D5 price expiry after pending D4 effects";
+            var priced = services.SelectedIntent(a);
+            Require(await confirm.ConfirmObservedAsync(a, priced, ct) is
+                { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null },
+                "A checksum alone must not create a booking.");
+            var alternative = await services.ExpirePendingAsync(a, ct);
+            Require(await confirm.ReconcileAsync(a, alternative, ct) is
+                    { Phase: ConfirmBookingPhase.MissingReceipt, Result.Receipt: null } &&
+                await AuditedSnapshotAsync(observe, ct) == new Counts(0,0,0,0,0),
+                "A price expired after DML left a partial confirmation.");
             stage="D5 service confirmation during reload";
             ObservedConfirm accepted;
             await using (var barrier = await publisher.BeginTransactionAsync(ct))
             {
                 await OwnerGateAsync(publisher, barrier, A, ct);
-                var writing = services.ConfirmAsync(a, ct).AsTask();
+                var writing = services.ConfirmSelectionAsync(a, ct).AsTask();
                 await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, writing, ct);
                 Require(services.Reload() == ServiceReload.InUse, "A waiting confirmation lost its service edition.");
                 await barrier.RollbackAsync(ct);
@@ -139,6 +149,24 @@ internal static class EffectiveAvailabilityD5Proof
                 "free and busy hidden, current price accepted, B unchanged.");
             Console.WriteLine("D5 service reload: confirmation held its edition, same-process update accepted after commit, " +
                 "stale read suppressed, current A and unchanged B eligible.");
+
+            stage="D5 tariff changed during confirmation";
+            var waiting = await services.SelectForConfirmationAsync(a, b, ct);
+            const string waitingKey = "fixture-d5-priced-wait";
+            var waitingPrice = await waiting.PrepareAsync(waitingKey, ct);
+            await using (var barrier = await publisher.BeginTransactionAsync(ct))
+            {
+                await OwnerGateAsync(publisher, barrier, A, ct);
+                var writing = services.ConfirmAfternoonAsync(waiting, waitingKey, waitingPrice, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, writing, ct);
+                waiting.ReplaceRates();
+                await barrier.RollbackAsync(ct);
+                Require(await writing is { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null },
+                    "A new price must invalidate even an equal-total confirmation waiting for the tenant.");
+            }
+            Require(await AuditedSnapshotAsync(observe, ct) == onlyPair &&
+                    await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible,
+                "A repriced confirmation left effects or occupied a resource.");
 
             stage="D5 tariff changed during a selection";
             await using (var barrier = await publisher.BeginTransactionAsync(ct))
@@ -246,7 +274,7 @@ internal static class EffectiveAvailabilityD5Proof
             var anotherSession=BookingAvailabilityReadProof.RevokedLookup;
             var another=new VerifiedVenueCalendarContext("fixture-a",new(anotherSession,new(A,Account)));
             await BridgeSessionAsync(publisher,A,anotherSession,false,ct);
-            var active=await lookup.LookupAsync(another,first,ct);
+            var active=await lookup.LookupAsync(another,priced,ct);
             Require(active is {Status:ConfirmationLookupStatus.Confirmed} && active.Receipt==existing,
                 "Новый действующий сеанс того же сотрудника должен увидеть исходное подтверждение.");
             await BridgeSessionAsync(publisher,A,anotherSession,true,ct);
@@ -265,26 +293,33 @@ internal static class EffectiveAvailabilityD5Proof
                     """,publisher,locked);
                 await fence.ExecuteNonQueryAsync(ct);
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
-                var replay=await confirm.ConfirmObservedAsync(a,first,ct);
-                var reconcile=await confirm.ReconcileAsync(a,first,ct);
+                Require(await confirm.ConfirmObservedAsync(a,alternative,ct) is
+                            { Phase:ConfirmBookingPhase.ReceiptMismatch, Result.Receipt:null } &&
+                        await confirm.ConfirmObservedAsync(a,first,ct) is
+                            { Phase:ConfirmBookingPhase.ReceiptMismatch, Result.Receipt:null },
+                    "A second quote or a plain command was treated as the original selection.");
+                var replay=await confirm.ConfirmObservedAsync(a,priced,ct);
+                var reconcile=await confirm.ReconcileAsync(a,priced,ct);
                 Require(replay.Phase==ConfirmBookingPhase.Replayed && replay.Result.Receipt==existing &&
                         reconcile.Phase==ConfirmBookingPhase.Reconciled && reconcile.Result.Receipt==existing,
                     "Готовая квитанция под действующим правом не должна зависеть от нового расписания.");
-                Require(await lookup.LookupAsync(another,first,ct) is
+                Require(await lookup.LookupAsync(another,priced,ct) is
                             {Status:ConfirmationLookupStatus.Unavailable,Receipt:null}
-                        && await confirm.ConfirmAsync(another,first,ct) is
+                        && await confirm.ConfirmAsync(another,priced,ct) is
                             {Status:ConfirmBookingStatus.Unavailable,Receipt:null},
                     "Отозванный сеанс D2 получил доступ к прежней квитанции.");
                 var currentB=await lookup.LookupAsync(b,first,ct);
-                var currentA=await lookup.LookupAsync(a,first,ct);
+                var currentA=await lookup.LookupAsync(a,priced,ct);
                 Require(currentB.Status==ConfirmationLookupStatus.Confirmed && currentB.Receipt==other.Result.Receipt
                         && currentA.Status==ConfirmationLookupStatus.Confirmed && currentA.Receipt==existing,
                     "Повторное использование соединения перепутало квитанции двух клубов.");
-                Require(await lookup.LookupAsync(a,first with {End=first.End.AddTicks(10)},ct) is
+                Require(await lookup.LookupAsync(a,priced with {End=priced.End.AddTicks(10)},ct) is
                             {Status:ConfirmationLookupStatus.Indeterminate,Receipt:null},
                     "Изменение окончания на микросекунду не должно выдать прежнюю квитанцию.");
                 await locked.CommitAsync(ct);
             }
+            Require(await AuditedSnapshotAsync(observe,ct)==baseline, "Replay changed the audit or occupancy.");
+            Console.WriteLine("D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied.");
             stage="реальное истечение политики после всех строк до COMMIT";
             await PublishAsync(publisher,siteB,2,Edition.ShortLease,ct);
             var expires=await FreshUntilAsync(observe,siteB,2,ct);

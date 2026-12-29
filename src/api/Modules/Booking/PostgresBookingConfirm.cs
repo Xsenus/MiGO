@@ -26,10 +26,14 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
 {
     internal const string Operation = "confirm_booking";
     internal BookingServiceVersion? Service { get; init; }
+    // Server-supplied identity of the original immutable selection. Never a price or a write permit.
+    internal string? PriceChecksum { get; init; }
     internal long? ExpectedPublication { get; init; }
     internal BookingWindow Window => new(Venue, Court, Coach, Start, End) { ExpectedPublication = ExpectedPublication };
     internal bool Valid => Window.Valid && Service is not { Valid: false } &&
         Service.HasValue == ExpectedPublication.HasValue &&
+        (PriceChecksum is null || Service.HasValue && PriceChecksum.Length == 64 &&
+            PriceChecksum.All(char.IsAsciiHexDigitUpper)) &&
         Key is { Length: >= 1 and <= 64 } && Key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
 
     // Receipt replay still checks the original intent before evaluating today's padded windows.
@@ -43,9 +47,10 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
             : "none";
         // Keep v1 and v2 receipts stable. D5 publication is a precondition for NEW writes,
         // not part of the promised service edition or a reason to lose a committed receipt.
-        var intent = Service is { } service
-            ? $"confirm_booking:v2\nService={service.ServiceId:D}\nEdition={service.VersionId:D}"
-            : "confirm_booking:v1";
+        var intent = Service is not { } service ? "confirm_booking:v1" :
+            PriceChecksum is null
+                ? $"confirm_booking:v2\nService={service.ServiceId:D}\nEdition={service.VersionId:D}"
+                : $"confirm_booking:v3\nService={service.ServiceId:D}\nEdition={service.VersionId:D}\nPrice={PriceChecksum}";
         var canonical = string.Create(CultureInfo.InvariantCulture,
             $"{intent}\nVenue={Venue:D}\nCourt={Court.Id:D}:{Court.Before}:{Court.After}\nCoach={coach}\nFrom={Start.UtcTicks / 10}\nTo={End.UtcTicks / 10}\n");
         return SHA256.HashData(Encoding.ASCII.GetBytes(canonical));
@@ -57,7 +62,7 @@ internal enum ConfirmBookingPhase
 {
     NoAccess, FirstAccessDenied, ReceiptMismatch, PreWriteAccessDenied, PostWriteAccessDenied, Committed, Replayed,
     Reconciled, MissingReceipt, BusyBeforeCourt, BusyAfterCourt, StoreUnavailable, UnknownCommit,
-    AvailabilityRejected, AvailabilityChanged, EffectsUnavailable,
+    AvailabilityRejected, AvailabilityChanged, EffectsUnavailable, PriceChanged,
 }
 internal readonly record struct ConfirmBookingReceipt(Guid Booking, Guid Snapshot, Guid Venue);
 internal readonly record struct ConfirmBookingResult(ConfirmBookingStatus Status, ConfirmBookingReceipt? Receipt = null);
@@ -79,6 +84,10 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
         Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending = null) =>
         RunAsync(context, command, false, ct, pending);
 
+    internal ValueTask<ObservedConfirm> ConfirmSelectionAsync(ServiceOfferBook.PriceConfirmation selection,
+        CancellationToken ct, Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending = null) =>
+        RunAsync(selection.Context, selection.Command, false, ct, pending, selection);
+
     async ValueTask<ConfirmationLookupResult> IBookingConfirmationLookup.LookupAsync(
         VerifiedVenueCalendarContext context, ConfirmBookingCommand original, CancellationToken cancellation) =>
         ConfirmationLookupResult.From(await ReconcileAsync(context, original, cancellation), original.Venue);
@@ -87,7 +96,8 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
         ConfirmBookingCommand command, CancellationToken ct) => RunAsync(context, command, true, ct, null);
 
     private async ValueTask<ObservedConfirm> RunAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,
-        bool reconcile, CancellationToken cancellation, Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending)
+        bool reconcile, CancellationToken cancellation, Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending,
+        ServiceOfferBook.PriceConfirmation? selection = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (ReferenceEquals(resolver, writer) || !command.Valid || !PostgresVenueAuthority.ValidContext(context) ||
@@ -142,6 +152,9 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             if (reconcile)
                 return Unknown(ConfirmBookingPhase.MissingReceipt); // Не разрешает вызвать INSERT после неопределённого COMMIT.
 
+            // A historical command with only a checksum can read an existing receipt, never create one.
+            if (command.PriceChecksum is not null && selection is null)
+                return Denied(ConfirmBookingPhase.PriceChanged);
             if (command.PaddedWindows() is null)
                 return new(new(ConfirmBookingStatus.Unavailable), ConfirmBookingPhase.AvailabilityRejected,
                     AvailabilityDecision.Unavailable);
@@ -176,6 +189,8 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
                     return Denied(ConfirmBookingPhase.PreWriteAccessDenied);
             }
 
+            if (selection is not null && !selection.Current())
+                return Denied(ConfirmBookingPhase.PriceChanged);
             var receipt = new ConfirmBookingReceipt(Guid.NewGuid(), Guid.NewGuid(), command.Venue);
             if (!await ClaimAsync(c, tx, scope, command, receipt, fingerprint, ct))
                 return Denied(ConfirmBookingPhase.ReceiptMismatch); // Например, невидимый receipt того же ключа в иной venue.
@@ -200,6 +215,9 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
                 return Denied(ConfirmBookingPhase.AvailabilityChanged);
             if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return Denied(ConfirmBookingPhase.PostWriteAccessDenied);
+            // A rate change, expiry or schedule publication during the database waits rolls back all effects.
+            if (selection is not null && !selection.Seal())
+                return Denied(ConfirmBookingPhase.PriceChanged);
             ct.ThrowIfCancellationRequested();
             committing = true;
             await tx.CommitAsync(ct);
