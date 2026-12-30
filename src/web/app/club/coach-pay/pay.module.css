@@ -14,6 +14,7 @@
 .title h1 { font-size: clamp(1.7rem, 3.6vw, 2.6rem); margin-block-end: 8px; }
 .actions { align-items: flex-end; justify-content: flex-start; }
 .title .actions { flex: 0 1 31rem; }
+.otherDay { max-width: 24rem; }
 .period {
   display: grid;
   grid-template-columns: repeat(2, minmax(10rem, 1fr)) minmax(14rem, 2fr) auto;

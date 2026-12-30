@@ -13,11 +13,30 @@ import s from "./pay.module.css";
 
 type Review = {body: Write; title: string; detail: string; terms?: Terms};
 type Panel = {kind:"rule"; current?:Policy} | {kind:"lesson"; row:Entry} | {kind:"history"};
-type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms};
+type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms; today?:string};
 
 export default function CoachPay() {
   const user = useStaff();
   return user?.actor==="owner" ? <Owner key={user.view} user={user}/> : null;
+}
+
+// Keep this independent of the failed request. Editing the date must never
+// retarget "Повторить загрузку" or change the date printed in the alert.
+function AnotherDay({failed,today,load}:{failed:string; today?:string; load:(date:string)=>void}) {
+  const [date,select] = useState(failed);
+  const min = today ? plus(today,-365) : "0001-01-01";
+  const max = today ? plus(today,365) : "9999-12-31";
+  const valid = date.length===10 && date!==failed && date>=min && date<=max;
+  return <form className={s.actions+" "+s.otherDay} onSubmit={event=>{
+    event.preventDefault();
+    if (valid) load(date);
+  }}>
+    <label>Другой день занятий
+      <input type="date" name="day" required min={min} max={max} value={date}
+        onChange={event=>select(event.target.value)}/>
+    </label>
+    <button type="submit" className={c.primary} disabled={!valid}>Показать</button>
+  </form>;
 }
 
 function Owner({user}:{user:Staff}) {
@@ -82,6 +101,9 @@ function Owner({user}:{user:Staff}) {
     // A reply may be lost after commit. Re-read only the affected day, even after a failed read.
     const target = reconcile?.day ?? date;
     const index = ++latest.current;
+    // Hide the previous day's amounts as soon as the owner requests a read.
+    setData(undefined);
+    pick(target ?? "");
     setBusy(true);
     say(undefined);
     try {
@@ -104,11 +126,11 @@ function Owner({user}:{user:Staff}) {
       if (e instanceof Denial && e.message==="denied") return denied();
       const reason = e instanceof Denial ? e.message : "";
       const issue = reason==="upgrade_required" ? "Этой копии клуба нужно обновление для работы с начислениями." :
-        reason==="inconsistent" ? "Не сходятся данные брони, тарифа или оплаты. Проверьте первичные записи." :
+        reason==="inconsistent" ? "Данные не сходятся. Проверьте бронь, оплату, тариф и правило начисления." :
+        reason==="invalid" ? "Выберите дату в пределах года от сегодняшнего дня клуба." :
         reason==="limit" ? "Слишком много записей для расчёта за день." : "Не удалось получить данные. Повторите загрузку.";
-      setData(undefined);
-      pick(target ?? "");
-      say({text:(saved ? note+" " : "")+issue,error:true,reload:reason!=="upgrade_required"});
+      say({text:(saved ? note+" " : "")+issue,error:true,reload:reason!=="upgrade_required",
+        today:data?.today ?? feedback?.today});
     } finally {
       if (latest.current===index) setBusy(false);
     }
@@ -292,7 +314,6 @@ function Owner({user}:{user:Staff}) {
         back={()=>{
           // Another owner may have changed the amounts while the statement was open.
           setStatement(false);
-          setData(undefined);
           void load(data.day,"Данные обновлены.");
         }}/>
     </main>
@@ -313,6 +334,9 @@ function Owner({user}:{user:Staff}) {
         </div>}
       </div>
       {!panel && notice}
+      {!data && !busy && !lost && !reconcile && feedback?.reload &&
+        <AnotherDay failed={day} today={feedback.today}
+          load={date=>void load(date,"Показаны данные за "+when(date)+".")}/>}
       {data && !busy && !reconcile && data.day!==day && <p className={s.note} role="status">
         Открыт день {when(data.day)}. Нажмите «Показать», чтобы перейти к выбранной дате.</p>}
       {busy && !panel && <p ref={progress} tabIndex={-1} role="status" className={c.progress}>
