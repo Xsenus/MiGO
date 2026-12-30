@@ -394,6 +394,10 @@ def decision_scope(folder, clean):
                (SELECT count(*) FROM club.dispute_snapshot(1,1,current_setting('probe.slot')::timestamptz,
                    current_setting('probe.ref')::bigint,0)) +
                (SELECT count(*) FROM club.dispute_log(1,1,current_setting('probe.ref')::bigint,0,3)) +
+               (SELECT count(*) FROM club.owner_dispute_page(1,1,2,
+                    date_trunc('day',current_setting('probe.slot')::timestamptz,'Asia/Novosibirsk'),
+                    date_trunc('day',current_setting('probe.slot')::timestamptz,'Asia/Novosibirsk')+interval '24 hours',
+                    date_trunc('day',current_setting('probe.slot')::timestamptz,'Asia/Novosibirsk'),0,0,'closed')) +
                (SELECT count(records) FROM club.owner_decision_review(1,1,
                     date_trunc('day',current_setting('probe.slot')::timestamptz,'Asia/Novosibirsk'),
                     date_trunc('day',current_setting('probe.slot')::timestamptz,'Asia/Novosibirsk')+interval '24 hours'))
@@ -406,12 +410,46 @@ def decision_scope(folder, clean):
             "Decision records or private data exposed")
 
 
+def owner_cases(post, owner, date, days, subset):
+    path = "/staff/dispute"
+    access = post(path, dict(actor="owner", action="options"), owner)
+    query = dict(actor="owner", action="cases", run=access["run"], revision=access["revision"],
+                 date=date, filter=subset, after="")
+    rows = []
+    seen = set()
+    while True:
+        result = post(path, query, owner)
+        part = result["rows"]
+        for row in part:
+            require(set(row) == {"number", "date", "start", "reason", "status"} and row["number"] not in seen
+                    and row["date"] in days and row["status"] in (("new", "reopened") if subset == "waiting" else (subset,)),
+                    "Private, repeated or out-of-period owner case")
+            seen.add(row["number"])
+        last = part[-1]["date"] + "T" + part[-1]["start"] + "/" + part[-1]["number"] if part else None
+        more = result["page"]["more"]
+        require(type(more) is bool and len(part) <= 10 and (not more or len(part) == 10)
+                and result == dict(run=query["run"], revision=query["revision"], filter=subset, days=days, rows=part,
+                                   page=dict(after=query["after"], last=last, more=more)), "Bad owner list boundary")
+        rows.extend(part)
+        if not more:
+            return rows
+        query["after"] = last
+
+
 def check_summary(post, owner, date, *, unreviewed, reopened, closed):
     query = dict(actor="owner", date=date, discrepancySummary=True, completeSummary=True, includeCash=True)
     original = post("/report", query, owner)
     combined = post("/report", dict(query, includeDecisions=True), owner)
     counts = dict(records=unreviewed + reopened + closed, unreviewed=unreviewed, reopened=reopened, closed=closed)
     require(combined == dict(original, decisions=counts), "Unexpected decision counts or changed owner totals")
+    days = [date] if date else original["days"]
+    waiting = owner_cases(post, owner, date, days, "waiting")
+    require(len(waiting) == unreviewed + reopened, "Wrong number waiting")
+    for subset, count in (("new", unreviewed), ("reopened", reopened), ("closed", closed)):
+        rows = owner_cases(post, owner, date, days, subset)
+        require(len(rows) == count and (subset == "closed" or rows == [r for r in waiting if r["status"] == subset]),
+                "Case status differs from owner summary")
+    return {r["number"] for r in waiting + rows}
 
 
 def check_decisions(post, login, queries, finance):
@@ -436,7 +474,16 @@ def check_decisions(post, login, queries, finance):
 
     post(path, target("14:00", "finance", 0), finance, 403)
     booking = target("11:00", "owner", 0)
-    check_summary(post, owner, booking["date"], unreviewed=3, reopened=0, closed=0)
+    numbers = check_summary(post, owner, booking["date"], unreviewed=3, reopened=0, closed=0)
+    require(numbers == {r["issueNumber"] for r in queries.values() if r["date"] == booking["date"]},
+            "Owner list changed public references")
+    cases = dict(actor="owner", action="cases", date=booking["date"], run=initial["run"], revision=0,
+                 after="", filter="waiting")
+    for user in (None, finance, login(2)):
+        post(path, cases, user, 403)
+    for bad in (dict(venue=2), dict(tenant=2), dict(after="bad"), dict(date="1999-12-01"), dict(filter="all"),
+                dict(after="1999-12-01T10:00/MG-0001"), dict(start=booking["start"]), dict(number=booking["number"])):
+        post(path, dict(cases, **bad), owner, 400)
     review = post(path, booking, owner)
     require(not review["closed"] and review["reason"] == "payment_evidence" and
             re.fullmatch("[0-9a-f]{64}", review["stamp"]), "Expected open booking")
@@ -449,6 +496,8 @@ def check_decisions(post, login, queries, finance):
     check_summary(post, owner, booking["date"], unreviewed=2, reopened=0, closed=1)
     post(path, dict(close, decision="duplicate"), owner, 409)
     require(post(path, save, owner) == dict(initial, revision=1, finance=True), "Enable finance failed")
+    post(path, cases, owner, 409)
+    post(path, dict(cases, actor="finance", revision=1), finance, 403)
     post(path, save, owner, 409)
     post(path, target("14:00", "finance", 0), finance, 409)
     entry = target("14:00", "finance", 1)
@@ -548,6 +597,7 @@ def dispute_copy(clean, version):
                 IF EXISTS (SELECT FROM club.dispute_decision) OR EXISTS (SELECT FROM club.dispute_policy)
                 THEN RAISE EXCEPTION 'Non-empty fixture'; END IF;
             END $empty$;
+            DROP FUNCTION club.owner_dispute_page(int,int,int,timestamptz,timestamptz,timestamptz,bigint,bigint,text);
             DROP FUNCTION club.owner_decision_review(int,int,timestamptz,timestamptz);
             DROP FUNCTION club.last_dispute(int,int,bigint,bigint);
             DROP TABLE club.dispute_decision,club.dispute_policy;
@@ -604,6 +654,7 @@ def dispute_copy(clean, version):
         # Model a stopped installation with real decisions but no aggregate.
         # Only this disposable, freshly populated fixture is changed.
         offline(target, clean, b"""BEGIN;
+            DROP FUNCTION club.owner_dispute_page(int,int,int,timestamptz,timestamptz,timestamptz,bigint,bigint,text);
             DROP FUNCTION club.owner_decision_review(int,int,timestamptz,timestamptz);
             DROP FUNCTION club.last_dispute(int,int,bigint,bigint);
             REVOKE EXECUTE ON FUNCTION club.dispute_evidence(int,int,text,uuid,uuid) FROM club_reports;
@@ -619,6 +670,34 @@ def dispute_copy(clean, version):
         require(evidence(updated, clean, history) == expected, "Decision totals copy changed history")
         refuse(updated, summary_flags, failure=OwnerDecisionsCopyRefused)
         decision_scope(updated, clean)
+        case_flags = dict(owner_cases_format=version)
+        refuse(updated, case_flags, failure=OwnerDecisionsCopyRefused)
+        offline(updated, clean, b"DROP FUNCTION club.owner_dispute_page(int,int,int,timestamptz,timestamptz,timestamptz,bigint,bigint,text);")
+
+        def prior_summary(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            owner = login(0)
+            rule = post("/staff/dispute", options, owner)
+            request = dict(actor="owner", action="cases", revision=rule["revision"], run=rule["run"],
+                           filter="waiting", after="")
+            require(post("/staff/dispute", request, owner, 409) == {"error": "upgrade_required"},
+                    "Missing list must not look empty")
+            totals = post("/report", dict(actor="owner", discrepancySummary=True, completeSummary=True,
+                                          includeCash=True, includeDecisions=True), owner)
+            require(totals["decisions"]["closed"] == 2, "Old summary stopped working")
+
+        run(updated, clean, prior_summary)
+        offline(updated, clean, b"REVOKE EXECUTE ON FUNCTION club.last_dispute(int,int,bigint,bigint) FROM club_reports;")
+        refuse(updated, case_flags, failure=OwnerDecisionsCopyRefused)
+        offline(updated, clean, b"GRANT EXECUTE ON FUNCTION club.last_dispute(int,int,bigint,bigint) TO club_reports;")
+        prior = updated
+        stopped = snapshot(prior)
+        updated = source.parent / "with-cases"
+        require(upgrade(prior, updated, **case_flags) == version and reopen(updated) == reopen(prior)
+                and snapshot(prior) == stopped and evidence(updated, clean, history) == expected,
+                "Owner case upgrade changed identity or history")
+        decision_scope(updated, clean)
+        print(f"Owner cases {version}: {len(history)} extra tables, prior totals, changed grant and duplicate OK.", flush=True)
 
         def verify_totals(port, key):
             post, login = staff_client(Club(port, key), codes)
@@ -882,7 +961,8 @@ def read_pages(folder, clean, codes, *, cash=False):
                     require(with_cash == dict(result, cash=dict(receipts, documents=sum(receipts.values()))),
                             "Owner cash counts differ from the combined finance pages")
                     print("Owner cash pages: 2005 records, 5 parts OK. Documents:", sum(receipts.values()))
-                    check_summary(post, owner, query.get("date"), unreviewed=len(cases), reopened=0, closed=0)
+                    require(check_summary(post, owner, query.get("date"), unreviewed=len(cases), reopened=0, closed=0)
+                            == cases, "Owner queue differs from payment and cash references")
                     for mode, expected in matches.items():
                         check_cash_results(post, (finance, peer), dict(query, cashReview=True, cashFilter=mode), expected)
                     print("Cash search: 2005 records, all 3 filters match the 5 finance pages.")

@@ -11,7 +11,7 @@ BEGIN
 
     IF to_regclass('club.dispute_policy') IS NOT NULL OR to_regclass('club.dispute_decision') IS NOT NULL
        OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
-                  AND proname IN ('last_dispute','owner_decision_review'))
+                  AND proname IN ('last_dispute','owner_decision_review','owner_dispute_page'))
        OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace AND left(proname,8)='dispute_')
        OR to_regclass('club.history_policy') IS NULL OR to_regclass('club.d2_account') IS NULL
        OR (SELECT count(*) FROM pg_roles WHERE rolname IN ('club_history_reader','club_tariff_guard')

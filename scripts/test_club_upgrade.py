@@ -479,6 +479,31 @@ class UpgradeTests(unittest.TestCase):
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, owner_decisions_format=3)
         self.assertNotIn("private", str(err.exception))
 
+    def test_owner_case_reader_is_additive_and_needs_the_current_summary(self):
+        for invalid in (0, 1, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, owner_cases_format=invalid)
+        for option in ("accounts", "channels", "owner_decisions_format", "notice_filter_format", "dispute_format"):
+            with self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "owner_cases_format": 5}, **{option: 5}))
+        with self.assertRaises(ValueError):
+            copy.cash_upgrade(existing=True, owner_decisions=True, owner_cases=True)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, owner_cases_format=version), (version, version))
+                copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, owner_cases_format=version)
+                sql = process.call_args.kwargs["input"]
+                self.assertEqual(sql.count(b"CREATE FUNCTION"), 1)
+                self.assertLess(sql.rindex(b"Expected prior owner decision source"), sql.index(b"CREATE FUNCTION club.owner_dispute_page"))
+                for token in (b"@page_only@", b"-- include", b"DROP ", b"CREATE TABLE", b"CREATE ROLE",
+                              b"INSERT INTO club.", b"CREATE OR REPLACE", b"GRANT SELECT"):
+                    self.assertNotIn(token, sql)
+        fail = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected prior owner decision source private")
+        with patch.object(subprocess, "run", return_value=fail), self.assertRaises(copy.OwnerDecisionsCopyRefused) as err:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, owner_cases_format=3)
+        self.assertNotIn("private", str(err.exception))
+
     def test_dispute_copy_preserves_format_and_refuses_unrecognized_inputs(self):
         for invalid in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

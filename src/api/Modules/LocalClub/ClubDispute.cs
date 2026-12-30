@@ -6,15 +6,20 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DisputeRequest(string Actor, string Action, Guid? Run, int? Revision, bool? Finance,
-    string? Date, string? Start, string? Number, string? Stamp, string? Decision, int? Before)
+    string? Date, string? Start, string? Number, string? Stamp, string? Decision, int? Before,
+    string? Filter = null, string? After = null)
 {
     internal void Validate()
     {
         if (Actor is not ("owner" or "finance") || (Action == "save" && Actor != "owner"))
             throw new ClubFailure("denied");
-        if (Action is not ("options" or "save" or "inspect" or "close" or "history") ||
+        if (Action == "cases" && Actor != "owner") throw new ClubFailure("denied");
+        if (Action is not ("options" or "save" or "inspect" or "close" or "history" or "cases") ||
             (Action == "options" ? Run != null || Revision != null : Run == null || Revision is not >= 0) ||
             (Action == "save") != (Finance != null) ||
+            (Action == "cases"
+                ? Filter is not ("waiting" or "new" or "reopened" or "closed") || After is not { Length: <= 59 }
+                : Filter != null || After != null) ||
             (Action != "history" && Before != null) || Before is <= 0)
             throw new ClubFailure("invalid");
         if (Action == "close")
@@ -24,7 +29,11 @@ internal sealed record DisputeRequest(string Actor, string Action, Guid? Run, in
                 throw new ClubFailure("invalid");
         }
         else if (Stamp != null || Decision != null) throw new ClubFailure("invalid");
-        if (Action is "options" or "save")
+        if (Action == "cases")
+        {
+            if (Number != null || Start != null) throw new ClubFailure("invalid");
+        }
+        else if (Action is "options" or "save")
         {
             if (Number != null || Date != null || Start != null) throw new ClubFailure("invalid");
         }
@@ -88,6 +97,13 @@ internal sealed partial class ClubStore
                 return Results.Json(new { run, rights.Revision, rights.Finance, rights.Permitted });
             }
 
+            if (cmd.Action == "cases")
+            {
+                var result = await DisputeCases(c, cmd, run, rights.Revision, ct);
+                await CommitWeb(tx, access, ct);
+                return Results.Json(result);
+            }
+
             var slot = ClubRules.SlotTime(cmd.Date, cmd.Start);
             var target = FinanceCursor.Parse($"{cmd.Date}T{cmd.Start}/{cmd.Number}", slot, slot.AddHours(1));
             if (close)
@@ -148,6 +164,57 @@ internal sealed partial class ClubStore
             return Results.Json(new { error = "changed" }, statusCode: 409);
         }
         catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
+    }
+
+    private sealed record DisputeRow(string Number, string Date, string Start, string Reason, string Status);
+
+    private static async Task<object> DisputeCases(NpgsqlConnection c, DisputeRequest cmd, Guid run, int revision,
+        CancellationToken ct)
+    {
+        var today = ClubRules.Midnight(await Now(c,ct));
+        var days = Enumerable.Range(0,7).Select(i => ClubRules.Date(today.AddDays(i))).ToArray();
+        int offset = cmd.Date == null ? 0 : Array.IndexOf(days,cmd.Date);
+        if (offset < 0) throw new ClubFailure("invalid");
+        var first = today.AddDays(offset);
+        if (cmd.Date != null) days = [cmd.Date];
+        var until = first.AddDays(days.Length);
+        var cursor = FinanceCursor.Parse(cmd.After!,first,until);
+        var site = ClubSite.Home;
+        var rows = new List<DisputeRow>(10);
+        string? last = null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(7));
+        try
+        {
+            await using var q = Query(c, """
+                SELECT slot,ref,seat,reason,status FROM club.owner_dispute_page($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                ORDER BY slot,ref,seat LIMIT 11
+                """, site.Tenant,site.Venue,revision,first.UtcDateTime,until.UtcDateTime,cursor.Slot.UtcDateTime,
+                cursor.Ref,cursor.Seat,cmd.Filter!);
+            await using var reader = await q.ExecuteReaderAsync(budget.Token);
+            while (rows.Count < 10 && await reader.ReadAsync(budget.Token))
+            {
+                var local = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(0)));
+                var entry = reader.GetInt64(1);
+                var seat = reader.GetInt64(2);
+                var number = seat == 0 ? ClubEntry.Reference(entry) : FormattableString.Invariant($"OP-{entry:0000}-{seat}");
+                var date = ClubRules.Date(local);
+                var start = ClubRules.Time(local);
+                var reason = reader.GetString(3);
+                rows.Add(new(number,date,start,reason == "receipt" ? reason : Cause(reason),reader.GetString(4)));
+                last = $"{date}T{start}/{number}";
+            }
+            var more = rows.Count == 10 && await reader.ReadAsync(budget.Token);
+            return new { run, revision, cmd.Filter, days, page = new PageInfo(cmd.After!,last,more), rows };
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UndefinedFunction)
+        {
+            throw new ClubFailure("upgrade_required");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            throw new ClubFailure("unavailable");
+        }
     }
 
     private static async Task<ResolutionFacts> ReadDispute(NpgsqlConnection c, ClubSite site, FinanceCursor target,

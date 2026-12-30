@@ -21,6 +21,24 @@ public sealed class ClubDisputeTests
     }
 
     [Fact]
+    public void TheCaseListRequiresAnExplicitFilterAndNeverAcceptsADecision()
+    {
+        var list = Close with { Action = "cases", Number = null, Start = null, Stamp = null,
+            Decision = null, Filter = "waiting", After = "" };
+        list.Validate();
+        foreach (var filter in new[] { "new", "reopened", "closed" })
+            (list with { Filter = filter, Date = null, After = "2044-01-15T10:00/MG-0001" }).Validate();
+        foreach (var invalid in new[] { list with { Filter = "all" }, list with { Filter = null },
+            list with { Start = "10:00" }, list with { Number = "MG-0001" }, list with { After = null },
+            list with { Before = 1 }, list with { After = new string('a',60) }, list with { Finance = true },
+            list with { Stamp = Close.Stamp }, list with { Decision = "duplicate" }, list with { Run = null },
+            list with { Revision = null }, Close with { Filter = "closed" }, Close with { After = "" } })
+            Assert.Equal("invalid",Assert.Throws<ClubFailure>(invalid.Validate).Code);
+        foreach (var actor in new[] { "admin", "finance", "coach", "player" })
+            Assert.Equal("denied",Assert.Throws<ClubFailure>(() => (list with { Actor = actor }).Validate()).Code);
+    }
+
+    [Fact]
     public void ClosingRequiresAnExactReviewAndAControlledReason()
     {
         var close = Close;

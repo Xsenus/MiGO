@@ -8,8 +8,9 @@ BEGIN
 -- include cash-source.sql
 -- include cash-ledger-source.sql
 
-    IF EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
-               AND proname IN ('last_dispute','owner_decision_review'))
+    IF EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace AND proname='owner_dispute_page')
+       OR (NOT @page_only@ AND EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
+               AND proname IN ('last_dispute','owner_decision_review')))
        OR (SELECT count(*) FROM pg_roles WHERE rolname IN ('club_history_reader','club_tariff_guard')
            AND NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)<>2
        OR EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles r ON r.oid IN (m.roleid,m.member)
@@ -61,11 +62,31 @@ BEGIN
        OR NOT has_function_privilege('club_reports',to_regprocedure('club.dispute_rights(int,int)'),'EXECUTE')
     THEN RAISE EXCEPTION 'Expected prior owner decision source'; END IF;
 
+    IF @page_only@ AND (SELECT count(*) FROM pg_proc p JOIN (VALUES
+-- include summary-variants.sql
+          ) AS known(is_copy,fn,body,compact) ON p.proname=known.fn AND known.is_copy=copied
+          WHERE p.pronamespace='club'::regnamespace AND p.prosecdef AND p.prokind='f'
+            AND p.oid IN (to_regprocedure('club.last_dispute(int,int,bigint,bigint)'),
+                          to_regprocedure('club.owner_decision_review(int,int,timestamptz,timestamptz)'))
+            AND p.proowner=CASE WHEN p.proname='last_dispute' THEN 'club_history_reader'::regrole
+                                ELSE 'club_reports'::regrole END
+            AND p.provolatile=CASE WHEN p.proname='last_dispute' THEN 's' ELSE 'v' END::"char"
+            AND NOT p.proleakproof AND NOT p.proisstrict AND p.pronargdefaults=0
+            AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='sql')
+            AND has_function_privilege('club_reports',p.oid,'EXECUTE')
+            AND has_function_privilege('club_runtime',p.oid,'EXECUTE')=(p.proname<>'last_dispute')
+            AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                IN (known.body,known.compact)
+            AND NOT EXISTS (SELECT FROM pg_proc q WHERE q.pronamespace=p.pronamespace
+                            AND q.proname=p.proname AND q.oid<>p.oid))<>2
+    THEN RAISE EXCEPTION 'Expected prior owner decision source'; END IF;
+
     EXECUTE replace($decisions$
 -- include owner-decisions.sql
 $decisions$,'_review_rows(',CASE WHEN copied THEN '_issue_rows(' ELSE '_review_rows(' END);
     IF has_function_privilege('club_runtime','club.last_dispute(int,int,bigint,bigint)','EXECUTE')
        OR NOT has_function_privilege('club_reports','club.last_dispute(int,int,bigint,bigint)','EXECUTE')
        OR NOT has_function_privilege('club_runtime','club.owner_decision_review(int,int,timestamptz,timestamptz)','EXECUTE')
+       OR NOT has_function_privilege('club_runtime','club.owner_dispute_page(int,int,int,timestamptz,timestamptz,timestamptz,bigint,bigint,text)','EXECUTE')
     THEN RAISE EXCEPTION 'Unexpected owner decision installation'; END IF;
 END $source$;

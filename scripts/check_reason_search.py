@@ -3,7 +3,7 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_club_discrepancies import EXTRA, seed_pages
+from check_club_discrepancies import EXTRA, owner_cases, seed_pages
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
 from check_club_upgrade import credentials
@@ -48,6 +48,7 @@ def compare(post, users, query, size, filters):
                                byReason=dict(Counter(r["reason"] for r in rows)))),
                     "Reason search lost a row, evidence, count or cursor")
             previous, after = end, last
+    return [row for _, row in positions]
 
 
 def verify_search(folder, clean):
@@ -101,7 +102,12 @@ def dense(folder, clean):
         post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
         users = login(6), login(7)
         query = dict(actor="finance", date=api.read("guest")["days"][2], start="12:00")
-        compare(post, users, query, 1503, {"all": 102, "seat_details": 51, "seat_log": 50})
+        expected = compare(post, users, query, 1503, {"all": 102, "seat_details": 51, "seat_log": 50})
+        cases = owner_cases(post, login(0), query["date"], [query["date"]], "waiting")
+        selected = [(r["number"], r["reason"]) for r in cases if r["start"] == "12:00" and r["reason"] != "receipt"]
+        require(selected == [(r["number"], r["reason"]) for r in expected],
+                "Owner case pages renumbered a historical seat or changed the payment reason")
+        print("Owner case pages: 102 seat discrepancies match independent finance pages in order.", flush=True)
         params = dict(query, discrepanciesOnly=True, reasonFilter="seat_details")
         first = post("/report", dict(params, after=""), users[0])
         last = post("/report", dict(params, after=first["page"]["last"]), users[1])

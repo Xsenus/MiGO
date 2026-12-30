@@ -155,12 +155,12 @@ def route(accounts, channels, login_settings=False, device_format=None, reissue_
           finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
           complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
           owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None,
-          refund_report_format=None, owner_decisions_format=None, notice_filter_format=None):
+          refund_report_format=None, owner_decisions_format=None, notice_filter_format=None, owner_cases_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
                              finance_format, summary_format, legacy_format, journal_format, page_format,
                              complete_format, seat_format, issue_format, cash_format, review_format, owner_cash_format,
                              owner_orders_format, dispute_format, notice_format, refund_format, refund_report_format,
-                             owner_decisions_format, notice_filter_format, 5 if recovery else None,
+                             owner_decisions_format, notice_filter_format, owner_cases_format, 5 if recovery else None,
                              5 if login_settings else None) if v is not None]
     if additions:
         if accounts or channels or len(additions) != 1 or additions[0] not in (3, 5):
@@ -462,15 +462,15 @@ def notice_upgrade(*, filters_only=False):
 
 
 def cash_upgrade(*, existing=False, owner=False, refresh=False, disputes=False, refund_report=False,
-                 owner_decisions=False):
+                 owner_decisions=False, owner_cases=False):
     """Accept the original or the copied journal with earlier-event support."""
     if refresh and not owner:
         raise ValueError("Only a recognized owner summary can be refreshed")
     if owner and not existing:
         raise ValueError("Owner totals require an existing receipt summary")
     name = "upgrade-owner-cash.sql" if owner else "upgrade-cash-review.sql" if existing else "upgrade-cash.sql"
-    if owner_decisions:
-        if not existing or owner or disputes or refund_report:
+    if owner_decisions or owner_cases:
+        if not existing or owner or disputes or refund_report or (owner_decisions and owner_cases):
             raise ValueError("Decision counts require a separate upgrade with existing receipts and decisions")
         name = "upgrade-owner-decisions.sql"
     if refund_report:
@@ -537,32 +537,38 @@ def cash_upgrade(*, existing=False, owner=False, refresh=False, disputes=False, 
         bindings = binding_variants(("refunds.sql", "refund_ledger_ok", "club_payments"))
         template = template.replace("-- include binding-variants.sql", bindings)
         return template.replace("-- include refund-report.sql", definitions)
-    if disputes or owner_decisions:
+    if disputes or owner_decisions or owner_cases:
         definitions = (SQL / "dispute-decisions.sql").read_text(encoding="utf-8")
         totals = (SQL / "owner-decisions.sql").read_text(encoding="utf-8")
-        if (definitions.count("_review_rows(") != 2 or totals.count("_review_rows(") != 2
-                or "$decisions$" in definitions + totals):
+        cases = (SQL / "owner-dispute-page.sql").read_text(encoding="utf-8")
+        if (any(part.count("_review_rows(") != 2 for part in (definitions, totals, cases))
+                or "$decisions$" in definitions + totals + cases):
             raise ValueError("Unexpected dispute report input")
-        if owner_decisions:
+        if owner_decisions or owner_cases:
             bindings = binding_variants(("dispute-decisions.sql", "dispute_rights", "club_history_reader"))
             template = template.replace("-- include binding-variants.sql", bindings)
-            variants = []
-            for copied in (False, True):
-                for file, function in (("dispute-decisions.sql", "dispute_snapshot"),
-                                       ("dispute-decisions.sql", "dispute_evidence"),
-                                       ("owner-cash.sql", "owner_cash_review")):
-                    source = (SQL / file).read_text(encoding="utf-8")
+            def variants(functions):
+                result = []
+                for source, function in functions:
                     compact = "\n".join(line for line in source.splitlines() if line.strip())
-                    hashes = []
-                    for form in (source, compact):
-                        body = report_definition(form, function, paged=True).split("$$")[1]
-                        hashes.append(fingerprint(body.replace("_review_rows(", "_issue_rows(") if copied else body))
-                    variants.append(f"({str(copied).lower()},'{function}','{hashes[0]}','{hashes[1]}')")
-            template = template.replace("-- include decision-variants.sql", ",\n".join(variants))
-            return template.replace("-- include owner-decisions.sql", totals)
+                    for copied in (False, True):
+                        hashes = []
+                        for form in (source, compact):
+                            body = report_definition(form, function, paged=True).split("$$")[1]
+                            hashes.append(fingerprint(body.replace("_review_rows(", "_issue_rows(") if copied else body))
+                        result.append(f"({str(copied).lower()},'{function}','{hashes[0]}','{hashes[1]}')")
+                return ",\n".join(result)
+
+            receipts = (SQL / "owner-cash.sql").read_text(encoding="utf-8")
+            template = template.replace("-- include decision-variants.sql", variants((
+                (definitions, "dispute_snapshot"), (definitions, "dispute_evidence"), (receipts, "owner_cash_review"))))
+            template = template.replace("-- include summary-variants.sql", variants((
+                (totals, "last_dispute"), (totals, "owner_decision_review"))))
+            template = template.replace("@page_only@", str(owner_cases).lower())
+            return template.replace("-- include owner-decisions.sql", cases if owner_cases else totals + "\n" + cases)
         bindings = binding_variants(("staff-history.sql", "history_options", "club_history_reader"))
         template = template.replace("-- include binding-variants.sql", bindings)
-        return template.replace("-- include dispute-decisions.sql", definitions + "\n" + totals)
+        return template.replace("-- include dispute-decisions.sql", "\n".join((definitions, totals, cases)))
     if owner:
         projection = (SQL / "owner-cash.sql").read_text(encoding="utf-8")
         if projection.count("_review_rows(") != 2 or "$cash$" in projection:
@@ -643,12 +649,12 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
             complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
             owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None,
-            refund_report_format=None, owner_decisions_format=None, notice_filter_format=None):
+            refund_report_format=None, owner_decisions_format=None, notice_filter_format=None, owner_cases_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                           staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
                           legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format,
                           owner_cash_format, owner_orders_format, dispute_format, notice_format, refund_format,
-                          refund_report_format, owner_decisions_format, notice_filter_format)
+                          refund_report_format, owner_decisions_format, notice_filter_format, owner_cases_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -658,7 +664,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if owner_decisions_format:
+    if owner_cases_format:
+        sql = sql.replace("-- include channels.sql", cash_upgrade(existing=True, owner_cases=True))
+    elif owner_decisions_format:
         sql = sql.replace("-- include channels.sql", cash_upgrade(existing=True, owner_decisions=True))
     elif refund_report_format:
         sql = sql.replace("-- include channels.sql", cash_upgrade(existing=True, refund_report=True))
@@ -744,9 +752,11 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
-        if owner_decisions_format and any(message in (result.stderr or b"") for message in
+        if (owner_decisions_format or owner_cases_format) and any(message in (result.stderr or b"") for message in
                                           (b"Expected pre-journal LocalClub reports", b"Expected pre-cash LocalClub",
                                            b"Expected earlier cash module", b"Expected prior owner decision source")):
+            if owner_cases_format:
+                raise OwnerDecisionsCopyRefused("Expected an owner decision summary without a case list. No copy created.")
             raise OwnerDecisionsCopyRefused("Expected D2 decisions and owner receipts without counts. No copy created.")
         if refund_report_format and any(message in (result.stderr or b"") for message in
                                         (b"Expected pre-journal LocalClub reports", b"Expected pre-cash LocalClub",
@@ -818,7 +828,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
             complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
             owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None,
-            refund_report_format=None, owner_decisions_format=None, notice_filter_format=None):
+            refund_report_format=None, owner_decisions_format=None, notice_filter_format=None, owner_cases_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
@@ -828,7 +838,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                               staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
                               legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format,
                               owner_cash_format, owner_orders_format, dispute_format, notice_format, refund_format,
-                              refund_report_format, owner_decisions_format, notice_filter_format)
+                              refund_report_format, owner_decisions_format, notice_filter_format, owner_cases_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -853,7 +863,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                             owner_orders_format=owner_orders_format, dispute_format=dispute_format,
                             notice_format=notice_format, refund_format=refund_format,
                             refund_report_format=refund_report_format, owner_decisions_format=owner_decisions_format,
-                            notice_filter_format=notice_filter_format)
+                            notice_filter_format=notice_filter_format, owner_cases_format=owner_cases_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -939,6 +949,8 @@ if __name__ == "__main__":
                         help="Check refund parts and balances before new reservations on a stopped copy. Use alone.")
     parser.add_argument("--owner-decisions", type=int, choices=(3, 5),
                         help="Add current decision totals to a stopped D2 copy with a decision journal. Use alone.")
+    parser.add_argument("--owner-cases", type=int, choices=(3, 5),
+                        help="Add a separate owner list on a stopped D2 copy with decision totals. Use alone.")
     parser.add_argument("--refund-report", type=int, choices=(3, 5),
                         help="Add finance detail to a stopped D2 copy with receipts and checked refunds. Use alone.")
     options = parser.parse_args()
@@ -954,7 +966,8 @@ if __name__ == "__main__":
                  owner_cash_format=options.owner_cash, owner_orders_format=options.owner_orders,
                  dispute_format=options.dispute_decisions, notice_format=options.notice_review,
                  refund_format=options.refund_balance, refund_report_format=options.refund_report,
-                 owner_decisions_format=options.owner_decisions, notice_filter_format=options.notice_filters)
+                 owner_decisions_format=options.owner_decisions, notice_filter_format=options.notice_filters,
+                 owner_cases_format=options.owner_cases)
     try:
         version, _ = route(**flags)
     except ValueError as error:
