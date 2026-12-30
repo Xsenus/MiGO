@@ -24,9 +24,10 @@ export async function prepare(page) {
   const state = {reads:[],missing:false,badPeriod:false,gate:null,files:[]};
   cases.set(page,state);
   page.on("download",file=>state.files.push(file.suggestedFilename()));
-  await page.route("**/club/staff/data",route=>route.fulfill({json:{
-    actor:"owner",name:"Александра Константинова-Разумовская",view:"a".repeat(32),
-  }}));
+  await page.route("**/club/staff/data",route=>route.fulfill({json:state.badPeriod
+    ? {actor:"owner",name:"Владелец второго клуба",view:"b".repeat(32)}
+    : {actor:"owner",name:"Александра Константинова-Разумовская",view:"a".repeat(32)}
+  }));
   await page.route("**/club/reports/data",async route=>{
     const query = route.request().postDataJSON();
     state.reads.push(query);
@@ -74,6 +75,11 @@ export async function inspectStates(page,capture) {
   assert.equal(await table.locator("meter").count(),0);
   assert.ok(await save.isEnabled());
   await capture("repair");
+  assert.equal(await main.locator("dl dt").first().evaluate(element=>{
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    return text.getClientRects().length;
+  }),1,"The availability label should fit on a single line");
   state.missing=true;
   await page.reload();
   await status.getByText(/неполны/).waitFor();
@@ -140,6 +146,7 @@ export async function inspectStates(page,capture) {
   await focus(date);
   state.badPeriod=true;
   await page.reload();
+  await page.getByRole("link",{name:/Владелец второго клуба/}).waitFor();
   await status.getByText(/неполны/).waitFor();
   await hidden();
   assert.equal(await date.locator("option").count(),1);
