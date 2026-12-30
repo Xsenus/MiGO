@@ -1,8 +1,9 @@
 // Run only through scripts/check_notice_web.py.
 import assert from "node:assert/strict";
 import { button, exercise, focused, loseReply, press } from "./club.mjs";
+import { tariffRevisions } from "./tariff-revisions.mjs";
 
-await exercise(async ({ owner, admin, origin, step, signIn }) => {
+await exercise(async ({ owner, admin, origin, step, signIn, days }) => {
   const selector = 'section[aria-label="Разбор уведомлений"]';
   const desk = await signIn(owner, 1440, "Уведомления", "/club/channels", selector);
   const staff = await signIn(admin, 320, "Уведомления", "/club/channels", selector);
@@ -111,4 +112,5 @@ await exercise(async ({ owner, admin, origin, step, signIn }) => {
   await policy.getByText(/^Администратор ·/).waitFor();
   console.log("D2 browser notice filters: owner, delegated admin, empty list, both restored authors OK.");
   console.log("D2 browser notices: 12 jobs, second page restored once, revoked retry refused, owner recovered one.");
+  await tariffRevisions(desk, staff, origin, step, days);
 });

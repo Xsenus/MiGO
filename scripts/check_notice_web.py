@@ -1,4 +1,4 @@
-"""Check manual inbox recovery and recipient calendars on a fresh two-club fixture."""
+"""Exercise inbox and tariff permissions with the same two D2 profiles and one restart."""
 import json
 from pathlib import Path
 import subprocess
@@ -9,10 +9,41 @@ from check_club_staff import staff_client
 from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
-from check_local_club import Club, require
+from check_local_club import Club, require, slot
 from check_notice_history import seed_review
 from inspect_notice_history import Recovery, inspect_history
-from run_local_club import HOST, ROOT, clean_environment, port, web_server
+from run_local_club import HOST, ROOT, STAFF, clean_environment, port, web_server
+
+
+def verify_tariffs(post, owner, admin, calendar, days):
+    first, change, next_day, last = days
+    plan = post("/tariffs", dict(actor="owner", action="read"), owner)
+    view = post("/tariffs", dict(actor="admin", action="read"), admin)
+    require(plan["revision"] == view["revision"] == 7 and plan["canEdit"] and not view["canEdit"]
+            and not plan["policy"]["adminEdit"] and plan["rules"] == view["rules"]
+            and len(plan["rules"]) == 4, "Unexpected tariff access or interval after restart")
+    history = plan["history"]
+    require([(r["revision"], r["actor"], r["action"]) for r in history] == [
+        (7, "owner", "policy"), (6, "admin", "reprice"), (5, "owner", "reprice"),
+        (4, "owner", "add"), (3, "owner", "add"), (2, "owner", "policy")],
+        "A stale or duplicate tariff change reached history")
+    _, revised, previous, _, original, _ = history
+    require([r["author"] for r in history] == [STAFF[i][2] for i in (0, 2, 0, 0, 0, 0)]
+            and revised["id"] == previous["id"] == original["id"]
+            and revised["previous"] == previous["band"] and previous["previous"] == original["band"]
+            and [(r["band"]["from"], r["band"]["through"], r["band"]["price"], r["band"]["coach"])
+                 for r in (original, previous, revised)] == [(first, last, 160000, 50000),
+                                                           (change, last, 170000, 40000),
+                                                           (next_day, last, 187654, 43210)],
+            "Wrong price history, author or effective dates")
+    # Different court and coach amounts can give an identical total.
+    for day, expected in ((first, (160000, 210000)), (change, (170000, 210000)),
+                          (next_day, (187654, 230864)), (last, (187654, 230864))):
+        current = slot(calendar, day, "14:00", 1)
+        other = slot(calendar, day, "14:00", 3)
+        require((current["price"], current["coachedPrice"]) == expected
+                and (other["price"], other["coachedPrice"]) == (160000, 210000),
+                "Player prices crossed courts or effective dates")
 
 
 def check():
@@ -26,18 +57,22 @@ def check():
         require(len(codes) == 8, "Unexpected test roster")
         seed_review(folder, clean)
         before = evidence(folder, clean, ("outbox",))
+        days = []
 
         def browser(api_port, key):
             api = Club(api_port, key)
             post, login = staff_client(api, codes)
-            notices = api.read("player")["notices"]
+            calendar = api.read("player")
+            days.extend(calendar["days"][2:6])
+            require(len(days) == 4, "Four future club dates required")
+            notices = calendar["notices"]
             require(len(notices) == 7 and all(n["court"] == 1 for n in notices) and
                     not post("", dict(actor="admin"), login(3))["calendar"]["notices"],
                     "Mismatched or missing starting notice")
             web = port()
             with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
                 subprocess.run(["node", "tests/club-web/stand/notice-recovery.mjs"], cwd=ROOT, env=clean,
-                               input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2])),
+                               input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2], days=days)),
                                text=True, encoding="utf-8", check=True)
 
         def restart(api_port, key):
@@ -55,7 +90,9 @@ def check():
             require([(x["recipient"], x["byRole"], x["own"]) for x in restored] ==
                     [("admin", "owner", False), ("player", "admin", False)], "Wrong restoration authors")
             # Losing review access must not remove access to the ordinary admin inbox.
-            inboxes = {"player": api.read("player")["notices"],
+            calendar = api.read("player")
+            verify_tariffs(post, reviewer, recipient, calendar, days)
+            inboxes = {"player": calendar["notices"],
                        "admin": post("", dict(actor="admin"), recipient)["calendar"]["notices"]}
             require(len(inboxes["player"]) == 8 and len(inboxes["admin"]) == 1 and
                     all(n["court"] == 1 for rows in inboxes.values() for n in rows), "Wrong calendar contents")
@@ -76,6 +113,7 @@ def check():
         require(all(row in result for row in (b'all_messages = "10"', b'all_repeats = "2"', b'foreign_writes = "0"')),
                 "Browser affected the wrong inbox or site")
         require(inspect_history(folder).recovery == Recovery(1, 1, 0), "Recovery totals or policy disagree")
+        print("D2 tariffs after restart: six changes, both authors, two courts, four player days OK.", flush=True)
         print("D2 browser notices after restart: player and admin calendars, two recoveries, "
               "original queue unchanged, two clubs and a branch OK.", flush=True)
 
