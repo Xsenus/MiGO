@@ -1,4 +1,4 @@
-"""Count waiting notices, last attempts and errors on a private copy of a stopped synthetic LocalClub."""
+"""Reconcile pending, exhausted and completed notices on a private copy of a stopped synthetic LocalClub."""
 import argparse
 from pathlib import Path
 import re
@@ -53,12 +53,20 @@ class Recovery(NamedTuple):
     disputed: int
 
 
+class Completed(NamedTuple):
+    matching: int
+    different: int
+    absent: int
+    expired_absent: int
+
+
 class Snapshot(NamedTuple):
     counts: dict[tuple[str, str], int]
     waiting: tuple[int, int, int]
     minutes: int = 0
     recovery: Recovery | None = None
     final_overdue: int = 0
+    completed: Completed = Completed(0, 0, 0, 0)
 
 
 def parse_snapshot(output, minutes):
@@ -86,7 +94,14 @@ def parse_snapshot(output, minutes):
         if recorded != owner + admin + disputed or owner + admin > matching:
             raise ValueError("Inconsistent recovery totals")
         recovery = Recovery(owner, admin, disputed)
-    return Snapshot(counts, (first, retry, expired), minutes, recovery, final_overdue)
+    done = re.search(rb'migo_notice_done = "(\d+)\|(\d+),(\d+),(\d+),(\d+)"', output)
+    if (not done or output.count(b'migo_notice_done = ') != 1 or done.start() < review.end()
+            or done.end() > output.index(b'migo_notice_complete = "ok"')):
+        raise ValueError("Missing or repeated completed totals")
+    completed = Completed(*map(int, done.groups()[1:]))
+    if sum(completed) != int(done[1]):
+        raise ValueError("Inconsistent completed totals")
+    return Snapshot(counts, (first, retry, expired), minutes, recovery, final_overdue, completed)
 
 
 def waiting_minutes(value):
@@ -108,7 +123,7 @@ def inspect_history(source, minutes=0):
 
 
 def report(snapshot):
-    counts, waiting, minutes, recovery, final_overdue = snapshot
+    counts, waiting, minutes, recovery, final_overdue, completed = snapshot
     lines = ["Уведомления учебного клуба · основная площадка",
              f"Заданий с ошибкой или на последней попытке — {sum(counts.values())}"]
     for phase, label in PHASES.items():
@@ -127,6 +142,11 @@ def report(snapshot):
                       f"  Администратором — {recovery.admin}",
                       f"Расхождения в журнале восстановления — {recovery.disputed}",
                       "Восстановление в ящике не подтверждает доставку через мессенджер."])
+    lines.extend([f"Завершённые задания — {sum(completed)}",
+                  f"  Запись в ящике совпадает — {completed.matching}",
+                  f"  Содержимое записи в ящике отличается — {completed.different}",
+                  f"  Записи нет, срок не задан или ещё действует — {completed.absent}",
+                  f"  Записи нет, срок истёк к моменту сверки — {completed.expired_absent}"])
     label = f"Ожидают обработки не менее {minutes} мин" if minutes else "Ожидают обработки сейчас"
     first, retry, expired = waiting
     lines.extend([f"{label} — {sum(waiting)}",

@@ -92,5 +92,23 @@ BEGIN
     PERFORM set_config('club.review_counts',totals,true);
 END $review$;
 SELECT current_setting('club.review_counts') AS migo_notice_review;
+
+-- A legacy acknowledgement can have the right key but the wrong body.
+-- Reconcile all done rows separately from dead jobs, delayed leases and
+-- manual recovery. Expiry at inspection is not proof of expiry at dispatch.
+WITH completed AS (
+    SELECT CASE WHEN i.id IS NULL AND q.expires<=transaction_timestamp() THEN 'expired'
+                WHEN i.id IS NULL THEN 'absent'
+                WHEN (i.recipient,i.kind,i.starts,i.court,i.created,i.expires) IS DISTINCT FROM
+                     (q.recipient,q.kind,q.starts,q.court,q.created,q.expires) THEN 'different'
+                ELSE 'matching' END AS result
+    FROM club.outbox q LEFT JOIN club.inbox i USING(tenant,venue,id)
+    WHERE q.tenant=1 AND q.venue=1 AND q.state='done'
+)
+SELECT count(*) || '|' || count(*) FILTER (WHERE result='matching') || ',' ||
+       count(*) FILTER (WHERE result='different') || ',' ||
+       count(*) FILTER (WHERE result='absent') || ',' ||
+       count(*) FILTER (WHERE result='expired') AS migo_notice_done
+FROM completed;
 COMMIT;
 SELECT 'ok' AS migo_notice_complete;

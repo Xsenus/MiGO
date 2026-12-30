@@ -10,7 +10,7 @@ from check_club_upgrade import snapshot
 from check_coach_statement import offline
 from check_coach_upgrade import run
 from check_local_club import require
-from inspect_notice_history import Recovery, Snapshot, inspect_history, report
+from inspect_notice_history import Completed, Recovery, Snapshot, inspect_history, report
 from run_local_club import ROOT, clean_environment
 
 # 1 shares its ID with two other sites. 3 and 18 disagree on recipient or expiry.
@@ -72,7 +72,26 @@ FROM (VALUES
     (1,2,21,'player','ready',0,-48),
     (2,1,21,'guest','leased',1,-48)
 ) AS x(t,v,n,recipient,state,attempts,offset_hours);
+
+-- Job 14 already matches. Add two mismatches (including an expired one),
+-- three absent messages and a matching expired invitation. Neighbouring
+-- sites have matching rows for the same keys, even when this site has none.
+INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,expires,state,attempts)
+SELECT t,v,('10000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,'player',
+       CASE WHEN n IN (31,33) THEN 'book' ELSE 'seat_offer' END,
+       now()+interval '2 days',1,
+       CASE WHEN n IN (32,34,36) THEN now()-interval '1 hour' WHEN n=35 THEN now()+interval '1 day' END,
+       'done',1 FROM generate_series(31,36) n CROSS JOIN (VALUES(1,1),(1,2),(2,1)) sites(t,v);
+INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
+SELECT tenant,venue,id,CASE WHEN home AND n=32 THEN 'guest' ELSE recipient END,
+       kind,starts,CASE WHEN home AND n=31 THEN 2 ELSE court END,created,expires
+FROM (SELECT *,right(id::text,2)::int n,(tenant,venue)=(1,1) home FROM club.outbox WHERE state='done') d
+WHERE n BETWEEN 31 AND 36 AND (NOT home OR n IN (31,32,36));
+INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome)
+SELECT tenant,venue,id,1,'max','delivered' FROM club.inbox WHERE right(id::text,2) IN ('31','32');
 COMMIT;"""
+
+DONE = Completed(2, 2, 2, 1)
 
 EXPECTED = {
     ("dead", "absent"): 1,
@@ -100,7 +119,7 @@ def command(folder, clean, *, success, minutes=0):
     if success:
         require(result.returncode == 0 and not result.stderr, "Maintenance command failed")
         expected = Snapshot(EXPECTED, (1, 1, 1) if minutes else (2, 1, 2), minutes, Recovery(0, 0, 0),
-                            final_overdue=1 if minutes else 2)
+                            final_overdue=1 if minutes else 2, completed=DONE)
         require(result.stdout.decode().splitlines() == report(expected).splitlines(), "Unexpected CLI result")
     else:
         require(result.returncode == 1 and not result.stdout and
@@ -120,10 +139,11 @@ def check(version):
                 "New club must have an empty history")
         offline(folder, clean, FIXTURE)
         before = snapshot(folder)
-        require(inspect_history(folder) == Snapshot(EXPECTED, (2, 1, 2), recovery=Recovery(0, 0, 0), final_overdue=2),
+        require(inspect_history(folder) == Snapshot(EXPECTED, (2, 1, 2), recovery=Recovery(0, 0, 0),
+                                                    final_overdue=2, completed=DONE),
                 "Unexpected counts or sibling data")
         require(inspect_history(folder, 72 * 60) ==
-                Snapshot(EXPECTED, (0, 0, 0), 72 * 60, Recovery(0, 0, 0), final_overdue=0),
+                Snapshot(EXPECTED, (0, 0, 0), 72 * 60, Recovery(0, 0, 0), final_overdue=0, completed=DONE),
                 "Creation time or unrelated expired lease affected the threshold")
         command(folder, clean, success=True)
         command(folder, clean, success=True, minutes=1440)
@@ -137,7 +157,8 @@ def check(version):
             marker.write_bytes(original)
         require(snapshot(folder) == before, "Source files changed")
         require(not list(folder.parent.glob(".migo-notices-*")), "Unexpected remaining copy")
-        print(f"Notice history: format {version}, 20 final or abnormal, 5 due, 3 due for a day, "
+        print(f"Notice history: format {version}, 7 done (2 matching, 2 different, 3 absent), "
+              "20 final or abnormal, 5 due, 3 due for a day, "
               "2 expired final leases, 1 overdue for a day, 0 for three days, two clubs and a branch, "
               "invalid sequences, leases, busy and wrong source denied, original files unchanged.", flush=True)
 
@@ -470,6 +491,8 @@ def check_calendar_visibility(folder, clean, codes):
         INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome)
         SELECT tenant,venue,id,1,'max','delivered' FROM club.inbox WHERE id::text LIKE '40000000-%';
         COMMIT;""")
+    require(inspect_history(folder).completed == Completed(15, 15, 0, 0),
+            "Completed history missed a mismatch or used the calendar limit")
 
     def calendar(port, key):
         api = Club(port, key)
