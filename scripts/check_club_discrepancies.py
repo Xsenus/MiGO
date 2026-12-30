@@ -454,6 +454,75 @@ def check_decisions(post, login, queries, finance):
     return {"11:00": close, "14:00": commit}
 
 
+def dispute_copy(clean, version):
+    """Simulate the previous schema only in a fixture created inside this call."""
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import DisputeCopyRefused
+
+    with TemporaryDirectory(prefix="migo-dispute-upgrade-") as temp:
+        source = Path(temp).resolve() / "previous"
+        target = source.parent / "updated"
+        prepare_issue_orders(source, clean, version)
+        require(b'stored_issues = "14"' in offline(source, clean, ISSUES), "Wrong dispute fixture")
+        codes = credentials(source.with_suffix(".txt"))
+        # No existing installation is accepted by this helper. The two empty tables
+        # and their functions are the entire difference from the preceding schema.
+        offline(source, clean, b"""BEGIN;
+            DO $empty$ BEGIN
+                IF EXISTS (SELECT FROM club.dispute_decision) OR EXISTS (SELECT FROM club.dispute_policy)
+                THEN RAISE EXCEPTION 'Non-empty fixture'; END IF;
+            END $empty$;
+            DROP TABLE club.dispute_decision,club.dispute_policy;
+            DROP FUNCTION club.dispute_log(int,int,bigint,bigint,bigint);
+            DROP FUNCTION club.dispute_snapshot(int,int,timestamptz,bigint,bigint);
+            DROP FUNCTION club.dispute_evidence(int,int,text,uuid,uuid);
+            DROP FUNCTION club.dispute_rights(int,int);
+            COMMIT;""")
+        saved = {}
+        options = dict(actor="owner", action="options")
+
+        def verify(port, key, *, legacy=False, restart=False):
+            post, login = staff_client(Club(port, key), codes)
+            finance = login(6)
+            issues = post("/report", dict(actor="finance", discrepanciesOnly=True), finance)
+            if legacy:
+                require(post("/staff/dispute", options, login(0), 409) == {"error": "upgrade_required"},
+                        "Legacy club must require an explicit upgrade")
+                saved["rows"] = issues
+                return
+            require(issues == saved["rows"], "Copy changed the payment report")
+            queries = {row["start"]: dict(issueNumber=row["number"], date=row["date"]) for row in issues["rows"]}
+            if not restart:
+                check_decisions(post, login, queries, finance)
+                return
+            user = login(0)
+            policy = post("/staff/dispute", options, user)
+            require(policy["revision"] == 2 and not policy["finance"], "Restart changed finance permission")
+            for hour in ("11:00", "14:00"):
+                row = queries[hour]
+                request = dict(actor="owner", action="inspect", date=row["date"], start=hour,
+                               number=row["issueNumber"], run=policy["run"], revision=2)
+                result = post("/staff/dispute", request, user)
+                require(result["closed"] and result["resolution"]["sequence"] == 1, "Decision lost on restart")
+
+        run(source, clean, lambda port, key: verify(port, key, legacy=True))
+        tables = EXTRA + ("cash_event", "history_policy")
+        before = evidence(source, clean, tables)
+        frozen = snapshot(source)
+        flags = dict(dispute_format=version)
+        require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
+                "Changed installation identity or format")
+        run(target, clean, verify)
+        decision_scope(target, clean)
+        run(target, clean, lambda port, key: verify(port, key, restart=True))
+        refuse(target, flags, failure=DisputeCopyRefused)
+        require(before == evidence(target, clean, tables), "Decisions changed financial evidence or staff policy")
+        require(frozen == snapshot(source), "Decision copy changed the stopped source")
+        print(f"Dispute copy {version}: earlier club, owner only, revocation, restart, 20 tables and source OK.",
+              flush=True)
+
+
 def verify_issue_copy(source, clean, version, codes, *, newer=False):
     from check_owner_summary_copy import refuse
     from club_state import reopen
@@ -972,6 +1041,8 @@ def check(legacy_root=None):
             shared_reason(folder.parent / "shared", clean)
             late_issue(folder.parent / "shared", clean)
             issue_pages(folder.parent / "shared", clean)
+            for version in (3, 5):
+                dispute_copy(clean, version)
             hourly(folder.parent / "hours", clean)
             page_checks(folder.parent / "pages", clean)
 

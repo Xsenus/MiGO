@@ -331,6 +331,35 @@ class UpgradeTests(unittest.TestCase):
                     self.assertNotIn(token, block)
                 self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
 
+    def test_dispute_copy_preserves_format_and_refuses_unrecognized_inputs(self):
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, dispute_format=invalid)
+        for option in ("accounts", "channels", "history_format", "issue_format", "owner_orders_format", "cash_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "dispute_format": 5}, **{option: 5}))
+        for invalid in ({}, {"existing": True, "owner": True}):
+            with self.assertRaises(ValueError):
+                copy.cash_upgrade(disputes=True, **invalid)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, dispute_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, dispute_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE TABLE club.dispute_policy", b"CREATE TABLE club.dispute_decision",
+                              b"club.d2_binding()", b"club.order_cash(", b"Expected earlier cash module",
+                              b"Expected earlier D2 dispute source", b"COMMIT;"):
+                    self.assertIn(token, block)
+                for token in (b"-- include", b"CREATE ROLE", b"DROP ", b"UPDATE club.payment",
+                              b"INSERT INTO club.dispute", b"CREATE OR REPLACE FUNCTION"):
+                    self.assertNotIn(token, block)
+        result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier D2 dispute source private")
+        with patch.object(subprocess, "run", return_value=result), self.assertRaises(copy.DisputeCopyRefused) as error:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, dispute_format=5)
+        self.assertNotIn("private", str(error.exception))
+
     def test_owner_orders_replaces_only_the_prior_summary_on_an_exclusive_copy(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):
