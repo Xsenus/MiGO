@@ -9,8 +9,7 @@ internal readonly record struct ServiceStartView(Guid QuoteId, string Zone, Date
 
 // Short-lived, process-local offers for the internal operator flow. Losing this book requires
 // a new search and explicit selection, never a replacement quote or an implicit confirmation.
-internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, IServiceStartReader starts,
-    IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffVersion> initialTariffs)
+internal sealed partial class ServiceOfferBook
 {
     private const int MaxOffers = 4096;
     private const int MaxPerTenant = 1024;
@@ -18,82 +17,49 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
     private readonly record struct Key(VerifiedVenueCalendarContext Context, Guid Venue, Guid QuoteId);
     private readonly Dictionary<Key, ServicePriceOffer.PricedStart> offers = [];
     private readonly Lock gate = new();
-    private readonly IBookingAvailability source = availability;
-    private readonly ServicePriceOffer.StartReader issuer = new(calendar, starts, clock);
-    private readonly ServicePriceOffer.Reader verifier = new(calendar, availability, clock);
+    private readonly BookingServiceTimes calendar;
+    private readonly IBookingAvailability source;
+    private readonly TimeProvider clock;
+    private readonly ServicePriceOffer.StartReader issuer;
+    private readonly ServicePriceOffer.Reader verifier;
+    private readonly TariffSource tariffs;
+    private readonly bool ownsTariffs;
 
-    // Server configuration only. A scope is provisioned at startup, never by a search.
-    // The source enforces unique version IDs across history. A replica can check IDs it has seen.
-    private sealed class Plan(TariffVersion? initial, long? sourceRevision = null)
+    private ServiceOfferBook(BookingServiceTimes calendar, IServiceStartReader starts,
+        IBookingAvailability availability, TimeProvider clock, TariffSource tariffs, bool ownsTariffs)
     {
-        // A replica may have missed earlier versions. Only the source can allocate its next revision.
-        internal readonly bool Replicated = sourceRevision.HasValue;
-        internal TariffVersion? Active = initial;
-        internal long Revision = sourceRevision ?? 1;
-        internal int Committing;
-        internal readonly HashSet<Guid> Seen = initial is null ? [] : [initial.Id];
+        this.calendar = calendar;
+        this.clock = clock;
+        this.tariffs = tariffs;
+        this.ownsTariffs = ownsTariffs;
+        source = availability;
+        issuer = new(calendar, starts, clock);
+        verifier = new(calendar, availability, clock);
     }
 
-    private readonly Dictionary<TariffScope, Plan> tariffs = initialTariffs.ToDictionary(v => v.Scope, v => new Plan(v));
+    internal ServiceOfferBook(BookingServiceTimes calendar, IServiceStartReader starts,
+        IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffVersion> initialTariffs)
+        : this(calendar, starts, availability, clock, new TariffSource(initialTariffs), true) { }
 
     internal static ServiceOfferBook? FromPublications(BookingServiceTimes calendar, IServiceStartReader starts,
-        IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffPublication> publications)
-    {
-        var book = new ServiceOfferBook(calendar, starts, availability, clock, []);
-        foreach (var publication in publications)
-            if (publication is null ||
-                !book.tariffs.TryAdd(publication.Scope, new Plan(publication.Active, publication.Revision)))
-                return null;
-        return book;
-    }
+        IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffPublication> publications) =>
+        TariffSource.FromPublications(publications) is { } history
+            ? new(calendar, starts, availability, clock, history, true) : null;
 
-    internal bool TryPublishTariff(TariffScope scope, long expectedRevision, TariffVersion? next)
-    {
-        lock (gate)
-        {
-            if (!tariffs.TryGetValue(scope, out var plan) || plan.Replicated ||
-                expectedRevision != plan.Revision || plan.Revision == long.MaxValue ||
-                TariffPublication.Create(scope, expectedRevision + 1, next) is not { } publication)
-                return false;
-            return Apply(plan, publication);
-        }
-    }
+    // A book connected to an existing source is only a reader. Its operator
+    // selections are private even when the publication stream is shared.
+    internal static ServiceOfferBook FromSource(BookingServiceTimes calendar, IServiceStartReader starts,
+        IBookingAvailability availability, TimeProvider clock, TariffSource tariffs) =>
+        new(calendar, starts, availability, clock, tariffs, false);
 
-    // Only the trusted source supplies a publication. An instance may have missed intermediate
-    // revisions, including a suspension. An older response cannot replace a newer one.
-    internal bool TrySynchronize(TariffPublication publication)
-    {
-        lock (gate)
-        {
-            if (!tariffs.TryGetValue(publication.Scope, out var plan) || !plan.Replicated ||
-                publication.Revision < plan.Revision)
-                return false;
-            if (publication.Revision == plan.Revision)
-                return plan.Active is null ? publication.Active is null : plan.Active.SameDefinition(publication.Active);
-            return Apply(plan, publication);
-        }
-    }
+    internal bool TryPublishTariff(TariffScope scope, long expectedRevision, TariffVersion? next) =>
+        ownsTariffs && tariffs.TryPublish(scope, expectedRevision, next);
 
-    private bool Apply(Plan plan, TariffPublication publication)
-    {
-        // Two consecutive pauses are invalid. A gap can contain a resume followed by another pause.
-        if (plan.Committing != 0 ||
-            (plan.Active is null && publication.Active is null && publication.Revision - plan.Revision == 1) ||
-            (publication.Active is { } next && !plan.Seen.Add(next.Id)))
-            return false;
-        plan.Active = publication.Active;
-        plan.Revision = publication.Revision;
-        // All operators share this plan. No other plan in the venue loses capacity.
-        foreach (var (key, stored) in offers)
-            if (stored.Offer.Price.Scope.Tariff == publication.Scope)
-                offers.Remove(key);
-        return true;
-    }
+    internal bool TrySynchronize(TariffPublication publication) =>
+        ownsTariffs && tariffs.TrySynchronize(publication);
 
-    // Called under gate. An independently loaded copy must describe the entire published plan.
     private bool CurrentTariff(ServicePriceTerms? terms) =>
-        terms?.Version is { } version && tariffs.TryGetValue(terms.Scope.Tariff, out var plan) &&
-        plan.Active is { } active && active.SameDefinition(version);
+        terms?.Version is { } version && version.SameDefinition(tariffs.Read(terms.Scope.Tariff)?.Active);
 
     internal async ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,
@@ -174,7 +140,7 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
             ct.ThrowIfCancellationRequested();
             var now = clock.GetUtcNow();
             ct.ThrowIfCancellationRequested();
-            // A tariff publication removes affected entries under this same lock, even at equal totals.
+            // A shared publication can change during the read without touching this book's dictionary.
             return now >= result.Price.IssuedAt && now < result.Price.ExpiresAt &&
                 offers.TryGetValue(key, out var active) && ReferenceEquals(stored, active) &&
                 Published(key, result) ? (stored, now) : null;
@@ -183,7 +149,8 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
 
     private bool Published(Key key, ServicePriceOffer offer) =>
         offer.Window.ExpectedPublication is long expected &&
-        calendar.Publication(key.Context.Session.Scope.TenantId, key.Venue, offer.Service.ServiceId) == expected;
+        calendar.Publication(key.Context.Session.Scope.TenantId, key.Venue, offer.Service.ServiceId) == expected &&
+        offer.Tariff.SameDefinition(tariffs.Read(offer.Tariff.Scope)?.Active);
 
     private bool Fits(StandAccountScope scope, int count) =>
         offers.Count + count <= MaxOffers &&

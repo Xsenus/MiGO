@@ -8,7 +8,7 @@ internal sealed partial class ServiceOfferBook
         ReferenceEquals(calendar, configuration) && ReferenceEquals(source, reader);
 
     // Caller holds gate. The original book still owns the same selection in the same session.
-    // Publication removes it even when a replacement tariff rounds to the same amount.
+    // Both the schedule and the complete tariff must still be published.
     private bool Live(VerifiedVenueCalendarContext context, PreparedServicePrice prepared)
     {
         var offer = prepared.Source.Offer;
@@ -25,7 +25,7 @@ internal sealed partial class ServiceOfferBook
         private readonly ServiceOfferBook book;
         private readonly PreparedServicePrice price;
         private readonly BookingServiceTimes.Confirmation edition;
-        private Plan? committing;
+        private IDisposable? committing;
         private bool disposed;
 
         internal VerifiedVenueCalendarContext Context { get; }
@@ -75,9 +75,12 @@ internal sealed partial class ServiceOfferBook
                 if (disposed || committing is not null || !book.Live(Context, price) ||
                     !edition.TryPinPublication() || !book.Live(Context, price))
                     return false;
-                committing = book.tariffs[price.Source.Offer.Price.Scope.Tariff];
-                committing.Committing++;
-                return true;
+                committing = book.tariffs.TryPin(price.Source.Offer.Tariff);
+                if (committing is null) return false;
+                if (book.Live(Context, price)) return true;
+                committing.Dispose();
+                committing = null;
+                return false;
             }
         }
 
@@ -88,8 +91,7 @@ internal sealed partial class ServiceOfferBook
                 if (disposed)
                     return;
                 disposed = true;
-                if (committing is not null)
-                    committing.Committing--;
+                committing?.Dispose();
                 edition.Dispose();
             }
         }
