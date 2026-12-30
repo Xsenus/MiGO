@@ -106,7 +106,7 @@ internal static class FinancePressure
         async Task Push()
         {
             var pending = (await queue.Claim(ct)).Single();
-            Require(await queue.Deliver(pending,ct)==1 && await queue.Finish(pending,true,ct)==1,"Delivery failed");
+            Require(await queue.Deliver(pending,ct)==1,"Delivery failed");
         }
 
         async Task<(double Total,double Wait)> Report()

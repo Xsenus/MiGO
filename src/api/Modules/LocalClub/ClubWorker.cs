@@ -36,12 +36,11 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
                     try
                     {
                         await queue.Deliver(item, stoppingToken);
-                        await queue.Finish(item, true, stoppingToken);
                     }
                     catch (NpgsqlException)
                     {
                         log.LogWarning("Local inbox delivery deferred.");
-                        await queue.Finish(item, false, stoppingToken);
+                        await queue.Fail(item, stoppingToken);
                     }
                 }
             }

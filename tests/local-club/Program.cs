@@ -827,18 +827,18 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
         """);
     var claims = await Task.WhenAll(queue.Claim(ct),queue.Claim(ct));
     var lost = claims.SelectMany(x => x).Single();
-    if ((await queue.Claim(ct)).Count!=0 || await neighbor.Deliver(lost,ct)!=0 || await neighbor.Finish(lost,true,ct)!=0)
+    if ((await queue.Claim(ct)).Count!=0 || await neighbor.Deliver(lost,ct)!=0 || await neighbor.Fail(lost,ct)!=0)
         throw new InvalidOperationException("Competing or foreign lease");
     const string expire = "UPDATE club.outbox SET available_at=now()-interval '1 second' WHERE tenant=1 AND venue=1";
     await Run(init,expire);
     var reacquired = (await queue.Claim(ct)).Single();
-    if (reacquired.Token==lost.Token || lost.Id!=reacquired.Id || await queue.Finish(lost,true,ct)!=0 ||
+    if (reacquired.Token==lost.Token || lost.Id!=reacquired.Id || await queue.Fail(lost,ct)!=0 ||
         await queue.Deliver(lost,ct)!=0 || await queue.Deliver(reacquired,ct)!=1)
         throw new InvalidOperationException("Stale delivery after lease turnover");
     await Run(init,expire);
-    var retry = (await queue.Claim(ct)).Single();
-    if (await queue.Deliver(retry,ct)!=0 || await queue.Finish(retry,true,ct)!=1 ||
-        await queue.Finish(reacquired,true,ct)!=0) throw new InvalidOperationException("Duplicate after lost ACK");
+    if ((await queue.Claim(ct)).Count!=0 || await queue.Deliver(reacquired,ct)!=0 ||
+        await queue.Fail(reacquired,ct)!=0) throw new InvalidOperationException("Duplicate after lost ACK");
+    await Check(init,"SELECT count(*)::int FROM club.outbox WHERE state='done' AND attempts=2 AND lease IS NULL",1);
     await Check(init,"SELECT count(*)::int FROM club.inbox",1);
     await Check(init,"SELECT count(*)::int FROM club.outbox WHERE state='ready' AND attempts=0",2);
     await using (var c = await pool.OpenConnectionAsync())
@@ -867,16 +867,19 @@ await using (var dispatch = NpgsqlDataSource.Create(worker.ConnectionString))
     for (int i=0;i<4;i++)
     {
         var failed = (await queue.Claim(ct)).Single();
-        if (await queue.Finish(failed,false,ct)!=1 || (await queue.Claim(ct)).Count!=0)
+        if (await queue.Fail(failed,ct)!=1 || (await queue.Claim(ct)).Count!=0)
             throw new InvalidOperationException("Retry backoff lost");
         await Run(init,expire);
     }
     await Check(init,"SELECT count(*)::int FROM club.outbox WHERE state='dead' AND attempts=4",1);
     if ((await queue.Claim(ct)).Count!=0) throw new InvalidOperationException("Unbounded retries");
     var quiet = (await neighbor.Claim(ct)).Single();
-    if (await neighbor.Deliver(quiet,ct)!=1 || await neighbor.Finish(quiet,true,ct)!=1)
+    if (await neighbor.Deliver(quiet,ct)!=1 || await neighbor.Fail(quiet,ct)!=0)
         throw new InvalidOperationException("Neighbor unable to progress");
     await Run(init,"DELETE FROM club.inbox; DELETE FROM club.outbox");
+    if (args.Length == 0 && Environment.GetEnvironmentVariable("CLUB_MODE") == "demo" &&
+        Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
+        await NoticeCommitProof.Run(init,dispatch,worker.ConnectionString);
     // Three identical amounts in separate scopes. A mismatching cancellation must remain pending.
     await Run(init,"""
         INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version,provider)
