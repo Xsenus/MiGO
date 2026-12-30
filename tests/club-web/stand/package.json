@@ -1,0 +1,8 @@
+{
+  "name": "migo-localclub-browser",
+  "version": "0.1.0",
+  "private": true,
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

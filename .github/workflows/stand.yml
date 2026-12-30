@@ -10,6 +10,7 @@ on:
       - 'MiGO.slnx'
       - 'src/**'
       - 'tests/api/**'
+      - 'tests/club-web/stand/**'
       - 'tests/catalog-pool/**'
       - 'tests/schedule-read/**'
       - 'tests/stand-busy-observer/**'
@@ -26,6 +27,7 @@ on:
       - 'scripts/check_club_channels.py'
       - 'scripts/check_club_reports.py'
       - 'scripts/check_club_discrepancies.py'
+      - 'scripts/check_decision_web.py'
       - 'scripts/check_reason_search.py'
       - 'scripts/check_owner_summary_copy.py'
       - 'scripts/check_cash_receipts.py'
@@ -329,6 +331,14 @@ jobs:
 
       - name: Reconcile D2 Open Play queues, cancellations, refunds and court usage
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_play_queues.py
+
+      - name: Exercise owner and finance decisions through Chrome, Web, D2 and a fresh club
+        run: |
+          google-chrome --version
+          npm --prefix src/web ci --ignore-scripts --no-audit --no-fund
+          npm --prefix src/web run build
+          npm --prefix tests/club-web/stand ci --ignore-scripts --no-audit --no-fund
+          PATH="/usr/lib/postgresql/18/bin:$PATH" python3 -B scripts/check_decision_web.py
 
   # Preserve the combined check even when a prerequisite fails or is skipped.
   stand:
