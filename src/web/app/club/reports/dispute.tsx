@@ -5,7 +5,8 @@ import { createPortal } from "react-dom";
 import { clubFetch, staffView } from "../contract";
 import { day } from "../club-schedule";
 import { useStaff } from "../staff/access";
-import { checkedAccess, checkedDecisions, checkedInspection, decisions, disputeReasons, reportStarts,
+import { caseFilters, checkedAccess, checkedCases, checkedDecisions, checkedInspection, decisions, disputeReasons, reportStarts,
+  type CaseFilter, type CasePage,
   validTarget, type Access, type Decision, type DisputeTarget, type Inspection, type LogPage, type Resolution } from "./consistency";
 import type { Role } from "./contract";
 import c from "../club.module.css";
@@ -16,11 +17,12 @@ type User = { actor: Role; view: string };
 type Inputs = { row?: DisputeTarget; dates?: string[]; date?: string | null; refreshSummary?: () => void };
 type Read = "inspect" | "history";
 type Task = "options" | "save" | "close" | Read;
+type Browse = { filter: CaseFilter; path: string[] };
 const when = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "Asia/Novosibirsk", dateStyle: "short", timeStyle: "short",
 });
 
-async function request(user: User, action: Task, fields: object, signal: AbortSignal) {
+async function request(user: User, action: Task | "cases", fields: object, signal: AbortSignal) {
   if (staffView() !== user.view) throw new Error("denied");
   const response = await clubFetch("/club/reports/dispute", {
     method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", redirect: "error",
@@ -44,6 +46,88 @@ function failure(code: string, task: Task) {
   if (task === "close" || task === "save")
     return "Не удалось подтвердить сохранение. Сначала проверьте результат.";
   return "Не удалось получить данные. Проверьте соединение и повторите попытку.";
+}
+
+type BrowserProps = {
+  user: User; access: Access; dates: string[]; date?: string | null; browse: Browse;
+  load: (next: Browse) => void; select: (target: DisputeTarget) => void; manual: () => void;
+};
+
+function CaseBrowser({ user, access, dates, date, browse, load, select, manual }: BrowserProps) {
+  const { actor, view } = user;
+  const { filter, path } = browse;
+  const after = path.at(-1) ?? "";
+  const status = useRef<HTMLParagraphElement>(null);
+  const [page, setPage] = useState<CasePage>();
+  const [error, setError] = useState("");
+  const [choice, setChoice] = useState(filter);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function read() {
+      try {
+        const reply = await request({ actor, view }, "cases",
+          { run: access.run, revision: access.revision, date, filter, after }, signal);
+        if (!signal.aborted) setPage(checkedCases(reply,access,date ? [date] : dates,filter,after));
+      } catch (reason) {
+        if (signal.aborted) return;
+        const code = reason instanceof Error ? reason.message : "";
+        setError(code === "upgrade_required" ? "Для списка требуется обновление клуба. Можно ввести номер вручную." :
+          code === "stale" || code === "reset" ? "Данные изменились. Закройте окно и откройте разбор заново." :
+          code === "denied" ? "Доступ изменился. Проверьте роль и войдите заново." :
+          "Не удалось получить полный список. Повторите загрузку.");
+      }
+    }
+    void read();
+    return () => controller.abort();
+  }, [actor, view, access, dates, date, filter, after]);
+
+  useLayoutEffect(() => {
+    status.current?.focus({ preventScroll: true });
+    status.current?.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [page,error]);
+
+  return <section aria-label="Записи для разбора" className={s.cases}>
+    <p className={s.meta}>{date ? day(date) : day(dates[0]) + " — " + day(dates[dates.length - 1])} · Время клуба</p>
+    <form className={s.search} onSubmit={event => {
+      event.preventDefault();
+      load({ filter: choice, path: [] });
+    }}>
+      <label className={s.choice}>Состояние решения
+        <select name="decisionFilter" autoComplete="off" value={choice}
+          onChange={event => setChoice(event.target.value as CaseFilter)}>
+          {Object.entries(caseFilters).map(([key,label]) => <option value={key} key={key}>{label}</option>)}
+        </select>
+      </label>
+      <button type="submit">{error ? "Повторить загрузку" : "Показать"}</button>
+    </form>
+    <div role="status" aria-atomic="true">
+      <p tabIndex={-1} ref={status} className={error ? c.warning : page ? s.result : c.progress}>
+        {error || (!page ? "Проверяем расхождения…" : page.rows.length ?
+          caseFilters[filter] + " · часть " + (path.length + 1) + " · записей " + page.rows.length :
+          path.length ? "В этой части больше нет записей." : "За этот период по выбранному состоянию записей нет.")}
+      </p>
+    </div>
+    {page && page.rows.length > 0 && <ol className={s.caseRows}>
+      {page.rows.map(item => <li className={s.event} key={item.number}>
+        <strong translate="no">№ {item.number}</strong>
+        <p>{day(item.date)} · {item.start} · {item.status === "closed" ? "Закрыто" : caseFilters[item.status]}</p>
+        <p className={s.meta}>{disputeReasons[item.reason]}</p>
+        <button type="button" aria-label={"Проверить запись " + item.number}
+          onClick={() => select({number:item.number,date:item.date,start:item.start})}>Проверить запись</button>
+      </li>)}
+    </ol>}
+    <div className={s.actions}>
+      {path.length > 0 && <button type="button" onClick={() => load({filter,path:path.slice(0,-1)})}>
+        Предыдущая часть
+      </button>}
+      {page?.page.more && <button type="button" onClick={() => load({filter,path:[...path,page.page.last!]})}>
+        Следующая часть
+      </button>}
+      <button type="button" onClick={manual}>Ввести номер вручную</button>
+    </div>
+  </section>;
 }
 
 function Finding({ item }: { item: Inspection | Resolution }) {
@@ -96,6 +180,9 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState<Task>();
+  const [list, setList] = useState<(Browse & { request: number })>();
+  const [browsing, setBrowsing] = useState(false);
+  const manualNumber = useRef<HTMLInputElement>(null);
   const saving = busy === "close" || busy === "save";
 
   function resetEvidence() {
@@ -118,7 +205,13 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
     dismiss(submitted.current);
   }
 
-  async function run(action: Task, before?: number) {
+  function showCases(next: Browse) {
+    change({});
+    setList(current => ({ ...next, request: (current?.request ?? 0) + 1 }));
+    setBrowsing(true);
+  }
+
+  async function run(action: Task, before?: number, selected = target) {
     if (task.current) return;
     const controller = new AbortController();
     task.current = controller;
@@ -149,22 +242,22 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
         if (action === "options" && !row) return;
         if (action === "options") step = "inspect";
       }
-      if (!validTarget(target, dates ?? [target.date])) throw new Error("invalid");
+      if (!validTarget(selected, dates ?? [selected.date])) throw new Error("invalid");
       const write = step === "close" && facts && decision ? { stamp: facts.stamp, decision } : undefined;
       if (step === "close" && !write) throw new Error("changed");
       // A lost response can still mean the decision was recorded.
       if (write) submitted.current = true;
       const reply = await request(user, step, {
-        run: policy.run, revision: policy.revision, ...target, ...write, before,
+        run: policy.run, revision: policy.revision, ...selected, ...write, before,
       }, signal);
       if (signal.aborted) return;
       if (step === "history") {
         const page = checkedDecisions(reply, policy, user.actor, before);
         setHistory(page);
         setFacts(undefined);
-        setMessage(page.entries.length ? "История решений по записи " + target.number : "Решений по этой записи пока нет.");
+        setMessage(page.entries.length ? "История решений по записи " + selected.number : "Решений по этой записи пока нет.");
       } else {
-        const current = checkedInspection(reply, policy, user.actor, target, write);
+        const current = checkedInspection(reply, policy, user.actor, selected, write);
         setFacts(current);
         setHistory(undefined);
         setMessage(current.closed ? "Расхождение закрыто" : "Расхождение открыто");
@@ -174,6 +267,14 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
       if (signal.aborted) return;
       const code = reason instanceof Error ? reason.message : "";
       resetEvidence();
+      if (code === "denied" && list) {
+        setList(undefined);
+        setTarget({number:"", date:date ?? "", start:""});
+        setAccess(undefined);
+        setMessage(failure(code,step));
+        setError(true);
+        return;
+      }
       setMessage(failure(code, step));
       setError(true);
       if (code === "invalid" || (code === "changed" && step === "inspect")) return;
@@ -208,14 +309,27 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
 
   const canLook = access?.permitted && !busy;
   const ready = target.number && target.start && target.date;
-  const showTarget = row || facts || history || retry === "inspect" || retry === "history";
+  const showTarget = row || list || facts || history || retry === "inspect" || retry === "history";
   return <dialog ref={modal} className={c.review + " " + s.dialog} aria-labelledby="review-title"
     onCancel={event => { event.preventDefault(); exit(); }}>
     <div className={c.line}>
       <h2 ref={title} id="review-title" tabIndex={-1}>Разбор расхождений</h2>
       <button type="button" className={c.close} aria-label="Закрыть окно" disabled={saving} onClick={exit}>×</button>
     </div>
-    {access && user.actor === "owner" && <div className={s.policy}>
+    {browsing && list && access?.permitted && user.actor === "owner" && dates && <CaseBrowser key={list.request}
+      user={user} access={access} dates={dates} date={date} browse={list} load={showCases}
+      select={picked => {
+        setBrowsing(false);
+        setTarget(picked);
+        void run("inspect",undefined,picked);
+      }} manual={() => {
+        setBrowsing(false);
+        setList(undefined);
+        change({number:"", date:date ?? "", start:""});
+        requestAnimationFrame(() => manualNumber.current?.focus());
+      }}/>}
+    {!browsing && <>
+    {access && user.actor === "owner" && !list && <div className={s.policy}>
       <label><input type="checkbox" checked={allow} name="allowFinance" disabled={!!busy}
         onChange={event => setAllow(event.target.checked)}/>
         Разрешить финансистам клуба закрывать расхождения и читать решения</label>
@@ -223,11 +337,14 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
         {allow ? "Разрешить доступ" : "Отозвать доступ"}
       </button>}
     </div>}
-    {access?.permitted && !row && <form onSubmit={event => { event.preventDefault(); void run("inspect"); }}>
+    {access?.permitted && !row && !list && user.actor === "owner" && dates?.length === 7 &&
+      <button type="button" className={s.browse} disabled={!!busy}
+        onClick={() => showCases({filter:"waiting",path:[]})}>Выбрать из списка</button>}
+    {access?.permitted && !row && !list && <form onSubmit={event => { event.preventDefault(); void run("inspect"); }}>
       <p className={s.meta}>Введите данные из сверки платежей или чеков. Время указано по клубу.</p>
       <div className={s.fields}>
         <label>Номер записи
-          <input name="bookingNumber" type="text" placeholder="MG-0001 или OP-0001-1…" autoComplete="off" spellCheck={false}
+          <input ref={manualNumber} name="bookingNumber" type="text" placeholder="MG-0001 или OP-0001-1…" autoComplete="off" spellCheck={false}
             maxLength={42} value={target.number} disabled={!!busy} required
             onChange={event => change({ number: event.target.value.trim().toUpperCase() })}/>
         </label>
@@ -276,9 +393,11 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
       {history.hasEarlier && <button type="button"
         onClick={() => void run("history", history.entries.at(-1)?.sequence)}>Предыдущие решения</button>}
     </>}
-    {row && canLook && <div className={s.actions}>
+    {(row || list) && canLook && <div className={s.actions}>
       <button type="button" onClick={() => void run("history")}>История решений</button>
       <button type="button" onClick={() => void run("inspect")}>Проверить запись</button>
+      {list && <button type="button" onClick={() => showCases(list)}>К списку</button>}
     </div>}
+    </>}
   </dialog>;
 }

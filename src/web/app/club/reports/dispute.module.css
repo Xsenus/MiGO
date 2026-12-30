@@ -15,6 +15,13 @@
 }
 .policy input { margin: 0; width: 22px; height: 22px; accent-color: var(--ring); }
 .policy button { margin-top: 12px; }
+.browse { margin-block: 16px; }
+.cases { margin-top: 16px; }
+.search { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-block: 16px; }
+.search label { flex: 1 1 15rem; min-width: 0; }
+.search select { width: 100%; }
+.caseRows { padding: 0; list-style: none; }
+.caseRows button { margin-top: 8px; }
 .fields {
   display: grid;
   gap: 12px;
@@ -48,6 +55,7 @@
 .event { border-top: 1px solid var(--line); padding-block: 14px; }
 .event p { margin-block: 4px; }
 @media (max-width: 32rem) {
+  .search button, .caseRows button, .browse { width: 100%; }
   .dialog[open] { width: 100%; padding: 16px; border-radius: 16px; }
   .actions button { flex-basis: 100%; }
 }

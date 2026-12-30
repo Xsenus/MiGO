@@ -510,6 +510,32 @@ export type Inspection = DisputeTarget & Version & Finding & {
   stamp: string; closed: boolean; resolution: Resolution | null;
 };
 export type LogPage = Version & { entries: Resolution[]; hasEarlier: boolean };
+export const caseFilters = {
+  waiting: "Ждут решения", new: "Без решения", reopened: "Повторная проверка", closed: "Закрыты",
+};
+export type CaseFilter = keyof typeof caseFilters;
+export type DisputeCase = DisputeTarget & Pick<Finding,"reason"> & { status: Exclude<CaseFilter,"waiting"> };
+export type CasePage = Version & {
+  filter: CaseFilter; days: string[]; page: PageInfo; rows: DisputeCase[];
+};
+
+export function checkedCases(value: CasePage, access: Access, days: string[], filter: CaseFilter, after: string) {
+  requireComplete(access.permitted && value && Object.keys(value).length === 6 && value.run === access.run &&
+    value.revision === access.revision && Object.hasOwn(caseFilters,filter) && value.filter === filter &&
+    Array.isArray(value.days) && [1,7].includes(days.length) && value.days.length === days.length &&
+    days.every((date,i) => date === value.days[i]) && Array.isArray(value.rows) && value.rows.length <= 10 &&
+    value.page && Object.keys(value.page).length === 3);
+  const seen = new Set<string>();
+  for (const row of value.rows) {
+    requireComplete(row && Object.keys(row).length === 5 && typeof row.number === "string" && !seen.has(row.number) &&
+      typeof row.reason === "string" && Object.hasOwn(disputeReasons,row.reason) &&
+      typeof row.start === "string" && typeof row.date === "string" &&
+      (filter === "waiting" ? row.status === "new" || row.status === "reopened" : row.status === filter));
+    seen.add(row.number);
+  }
+  checkPage(value.page,after,days,undefined,value.rows,value.rows.length,10);
+  return value;
+}
 
 export function validTarget(target: DisputeTarget, dates: string[]) {
   try {

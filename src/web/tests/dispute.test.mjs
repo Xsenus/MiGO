@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkedAccess, checkedDecisions, checkedInspection, validTarget } from "../app/club/reports/consistency.ts";
+import { checkedAccess, checkedCases, checkedDecisions, checkedInspection, validTarget } from "../app/club/reports/consistency.ts";
 
 const run = "87e6587a-3308-441a-b40e-79aa9d837851";
 const access = { run, revision: 0, finance: false, permitted: true };
@@ -40,6 +40,25 @@ test("a successful close binds booking, role, evidence and chosen reason", () =>
   for (const patch of [{slot:"2028-02-28T09:00:00+07:00"}, {decision:"duplicate"}, {actor:"finance"}, {own:false},
     {recorded:"invalid"}, {rule:1}, {flagged:2}, {reason:"transition"}, {account:"private"}])
     assert.throws(() => check({...current,resolution:{...entry,...patch}}));
+});
+
+test("the decision list rejects a different period, private fields, shifted cursors and mixed states", () => {
+  const rows = Array.from({length:10}, (_,i) => ({...target,number:"OP-0012-"+(i+1),status:i?"new":"reopened",
+    reason:"payment_evidence"}));
+  const cursor = n => date+"T09:00/OP-0012-"+n;
+  const page = {after:"",last:cursor(10),more:true};
+  const data = {run,revision:0,days:[date],filter:"waiting",page,rows};
+  const check = (patch,after="") => checkedCases({...data,...patch},access,[date],"waiting",after);
+  assert.deepEqual(check({}),data);
+  assert.deepEqual(check({page:{after:cursor(10),last:null,more:false},rows:[]},cursor(10)).rows,[]);
+  for (const patch of [{revision:1},{run:"stale"},{filter:"closed"},{days:["2028-03-01"]},{amount:1},
+    {rows:rows.slice(1)},{rows:rows.toReversed()},{page:{...page,last:cursor(11)}},
+    {page:{...page,after:cursor(1)}},{page:{...page,account:"private"}}])
+    assert.throws(() => check(patch));
+  for (const bad of [{number:"OP-0012-2"},{number:"OP-0012-01"},{status:"closed"},{flagged:1},
+    {reason:"unknown"},{date:"2028-03-01"},{provider:"private"},{stamp:"private"}])
+    assert.throws(() => check({rows:[{...rows[0],...bad},...rows.slice(1)]}));
+  assert.throws(() => checkedCases(data,{...access,permitted:false},[date],"waiting",""));
 });
 
 test("decision history has bounded contiguous pages and a stable cursor", () => {

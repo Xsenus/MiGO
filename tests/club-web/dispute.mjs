@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 export const requiredStates = ["summary","invalid","recovered","empty","legacy","permission","open",
-  "uncertain","closed","history","updated","denied","finance"];
+  "uncertain","closed","history","updated","denied","finance","case-error","cases","none","selected","case-legacy"];
 const cases = new WeakMap();
 const days = ["2028-02-27","2028-02-28","2028-02-29","2028-03-01","2028-03-02","2028-03-03","2028-03-04"];
 const booking = { number: "MG-0011", date: days[2], start: "11:00" };
@@ -75,6 +75,20 @@ export async function prepare(page) {
     if (["save","options"].includes(action))
       return route.fulfill({json:{...version,finance:state.finance,permitted}});
     assert.ok(permitted);
+    if (action === "cases") {
+      assert.equal(actor,"owner");
+      assert.equal(body.date,null);
+      assert.equal(body.after,"");
+      if (state.oldList) return route.fulfill({status:409,json:{error:"upgrade_required"}});
+      const all = [{...booking,reason:"receipt",status:state.entries.has(booking.number)?"closed":"new"},
+        {...seat,reason:"payment_evidence",status:"reopened"},
+        {...booking,date:days[5],number:"MG-0012",reason:"payment_evidence",status:"new"}];
+      const rows = all.filter(row => body.filter === "waiting" ? row.status !== "closed" : row.status === body.filter);
+      const last = rows.at(-1);
+      const page = {after:"",more:false,last:last ? last.date+"T"+last.start+"/"+last.number : null};
+      if (state.invalidList) rows[0].price = 1500;
+      return route.fulfill({json:{...version,filter:body.filter,days,rows,page}});
+    }
     const target = actor === "owner" ? booking : seat;
     for (const field of ["number","date","start"]) assert.equal(body[field],target[field]);
     const finding = { reason:actor === "owner" ? "receipt" : "payment_evidence",flagged:actor === "owner" ? 1 : 0 };
@@ -163,6 +177,39 @@ export async function inspectStates(page,capture) {
   await button("Разрешить доступ").click();
   await focus(dialog.getByText("Финансисты теперь могут закрывать расхождения."));
   await snapshot("permission");
+  state.invalidList=true;
+  await button("Выбрать из списка").press("Enter");
+  await focus(dialog.getByText(/Не удалось получить полный список/));
+  assert.equal(await dialog.getByRole("listitem").count(),0);
+  await snapshot("case-error");
+  state.invalidList=false;
+  await button("Повторить загрузку").press("Enter");
+  await focus(dialog.getByText(/Ждут решения · часть 1 · записей 3/));
+  assert.equal(await dialog.getByRole("listitem").count(),3);
+  await snapshot("cases");
+  const filter = dialog.locator("[name=decisionFilter]");
+  await filter.selectOption("closed");
+  await button("Показать").press("Enter");
+  await focus(dialog.getByText(/За этот период по выбранному состоянию записей нет/));
+  await snapshot("none");
+  await filter.selectOption("new");
+  await button("Показать").press("Enter");
+  await focus(dialog.getByText(/Без решения · часть 1 · записей 2/));
+  await button("Проверить запись "+booking.number).press("Enter");
+  await focus(dialog.getByText("Расхождение открыто"));
+  assert.equal(await button("Закрыть расхождение").isEnabled(),false);
+  await snapshot("selected");
+  await button("К списку").press("Enter");
+  await focus(dialog.getByText(/Без решения · часть 1 · записей 2/));
+  assert.equal(await filter.inputValue(),"new");
+  state.oldList=true;
+  await button("Показать").press("Enter");
+  await focus(dialog.getByText(/Для списка требуется обновление/));
+  await snapshot("case-legacy");
+  state.oldList=false;
+  await button("Ввести номер вручную").press("Enter");
+  await focus(dialog.locator("[name=bookingNumber]"));
+  assert.equal(state.writes,0);
   await dialog.locator("[name=bookingNumber]").fill(booking.number.toLowerCase());
   await dialog.locator("[name=gameDate]").selectOption(booking.date);
   await dialog.locator("[name=gameStart]").selectOption(booking.start);
