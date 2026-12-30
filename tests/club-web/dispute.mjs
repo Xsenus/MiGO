@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 
 export const requiredStates = ["summary","invalid","recovered","empty","legacy","permission","open",
-  "uncertain","closed","history","updated","denied","finance","case-error","cases","none","selected","case-legacy"];
+  "uncertain","closed","history","updated","denied","finance","case-error","cases","none","selected","case-legacy",
+  "last-seat","seat-history","seat-return"];
 const cases = new WeakMap();
 const days = ["2028-02-27","2028-02-28","2028-02-29","2028-03-01","2028-03-02","2028-03-03","2028-03-04"];
 const booking = { number: "MG-0011", date: days[2], start: "11:00" };
@@ -81,13 +82,25 @@ export async function prepare(page) {
       assert.equal(body.after,"");
       if (state.oldList) return route.fulfill({status:409,json:{error:"upgrade_required"}});
       const all = [{...booking,reason:"receipt",status:state.entries.has(booking.number)?"closed":"new"},
-        {...seat,reason:"payment_evidence",status:"reopened"},
-        {...booking,date:days[5],number:"MG-0012",reason:"payment_evidence",status:"new"}];
+        {...booking,start:"12:00",number:"MG-0012",reason:"payment_evidence",status:"new"},
+        {...seat,reason:"payment_evidence",status:"reopened"}];
       const rows = all.filter(row => body.filter === "waiting" ? row.status !== "closed" : row.status === body.filter);
       const last = rows.at(-1);
       const page = {after:"",more:false,last:last ? last.date+"T"+last.start+"/"+last.number : null};
       if (state.invalidList) rows[0].price = 1500;
       return route.fulfill({json:{...version,filter:body.filter,days,rows,page}});
+    }
+    if (actor === "owner" && body.number === seat.number) {
+      for (const field of ["date","start"]) assert.equal(body[field],seat[field]);
+      const finding = { reason:"payment_evidence",flagged:0 };
+      if (action === "inspect")
+        return route.fulfill({json:{...version,...seat,...finding,stamp:"f".repeat(64),closed:false,resolution:null}});
+      assert.equal(action,"history");
+      const entries = Array.from({length:10},(_,i) => ({
+        ...finding, decision:"reconciled", rule:0, actor, own:true, sequence:10-i,
+        slot:seat.date+"T"+seat.start+":00+07:00", recorded:"2028-03-01T15:2"+(9-i)+":00+07:00",
+      }));
+      return route.fulfill({json:{...version,entries,hasEarlier:false}});
     }
     const target = actor === "owner" ? booking : seat;
     for (const field of ["number","date","start"]) assert.equal(body[field],target[field]);
@@ -197,14 +210,50 @@ export async function inspectStates(page,capture) {
   await focus(dialog.getByText(/Ждут решения · часть 1 · записей 3/));
   assert.equal(await dialog.getByRole("listitem").count(),3);
   await snapshot("cases");
-  const last = dialog.getByRole("listitem").last().getByRole("button");
-  await last.focus();
-  await focus(last);
-  assert.ok(await last.evaluate(el=>{
-    const r=el.getBoundingClientRect();
-    return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
-  }),"Last case must be accessible by keyboard");
+  const viewport = page.viewportSize();
+  if (viewport.width === 320) {
+    await page.setViewportSize({width:320,height:600});
+    await page.evaluate(() => { document.documentElement.style.fontSize="200%"; });
+  }
+  const tabTo = async (target, key="Tab") => {
+    await page.keyboard.press(key);
+    await focus(target);
+    assert.ok(await target.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el.matches(":focus-visible") && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }),"Focused control must be visible after "+key+": "+target);
+  };
+  for (const item of await dialog.getByRole("listitem").all()) await tabTo(item.getByRole("button"));
+  await focus(button("Проверить запись "+seat.number));
   await checkHeader("last case");
+  await page.keyboard.press("Enter");
+  await focus(dialog.getByText("Расхождение открыто"));
+  await dialog.getByText("№ "+seat.number,{exact:true}).waitFor();
+  await snapshot("last-seat");
+  await tabTo(dialog.locator("[name=resolution]"));
+  await tabTo(button("История решений"));
+  await page.keyboard.press("Enter");
+  await focus(dialog.getByText("История решений по записи "+seat.number));
+  assert.equal(await dialog.locator("time").count(),10);
+  await tabTo(button("История решений"));
+  await tabTo(button("Проверить запись"));
+  await tabTo(button("К списку"));
+  assert.ok(await dialog.locator(":scope > div").last().evaluate(body =>
+    body.scrollTop > 0 && body.scrollWidth <= body.clientWidth+1), "History should scroll vertically");
+  await snapshot("seat-history");
+  for (const name of ["Проверить запись","История решений","Закрыть окно"])
+    await tabTo(button(name,dialog),"Shift+Tab");
+  await page.keyboard.press("Enter");
+  await focus(trigger);
+  assert.equal(state.writes,0);
+  if (viewport.width === 320) {
+    await page.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
+    await page.setViewportSize(viewport);
+  }
+  await checkCounts("seat-return",["3 из 3","1","0"]);
+  await page.keyboard.press("Enter");
+  await button("Выбрать из списка").press("Enter");
+  await focus(dialog.getByText(/Ждут решения · часть 1 · записей 3/));
   const filter = dialog.locator("[name=decisionFilter]");
   await filter.selectOption("closed");
   await button("Показать").press("Enter");
