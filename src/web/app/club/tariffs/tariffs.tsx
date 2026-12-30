@@ -64,11 +64,15 @@ function AddRate({ plan, busy, save, warn }: {
   plan: Plan; busy: boolean; save: (write: Write) => void; warn: (text: string) => void;
 }) {
   const first = earliest(plan);
-  const [from,setFrom] = useState(first);
-  const [through,setThrough] = useState(first);
+  const [draft,setDraft] = useState<{from:string; through:string; defaults:Plan["defaults"]}>();
+  const {from,through,defaults} = draft ?? {from:first,through:first,defaults:plan.defaults};
+  const expired = !!from && from<first;
   const [start,setStart] = useState(9);
   const [end,setEnd] = useState(17);
-  return <form className={s.editor} onSubmit={event => {
+  // Follow the club clock until the first input, including a court or weekday selection.
+  // From then on a refresh must not silently move the rate or replace either amount.
+  return <form className={s.editor} onChange={()=>setDraft(current=>current ?? {from,through,defaults})}
+    onSubmit={event => {
     event.preventDefault();
     if (busy) return;
     const values = new FormData(event.currentTarget);
@@ -78,20 +82,22 @@ function AddRate({ plan, busy, save, warn }: {
       price:amount(values,"amount"), coach:amount(values,"coach") } });
   }}>
     <h2>Новый тариф</h2>
-    <p>{plan.policy.sameDay ? "Можно начать сегодня со свободных часов." : "Первый доступный день — завтра."}</p>
+    {expired ? <p id="rate-start-warning" className={c.warning}>
+      Дата начала в черновике больше недоступна. Выберите {when(first)} или более позднюю дату.
+    </p> : <p>{plan.policy.sameDay ? "Можно начать сегодня со свободных часов." : "Первый доступный день — завтра."}</p>}
     <fieldset disabled={busy} className={s.inputs}>
       <legend className={s.sr}>Условия тарифа</legend>
       <label className={s.wide}>Корт
         <select name="court">{[0,1,2,3].map(n => <option value={n} key={n}>{courtName(n)}</option>)}</select>
       </label>
       <label>С какой даты<input type="date" name="from" min={first} max={plan.last} required value={from}
+        aria-invalid={expired || undefined} aria-describedby={expired ? "rate-start-warning" : undefined}
         onChange={event => {
           const value = event.target.value;
-          setFrom(value);
-          if (value > through || through === from) setThrough(value);
+          setDraft({from:value,through:value>through || through===from ? value : through,defaults});
         }}/></label>
       <label>По какую включительно<input type="date" name="through" min={from || first} max={plan.last} required
-        value={through} onChange={event => setThrough(event.target.value)}/></label>
+        value={through} onChange={event => setDraft({from,through:event.target.value,defaults})}/></label>
       <fieldset className={s.days}>
         <legend>Дни недели</legend>
         <div>{weekdays.map((day,i) => <label key={day}>
@@ -106,7 +112,7 @@ function AddRate({ plan, busy, save, warn }: {
       <label>Окончание<select name="end" value={end} onChange={event => setEnd(Number(event.target.value))}>
         {Array.from({ length:21-start },(_,i) => <option key={i} value={start+1+i}>{hour(start+1+i)}</option>)}
       </select></label>
-      <Amounts court={plan.defaults.day} coach={plan.defaults.coach}/>
+      <Amounts key={defaults.day+"-"+defaults.coach} court={defaults.day} coach={defaults.coach}/>
     </fieldset>
     <button className={c.primary} aria-disabled={busy} type="submit">Добавить тариф</button>
     <p>Уже созданные брони сохранят свою цену.</p>
