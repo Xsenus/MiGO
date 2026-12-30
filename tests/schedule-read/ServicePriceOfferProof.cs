@@ -146,6 +146,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             !editor.TryRefresh(policy with { Revision = 2, SameDay = true }) ||
             editor.Preview(admin, request) is not null ||
             !editor.TryRefresh(policy with { Revision = 3, SameDay = true, AdminEdit = true }) ||
+            editor.Preview(owner with { SelectedVenue = default }, request) is not null ||
             editor.Preview(foreign, request) is not null || editor.Preview(owner, request with { Scope = other }) is not null ||
             editor.Preview(admin, request) is not { } denied || editor.Preview(owner, request) is not { } edit)
             throw new ProofFailure("Wrong staff or day accepted for tariff editing.");

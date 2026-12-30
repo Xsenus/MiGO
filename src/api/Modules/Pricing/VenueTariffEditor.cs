@@ -38,10 +38,11 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         if (subject.TenantId != scope.TenantId || !policy.TenantActive ||
             staff.Role == StandRole.VenueAdmin && !policy.AdminEdit)
             return false;
-        var selected = new RoleScope(scope.TenantId, RoleScopeKind.Venue, scope.VenueId);
-        var context = new RoleContext(selected, subject.AccountId, policy.TenantActive);
+        // The current selection and the target are independent facts, even for a club-wide owner.
+        var target = new RoleTarget(new(scope.TenantId, RoleScopeKind.Venue, scope.VenueId));
+        var context = new RoleContext(staff.SelectedVenue, subject.AccountId, policy.TenantActive);
         return policy.Editors.Any(grant => grant.Role == staff.Role &&
-            StandRolePolicy.Allows(context, grant, StandAction.ChangeTariff, new(selected)));
+            StandRolePolicy.Allows(context, grant, StandAction.ChangeTariff, target));
     }
 
     // Validate both wall readings, including the occurrence of a repeated hour.
