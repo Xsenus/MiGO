@@ -10,7 +10,7 @@ from check_club_upgrade import snapshot
 from check_coach_statement import offline
 from check_coach_upgrade import run
 from check_local_club import require
-from inspect_notice_history import Snapshot, inspect_history, report
+from inspect_notice_history import Recovery, Snapshot, inspect_history, report
 from run_local_club import ROOT, clean_environment
 
 # 1 shares its ID with two other sites. 3 and 18 disagree on recipient or expiry.
@@ -95,7 +95,7 @@ def command(folder, clean, *, success, minutes=0):
         capture_output=True, env=clean, timeout=60)
     if success:
         require(result.returncode == 0 and not result.stderr, "Maintenance command failed")
-        expected = Snapshot(EXPECTED, (1, 1, 1) if minutes else (2, 1, 2), minutes)
+        expected = Snapshot(EXPECTED, (1, 1, 1) if minutes else (2, 1, 2), minutes, Recovery(0, 0, 0))
         require(result.stdout.decode().splitlines() == report(expected).splitlines(), "Unexpected CLI result")
     else:
         require(result.returncode == 1 and not result.stdout and
@@ -111,10 +111,12 @@ def check(version):
             version=version, notice_waiting_minutes=30 if version == 5 else None)
         require("CLUB_NOTICE_WAIT_MINUTES" not in json.loads((folder / "state.json").read_bytes()),
                 "Transient queue monitoring setting persisted")
-        require(inspect_history(folder) == Snapshot({}, (0, 0, 0)), "New club must have an empty history")
+        require(inspect_history(folder) == Snapshot({}, (0, 0, 0), recovery=Recovery(0, 0, 0)),
+                "New club must have an empty history")
         offline(folder, clean, FIXTURE)
         before = snapshot(folder)
-        require(inspect_history(folder) == Snapshot(EXPECTED, (2, 1, 2)), "Unexpected counts or sibling data")
+        require(inspect_history(folder) == Snapshot(EXPECTED, (2, 1, 2), recovery=Recovery(0, 0, 0)),
+                "Unexpected counts or sibling data")
         command(folder, clean, success=True)
         command(folder, clean, success=True, minutes=1440)
         marker = folder / "state.json"
@@ -194,6 +196,7 @@ def check_review(version, *, previous=False):
                         == {"error": "upgrade_required"}, "Unexpected legacy access")
 
             run(source, clean, legacy)
+            require(inspect_history(source).recovery is None, "Missing journal labelled as empty")
             flags = dict(notice_format=version)
             # A missing simulator prerequisite must refuse publication, even if D2 is current.
             offline(source, clean, b"REVOKE EXECUTE ON FUNCTION club.delivery_version(int,int,text) FROM club_channels;")
@@ -238,6 +241,7 @@ def check_review(version, *, previous=False):
             offline(folder, clean, b"ALTER TABLE club.notice_repeat DROP CONSTRAINT fixture_failure;")
             print(f"Notice recovery {version}: lost recipient after preview, audit rollback OK.", flush=True)
         saved = {}
+        authors = []
 
         def exercise(port, key):
             post, login = staff_client(Club(port, key), codes)
@@ -284,6 +288,7 @@ def check_review(version, *, previous=False):
                                         (("admin",admin), ("owner",owner))))
             require(all(r["items"][0]["status"] == "repeated" for r in results) and
                     sum(r["items"][0]["own"] for r in results) == 1, "Concurrent repeat lost its author")
+            authors.extend((first["items"][0]["byRole"], results[0]["items"][0]["byRole"]))
             require(post(path, dict(save, revision=1, admin=False), owner)["revision"] == 2, "Revoke failed")
             post(path, retry, admin, 403)
             post(path, dict(start, actor="admin", revision=2), admin, 403)
@@ -315,6 +320,21 @@ def check_review(version, *, previous=False):
             COMMIT;""")
         require(all(token in result for token in (b'injected = "2"', b'messages = "10"', b'preserved = "36"',
                 b'copied = "2"', b'isolated = "t"')), "Notice log, payload, site or grants changed")
+        intact = snapshot(folder)
+        reviewed = inspect_history(folder)
+        require(reviewed.recovery == Recovery(authors.count("owner"), authors.count("admin"), 0)
+                and sum(n for (phase, _), n in reviewed.counts.items() if phase == "dead") == 12,
+                "Revocation, duplicate retries or sibling sites changed the recovery totals")
+        require(snapshot(folder) == intact, "Review inspection changed the stopped club")
+        # Corrupt only this disposable fixture. One policy never authorized the
+        # administrator. The second manual record no longer matches its inbox.
+        offline(folder, clean, b"""BEGIN;
+            UPDATE club.notice_repeat SET rule=2 WHERE tenant=1 AND venue=1 AND right(event_id::text,2)='01';
+            UPDATE club.inbox SET court=2 WHERE tenant=1 AND venue=1 AND right(id::text,2)='06';
+            COMMIT;""")
+        require(inspect_history(folder).recovery == Recovery(0, 0, 2), "Unproven recovery counted as matching")
+        print(f"Notice audit {version}: two recoveries counted once, wrong policy and inbox drift separated.",
+              flush=True)
         if previous:
             require(snapshot(source) == frozen, "Original club changed during upgrade or recovery")
             print(f"Notice copy {version}: {len(before)} tables unchanged, original intact, bad grant and repeat refused.",

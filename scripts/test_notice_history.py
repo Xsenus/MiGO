@@ -14,6 +14,7 @@ class NoticeHistoryTests(unittest.TestCase):
     def test_waiting_jobs_are_separate_from_last_attempts(self):
         response = (b'migo_notice_counts = "0|"\n'
                     b'migo_notice_waiting = "30|6|1,2,3"\n'
+                    b'migo_notice_review = "0|0,0,0"\n'
                     b'migo_notice_complete = "ok"')
         snapshot = history.parse_snapshot(response, 30)
         self.assertEqual(snapshot.counts, {})
@@ -27,9 +28,30 @@ class NoticeHistoryTests(unittest.TestCase):
         for bad in (response.replace(b"30|", b"31|"), response.replace(b"|6|", b"|5|"),
                     response.replace(b"1,2,3", b"1,5"), response.replace(b"1,2,3", b"-1,4,3"),
                     response.replace(b"1,2,3", b"1,2,3,0"), b"\n".join(parts[::2]),
-                    b"\n".join((parts[0], parts[2], parts[1])), response + parts[1]):
+                    b"\n".join((parts[0], parts[2], parts[1], parts[3])), response + parts[1]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 history.parse_snapshot(bad, 30)
+
+    def test_recoveries_are_an_overlay_on_matching_exhausted_messages(self):
+        response = (b'migo_notice_counts = "5|dead:unrouted:2,dead:absent:1,dead:different:1,elapsed:confirmed:1"\n'
+                    b'migo_notice_waiting = "0|0|0,0,0"\n'
+                    b'migo_notice_review = "3|1,1,1"\n'
+                    b'migo_notice_complete = "ok"')
+        summary = history.report(history.parse_snapshot(response, 0))
+        for label in ("Исчерпаны попытки — 4", "восстановлено вручную — 2", "Владельцем — 1",
+                      "Администратором — 1", "Расхождения в журнале восстановления — 1"):
+            self.assertIn(label, summary)
+        legacy = history.parse_snapshot(response.replace(b"3|1,1,1", b"legacy"), 0)
+        self.assertIsNone(legacy.recovery)
+        self.assertIn("нет журнала", history.report(legacy))
+        self.assertNotIn("восстановлено вручную", history.report(legacy))
+        parts = response.splitlines()
+        for invalid in (b"3|1,2,0", b"4|1,1,1", b"1|0,1", b"0|-1,1,0", b"", b"old"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                history.parse_snapshot(response.replace(b"3|1,1,1", invalid), 0)
+        for order in ((0, 1, 3), (0, 2, 1, 3), (0, 1, 3, 2), (0, 1, 2, 2, 3)):
+            with self.assertRaises(ValueError):
+                history.parse_snapshot(b"\n".join(parts[i] for i in order), 0)
 
     def test_invalid_waiting_period_stops_before_reading_any_data(self):
         for value in ("-1", "1.5", "2147483648", "one"):
@@ -48,7 +70,7 @@ class NoticeHistoryTests(unittest.TestCase):
         self.assertIn("Исчерпаны попытки — 1", summary)
         self.assertIn("Истекла последняя аренда — 2", summary)
         self.assertIn("результат канала неизвестен — 2", summary)
-        self.assertIn("Повторная отправка не выполнялась", summary)
+        self.assertIn("При сверке сообщения не отправлялись", summary)
         empty = b'migo_notice_counts = "0|"\nmigo_notice_complete = "ok"'
         self.assertEqual(history.parse_counts(empty), {})
         for bad in (b"", output + output, output.splitlines()[0], output.splitlines()[1],
@@ -64,7 +86,8 @@ class NoticeHistoryTests(unittest.TestCase):
         db = Path("example/data")
         with patch.object(subprocess, "run") as process:
             process.return_value.stdout = (b'migo_notice_counts = "0|"\n'
-                                           b'migo_notice_waiting = "10|0|0,0,0"\nmigo_notice_complete = "ok"')
+                                           b'migo_notice_waiting = "10|0|0,0,0"\n'
+                                           b'migo_notice_review = "legacy"\nmigo_notice_complete = "ok"')
             self.assertEqual(history.inspect_copy(db, state, {}, 10), history.Snapshot({}, (0, 0, 0), 10))
         args, kwargs = process.call_args
         self.assertEqual(args[0][:4], ["postgres", "--single", "-D", db])
@@ -75,6 +98,7 @@ class NoticeHistoryTests(unittest.TestCase):
         self.assertIn(b"format=5", sql)
         self.assertIn(b"make_interval(mins=>10)", sql)
         self.assertLess(sql.index(b"migo_notice_waiting"), sql.index(b"COMMIT;"))
+        self.assertLess(sql.index(b"migo_notice_review"), sql.index(b"COMMIT;"))
         self.assertNotIn(b"@", sql)
         self.assertEqual(sql.count(b"\n\n"), 1)
         self.assertLess(sql.index(b"COMMIT;"), sql.index(b"migo_notice_complete"))

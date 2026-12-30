@@ -47,10 +47,17 @@ def parse_counts(output):
     return counts
 
 
+class Recovery(NamedTuple):
+    owner: int
+    admin: int
+    disputed: int
+
+
 class Snapshot(NamedTuple):
     counts: dict[tuple[str, str], int]
     waiting: tuple[int, int, int]
     minutes: int = 0
+    recovery: Recovery | None = None
 
 
 def parse_snapshot(output, minutes):
@@ -63,7 +70,19 @@ def parse_snapshot(output, minutes):
     threshold, total, first, retry, expired = map(int, match.groups())
     if threshold != minutes or total != first + retry + expired:
         raise ValueError("Inconsistent waiting totals")
-    return Snapshot(counts, (first, retry, expired), minutes)
+    review = re.search(rb'migo_notice_review = "(legacy|(\d+)\|(\d+),(\d+),(\d+))"', output)
+    if (not review or output.count(b'migo_notice_review = ') != 1 or review.start() < match.end()
+            or review.end() > output.index(b'migo_notice_complete = "ok"')):
+        raise ValueError("Missing or repeated recovery totals")
+    recovery = None
+    if review[1] != b"legacy":
+        recorded, owner, admin, disputed = map(int, review.groups()[1:])
+        matching = sum(n for (phase, result), n in counts.items()
+                       if phase == "dead" and result not in ("absent", "different"))
+        if recorded != owner + admin + disputed or owner + admin > matching:
+            raise ValueError("Inconsistent recovery totals")
+        recovery = Recovery(owner, admin, disputed)
+    return Snapshot(counts, (first, retry, expired), minutes, recovery)
 
 
 def waiting_minutes(value):
@@ -85,7 +104,7 @@ def inspect_history(source, minutes=0):
 
 
 def report(snapshot):
-    counts, waiting, minutes = snapshot
+    counts, waiting, minutes, recovery = snapshot
     lines = ["Уведомления учебного клуба · основная площадка",
              f"Заданий с ошибкой или на последней попытке — {sum(counts.values())}"]
     for phase, label in PHASES.items():
@@ -94,6 +113,14 @@ def report(snapshot):
         for result, description in RESULTS.items():
             if (phase, result) in counts:
                 lines.append(f"  {description} — {counts[phase, result]}")
+    if recovery is None:
+        lines.append("В этой версии клуба нет журнала ручного восстановления.")
+    else:
+        lines.extend([f"Из заданий с исчерпанными попытками восстановлено вручную — {recovery.owner + recovery.admin}",
+                      f"  Владельцем — {recovery.owner}",
+                      f"  Администратором — {recovery.admin}",
+                      f"Расхождения в журнале восстановления — {recovery.disputed}",
+                      "Восстановление в ящике не подтверждает доставку через мессенджер."])
     label = f"Ожидают обработки не менее {minutes} мин" if minutes else "Ожидают обработки сейчас"
     first, retry, expired = waiting
     lines.extend([f"{label} — {sum(waiting)}",
@@ -101,7 +128,7 @@ def report(snapshot):
                   f"  Повтор после отказа — {retry}",
                   f"  Истекла аренда до последней попытки — {expired}",
                   "Ожидание учитывает время остановки клуба."])
-    lines.append("Повторная отправка не выполнялась. Одного статуса ошибки для повтора недостаточно.")
+    lines.append("При сверке сообщения не отправлялись. Одного статуса ошибки для повтора недостаточно.")
     return "\n".join(lines)
 
 

@@ -58,5 +58,38 @@ FROM club.outbox
 WHERE tenant=1 AND venue=1 AND state IN ('ready','leased')
   AND attempts<4 AND (state<>'leased' OR attempts>0)
   AND available_at<=transaction_timestamp()-make_interval(mins=>@waiting_minutes@);
+
+-- Manual inbox recovery deliberately does not change outbox state or prove
+-- channel delivery. Older installations have neither review table.
+DO $review$
+DECLARE
+    totals text;
+BEGIN
+    IF to_regclass('club.notice_repeat') IS NULL AND to_regclass('club.notice_policy') IS NULL
+       AND to_regprocedure('club.notice_retry(int,int,int,text)') IS NULL THEN
+        totals := 'legacy';
+    ELSE
+        WITH checked AS (
+            SELECT a.actor, (q.state='dead' AND q.attempts=4 AND i.id IS NOT NULL AND
+                (i.recipient,i.kind,i.starts,i.court,i.created,i.expires) IS NOT DISTINCT FROM
+                (q.recipient,q.kind,q.starts,q.court,q.created,q.expires) AND
+                q.created<=a.repeated_at AND (q.expires IS NULL OR a.repeated_at<q.expires) AND
+                (next_rule.revision IS NULL OR next_rule.changed_at>=a.repeated_at) AND
+                ((a.rule=0 AND a.actor='owner') OR
+                 (p.changed_at<=a.repeated_at AND (a.actor='owner' OR (a.actor='admin' AND p.admin))))) IS TRUE AS matches
+            FROM club.notice_repeat a
+            LEFT JOIN club.outbox q ON (q.tenant,q.venue,q.id)=(a.tenant,a.venue,a.event_id)
+            LEFT JOIN club.inbox i ON (i.tenant,i.venue,i.id)=(a.tenant,a.venue,a.event_id)
+            LEFT JOIN club.notice_policy p ON (p.tenant,p.tenant_id,p.revision)=(a.tenant,a.tenant_id,a.rule)
+            LEFT JOIN club.notice_policy next_rule ON next_rule.tenant=a.tenant AND next_rule.revision=a.rule::bigint+1
+            WHERE a.tenant=1 AND a.venue=1
+        )
+        SELECT count(*) || '|' || count(*) FILTER (WHERE matches AND actor='owner') || ',' ||
+               count(*) FILTER (WHERE matches AND actor='admin') || ',' || count(*) FILTER (WHERE NOT matches)
+        INTO totals FROM checked;
+    END IF;
+    PERFORM set_config('club.review_counts',totals,true);
+END $review$;
+SELECT current_setting('club.review_counts') AS migo_notice_review;
 COMMIT;
 SELECT 'ok' AS migo_notice_complete;
