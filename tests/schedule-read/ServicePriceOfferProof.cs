@@ -16,6 +16,9 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     private readonly ServicePriceOffer.Reader reader = new(calendar, gate, new Clock(choice.Start.AddHours(-2)));
     private ServiceOfferBook? book;
     private ServiceStartView[]? saved;
+    internal QuoteClaim DisplayedClaim => saved is [var view]
+        ? new(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits)
+        : throw new ProofFailure("No price was displayed.");
     private readonly DateTimeOffset deadline = choice.Start.AddHours(-1);
 
     internal async ValueTask<long?> PreviewAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
@@ -33,7 +36,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         }
         var view = saved![0];
         var selected = choice with { Start = view.Start };
-        var submitted = new QuoteClaim(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
+        var submitted = DisplayedClaim;
         var match = await book.CheckAsync(a, selected, Terms(a, true), submitted, ct);
         if ((occupied ? match is not null : match?.Price.Id != view.QuoteId) ||
             await book.CheckAsync(b, selected, Terms(b, false), submitted, ct) is not null ||
@@ -112,8 +115,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         if (saved is not [var view] || book is null)
             throw new ProofFailure("No price was displayed.");
         var selected = choice with { Start = view.Start };
-        var claim = new QuoteClaim(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
-        return await book.PreparePriceAsync(context, selected, Terms(context, true), claim, key, ct)
+        return await book.PreparePriceAsync(context, selected, Terms(context, true), DisplayedClaim, key, ct)
             ?? throw new ProofFailure("Original price missing.");
     }
 

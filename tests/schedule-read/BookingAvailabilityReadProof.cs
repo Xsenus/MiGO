@@ -1,5 +1,6 @@
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.Pricing;
 using MiGO.Api.Modules.Schedule;
 using MiGO.Stand;
 using Npgsql;
@@ -100,9 +101,15 @@ internal static class BookingAvailabilityReadProof
         };
         var revoked = A with { Session = A.Session with { SessionId = RevokedLookup } };
         var price = await prices.ReadStoredPriceAsync(A, original, ct);
+        var edge = Day.AddHours(8).AddMinutes(30);
         if (price is not { MinorUnits: 1100, BaseMinorUnits: 1100, DiscountMinorUnits: null,
                 Currency: "XXX", Publication: 1, Zone: "Europe/Berlin",
                 Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } ||
+            price.PlanId != Id(4,24) || price.TariffVersionId != Id(4,25) ||
+            price.Slices[0].Window != new ScheduleWindow(original.Start, edge) ||
+            price.Slices[1].Window != new ScheduleWindow(edge, original.End) ||
+            price.IssuedAt != original.Start.AddHours(-2) || price.CheckedAt != price.IssuedAt ||
+            price.ExpiresAt != original.Start.AddHours(-1) ||
             !price.Start.EqualsExact(original.Start.ToOffset(TimeSpan.FromHours(1))) ||
             !price.End.EqualsExact(original.End.ToOffset(TimeSpan.FromHours(1))) ||
             await prices.ReadStoredPriceAsync(B, original, ct) is not null ||
@@ -113,7 +120,25 @@ internal static class BookingAvailabilityReadProof
             await prices.ReadStoredPriceAsync(A, original, ct) is not { } again ||
             again.QuoteId != price.QuoteId || again.TariffVersionId != price.TariffVersionId)
             throw new ProofFailure("D5 restored service price mismatch.");
-        Console.WriteLine("D5 restored price: original 1100, two rates, exact scope and intent, read only.");
+        // No ID is passed to the restored process. Exercise repeatability with the recovered ID.
+        // The independent comparison with the actual displayed claim runs on the source database.
+        var claim = new QuoteClaim(price.QuoteId, new(original.Start, original.End), "XXX", 1100);
+        var first = await prices.LookupPricedAsync(A, original, claim, ct);
+        if (first is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt, Price: { } found } ||
+            !found.Slices.SequenceEqual(price.Slices) || found with { Slices = price.Slices } != price ||
+            await prices.LookupPricedAsync(A, original, claim with { MinorUnits = 1101 }, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await prices.LookupPricedAsync(A, original, claim with { QuoteId = Guid.Empty }, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await prices.LookupPricedAsync(B, original, claim, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await prices.LookupPricedAsync(revoked, original, claim, ct) is not
+                { Status: ConfirmationLookupStatus.Unavailable, Receipt: null, Price: null } ||
+            await prices.LookupPricedAsync(A, original, claim, ct) is not
+                { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } same, Price: { } repeat } ||
+            same != receipt || repeat.QuoteId != price.QuoteId)
+            throw new ProofFailure("D5 restored priced receipt mismatch.");
+        Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, mismatches denied, read only.");
     }
 
     internal static async Task<int> RestoredAsync(string path)

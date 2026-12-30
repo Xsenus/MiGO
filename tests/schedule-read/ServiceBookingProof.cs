@@ -124,6 +124,9 @@ internal sealed class ServiceBookingProof
     internal async Task<ConfirmBookingCommand> ExpirePendingAsync(VerifiedVenueCalendarContext context, CancellationToken ct)
     {
         alternative = await Offers.ExpirePendingAsync(booking, context, Key, ct);
+        if (await recovery.LookupPricedAsync(context, choice, Key, Offers.DisplayedClaim, ct) is not
+            { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })
+            throw new ProofFailure("An expired attempt left a recoverable price or receipt.");
         if (alternative.Checksum == Original.Checksum ||
             alternative.Source.Offer.Price.Id == Original.Source.Offer.Price.Id ||
             alternative.Source.Offer.Price.MinorUnits != Original.Source.Offer.Price.MinorUnits)
@@ -245,10 +248,27 @@ internal sealed class ServiceBookingProof
         // Check the independently staged document as well as a fresh lookup using just the intent.
         var price = Original;
         var second = alternative ?? throw new ProofFailure("Missing alternative selection.");
+        // Simulate response loss. Only the displayed selection goes into recovery, never oldA or the payload.
+        var claim = Offers.DisplayedClaim;
+        var replaced = claim with { QuoteId = second.Source.Offer.Price.Id };
+        var recovered = await recovery.LookupPricedAsync(a, choice, Key, claim, ct);
+        if (recovered is not { Status: ConfirmationLookupStatus.Confirmed, Price: { } recoveredPrice } ||
+            recovered.Receipt != oldA ||
+            await recovery.LookupPricedAsync(a, choice, Key, replaced, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await recovery.LookupPricedAsync(b, choice, Key, claim, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await recovery.LookupPricedAsync(a, current, Key, claim, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await recovery.LookupPricedAsync(revoked, choice, Key, claim, ct) is not
+                { Status: ConfirmationLookupStatus.Unavailable, Receipt: null, Price: null })
+            throw new ProofFailure("Priced recovery lost the original selection or disclosed a partial result.");
         var reference = new ServicePriceReference(oldA, price.Checksum);
         var history = await recovery.ReadPriceAsync(a, choice, Key, reference, price.Payload, ct);
         var stored = await recovery.ReadStoredPriceAsync(a, choice, Key, ct);
         if (history is null || stored is null || !stored.Slices.SequenceEqual(history.Slices) ||
+            !recoveredPrice.Slices.SequenceEqual(history.Slices) ||
+            recoveredPrice with { Slices = history.Slices } != history ||
             stored with { Slices = history.Slices } != history ||
             await recovery.ReadStoredPriceAsync(b, choice, Key, ct) is not null ||
             await recovery.ReadStoredPriceAsync(a, current, Key, ct) is not null ||
@@ -264,7 +284,7 @@ internal sealed class ServiceBookingProof
             await recovery.ReadPriceAsync(revoked, choice, Key, reference, price.Payload, ct) is not null)
             throw new ProofFailure("Historical price lost its receipt, account, original rates or local time.");
         Console.WriteLine("D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload.");
-        Console.WriteLine("D5 stored price: full original document matched, wrong edition, club and revoked session denied.");
+        Console.WriteLine("D5 stored price: lost response recovered with exact receipt and document, wrong offer, edition, club and revoked session denied.");
         Console.WriteLine("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, " +
             "new edition denied old key, original receipts recovered with writes blocked.");
     }

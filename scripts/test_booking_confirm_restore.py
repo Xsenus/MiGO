@@ -279,7 +279,7 @@ class PriceSelectionEvidenceTest(TestCase):
 
     priced = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
 
-    stored = "D5 stored price: full original document matched, wrong edition, club and revoked session denied."
+    stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offer, edition, club and revoked session denied."
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,)):
         lines = [
@@ -314,6 +314,7 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def test_staged_history_cannot_substitute_for_storage(self):
         for case in ((), (self.stored + " changed",), (self.stored, self.stored),
+                     ("D5 stored price: full original document matched, wrong edition, club and revoked session denied.",),
                      (self.stored, "D5 stored price: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, stored=case)
@@ -408,7 +409,7 @@ class RestoredAvailabilityReadTest(TestCase):
         self.db = SimpleNamespace(socket="fixture-socket", env={})
         self.run = self.enterContext(patch.object(d5.subprocess, "run",
             return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
-                                         "D5 restored price: original 1100, two rates, exact scope and intent, read only.\n",
+                                         "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, mismatches denied, read only.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -475,6 +476,7 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_reject_partial_or_noisy_proof_with_finally_cleanup(self):
         for field, value in (("returncode", 2), ("stdout", ""), ("stderr", "private diagnostics"),
                              ("stdout", d5.DECISIONS + "\n"), ("stdout", d5.RESTORED_PRICE + "\n"),
+                             ("stdout", d5.DECISIONS + "\nD5 restored price: original 1100, two rates, exact scope and intent, read only.\n"),
                              ("stdout", f"{d5.DECISIONS}\n{d5.RESTORED_PRICE}\n{d5.RESTORED_PRICE}\n"),
                              ("stdout", "D5 advisory: 26 exact decisions on one clean backend.\n")):
             with self.subTest(field=field), patch.object(self.run.return_value, field, value):
