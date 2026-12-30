@@ -39,6 +39,8 @@ export async function inspectStates(page,capture) {
   assert.equal(new URL(page.url()).pathname,"/club/reports");
   const state = cases.get(page);
   const table = page.locator('[data-club-report="finance"]');
+  await table.getByText("После полных возвратов",{exact:true}).waitFor();
+  await table.getByText("Полные возвраты",{exact:true}).waitFor();
   const toggle = table.getByRole("button",{name:"Чеки по записи "+seat.number,exact:true});
   const region = table.getByRole("region",{name:"Возвраты по записи "+seat.number});
   const panel = table.locator("td[colspan]");

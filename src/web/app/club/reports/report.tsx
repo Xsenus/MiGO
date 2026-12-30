@@ -194,17 +194,17 @@ function Finance({ report, onDenied }: { report: Extract<ReportData, { actor: "f
   return (
     <>
       <dl aria-label={report.page ? "Итоги части" : undefined} className={s.summary + " " + s.money}>
-        <div><dt>После возвратов</dt><dd>{price(total.net)}</dd></div>
+        <div><dt>После полных возвратов</dt><dd>{price(total.net)}</dd></div>
         <div><dt>Всего оплачено</dt><dd>{price(total.collected)}</dd></div>
-        <div><dt>Возвращено</dt><dd>{price(total.refunded)}</dd></div>
+        <div><dt>Полные возвраты</dt><dd>{price(total.refunded)}</dd></div>
         <div><dt>Возвраты на проверке</dt><dd>{price(total.review)}</dd></div>
         <div><dt>Расхождения</dt><dd>{count(total.discrepancies)}</dd></div>
       </dl>
       <p className={s.help}>
         Номера MG относятся к броням, OP — к местам в открытых играх.
-        Запрошенные возвраты и суммы на проверке пока входят в остаток.
+        Чтобы увидеть частичные возвраты, резерв и остаток по платежу, откройте «Чеки» в строке записи.
+        Запрошенные возвраты и суммы на проверке пока входят в итог.
         Платежи тестовые, кассовые чеки не выпускаются.
-        Итоги учитывают полные возвраты. Частичные возвраты и статусы учебной кассы смотрите в разделе «Чеки».
       </p>
       {total.requested > 0 && <p className={club.warning}>
         <span>Запрошен возврат на сумму <strong>{price(total.requested)}</strong>. Подтверждения ещё нет.</span>
