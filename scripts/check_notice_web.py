@@ -124,11 +124,16 @@ def check():
             SELECT count(*) AS all_messages FROM club.inbox;
             SELECT count(*) AS all_repeats FROM club.notice_repeat;
             SELECT count(*) AS foreign_writes FROM club.inbox WHERE (tenant,venue)<>(1,1);
+            SELECT count(*) AS tariff_changes FROM club.tariff_log WHERE revision>1;
+            SELECT count(*) AS foreign_prices FROM club.tariff_log WHERE revision>1 AND (tenant,venue)<>(1,1);
             COMMIT;""")
         require(all(row in result for row in (b'all_messages = "10"', b'all_repeats = "2"', b'foreign_writes = "0"')),
                 "Browser affected the wrong inbox or site")
+        require(b'tariff_changes = "6"' in result and b'foreign_prices = "0"' in result,
+                "Unexpected tariff revision in the club, another venue or another club")
         require(inspect_history(folder).recovery == Recovery(1, 1, 0), "Recovery totals or policy disagree")
-        print("D2 tariffs after restart: six changes, both authors, two courts, four player days OK.", flush=True)
+        print("D2 tariffs after restart: six changes, both authors, two courts, four player days, "
+              "no changes at other sites OK.", flush=True)
         print("D2 browser notices after restart: player and admin calendars, two recoveries, "
               "original queue unchanged, two clubs and a branch OK.", flush=True)
 
