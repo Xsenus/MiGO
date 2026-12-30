@@ -188,6 +188,10 @@ export default function Tariffs() {
 
   async function send(request: Request, signal?: AbortSignal) {
     const id = ++sequence.current;
+    // Keep keyboard focus on a persistent element when the retry button disappears.
+    // Initial reads and role changes must not take focus from the user.
+    const manualRead = request.action==="read" && !signal;
+    if (manualRead) message.current?.focus();
     setBusy(true);
     setNote(undefined);
     try {
@@ -208,6 +212,10 @@ export default function Tariffs() {
       if (value.actor!==request.actor || (request.action!=="read" &&
         (value.run!==request.run || value.saved!==request.revision+1))) throw new Error("unavailable");
       setPlan(value);
+      if (manualRead) {
+        // Announce completion without taking focus back if the user moved on.
+        setNote({ text:value.rules.length ? "Тарифы загружены" : "Действуют только базовые цены" });
+      }
       if (request.action!=="read") {
         if (request.action==="add") setAdded(n=>n+1);
         const text = { policy:"Настройки сохранены",add:"Тариф добавлен",reprice:"Цена изменена",stop:"Тариф завершён" }[request.action];

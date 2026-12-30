@@ -8,7 +8,7 @@ const band = {court:2, start:16, end:18, from:"2044-02-01", through:"2044-02-04"
   days:[1,2,3,4,5,6,7], price:157550, coach:62500};
 
 export async function prepare(page, failureStatus = 200) {
-  const state = {reads:[], release:Promise.withResolvers()};
+  const state = {reads:[], release:Promise.withResolvers(), refresh:Promise.withResolvers()};
   sessions.set(page,state);
   await page.route("**/club/staff/data",route=>route.fulfill({json:{
     actor:"owner",name:"Александра Константинова-Разумовская",view:"a".repeat(32)
@@ -20,6 +20,7 @@ export async function prepare(page, failureStatus = 200) {
     // The audit uses an unusable response with HTTP 200. A standalone run also exercises HTTP 503.
     if (revision===1) return route.fulfill({status:failureStatus,json:{error:"unavailable"}});
     if (revision===2) await state.release.promise;
+    if (revision===3) await state.refresh.promise;
     const plan = {run:"10000000-0000-0000-0000-000000000001",actor:"owner",revision,canEdit:true,
       today:"2044-01-31",last:"2044-02-06",policy:{sameDay:false,adminEdit:false},
       defaults:{day:120000,evening:180000,coach:60000},history:[],
@@ -57,6 +58,7 @@ export async function inspectStates(page,capture) {
   try {
     await page.keyboard.press("Enter");
     await status.getByText("Загружаем тарифы…",{exact:true}).waitFor();
+    await focus(status,"waiting for read");
     assert.ok(await refresh.isDisabled());
     assert.equal(await retry.count(),0);
     await page.keyboard.press("Enter");
@@ -77,7 +79,7 @@ export async function inspectStates(page,capture) {
   },band);
   await row.getByText(dates,{exact:true}).waitFor();
   assert.equal(await retry.count(),0);
-  assert.doesNotMatch(await status.innerText(),/Не удалось/);
+  assert.equal(await status.innerText(),"Тарифы загружены");
   reads(2);
   await capture("recovered");
   await focus(status,"focus after successful retry");
@@ -85,12 +87,23 @@ export async function inspectStates(page,capture) {
   await capture("large-text");
   await scale.evaluate(node=>node.remove());
 
-  await refresh.press("Enter");
+  const add = button("Добавить тариф");
+  try {
+    await refresh.press("Enter");
+    await status.getByText("Проверяем тарифы…",{exact:true}).waitFor();
+    await focus(status,"waiting for refresh");
+    await page.keyboard.press("Tab");
+    await focus(add,"keyboard navigation during refresh");
+    assert.equal(await add.getAttribute("aria-disabled"),"true");
+  } finally { state.refresh.resolve(); }
   await rows.getByText(/^Тренер \+0\s?₽$/).waitFor();
   await capture("no-fee");
+  await focus(add,"refresh must not take focus back");
+  assert.equal(await add.getAttribute("aria-disabled"),"false");
   reads(3);
   await refresh.press("Enter");
   await main.getByText(/^Пока действуют только базовые цены/).waitFor();
+  assert.equal(await status.innerText(),"Действуют только базовые цены");
   assert.equal(await rows.count(),0);
   await capture("base-only");
   await focus(status,"focus after empty result");
