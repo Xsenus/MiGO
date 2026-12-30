@@ -70,8 +70,11 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   await press(add, "Добавить тариф");
   await focused(status(rates, "Тариф добавлен · версия 8"));
   await submit(0, "14:00", 120000, 200000, "stale");
-  await focused(status(player, "Изменилась доплата за тренера. Бронь не создана."));
-  await review(next, ["1400", "600", "2000"]);
+  const split = status(player, "Изменились цена корта и доплата за тренера. Бронь не создана.");
+  await focused(split);
+  assert.match(await split.innerText(), /Итого без изменений · 2\s?000\s?₽/);
+  assert.equal(await button(player, next).count(), 0);
+  await review("Проверить новые условия", ["1400", "600", "2000"]);
 
   step("second refusal while the revised dialog is open");
   await press(rates.getByRole("listitem").filter({ hasText: "Корт 2 ·" }), "Изменить цену");
@@ -81,7 +84,11 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   await press(edit, "Сохранить цену");
   await focused(status(rates, "Цена изменена · версия 9"));
   await submit(1, "14:00", 140000, 200000, "stale");
-  await focused(status(player, "Цена изменилась. Бронь не создана."));
+  const repriced = status(player, "Цена изменилась. Бронь не создана.");
+  await focused(repriced);
+  assert.match(await repriced.innerText(), /Корт · было 1\s?400\s?₽, теперь 1\s?575,5\s?₽/);
+  assert.match(await repriced.innerText(), /Тренер · было 600\s?₽, теперь 625\s?₽/);
+  assert.match(await repriced.innerText(), /Итого · было 2\s?000\s?₽, теперь 2\s?200,5\s?₽/);
   await review(next, ["1575,5", "625", "2200,5"]);
 
   step("administrator closes the court during the last review");

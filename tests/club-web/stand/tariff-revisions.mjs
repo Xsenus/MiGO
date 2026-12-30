@@ -101,8 +101,9 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, days }) =>
 
   step("unchanged total still requires review of both player prices");
   await press(player, "Обновить");
-  const split = player.getByRole("status").filter({ hasText: "Изменилась доплата за тренера." });
+  const split = player.getByRole("status").filter({ hasText: "Изменились цена корта и доплата за тренера." });
   await focused(split);
+  assert.equal(await split.locator("strong").innerText(), "Изменились цена корта и доплата за тренера.");
   assert.deepEqual((await split.locator("p").allInnerTexts()).map(normalize), [
     lessonLabel,
     "Корт · было 1 600 ₽, теперь 1 700 ₽",
@@ -111,7 +112,7 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, days }) =>
   ]);
   assert.ok(await date(next).isChecked() && await lesson.isChecked());
   assert.equal(await coach.inputValue(), "5");
-  await review("Проверить новую цену", ["1 700 ₽", "400 ₽", "2 100 ₽"]);
+  await review("Проверить новые условия", ["1 700 ₽", "400 ₽", "2 100 ₽"]);
 
   const writes = [];
   staff.on("request", request => {
@@ -170,7 +171,10 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, days }) =>
   const changed = player.getByRole("status").filter({ hasText: "Цена изменилась." });
   await focused(changed);
   assert.deepEqual((await changed.locator("p").allInnerTexts()).map(normalize), [
-    lessonLabel, "Было 2 100 ₽ · Теперь 2 308,64 ₽",
+    lessonLabel,
+    "Корт · было 1 700 ₽, теперь 1 876,54 ₽",
+    "Тренер · было 400 ₽, теперь 432,1 ₽",
+    "Итого · было 2 100 ₽, теперь 2 308,64 ₽",
   ]);
   await review("Проверить новую цену", ["1 876,54 ₽", "432,1 ₽", "2 308,64 ₽"]);
   await date(change).check();

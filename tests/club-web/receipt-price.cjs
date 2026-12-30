@@ -94,7 +94,7 @@ async function scenario(engine, width, index, admin) {
     const stale = await response;
     assert.equal(stale.status(), 409);
     assert.equal((await stale.json()).error, "stale");
-    const warning = p.getByRole("status").filter({ hasText: "Изменилась доплата за тренера." });
+    const warning = p.getByRole("status").filter({ hasText: "Изменились цена корта и доплата за тренера." });
     await expect(warning).toBeFocused();
     await expect(warning).toContainText("Бронь не создана.");
     await expect(warning).toContainText(/Корт · было 1\s?200\s?₽, теперь 1\s?400\s?₽/);
@@ -105,7 +105,7 @@ async function scenario(engine, width, index, admin) {
     if (admin) await expect(p.locator("select[name=customer]")).toHaveValue("guest");
     await capture("changed", warning);
 
-    const review = button(warning, "Проверить новую цену");
+    const review = button(warning, "Проверить новые условия");
     await review.press("Enter");
     await p.emulateMedia({ reducedMotion: "reduce" });
     await expect(dialog).toHaveCSS("animation-name", "none");

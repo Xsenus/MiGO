@@ -77,6 +77,14 @@ function RequestSummary({ command, booking }: { command: Command; booking?: Book
   </strong>;
 }
 
+function PriceChange({ label, before, now }: { label: "Корт" | "Тренер" | "Итого"; before: number; now: number }) {
+  if (label === "Тренер" && before === 0 && now === 0) return <p>Тренер · по-прежнему без доплаты</p>;
+  const show = (value: number) => label === "Тренер" && value === 0 ? "без доплаты" : price(value);
+  return before === now
+    ? <p>{label} без изменений · {show(now)}</p>
+    : <p>{label} · было {show(before)}, теперь {show(now)}</p>;
+}
+
 function BookingCost({ court, coach, total }: Pick<ReceiptPrice, "court" | "coach" | "total">) {
   return <dl className={s.costs} aria-label="Стоимость занятия">
     {coach != null && <>
@@ -391,14 +399,14 @@ export default function Club() {
                     <p>{day(slot.date)} · {period(slot.start)} · Корт {slot.court}
                       {" · "}{draft.coach ? coachName(draft.coachId) ?? calendar?.coachName : "Без тренера"}</p>
                     {notice.previousCourtPrice != null ? <>
-                      <p>Корт · было {price(notice.previousCourtPrice)}, теперь {price(slot.price)}</p>
-                      <p>Тренер · было {price(notice.previousPrice - notice.previousCourtPrice)}, теперь {price(total - slot.price)}</p>
-                      <p>Итого без изменений · {price(total)}</p>
+                      <PriceChange label="Корт" before={notice.previousCourtPrice} now={slot.price}/>
+                      <PriceChange label="Тренер" before={notice.previousPrice - notice.previousCourtPrice} now={total - slot.price}/>
+                      <PriceChange label="Итого" before={notice.previousPrice} now={total}/>
                     </> : <p>Было {price(notice.previousPrice)} · Теперь {price(total)}</p>}
                     {wrongPrice && <p>Для переноса выберите время за {price(moving.price)}.</p>}
                   </div>
                   {!wrongPrice && <button type="button" disabled={locked} aria-haspopup="dialog" onClick={check}>
-                    Проверить новую цену
+                    {notice.previousPrice === total ? "Проверить новые условия" : "Проверить новую цену"}
                   </button>}
                 </> : notice?.error && target ? (
                   <div className={s.request}>

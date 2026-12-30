@@ -77,10 +77,16 @@ function changedPrice(updated: Calendar, draft: Draft, previous?: Calendar, comm
   const old = previous && selected(previous, draft);
   const before = command ? command.price : old && amount(old, draft);
   if (before == null || !Number.isSafeInteger(before) || before < 0) return;
-  if (before !== amount(slot, draft)) return { previousPrice: before };
+  const sameTotal = before === amount(slot, draft);
   const court = command ? command.expectedCourtPrice : old?.price;
-  if (draft.coach && court != null && Number.isSafeInteger(court) && court > 0 && court <= before &&
-      court !== slot.price) return { previousPrice: before, previousCourtPrice: court };
+  // An older command may have no split. Never infer it from the current tariff.
+  const knownCourt = draft.coach && court != null && Number.isSafeInteger(court) && court > 0 && court <= before;
+  if (sameTotal && (!knownCourt || court === slot.price)) return;
+  return {
+    text: sameTotal ? "Изменились цена корта и доплата за тренера." : "Цена изменилась.",
+    previousPrice: before,
+    previousCourtPrice: knownCourt ? court : undefined,
+  };
 }
 
 // Вкладки независимы. В хранилище только выбор и неподтверждённая команда
@@ -304,8 +310,7 @@ export function useCalendar() {
           const difference = changedPrice(updated, checked, previous, command);
           if (difference) {
             const outcome = !command ? "" : command.action === "move" ? " Перенос не выполнен." : " Бронь не создана.";
-            const title = difference.previousCourtPrice == null ? "Цена изменилась." : "Изменилась доплата за тренера.";
-            setNotice({ text: title + outcome, error: true, ...difference });
+            setNotice({ ...difference, error: true, text: difference.text + outcome });
           }
         }
       }
