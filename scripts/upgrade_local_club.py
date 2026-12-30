@@ -515,11 +515,13 @@ def cash_upgrade(*, existing=False, owner=False, refresh=False, disputes=False, 
         return template.replace("-- include refund-report.sql", definitions)
     if disputes:
         definitions = (SQL / "dispute-decisions.sql").read_text(encoding="utf-8")
-        if definitions.count("_review_rows(") != 2 or "$decisions$" in definitions:
+        totals = (SQL / "owner-decisions.sql").read_text(encoding="utf-8")
+        if (definitions.count("_review_rows(") != 2 or totals.count("_review_rows(") != 2
+                or "$decisions$" in definitions + totals):
             raise ValueError("Unexpected dispute report input")
         bindings = binding_variants(("staff-history.sql", "history_options", "club_history_reader"))
         template = template.replace("-- include binding-variants.sql", bindings)
-        return template.replace("-- include dispute-decisions.sql", definitions)
+        return template.replace("-- include dispute-decisions.sql", definitions + "\n" + totals)
     if owner:
         projection = (SQL / "owner-cash.sql").read_text(encoding="utf-8")
         if projection.count("_review_rows(") != 2 or "$cash$" in projection:

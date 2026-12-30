@@ -234,6 +234,16 @@ def check(folder, clean):
             for identity in (owner, deputy):
                 combined = post("/report", dict(summary, date=date, includeCash=True), identity)
                 require(combined == dict(original, cash=totals), "Cash changed payment counts or exposed details")
+                cases = dict(records=3, unreviewed=1, reopened=0, closed=2) if date in (day, None) else dict.fromkeys(
+                    ("records", "unreviewed", "reopened", "closed"), 0)
+                require(post("/report", dict(summary, date=date, includeCash=True, includeDecisions=True), identity)
+                        == dict(combined, decisions=cases), "Missing receipt-only case or wrong day")
+        decisions = dict(summary, includeCash=True, includeDecisions=True)
+        for identity in (None, finance, peer, login(2), login(4)):
+            post("/report", decisions, identity, 403)
+        post("/report", dict(actor="finance", includeDecisions=True), finance, 403)
+        for extra in (dict(includeCash=False), dict(tenant=2), dict(venue=2), dict(after=""), dict(start="10:00")):
+            post("/report", dict(decisions, **extra), owner, 400)
         request = dict(summary, includeCash=True)
         for identity in (None, finance, peer, login(2), login(4)):
             post("/report", request, identity, 403)
@@ -313,6 +323,7 @@ def check(folder, clean):
         saved = post("/report", summary, deputy)
         post("/staff", dict(action="access", person=2, role="owner", revision=1, enabled=False), owner)
         post("/report", summary, deputy, 403)
+        post("/report", dict(summary, includeDecisions=True), deputy, 403)
         require(post("/report", summary, owner) == saved, "Active owner lost cash totals")
         post("/staff", dict(action="access", person=7, role="finance", revision=1, enabled=False), login(0))
         post("/report", request, finance, 403)

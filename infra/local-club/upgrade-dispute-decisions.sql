@@ -10,6 +10,8 @@ BEGIN
 -- include cash-ledger-source.sql
 
     IF to_regclass('club.dispute_policy') IS NOT NULL OR to_regclass('club.dispute_decision') IS NOT NULL
+       OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
+                  AND proname IN ('last_dispute','owner_decision_review'))
        OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace AND left(proname,8)='dispute_')
        OR to_regclass('club.history_policy') IS NULL OR to_regclass('club.d2_account') IS NULL
        OR (SELECT count(*) FROM pg_roles WHERE rolname IN ('club_history_reader','club_tariff_guard')
@@ -46,6 +48,8 @@ BEGIN
              AND NOT has_any_column_privilege('club_runtime',c.oid,'SELECT,UPDATE')
              AND NOT has_table_privilege('club_runtime',c.oid,'DELETE,TRUNCATE'))<>2
        OR has_function_privilege('club_runtime','club.dispute_evidence(int,int,text,uuid,uuid)','EXECUTE')
+       OR has_function_privilege('club_runtime','club.last_dispute(int,int,bigint,bigint)','EXECUTE')
+       OR NOT has_function_privilege('club_runtime','club.owner_decision_review(int,int,timestamptz,timestamptz)','EXECUTE')
        OR NOT has_function_privilege('club_runtime','club.dispute_rights(int,int)','EXECUTE')
        OR NOT has_function_privilege('club_runtime','club.dispute_snapshot(int,int,timestamptz,bigint,bigint)','EXECUTE')
        OR NOT has_function_privilege('club_runtime','club.dispute_log(int,int,bigint,bigint,bigint)','EXECUTE')

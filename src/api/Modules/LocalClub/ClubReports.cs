@@ -11,7 +11,28 @@ namespace MiGO.Api.Modules.LocalClub;
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
     bool DiscrepancySummary = false, string? Start = null, string? After = null, bool CompleteSummary = false,
     string? IssueNumber = null, string? IssueBefore = null, string? CashNumber = null, bool CashReview = false,
-    bool IncludeCash = false, string? CashFilter = null, string? ReasonFilter = null, bool IncludeRefunds = false);
+    bool IncludeCash = false, string? CashFilter = null, string? ReasonFilter = null, bool IncludeRefunds = false,
+    bool IncludeDecisions = false);
+
+internal sealed record OwnerDecisions(long Records, long Unreviewed, long Reopened, long Closed)
+{
+    internal void Validate(long checkedRecords, long paymentIssues, long flagged)
+    {
+        // A record with both a payment issue and disputed receipts counts once.
+        if (Records < paymentIssues || Records > checkedRecords || Records - paymentIssues > flagged ||
+            (flagged > 0 && Records == 0) || Unreviewed < 0 || Unreviewed > Records ||
+            Reopened < 0 || Reopened > Records - Unreviewed || Closed != Records - Unreviewed - Reopened)
+            throw new ClubFailure("invalid");
+    }
+
+    internal static OwnerDecisions? Read(NpgsqlDataReader reader)
+    {
+        var empty = reader.IsDBNull(9);
+        for (var i = 10; i <= 12; i++)
+            if (reader.IsDBNull(i) != empty) throw new ClubFailure("invalid");
+        return empty ? null : new(reader.GetInt64(9),reader.GetInt64(10),reader.GetInt64(11),reader.GetInt64(12));
+    }
+}
 
 internal static class ClubReports
 {
@@ -23,8 +44,10 @@ internal static class ClubReports
             if (filter?.Actor is not ("owner" or "finance") ||
                 ((filter.DiscrepanciesOnly || filter.CashReview) && filter.Actor != "finance") ||
                 ((filter.IssueNumber is not null || filter.CashNumber is not null || filter.IncludeRefunds) && filter.Actor != "finance") ||
-                ((filter.DiscrepancySummary || filter.CompleteSummary || filter.IncludeCash) && filter.Actor != "owner"))
+                ((filter.DiscrepancySummary || filter.CompleteSummary || filter.IncludeCash || filter.IncludeDecisions)
+                    && filter.Actor != "owner"))
                 throw new ClubFailure("denied");
+            if (filter.IncludeDecisions && !filter.IncludeCash) throw new ClubFailure("invalid");
             if (filter.IncludeRefunds && filter.CashNumber is null) throw new ClubFailure("invalid");
             if (filter.CashFilter is not null && (!filter.CashReview || filter.After is null ||
                 filter.CashFilter is not ("issues" or "pending" or "complete"))) throw new ClubFailure("invalid");
@@ -95,9 +118,10 @@ internal sealed partial class ClubStore
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var admission = await BindWeb(tx, filter.Actor, http, ct);
-        var (now, reasonMode, hasComplete, hasOwnerCash) = filter.DiscrepanciesOnly || filter.CompleteSummary
-            ? await ReportSource(c,ct) : (await Now(c,ct), ReasonMode.Standard, false, false);
+        var (now, reasonMode, hasComplete, hasOwnerCash, hasDecisions) = filter.DiscrepanciesOnly || filter.CompleteSummary
+            ? await ReportSource(c,ct) : (await Now(c,ct), ReasonMode.Standard, false, false, false);
         bool withCash = filter.IncludeCash && hasOwnerCash;
+        bool withDecisions = filter.IncludeDecisions && withCash && hasDecisions && admission is not null;
         bool complete = filter.CompleteSummary && (hasComplete || withCash);
         var today = ClubRules.Midnight(now);
         var days = Enumerable.Range(0,7).Select(i => ClubRules.Date(today.AddDays(i))).ToArray();
@@ -147,6 +171,7 @@ internal sealed partial class ClubStore
         }
         var query = cursor is not null
             ? FinancePageSql
+            : withDecisions ? "SELECT * FROM club.owner_decision_review(1,1,$1,$2) ORDER BY reason NULLS FIRST"
             : withCash ? "SELECT * FROM club.owner_cash_review(1,1,$1,$2) ORDER BY reason NULLS FIRST"
             : complete ? "SELECT reason,bookings,seats FROM club.complete_review(1,1,$1,$2)"
             : filter.DiscrepancySummary ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
@@ -175,7 +200,7 @@ internal sealed partial class ClubStore
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             report = filter switch
             {
-                { DiscrepancySummary: true } => await Summary(reader, filter, days, complete, withCash, ct),
+                { DiscrepancySummary: true } => await Summary(reader, filter, days, complete, withCash, withDecisions, ct),
                 { DiscrepanciesOnly: true } => await Discrepancies(reader, filter, days, ct),
                 { Actor: "owner" } => await Usage(reader, filter, days, offset, length, ct),
                 _ => await Finance(reader, filter, days, ct)
@@ -228,20 +253,22 @@ internal sealed partial class ClubStore
     // existing contracts. Resolve capabilities in the same snapshot as the page.
     private enum ReasonMode { Standard, Separate, Journal }
 
-    private static async Task<(DateTimeOffset Now, ReasonMode Mode, bool Complete, bool OwnerCash)> ReportSource(NpgsqlConnection c, CancellationToken ct)
+    private static async Task<(DateTimeOffset Now, ReasonMode Mode, bool Complete, bool OwnerCash, bool Decisions)> ReportSource(NpgsqlConnection c, CancellationToken ct)
     {
         const string sql = """
             SELECT clock_timestamp(),
                    to_regprocedure('club.finance_journal(int,int,timestamptz,timestamptz)') IS NOT NULL,
                    to_regprocedure('club.finance_reasons(int,int,timestamptz,timestamptz)') IS NOT NULL,
                    to_regprocedure('club.complete_review(int,int,timestamptz,timestamptz)') IS NOT NULL,
-                   to_regprocedure('club.owner_cash_review(int,int,timestamptz,timestamptz)') IS NOT NULL
+                   to_regprocedure('club.owner_cash_review(int,int,timestamptz,timestamptz)') IS NOT NULL,
+                   to_regprocedure('club.owner_decision_review(int,int,timestamptz,timestamptz)') IS NOT NULL
             """;
         await using var cmd = new NpgsqlCommand(sql,c);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) throw new ClubFailure("denied");
         return (new DateTimeOffset(reader.GetDateTime(0)),reader.GetBoolean(1) ? ReasonMode.Journal :
-            reader.GetBoolean(2) ? ReasonMode.Separate : ReasonMode.Standard, reader.GetBoolean(3), reader.GetBoolean(4));
+            reader.GetBoolean(2) ? ReasonMode.Separate : ReasonMode.Standard, reader.GetBoolean(3), reader.GetBoolean(4),
+            reader.GetBoolean(5));
     }
 
     private sealed record Issue(string Recorded, string Reason);
@@ -358,9 +385,9 @@ internal sealed partial class ClubStore
     };
 
     private static async Task<object> Summary(NpgsqlDataReader reader, ReportFilter filter, string[] days,
-        bool complete, bool withCash, CancellationToken ct)
+        bool complete, bool withCash, bool withDecisions, CancellationToken ct)
     {
-        if (reader.FieldCount != (withCash ? 9 : 3)) throw new ClubFailure("invalid");
+        if (reader.FieldCount != (withDecisions ? 13 : withCash ? 9 : 3)) throw new ClubFailure("invalid");
         if (!await reader.ReadAsync(ct) || !reader.IsDBNull(0)) throw new ClubFailure("denied");
         int checkedBookings = reader.GetInt32(1), checkedSeats = reader.GetInt32(2);
         // A legacy projection returns a sentinel, never a reliable total above 500.
@@ -368,6 +395,7 @@ internal sealed partial class ClubStore
         if (large && !complete) throw new ClubFailure("limit");
         if (checkedBookings < 0 || checkedSeats < 0) throw new ClubFailure("invalid");
         var cash = withCash ? OwnerCash.Read(reader, checkedBookings == 0 && checkedSeats == 0) : null;
+        var decisions = withDecisions ? OwnerDecisions.Read(reader) : null;
         long bookingDiscrepancies = 0, seatDiscrepancies = 0;
         var seen = new HashSet<string>();
         var rows = new List<object>();
@@ -387,6 +415,12 @@ internal sealed partial class ClubStore
             rows.Add(new { reason, bookings, seats });
         }
         var total = new { checkedBookings, checkedSeats, bookingDiscrepancies, seatDiscrepancies };
+        if (decisions is not null && cash is not null)
+        {
+            decisions.Validate((long)checkedBookings + checkedSeats, bookingDiscrepancies + seatDiscrepancies, cash.Flagged);
+            if (large) return new { filter.Actor, filter.Date, days, total, rows, complete = true, cash, decisions };
+            return new { filter.Actor, filter.Date, days, total, rows, cash, decisions };
+        }
         if (cash is not null)
         {
             if (large) return new { filter.Actor, filter.Date, days, total, rows, complete = true, cash };

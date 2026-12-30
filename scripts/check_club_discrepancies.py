@@ -297,6 +297,7 @@ def issue_pages(folder, clean):
         owner = login(0)
         options = post("/staff/dispute", dict(actor="owner", action="options"), owner)
         require(options["revision"] == 2 and not options["finance"], "Permission changed on restart")
+        check_summary(post, owner, queries["11:00"]["date"], unreviewed=1, reopened=2, closed=0)
         for previous in sealed.values():
             inspect = dict(previous, action="inspect", run=options["run"], revision=2, actor="owner")
             del inspect["decision"], inspect["stamp"]
@@ -312,6 +313,8 @@ def issue_pages(folder, clean):
                     "Lost an earlier decision")
             earlier = post("/staff/dispute", dict(inspect, action="history", before=2), owner)
             require(earlier["entries"] == log["entries"][1:], "Decision history cursor")
+        check_summary(post, owner, queries["11:00"]["date"], unreviewed=1, reopened=0, closed=2)
+        print("Owner decisions: new evidence reopened two distinct records, history retained.", flush=True)
         for hour in ("11:00", "14:00"):
             query = queries[hour]
             head = post("/report", query, finance)
@@ -383,18 +386,32 @@ def decision_scope(folder, clean):
         FROM (VALUES ('club.dispute_policy'),('club.dispute_decision')) tab(t);
         SELECT has_function_privilege(current_user,
             'club.dispute_evidence(int,int,text,uuid,uuid)','EXECUTE') AS raw_evidence;
+        SELECT has_function_privilege(current_user,'club.last_dispute(int,int,bigint,bigint)','EXECUTE') AS raw_stamp;
     """
     for actor, tenant, venue in (("owner",1,1), ("finance",1,1), ("admin",1,1), ("owner",1,2), ("owner",2,1)):
         sql += f"""SET LOCAL club.tenant='{tenant}'; SET LOCAL club.venue='{venue}'; SET LOCAL club.actor='{actor}';
         SELECT (SELECT count(*) FROM club.dispute_rights(1,1)) +
                (SELECT count(*) FROM club.dispute_snapshot(1,1,current_setting('probe.slot')::timestamptz,
                    current_setting('probe.ref')::bigint,0)) +
-               (SELECT count(*) FROM club.dispute_log(1,1,current_setting('probe.ref')::bigint,0,3)) AS disclosed;
+               (SELECT count(*) FROM club.dispute_log(1,1,current_setting('probe.ref')::bigint,0,3)) +
+               (SELECT count(records) FROM club.owner_decision_review(1,1,
+                    date_trunc('day',current_setting('probe.slot')::timestamptz,'Asia/Novosibirsk'),
+                    date_trunc('day',current_setting('probe.slot')::timestamptz,'Asia/Novosibirsk')+interval '24 hours'))
+               AS disclosed;
         """
     result = offline(folder, clean, (sql + "ROLLBACK;").encode())
     require(b'seals = "2"' in result and b'settings = "2"' in result and b'immutable = "t"' in result
-            and b'raw_evidence = "f"' in result and result.count(b'disclosed = "0"') == 5,
+            and b'raw_evidence = "f"' in result and b'raw_stamp = "f"' in result
+            and result.count(b'disclosed = "0"') == 5,
             "Decision records or private data exposed")
+
+
+def check_summary(post, owner, date, *, unreviewed, reopened, closed):
+    query = dict(actor="owner", date=date, discrepancySummary=True, completeSummary=True, includeCash=True)
+    original = post("/report", query, owner)
+    combined = post("/report", dict(query, includeDecisions=True), owner)
+    counts = dict(records=unreviewed + reopened + closed, unreviewed=unreviewed, reopened=reopened, closed=closed)
+    require(combined == dict(original, decisions=counts), "Unexpected decision counts or changed owner totals")
 
 
 def check_decisions(post, login, queries, finance):
@@ -419,6 +436,7 @@ def check_decisions(post, login, queries, finance):
 
     post(path, target("14:00", "finance", 0), finance, 403)
     booking = target("11:00", "owner", 0)
+    check_summary(post, owner, booking["date"], unreviewed=3, reopened=0, closed=0)
     review = post(path, booking, owner)
     require(not review["closed"] and review["reason"] == "payment_evidence" and
             re.fullmatch("[0-9a-f]{64}", review["stamp"]), "Expected open booking")
@@ -428,6 +446,7 @@ def check_decisions(post, login, queries, finance):
     first = post(path, close, owner)
     require(first["closed"] and first["resolution"]["own"] and first == post(path, close, owner),
             "Lost response duplicated decision")
+    check_summary(post, owner, booking["date"], unreviewed=2, reopened=0, closed=1)
     post(path, dict(close, decision="duplicate"), owner, 409)
     require(post(path, save, owner) == dict(initial, revision=1, finance=True), "Enable finance failed")
     post(path, save, owner, 409)
@@ -451,6 +470,7 @@ def check_decisions(post, login, queries, finance):
     require(event["actor"] == "finance" and not event["own"] and event["sequence"] == 1 and
             set(event) == {"sequence", "slot", "reason", "flagged", "decision", "rule", "actor", "own", "recorded"},
             "Wrong author or private evidence")
+    check_summary(post, owner, booking["date"], unreviewed=1, reopened=0, closed=2)
     return {"11:00": close, "14:00": commit}
 
 
@@ -525,6 +545,8 @@ def dispute_copy(clean, version):
                 IF EXISTS (SELECT FROM club.dispute_decision) OR EXISTS (SELECT FROM club.dispute_policy)
                 THEN RAISE EXCEPTION 'Non-empty fixture'; END IF;
             END $empty$;
+            DROP FUNCTION club.owner_decision_review(int,int,timestamptz,timestamptz);
+            DROP FUNCTION club.last_dispute(int,int,bigint,bigint);
             DROP TABLE club.dispute_decision,club.dispute_policy;
             DROP FUNCTION club.dispute_log(int,int,bigint,bigint,bigint);
             DROP FUNCTION club.dispute_snapshot(int,int,timestamptz,bigint,bigint);
@@ -539,6 +561,10 @@ def dispute_copy(clean, version):
             finance = login(6)
             issues = post("/report", dict(actor="finance", discrepanciesOnly=True), finance)
             if legacy:
+                report = dict(actor="owner", discrepancySummary=True, completeSummary=True, includeCash=True)
+                user = login(0)
+                require(post("/report", dict(report, includeDecisions=True), user) == post("/report", report, user),
+                        "A missing decision journal was presented as empty")
                 require(post("/staff/dispute", options, login(0), 409) == {"error": "upgrade_required"},
                         "Legacy club must require an explicit upgrade")
                 saved["rows"] = issues
@@ -758,6 +784,7 @@ def read_pages(folder, clean, codes, *, cash=False):
                 post("/report", dict(query, cashReview=True), finance, 413)
             causes = Counter()
             receipts = Counter()
+            cases = set()
             matches = {"issues": [], "pending": [], "complete": []}
             after = ""
             numbers = []
@@ -770,6 +797,8 @@ def read_pages(folder, clean, codes, *, cash=False):
                     audit = post("/report", dict(body, cashReview=True), peer)
                     for row in audit["rows"]:
                         counts = row["cash"]
+                        if counts["flagged"] or not row["matched"]:
+                            cases.add(row["number"])
                         issues = counts["flagged"] + counts["unknown"] + counts["declined"]
                         if issues:
                             matches["issues"].append(row)
@@ -819,6 +848,7 @@ def read_pages(folder, clean, codes, *, cash=False):
                     require(with_cash == dict(result, cash=dict(receipts, documents=sum(receipts.values()))),
                             "Owner cash counts differ from the combined finance pages")
                     print("Owner cash pages: 2005 records, 5 parts OK. Documents:", sum(receipts.values()))
+                    check_summary(post, owner, query.get("date"), unreviewed=len(cases), reopened=0, closed=0)
                     for mode, expected in matches.items():
                         check_cash_results(post, (finance, peer), dict(query, cashReview=True, cashFilter=mode), expected)
                     print("Cash search: 2005 records, all 3 filters match the 5 finance pages.")
