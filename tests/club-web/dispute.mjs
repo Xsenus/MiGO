@@ -134,7 +134,14 @@ export async function inspectStates(page,capture) {
     await page.waitForFunction(el => document.activeElement === el,await locator.elementHandle(),{timeout:4000});
   };
   const checkHeader = async name => {
-    for (const locator of [dialog.getByRole("heading",{name:"Разбор расхождений"}),button("Закрыть окно",dialog)]) {
+    const heading = dialog.getByRole("heading",{name:"Разбор расхождений"});
+    assert.ok(await heading.evaluate(el=>{
+      const word=document.createRange(), text=el.firstChild;
+      word.setStart(text,text.textContent.indexOf("расхождений"));
+      word.setEnd(text,text.textContent.length);
+      return word.getClientRects().length === 1;
+    }),"The heading must wrap between words in "+name);
+    for (const locator of [heading,button("Закрыть окно",dialog)]) {
       assert.ok(await locator.evaluate(el=>{
         const rect=el.getBoundingClientRect(), panel=el.closest("dialog").getBoundingClientRect();
         return rect.top >= Math.max(0,panel.top) && rect.bottom <= Math.min(innerHeight,panel.bottom) &&
@@ -160,6 +167,7 @@ export async function inspectStates(page,capture) {
     const counts = summary.locator('dl[aria-label="Решения за период"] dd');
     await counts.first().waitFor();
     assert.deepEqual(await counts.allTextContents(),values);
+    await summary.getByText(/Чтобы найти номер брони или места/).waitFor();
     assert.doesNotMatch(await summary.innerText(),/MG-|OP-/);
     assert.equal(await button("Скачать CSV").count(),0);
     await capture(label);
@@ -179,6 +187,7 @@ export async function inspectStates(page,capture) {
     state.variant = variant;
     await button("Обновить").press("Enter");
     await summary.getByText(message).waitFor();
+    assert.equal(await summary.getByText(/Чтобы найти номер брони или места/).count(),0);
     await capture(variant);
   }
   state.variant = "normal";
@@ -215,9 +224,13 @@ export async function inspectStates(page,capture) {
     await page.setViewportSize({width:320,height:600});
     await page.evaluate(() => { document.documentElement.style.fontSize="200%"; });
   }
+  const scroller = dialog.locator(":scope > div").last();
   const tabTo = async (target, key="Tab") => {
     await page.keyboard.press(key);
-    await focus(target);
+    // Firefox includes the scrollable history itself in reverse keyboard navigation.
+    if (key === "Shift+Tab" && await scroller.evaluate(el=>document.activeElement === el && el.scrollHeight > el.clientHeight))
+      await page.keyboard.press(key);
+    assert.ok(await target.evaluate(el=>document.activeElement === el), "Unexpected tab stop before "+target);
     assert.ok(await target.evaluate(el=>{
       const r=el.getBoundingClientRect();
       return el.matches(":focus-visible") && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
@@ -238,7 +251,7 @@ export async function inspectStates(page,capture) {
   await tabTo(button("История решений"));
   await tabTo(button("Проверить запись"));
   await tabTo(button("К списку"));
-  assert.ok(await dialog.locator(":scope > div").last().evaluate(body =>
+  assert.ok(await scroller.evaluate(body =>
     body.scrollTop > 0 && body.scrollWidth <= body.clientWidth+1), "History should scroll vertically");
   await snapshot("seat-history");
   for (const name of ["Проверить запись","История решений","Закрыть окно"])
