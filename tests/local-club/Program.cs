@@ -657,6 +657,7 @@ if (args.Length == 0 && Environment.GetEnvironmentVariable("CLUB_MODE") == "demo
     Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
 {
     await GameDeadlineProof.Run(init, games);
+    await GameDecisionProof.Run(init, games);
     await CourtDeadlineProof.Run(init, games);
 }
 await Run(init,"DELETE FROM club.line_log; DELETE FROM club.court_line; DELETE FROM club.game_refund; DELETE FROM club.game");
