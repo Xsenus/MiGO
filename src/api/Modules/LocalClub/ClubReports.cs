@@ -74,6 +74,14 @@ internal static class ClubReports
 internal sealed record CourtUsage(int Booked = 0, int Attended = 0, int Maintenance = 0, int Cancelled = 0)
 {
     internal int Capacity => 12 - Maintenance;
+
+    internal void Validate()
+    {
+        // A slot can be cancelled and resold repeatedly, but occupied only once.
+        if (Maintenance is < 0 or > 12 || Booked < 0 || Booked > Capacity ||
+            Attended < 0 || Attended > Booked || Cancelled < 0)
+            throw new ClubFailure("unavailable");
+    }
 }
 
 internal sealed partial class ClubStore
@@ -175,7 +183,7 @@ internal sealed partial class ClubStore
             : withCash ? "SELECT * FROM club.owner_cash_review(1,1,$1,$2) ORDER BY reason NULLS FIRST"
             : complete ? "SELECT reason,bookings,seats FROM club.complete_review(1,1,$1,$2)"
             : filter.DiscrepancySummary ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
-            : owner ? "SELECT * FROM club.court_hours(1,1,$1,$2)"
+            : owner ? "SELECT play_date,court_no,booked,attended,maintenance,cancelled FROM club.court_hours(1,1,$1,$2)"
             : reasonMode == ReasonMode.Journal ? """
                 SELECT ref,slot,NULL::bigint AS amount,state,payment_state,matched,NULL::text AS provider,seat_no,reason,codes,moments
                 FROM club.finance_journal(1,1,$1,$2) ORDER BY slot,ref,seat_no LIMIT 501
@@ -218,14 +226,35 @@ internal sealed partial class ClubStore
     private static async Task<object> Usage(NpgsqlDataReader reader, ReportFilter filter, string[] days,
         int offset, int length, CancellationToken ct)
     {
-        var activity = new Dictionary<(string,int),CourtUsage>();
+        if (reader.FieldCount != 6 || reader.GetDataTypeName(0) != "date")
+            throw new ClubFailure("unavailable");
+        for (int i = 1; i < 6; i++)
+            if (reader.GetFieldType(i) != typeof(int)) throw new ClubFailure("unavailable");
+        var source = new List<(string, int, CourtUsage)>(length * 3);
         while (await reader.ReadAsync(ct))
         {
+            if (source.Count >= length * 3) throw new ClubFailure("unavailable");
+            for (int i = 0; i < 6; i++)
+                if (reader.IsDBNull(i)) throw new ClubFailure("unavailable");
             var date = reader.GetFieldValue<DateOnly>(0).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            activity.Add((date,reader.GetInt32(1)),new(reader.GetInt32(2),reader.GetInt32(3),
-                reader.GetInt32(4),reader.GetInt32(5)));
+            source.Add((date, reader.GetInt32(1), new(reader.GetInt32(2),reader.GetInt32(3),
+                reader.GetInt32(4),reader.GetInt32(5))));
         }
+        return CourtReport(filter, days, offset, length, source);
+    }
 
+    internal static object CourtReport(ReportFilter filter, string[] days, int offset, int length,
+        IEnumerable<(string Date, int Court, CourtUsage Usage)> source)
+    {
+        // court_hours is sparse. Only an absent day/court pair may become zero.
+        var activity = new Dictionary<(string,int),CourtUsage>();
+        foreach (var (date, court, usage) in source)
+        {
+            usage.Validate();
+            if (court is < 1 or > 3 || Array.IndexOf(days, date, offset, length) < 0 ||
+                !activity.TryAdd((date,court),usage))
+                throw new ClubFailure("unavailable");
+        }
         var rows = new List<object>();
         var output = new StringBuilder("Дата игры;Корт;Часы брони;Посещения;Часы ремонта;Отмены;Часы без ремонта\r\n");
         for (int day = offset; day < offset + length; day++)
@@ -244,7 +273,7 @@ internal sealed partial class ClubStore
         var total = new
         {
             booked = values.Sum(s => s.Booked), attended = values.Sum(s => s.Attended),
-            maintenance, cancelled = values.Sum(s => s.Cancelled), capacity = rows.Count * 12 - maintenance
+            maintenance, cancelled = values.Sum(s => (long)s.Cancelled), capacity = rows.Count * 12 - maintenance
         };
         return new { filter.Actor, filter.Date, days, total, rows, csv = output.ToString() };
     }
