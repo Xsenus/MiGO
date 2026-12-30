@@ -301,6 +301,11 @@ await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
 async Task ConfigureDispatch()
 {
     await InstallInbox(init);
+    if (Environment.GetEnvironmentVariable("CLUB_ROSTER") is not null)
+    {
+        using var review = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("notice-review.sql")!);
+        await Run(init,await review.ReadToEndAsync());
+    }
     await using (var setDispatch = new NpgsqlCommand("SELECT set_config('club.worker_pass',$1,false)",init))
     {
         setDispatch.Parameters.AddWithValue(Required("CLUB_WORKER_PASSWORD"));

@@ -131,6 +131,116 @@ def check(version):
               "invalid sequences, leases, busy and wrong source denied, original files unchanged.", flush=True)
 
 
+def check_review(version):
+    from concurrent.futures import ThreadPoolExecutor
+    from check_club_staff import staff_client
+    from check_club_upgrade import credentials
+    from check_local_club import Club
+
+    path = "/staff/notice"
+    clean = clean_environment()
+    with TemporaryDirectory(prefix="migo-notice-repeat-") as tmp:
+        folder = Path(tmp).resolve() / "source"
+        run(folder, clean, lambda *_: None, version=version)
+        codes = credentials(folder.with_suffix(".txt"))
+        offline(folder, clean, b"""BEGIN;
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+            UPDATE club.access SET archived=true WHERE tenant=1 AND venue=1 AND actor='guest';
+            INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created,expires,state,attempts)
+            SELECT t,v,('20000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,
+                CASE n WHEN 5 THEN 'guest' WHEN 6 THEN 'admin' ELSE 'player' END,
+                CASE n WHEN 4 THEN 'seat_offer' ELSE 'book' END,
+                now()+make_interval(hours=>n),1,now()-interval '2 hours',
+                CASE WHEN n=4 THEN now()-interval '1 minute' END,'dead',CASE n WHEN 13 THEN 3 ELSE 4 END
+            FROM generate_series(1,13) n CROSS JOIN (VALUES(1,1),(1,2),(2,1)) sites(t,v);
+            INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
+            SELECT tenant,venue,id,recipient,kind,starts,CASE WHEN right(id::text,2)='03' THEN 2 ELSE court END,
+                   created,expires FROM club.outbox WHERE tenant=1 AND venue=1
+                   AND right(id::text,2) IN ('02','03','07','08','09','10','11','12');
+            COMMIT;""")
+        saved = {}
+
+        def exercise(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            owner, admin = login(0), login(2)
+            options = dict(action="options", actor="owner")
+            policy = post(path, options, owner)
+            require(policy == dict(run=policy["run"], revision=0, admin=False, permitted=True), "Unsafe default")
+            require(not post(path, dict(options, actor="admin"), admin)["permitted"], "Implicit admin review")
+            post(path, options, None, 403)
+            post(path, dict(options, actor="finance"), login(6), 403)
+            post(path, dict(options, tenant=2), owner, 400)
+            start = dict(actor="owner", action="list", run=policy["run"], revision=0)
+            post(path, dict(start, actor="admin"), admin, 403)
+            page = post(path, start, owner)
+            require(page["more"] and len(page["items"]) == 10, "Wrong first notice page")
+            tail = post(path, dict(start, before=page["items"][-1]["handle"]), owner)
+            require(not tail["more"] and len(tail["items"]) == 2, "Wrong final notice page")
+            items = list(reversed(page["items"] + tail["items"]))
+            require(len({i["handle"] for i in items}) == 12 and all(set(i) == {
+                    "handle", "recipient", "kind", "starts", "court", "created", "expires",
+                    "status", "byRole", "own", "repeatedAt"} for i in items), "Private or duplicate notice data")
+            require([i["status"] for i in items] ==
+                    ["absent", "present", "different", "expired", "blocked", "absent"] + ["present"]*6,
+                    "Wrong notice evidence")
+            post(path, dict(start, before="f"*64), owner, 409)
+            save = dict(start, action="save", admin=True)
+            post(path, dict(save, actor="admin"), admin, 403)
+            for item in items[1:5]:
+                same = post(path, dict(start, action="retry", handle=item["handle"]), owner)
+                require(same["items"] == [item], "Unexpected retry of a blocked or present notice")
+            require(post(path, save, owner) == dict(policy, revision=1, admin=True), "Owner grant failed")
+            post(path, save, owner, 409)
+            post(path, dict(start, actor="admin"), admin, 409)
+            retry = dict(start, revision=1, action="retry", handle=items[0]["handle"], actor="admin")
+            post(path, dict(retry, recipient="guest"), admin, 400)
+            post(path, dict(retry, handle="f"*64), admin, 409)
+            first = post(path, retry, admin)
+            require(first["items"][0]["status"] == "repeated" and first["items"][0]["own"]
+                    and first == post(path, retry, admin), "Lost reply duplicated a repeat")
+            saved.update(retry)
+            other = dict(retry, handle=items[5]["handle"])
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda p: post(path, dict(other, actor=p[0]), p[1]),
+                                        (("admin",admin), ("owner",owner))))
+            require(all(r["items"][0]["status"] == "repeated" for r in results) and
+                    sum(r["items"][0]["own"] for r in results) == 1, "Concurrent repeat lost its author")
+            require(post(path, dict(save, revision=1, admin=False), owner)["revision"] == 2, "Revoke failed")
+            post(path, retry, admin, 403)
+            post(path, dict(start, actor="admin", revision=2), admin, 403)
+
+        def resume(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            owner = login(0)
+            policy = post(path, dict(actor="owner", action="options"), owner)
+            require(policy["revision"] == 2 and not policy["admin"], "Notice policy lost")
+            post(path, dict(saved, actor="owner", revision=2), owner, 409)
+            row, = post(path, dict(saved, actor="owner", action="inspect", revision=2, run=policy["run"]), owner)["items"]
+            require(row["byRole"] == "admin" and row["status"] == "repeated" and not row["own"], "Repeat lost")
+
+        run(folder, clean, exercise)
+        run(folder, clean, resume)
+        result = offline(folder, clean, b"""BEGIN READ ONLY;
+            SELECT count(*) AS injected FROM club.notice_repeat;
+            SELECT count(*) AS messages FROM club.inbox;
+            SELECT count(*) AS preserved FROM club.outbox WHERE state='dead' AND attempts=4;
+            SELECT count(*) AS copied FROM club.notice_repeat r JOIN club.inbox i
+              ON (i.tenant,i.venue,i.id)=(r.tenant,r.venue,r.event_id) JOIN club.outbox q
+              ON (q.tenant,q.venue,q.id)=(i.tenant,i.venue,i.id)
+              WHERE (i.tenant,i.venue)=(1,1) AND (i.recipient,i.kind,i.starts,i.court,i.created,i.expires)
+                 IS NOT DISTINCT FROM (q.recipient,q.kind,q.starts,q.court,q.created,q.expires);
+            SET LOCAL ROLE club_runtime;
+            SELECT NOT has_any_column_privilege(current_user,'club.notice_repeat','SELECT,INSERT,UPDATE')
+                AND NOT has_any_column_privilege(current_user,'club.outbox','SELECT,UPDATE')
+                AND NOT has_any_column_privilege(current_user,'club.inbox','INSERT,UPDATE') AS isolated;
+            COMMIT;""")
+        require(all(token in result for token in (b'injected = "2"', b'messages = "10"', b'preserved = "36"',
+                b'copied = "2"', b'isolated = "t"')), "Notice log, payload, site or grants changed")
+        print(f"Manual inbox recovery {version}: 12 notices, two exact inserts, restart, race and revoked admin OK.",
+              flush=True)
+
+
 if __name__ == "__main__":
     for version in (3, 5):
         check(version)
+        check_review(version)

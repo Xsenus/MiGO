@@ -99,6 +99,9 @@ internal static class ClubEndpoints
                 store.Staff(http,staff,http.RequestServices.GetRequiredKeyedService<NpgsqlDataSource>("login"),ct))
                 .ExcludeFromDescription();
         if (staff.Enabled)
+            routes.MapPost("/staff/notice", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.ReviewNotice(http,run,ct)).ExcludeFromDescription();
+        if (staff.Enabled)
             routes.MapPost("/staff/dispute", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.Dispute(http,run,ct)).ExcludeFromDescription();
         if (staff.Enabled)
