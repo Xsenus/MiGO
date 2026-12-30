@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 export const requiredStates = ["draft","waiting","refreshed","failed","conflict","reviewed","saved",
-  "added","read-only","restored","restart"];
+  "added","read-only","restored","restart","rollover","old-date","corrected"];
 const sessions = new WeakMap();
 const runA = "10000000-0000-0000-0000-000000000001";
 const runB = "10000000-0000-0000-0000-000000000002";
@@ -175,4 +175,27 @@ export async function inspectStates(page,capture) {
   assert.deepEqual(state.reads,Array(7).fill(read));
   assert.equal(state.writes.length,2);
   await capture("restart");
+
+  // The club clock, not the browser clock, sets the first allowed date. Only
+  // a pristine form follows the new defaults without an explicit decision.
+  await check(add,{from:"2044-02-01",through:"2044-02-01"});
+  await load({today:"2044-02-01",revision:7,defaults:{day:150000,evening:180000,coach:65000}});
+  await check(add,{from:"2044-02-02",through:"2044-02-02",amount:"1500",coach:"650"});
+  await capture("rollover");
+  await field(add,"court").selectOption("3");
+  await load({today:"2044-02-02",revision:8,defaults:{day:160000,evening:180000,coach:70000}});
+  await check(add,{court:"3",from:"2044-02-02",through:"2044-02-02",amount:"1500",coach:"650"});
+  const warning=add.getByText(/Дата начала в черновике/);
+  assert.match(await warning.innerText(),/3\s+фев.*2044/);
+  assert.equal(await field(add,"from").getAttribute("aria-invalid"),"true");
+  await button("Добавить тариф").press("Enter");
+  await add.locator("[name=from]:focus").waitFor();
+  await capture("old-date");
+  await field(add,"from").fill("2044-02-03");
+  await check(add,{court:"3",from:"2044-02-03",through:"2044-02-03",amount:"1500",coach:"650"});
+  assert.equal(await warning.count(),0);
+  assert.equal(await add.evaluate(node=>node.checkValidity()),true);
+  assert.deepEqual(state.reads,Array(9).fill(read));
+  assert.equal(state.writes.length,2);
+  await capture("corrected");
 }
