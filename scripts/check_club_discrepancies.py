@@ -454,6 +454,58 @@ def check_decisions(post, login, queries, finance):
     return {"11:00": close, "14:00": commit}
 
 
+def decision_pages(folder, clean, codes, issues):
+    """Read past ten actual decisions after more evidence arrives on the same booking."""
+    path = "/staff/dispute"
+    booking, = [r for r in issues["rows"] if r["start"] == "11:00"]
+    seat, = [r for r in issues["rows"] if r["start"] == "14:00"]
+    checkpoint = []
+
+    def next_issue(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        owner = login(0)
+        access = post(path, dict(actor="owner", action="options"), owner)
+        require(not access["finance"] and access["revision"] == 2, "Changed policy while paging decisions")
+
+        def request(row, action, **fields):
+            return post(path, dict(actor="owner", run=access["run"], revision=2, action=action,
+                                   date=row["date"], start=row["start"], number=row["number"], **fields), owner)
+
+        opened = request(booking, "inspect")
+        require(not opened["closed"], "A new conflict must reopen the booking")
+        written = request(booking, "close", stamp=opened["stamp"], decision="corrected")
+        require(written["resolution"]["sequence"] == sequence, "Skipped or overwritten decision")
+        if sequence < 10:
+            return
+        head = request(booking, "history")
+        require([entry["sequence"] for entry in head["entries"]] == list(range(sequence, sequence - 10, -1))
+                and head["hasEarlier"] == (sequence > 10), "Wrong decision boundary at ten")
+        if sequence == 11:
+            checkpoint.extend(head["entries"])
+        if sequence == 12:
+            tail = request(booking, "history", before=checkpoint[-1]["sequence"])
+            require(not tail["hasEarlier"] and [entry["sequence"] for entry in checkpoint + tail["entries"]]
+                    == list(range(11, 0, -1)) and tail["entries"][0]["decision"] == "reconciled",
+                    "Later evidence shifted the earlier decision page")
+            latest = request(booking, "history", before=head["entries"][-1]["sequence"])
+            require([entry["sequence"] for entry in latest["entries"]] == [2, 1] and not latest["hasEarlier"],
+                    "Wrong tail after refresh")
+            require(request(seat, "inspect")["closed"] and len(request(seat, "history")["entries"]) == 1,
+                    "Unrelated seat affected by booking decisions")
+
+    # Use the normal synthetic payment function on the updated temporary fixture.
+    # No decision rows are inserted directly. One authorized close per new event.
+    for sequence in range(2, 13):
+        offline(folder, clean, b"""BEGIN;
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+            SELECT club.record_payment(tenant,venue,provider,environment,merchant,id,provider_payment,
+                       gen_random_uuid(),amount,currency,'declined')
+            FROM club.payment_order WHERE tenant=1 AND venue=1 AND customer='guest' AND state='confirmed';
+            COMMIT;""")
+        run(folder, clean, next_issue)
+    print("Decision history: 10, 11 and 12 real closes, stable continuation, independent seat OK.", flush=True)
+
+
 def dispute_copy(clean, version):
     """Simulate the previous schema only in a fixture created inside this call."""
     from check_owner_summary_copy import refuse
@@ -518,6 +570,8 @@ def dispute_copy(clean, version):
         run(target, clean, lambda port, key: verify(port, key, restart=True))
         refuse(target, flags, failure=DisputeCopyRefused)
         require(before == evidence(target, clean, tables), "Decisions changed financial evidence or staff policy")
+        if version == 3:
+            decision_pages(target, clean, codes, saved["rows"])
         require(frozen == snapshot(source), "Decision copy changed the stopped source")
         print(f"Dispute copy {version}: earlier club, owner only, revocation, restart, 20 tables and source OK.",
               flush=True)
