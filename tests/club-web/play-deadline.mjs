@@ -1,7 +1,8 @@
 // Synthetic responses for the local Playwright + axe runner. D2 has its own real deadline test.
 import assert from "node:assert/strict";
 
-export const requiredStates = ["expired", "offline", "paused", "confirmed", "choices", "too-late", "cancel", "pending", "refund"];
+export const requiredStates = ["expired", "offline", "paused", "reopened", "cancelled", "confirmed", "choices",
+  "too-late", "cancel", "pending", "refund"];
 const sessions = new WeakMap();
 const run = "36e85fec-4fde-4787-8813-3779a007893e";
 const offering = "71cd8369-d1b1-4769-ac88-3e74df1718e2";
@@ -24,7 +25,7 @@ function row(state, actor, id) {
     deadline, offer:open && actor === "player" ? {id:offer,until:deadline} : null, canRejoin:true,
     canHold:admin && phase === "decision" && !state.late, nominees:admin ? [] : null,
     participants:admin ? (count ? ["guest"] : []) : null,
-    refunds:cancelled && (admin || actor === "guest") ? 50000 : 0, refunded:0};
+    refunds:!first && cancelled && (admin || actor === "guest") ? 50000 : 0, refunded:0};
 }
 
 export async function prepare(page) {
@@ -68,10 +69,12 @@ export async function inspectStates(page,capture) {
   };
   const focused = async control=>{
     await control.waitFor();
-    assert.ok(await control.evaluate(el=>{
+    const position = await control.evaluate(el=>{
       const r = el.getBoundingClientRect();
-      return document.activeElement === el && r.bottom > 0 && r.top < innerHeight;
-    }),"Expected visible focus on "+control);
+      return {focused:document.activeElement === el,top:r.top,bottom:r.bottom,height:innerHeight};
+    });
+    assert.ok(position.focused && position.top >= 0 && position.bottom <= position.height,
+      "Expected visible focus on "+control+" "+JSON.stringify(position));
   };
   const status = main.getByRole("status");
   const refresh = button(main,"Обновить список");
@@ -100,6 +103,25 @@ export async function inspectStates(page,capture) {
   assert.equal(state.writes[0].command.offer,offer);
   await capture("paused");
 
+  // Two independent outcomes from the same paused game. The former recipient only reads.
+  const readFirst = async (phase, label) => {
+    state.first = phase;
+    await press(button(main,"Обновить"));
+    await first.getByText(label,{exact:true}).waitFor();
+    assert.doesNotMatch(await first.innerText(),/Ваше место до|Вы в игре|возврат|Возвращено/);
+    assert.equal(await button(first,"Принять приглашение").count(),0);
+    assert.equal(await button(first,"Отказаться").count(),0);
+  };
+  await readFirst("running","Игра состоится");
+  assert.ok(await button(first,"Записаться бесплатно").isEnabled());
+  await capture("reopened");
+  await readFirst("decision","Ждём решения");
+  await noOffer();
+  await readFirst("cancelled","Отменена");
+  await noOffer();
+  await capture("cancelled");
+  assert.equal(state.writes.length,1);
+  state.first = "decision";
   await role.selectOption("guest");
   await second.getByText(/Ваша запись сохранена/).waitFor();
   assert.equal(await second.getByRole("button").count(),0);
@@ -118,6 +140,8 @@ export async function inspectStates(page,capture) {
   await press(refresh);
   const cancel = button(second,"Отменить игру");
   await second.getByText(/Можно только отменить игру/).waitFor();
+  await status.getByText(/Проверьте состояние игры/).waitFor();
+  await focused(status);
   assert.equal(await hold.count(),0);
   assert.equal(await draft.inputValue(),"731");
   await capture("too-late");
@@ -137,7 +161,10 @@ export async function inspectStates(page,capture) {
   await capture("pending");
   await press(button(main,"Повторить запрос"));
   await second.getByText("Отменена",{exact:true}).waitFor();
-  await second.getByText(/Запрошен возврат/).waitFor();
+  await second.getByText(/Запрошен возврат.*Подтверждения ещё нет/).waitFor();
+  await status.getByText(/Изменения сохранены/).waitFor();
+  await focused(status);
+  assert.doesNotMatch(await second.innerText(),/Возвращено/);
   assert.equal(await second.getByRole("button").count(),0);
   assert.deepEqual(state.writes.map(w=>[w.actor,w.command.action,w.command.id]),[
     ["player","accept",offering],["admin","hold",paid],["admin","cancel",paid],["admin","cancel",paid]]);

@@ -446,8 +446,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   // Focus the restored notice before the first keyboard action can target a link.
   useLayoutEffect(() => {
     if (busy) return;
-    if (notice || error) focus.current?.focus();
-    else if (document.activeElement === document.body && restore.current) {
+    if (notice || error) {
+      // WebKit can leave the viewport at the old card or dialog opener.
+      focus.current?.focus({ preventScroll: true });
+      focus.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    } else if (document.activeElement === document.body && restore.current) {
       // The retry button disappears on success. Keep the next action reachable.
       if (restore.current.isConnected) restore.current.focus();
       else refresh.current?.focus();
