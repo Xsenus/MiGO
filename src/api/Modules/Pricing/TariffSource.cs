@@ -73,6 +73,25 @@ internal sealed class TariffSource
             return plans.GetValueOrDefault(scope)?.Current;
     }
 
+    internal FutureTariff? PreviewRate(TariffScope? authorized, RateChange request, TimeProvider clock) =>
+        mode == Mode.Local && authorized is { Valid: true } scope && request.Scope == scope &&
+        Read(scope) is { } before ? FutureTariff.Prepare(before, request, clock) : null;
+
+    // Sample the trusted clock outside the gate. Do not queue behind another change
+    // after that sample. The caller can retry while the original plan is current.
+    internal bool TryApplyRate(TariffScope? authorized, FutureTariff edit)
+    {
+        if (mode != Mode.Local || authorized is not { Valid: true } scope || edit.Before.Scope != scope ||
+            !edit.StillFuture() || !gate.TryEnter())
+            return false;
+        try
+        {
+            return plans.TryGetValue(scope, out var plan) && ReferenceEquals(plan.Current, edit.Before) &&
+                Apply(plan, edit.After);
+        }
+        finally { gate.Exit(); }
+    }
+
     internal bool TryPublish(TariffScope scope, long expectedRevision, TariffVersion? next)
     {
         lock (gate)
