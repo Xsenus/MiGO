@@ -91,6 +91,104 @@ public sealed class VenueTariffEditorTests
     }
 
     [Fact]
+    public void OneStaffDraftPublishesBothPricesOnceAndOwnsItsInputs()
+    {
+        Assert.True(editor.TryRefresh(access));
+        RateChange[] requests = [Later(0), change];
+        var draft = editor.PreviewRates(owner, requests);
+        Assert.NotNull(draft);
+        Array.Clear(requests);
+        Assert.Equal([change.Replacement, Later(0).Replacement], draft.Replacements);
+        Assert.Same(draft.Before, source.Read(Target));
+        Assert.Null(editor.Publish(anotherSession, draft));
+        using (var pin = source.TryPin(draft.Before.Active!))
+        {
+            Assert.NotNull(pin);
+            Assert.Null(editor.Publish(owner, draft));
+            Assert.Same(draft.Before, source.Read(Target));
+            Assert.Empty(Rows(A));
+        }
+        Assert.Same(draft.After, editor.Publish(owner, draft));
+        Assert.Same(draft.After, editor.Publish(owner, draft));
+        Assert.Equal(2, draft.After.Revision);
+        var version = source.Read(Target)!.Active;
+        Assert.Equal(1950L, TariffCalculator.Calculate(Target, version, Spring).Amount!.MinorUnits);
+        Assert.Equal(0L, TariffCalculator.Calculate(Target, version, Later().Replacement.Window).Amount!.MinorUnits);
+        Assert.Equal(1200L, TariffCalculator.Calculate(Target, version,
+            new(Spring.End, Spring.End.AddHours(1))).Amount!.MinorUnits);
+        Assert.Equal(new StandAuditRow(1, StandAuditKind.TariffVersionChanged, Day), Assert.Single(Rows(A)));
+        Assert.Empty(Rows(B));
+        Assert.Equal(1, source.Read(Other)!.Revision);
+    }
+
+    [Fact]
+    public void EveryRowRequiresTheSamePlanEditionAndValidLocalTimes()
+    {
+        Assert.True(editor.TryRefresh(access));
+        var later = Later();
+        var window = later.Replacement.Window;
+        var before = source.Read(Target);
+        foreach (var invalid in new[]
+        {
+            later with { Scope = Other }, later with { Scope = Target with { VenueId = Guid.NewGuid() } },
+            later with { Scope = Target with { PlanId = Guid.NewGuid() } },
+            later with { Revision = 2 }, later with { Currency = "USD" }, later with { VersionId = Guid.NewGuid() },
+            later with { Replacement = new(window with { Start = window.Start.ToUniversalTime() }, 900) },
+            later with { Replacement = new(window with { End = window.End.ToUniversalTime() }, 900) },
+            later with { Replacement = new(window with { Start = Spring.End.AddTicks(-1) }, 900) },
+            Later(-1), Later(1200), change, default
+        })
+            Assert.Null(editor.PreviewRates(owner, [change, invalid]));
+        Assert.Null(editor.PreviewRates(owner, []));
+        Assert.Null(editor.PreviewRates(otherOwner, [change, later]));
+        Assert.Same(before, source.Read(Target));
+        Assert.Empty(Rows(A));
+        Assert.Empty(Rows(B));
+    }
+
+    [Fact]
+    public void FirstStartAndRevocationInvalidateTheEntireDraft()
+    {
+        Assert.True(editor.TryRefresh(access with { AdminEdit = true, SameDay = true }));
+        var pending = editor.PreviewRates(admin, [Later(), change])!;
+        var own = editor.PreviewRates(owner, [Later(), change])!;
+        Assert.NotNull(pending);
+        Assert.NotNull(own);
+        sessions.RevokeSession(admin.Session.SessionId);
+        Assert.Null(editor.Publish(admin, pending));
+        clock.Now = Spring.Start.ToUniversalTime();
+        Assert.Null(editor.Publish(owner, own));
+        Assert.Null(editor.PreviewRates(owner, [Later(), change]));
+        Assert.NotNull(editor.Preview(owner, Later()));
+        Assert.Same(own.Before, source.Read(Target));
+        Assert.Empty(Rows(A));
+    }
+
+    [Fact]
+    public async Task CompetingBatchesNeverMixMorningAndEveningPrices()
+    {
+        var log = new StandAuditJournal([A], clock, 4, 4096);
+        var shared = new VenueTariffEditor(Target, source, sessions, log);
+        Assert.True(shared.TryRefresh(access with { AdminEdit = true }));
+        var requests = new[] { owner, admin, colleague }.Select((staff, i) =>
+            (Staff: staff, Draft: shared.PreviewRates(staff,
+                [change with { Replacement = new(Spring, 1500 + i) }, Later(900 + i)])!)).ToArray();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = requests.Select(async entry =>
+        {
+            await gate.Task;
+            return shared.Publish(entry.Staff, entry.Draft);
+        }).ToArray();
+        gate.SetResult();
+        var winner = Assert.Single(await Task.WhenAll(tasks), item => item is not null);
+        Assert.Same(winner, source.Read(Target));
+        var prices = winner!.Active!.Rates;
+        Assert.Equal(5, prices.Count);
+        Assert.Equal(prices[1].MinorUnitsPerHour - 600, prices[3].MinorUnitsPerHour);
+        Assert.Single(Rows(A, log));
+    }
+
+    [Fact]
     public void ClubOwnerMustExplicitlySelectTheTargetVenueBeforePreview()
     {
         Assert.True(editor.TryRefresh(access));

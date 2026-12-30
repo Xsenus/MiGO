@@ -30,6 +30,75 @@ public sealed partial class PricedServiceStartsTests
         new(version.Scope, 1, version.Id, version.Currency, rate);
 
     [Fact]
+    public void AdjacentChangesAcrossBandsAreOnePublicationWithExactCoverage()
+    {
+        var original = Terms().Version;
+        var scope = original.Scope;
+        var source = new TariffSource([original]);
+        var first = ChangeRate(original, Segment(5, 15, 0));
+        var across = ChangeRate(original, Segment(15, 45, 2400));
+        var last = ChangeRate(original, Segment(50, 55, 300));
+        var draft = source.PreviewRates(scope, [last, first, across], clock);
+        Assert.NotNull(draft);
+        var revision = draft.After;
+        var next = revision.Active!;
+        Assert.Equal([Segment(0, 5, 1200), first.Replacement, across.Replacement, Segment(45, 50, 1800),
+            last.Replacement, Segment(55, 120, 1800)], next.Rates);
+        Assert.Equal(1625L, TariffCalculator.Calculate(scope, next, Segment(0, 60, 0).Window).Amount!.MinorUnits);
+        var decoded = TariffPublication.Decode(scope, 2, next.Id, revision.Encode());
+        Assert.NotNull(decoded);
+        var replica = TariffSource.FromHistory([draft.Before], [])!;
+        Assert.Null(replica.PreviewRates(scope, [first, across], clock));
+        Assert.False(replica.TryApplyRate(scope, draft));
+        Assert.True(source.TryApplyRate(scope, draft));
+        Assert.True(replica.TrySynchronize(decoded));
+        Assert.True(next.SameDefinition(replica.Read(scope)!.Active));
+        Assert.Equal(1500L, TariffCalculator.Calculate(scope, original, Segment(0, 60, 0).Window).Amount!.MinorUnits);
+    }
+
+    [Fact]
+    public void AnyGapInvalidatesTheChangeButNotSeparateWindowsEitherSide()
+    {
+        var template = Terms().Version;
+        var scope = template.Scope;
+        var plan = TariffVersion.Create(scope, template.Id, "XXX",
+            [Segment(0, 15, 1200), Segment(16, 60, 1200)])!;
+        var source = new TariffSource([plan]);
+        var left = ChangeRate(plan, Segment(5, 10, 0));
+        var gap = ChangeRate(plan, Segment(14, 17, 1000));
+        var right = ChangeRate(plan, Segment(16, 60, 1500));
+        Assert.Null(source.PreviewRates(scope, [left, gap], clock));
+        Assert.Null(source.PreviewRates(scope, [left, right with { Replacement = Segment(59, 61, 800) }], clock));
+        Assert.Same(plan, source.Read(scope)!.Active);
+        var edit = source.PreviewRates(scope, [right, left], clock);
+        Assert.NotNull(edit);
+        Assert.Equal(TariffStatus.MissingRate, TariffCalculator.Calculate(scope, edit.After.Active,
+            Segment(15, 16, 0).Window).Status);
+        Assert.Equal([Segment(0, 5, 1200), left.Replacement, Segment(10, 15, 1200), right.Replacement],
+            edit.After.Active!.Rates);
+    }
+
+    [Fact]
+    public void RateLimitAppliesToTheCompletedPlanAndNeverSuspendsAnExistingPlan()
+    {
+        var template = Terms().Version;
+        var scope = template.Scope;
+        var full = TariffVersion.Create(scope, template.Id, "XXX", Enumerable.Range(0, TariffVersion.MaxRates)
+            .Select(i => Segment(3 * i, 3 * i + 3, i + 1)).ToArray())!;
+        var source = new TariffSource([full]);
+        var split = ChangeRate(full, Segment(1, 2, 800));
+        var join = ChangeRate(full, Segment(3, 12, 900));
+        Assert.Null(source.PreviewRates(scope, [split, join with { Replacement = Segment(3, 9, 900) }], clock));
+        Assert.Null(source.PreviewRates(scope, Enumerable.Repeat(split, TariffVersion.MaxRates + 1).ToArray(), clock));
+        Assert.Same(full, source.Read(scope)!.Active);
+        var draft = source.PreviewRates(scope, [split, join], clock);
+        Assert.NotNull(draft);
+        Assert.Equal(TariffVersion.MaxRates, draft.After.Active!.Rates.Count);
+        Assert.Equal(join.Replacement, draft.After.Active.Rates[3]);
+        Assert.True(source.TryApplyRate(scope, draft));
+    }
+
+    [Fact]
     public void FutureRateKeepsBothEdgesAcrossARateBoundaryAndRoundTrips()
     {
         var original = Terms().Version;
@@ -41,8 +110,9 @@ public sealed partial class PricedServiceStartsTests
         Assert.NotNull(edit);
         Assert.Same(source.Read(scope), edit.Before);
         Assert.Same(original, edit.Before.Active);
-        Assert.Equal(Segment(15, 45, 2400), edit.Replacement);
-        Assert.Equal(TimeSpan.Zero, edit.Replacement.Window.Start.Offset);
+        var replacement = Assert.Single(edit.Replacements);
+        Assert.Equal(Segment(15, 45, 2400), replacement);
+        Assert.Equal(TimeSpan.Zero, replacement.Window.Start.Offset);
         Assert.Equal(2, edit.After.Revision);
         var next = edit.After.Active!;
         Assert.NotEqual(original.Id, next.Id);

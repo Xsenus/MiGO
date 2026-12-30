@@ -107,7 +107,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         var amount = TariffCalculator.Calculate(scope, revised, DisplayedClaim.Window).Amount;
         if (amount is not { MinorUnits: 1300, Slices: [{ MinorUnitsPerHour: 1200 },
                 { MinorUnitsPerHour: 1950 }, { MinorUnitsPerHour: 1800 }] } ||
-            amount.Slices[1] != edit.Replacement ||
+            edit.Replacements is not [var replacement] || amount.Slices[1] != replacement ||
             publisher.Read(scope) != edit.After ||
             TariffPublication.Decode(scope, 2, revised.Id, edit.After.Encode()) is not { Active: { } next } update ||
             !ActiveBook.TrySynchronize(update) ||

@@ -1,6 +1,5 @@
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Operations;
-using MiGO.Api.Modules.Schedule;
 
 namespace MiGO.Api.Modules.Pricing;
 
@@ -47,35 +46,38 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
 
     // Validate both wall readings, including the occurrence of a repeated hour.
     // The local date test is separate from the strict future-instant test in FutureTariff.
-    private static bool ValidDates(VenueTariffAccess policy, ScheduleWindow selected, DateTimeOffset now)
+    private static bool ValidDates(VenueTariffAccess policy, FutureTariff edit, DateTimeOffset now)
     {
         var zone = policy.Zone;
-        if (zone.GetUtcOffset(selected.Start) != selected.Start.Offset ||
-            zone.GetUtcOffset(selected.End) != selected.End.Offset)
-            return false;
         try
         {
             var today = now.ToOffset(zone.GetUtcOffset(now)).Date;
-            return selected.Start.Date > today || policy.SameDay && selected.Start.Date == today;
+            foreach (var window in edit.LocalWindows)
+                if (window.Start.Date < today || !policy.SameDay && window.Start.Date == today ||
+                    zone.GetUtcOffset(window.Start) != window.Start.Offset ||
+                    zone.GetUtcOffset(window.End) != window.End.Offset)
+                    return false;
+            return true;
         }
         catch (ArgumentOutOfRangeException) { return false; }
     }
 
-    internal Draft? Preview(TariffOperator staff, RateChange request)
+    internal Draft? Preview(TariffOperator staff, RateChange request) => PreviewRates(staff, [request]);
+
+    internal Draft? PreviewRates(TariffOperator staff, ReadOnlySpan<RateChange> requests)
     {
         VenueTariffAccess? policy;
         lock (gate) policy = current;
-        if (policy is null || request.Scope != scope || !Allows(policy, staff) ||
+        if (policy is null || !Allows(policy, staff) ||
             !sessions.IsSessionCurrent(staff.Session) ||
-            source.PreviewRate(scope, request, sessions.Clock) is not { } edit)
+            source.PreviewRates(scope, requests, sessions.Clock) is not { } edit)
             return null;
 
-        var local = request.Replacement.Window;
         lock (gate)
         {
             return sessions.TryUseCurrent(staff.Session, now =>
-                ReferenceEquals(current, policy) && edit.StillFuture(now) && ValidDates(policy, local, now))
-                ? new Draft(policy, staff, local, edit) : null;
+                ReferenceEquals(current, policy) && edit.StillFuture(now) && ValidDates(policy, edit, now))
+                ? new Draft(policy, staff, edit) : null;
         }
     }
 
@@ -92,12 +94,12 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         }
     }
 
-    internal sealed class Draft(VenueTariffAccess access, TariffOperator author, ScheduleWindow local, FutureTariff edit)
+    internal sealed class Draft(VenueTariffAccess access, TariffOperator author, FutureTariff edit)
     {
         private bool published;
         internal TariffPublication Before => edit.Before;
         internal TariffPublication After => edit.After;
-        internal HourlyRate Replacement => edit.Replacement;
+        internal IReadOnlyList<HourlyRate> Replacements => edit.Replacements;
 
         internal bool Matches(VenueTariffAccess policy, TariffOperator staff) =>
             ReferenceEquals(access, policy) && staff == author;
@@ -106,7 +108,7 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         {
             if (!ReferenceEquals(access, policy)) return false;
             if (published) return true;
-            if (!ValidDates(access, local, now) || !edit.StillFuture(now)) return false;
+            if (!edit.StillFuture(now) || !ValidDates(access, edit, now)) return false;
             return published = audit.TryRecordTariffChange(access.Scope.TenantId, now,
                 () => source.TryApplyRateAt(access.Scope, edit, now));
         }

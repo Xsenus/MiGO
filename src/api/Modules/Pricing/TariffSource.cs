@@ -74,8 +74,11 @@ internal sealed class TariffSource
     }
 
     internal FutureTariff? PreviewRate(TariffScope? authorized, RateChange request, TimeProvider clock) =>
-        mode == Mode.Local && authorized is { Valid: true } scope && request.Scope == scope &&
-        Read(scope) is { } before ? FutureTariff.Prepare(before, request, clock) : null;
+        PreviewRates(authorized, [request], clock);
+
+    internal FutureTariff? PreviewRates(TariffScope? authorized, ReadOnlySpan<RateChange> requests, TimeProvider clock) =>
+        mode == Mode.Local && authorized is { Valid: true } scope &&
+        Read(scope) is { } before ? FutureTariff.Prepare(before, requests, clock) : null;
 
     // Sample the trusted clock outside the gate. Do not queue behind another change
     // after that sample. The caller can retry while the original plan is current.

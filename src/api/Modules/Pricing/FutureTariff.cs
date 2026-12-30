@@ -11,58 +11,99 @@ internal sealed class FutureTariff
 {
     internal TariffPublication Before { get; }
     internal TariffPublication After { get; }
-    internal HourlyRate Replacement { get; }
+    internal IReadOnlyList<HourlyRate> Replacements { get; }
+    internal IReadOnlyList<ScheduleWindow> LocalWindows { get; }
     internal DateTimeOffset PreparedAt { get; }
     internal TimeProvider Clock { get; }
 
-    private FutureTariff(TariffPublication before, TariffPublication after, HourlyRate replacement,
-        DateTimeOffset preparedAt, TimeProvider clock) =>
-        (Before, After, Replacement, PreparedAt, Clock) = (before, after, replacement, preparedAt, clock);
-
-    internal bool StillFuture(DateTimeOffset now) => now >= PreparedAt && now < Replacement.Window.Start;
-
-    internal static FutureTariff? Prepare(TariffPublication before, RateChange request, TimeProvider clock)
+    private FutureTariff(TariffPublication before, TariffPublication after, HourlyRate[] replacements,
+        ScheduleWindow[] localWindows, DateTimeOffset preparedAt, TimeProvider clock)
     {
-        if (before.Active is not { } current || before.Scope != request.Scope ||
-            request.Revision != before.Revision || before.Revision == long.MaxValue ||
-            current.Id != request.VersionId || current.Currency != request.Currency ||
-            request.Replacement is not { Window.Valid: true, MinorUnitsPerHour: >= 0 })
+        Before = before;
+        After = after;
+        Replacements = Array.AsReadOnly(replacements);
+        LocalWindows = Array.AsReadOnly(localWindows);
+        PreparedAt = preparedAt;
+        Clock = clock;
+    }
+
+    // Changes are ordered by instant, irrespective of the order of the draft or a repeated wall hour.
+    internal bool StillFuture(DateTimeOffset now) => now >= PreparedAt && now < Replacements[0].Window.Start;
+
+    internal static FutureTariff? Prepare(TariffPublication before, ReadOnlySpan<RateChange> requests, TimeProvider clock)
+    {
+        if (before.Active is not { } current || before.Revision == long.MaxValue ||
+            requests.Length is 0 or > TariffVersion.MaxRates)
             return null;
 
-        var window = request.Replacement.Window;
-        var start = window.Start.ToUniversalTime();
-        var end = window.End.ToUniversalTime();
-        var replacement = new HourlyRate(new(start, end), request.Replacement.MinorUnitsPerHour);
-        var rates = new List<HourlyRate>();
-        var covered = start;
-        bool changed = false;
-        foreach (var rate in current.Rates)
+        var edits = new HourlyRate[requests.Length];
+        for (var i = 0; i < edits.Length; ++i)
         {
-            if (!rate.Window.Overlaps(window))
-            {
-                rates.Add(rate);
-                continue;
-            }
-
-            // A reprice can cross contiguous bands, but must never add coverage.
-            if (rate.Window.Start > covered)
+            var request = requests[i];
+            if (request.Scope != before.Scope || request.Revision != before.Revision ||
+                request.VersionId != current.Id || request.Currency != current.Currency ||
+                request.Replacement is not { Window.Valid: true, MinorUnitsPerHour: >= 0 })
                 return null;
-            if (rate.Window.Start < start)
-                rates.Add(new(new(rate.Window.Start, start), rate.MinorUnitsPerHour));
-            if (rate.Window.End > end)
-                rates.Add(new(new(end, rate.Window.End), rate.MinorUnitsPerHour));
-            changed |= rate.MinorUnitsPerHour != replacement.MinorUnitsPerHour;
-            covered = rate.Window.End;
+            edits[i] = request.Replacement;
         }
-        if (!changed || covered < end)
-            return null;
 
-        rates.Add(replacement);
-        var version = TariffVersion.Create(before.Scope, Guid.NewGuid(), current.Currency, rates);
-        // Null means invalid here. Never turn a failed split into a suspension.
-        if (version is null || TariffPublication.Create(before.Scope, before.Revision + 1, version) is not { } after)
+        Array.Sort(edits, (a, b) => a.Window.Start.CompareTo(b.Window.Start));
+        var local = new ScheduleWindow[edits.Length];
+        for (var i = 0; i < edits.Length; ++i)
+        {
+            var window = local[i] = edits[i].Window;
+            if (i > 0 && local[i - 1].End > window.Start) return null;
+            edits[i] = new(new(window.Start.ToUniversalTime(), window.End.ToUniversalTime()), edits[i].MinorUnitsPerHour);
+        }
+
+        var rates = Replace(current.Rates, edits);
+        // Only the final plan must fit. Never expose a partial revision or turn a failed split into a suspension.
+        if (rates is null ||
+            TariffVersion.Create(before.Scope, Guid.NewGuid(), current.Currency, rates) is not { } version ||
+            TariffPublication.Create(before.Scope, before.Revision + 1, version) is not { } after)
             return null;
         var now = clock.GetUtcNow();
-        return now != default && now < start ? new(before, after, replacement, now, clock) : null;
+        return now != default && now < edits[0].Window.Start ? new(before, after, edits, local, now, clock) : null;
+    }
+
+    private static List<HourlyRate>? Replace(IReadOnlyList<HourlyRate> original, HourlyRate[] edits)
+    {
+        var result = new List<HourlyRate>();
+        var index = 0;
+        HourlyRate? Next() => index < original.Count ? original[index++] : null;
+
+        // Walk both sequences once. A suffix left by an edit can be split again by the next one.
+        var remaining = Next();
+        foreach (var edit in edits)
+        {
+            var start = edit.Window.Start;
+            var end = edit.Window.End;
+            while (remaining is { } earlier && earlier.Window.End <= start)
+            {
+                result.Add(earlier);
+                remaining = Next();
+            }
+            if (remaining is not { } first || first.Window.Start > start) return null;
+            if (first.Window.Start < start)
+                result.Add(new(new(first.Window.Start, start), first.MinorUnitsPerHour));
+
+            var covered = start;
+            var changed = false;
+            while (covered < end)
+            {
+                if (remaining is not { } part || part.Window.Start > covered) return null;
+                changed |= part.MinorUnitsPerHour != edit.MinorUnitsPerHour;
+                covered = part.Window.End;
+                remaining = covered > end ? new HourlyRate(new(end, covered), part.MinorUnitsPerHour) : Next();
+            }
+            if (!changed) return null;
+            result.Add(edit);
+        }
+        while (remaining is { } tail)
+        {
+            result.Add(tail);
+            remaining = Next();
+        }
+        return result;
     }
 }
