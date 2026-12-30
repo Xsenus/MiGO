@@ -26,6 +26,8 @@ on:
       - 'scripts/check_club_channels.py'
       - 'scripts/check_club_reports.py'
       - 'scripts/check_club_discrepancies.py'
+      - 'scripts/check_reason_search.py'
+      - 'scripts/check_owner_summary_copy.py'
       - 'scripts/check_cash_receipts.py'
       - 'scripts/check_club_finance_copy.py'
       - 'scripts/check_club_play.py'
@@ -291,6 +293,19 @@ jobs:
       - name: Verify the disposable local club and concurrent reservations
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
 
+  # These scripts each initialize a fresh cluster. Keep their setup and state
+  # on a different runner from the full local club exercise.
+  reports:
+    name: club-reports-and-queues
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
       - name: Compare finance reasons with owner totals on a disposable two-club fixture
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_club_discrepancies.py
 
@@ -309,15 +324,16 @@ jobs:
   # Preserve the combined check even when a prerequisite fails or is skipped.
   stand:
     name: product-stand
-    needs: [services, club]
+    needs: [services, club, reports]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {}
     timeout-minutes: 1
     steps:
-      - name: Require both isolated suites
+      - name: Require all three isolated suites
         env:
           SERVICES: ${{ needs.services.result }}
           CLUB: ${{ needs.club.result }}
+          REPORTS: ${{ needs.reports.result }}
         run: |
-          test "$SERVICES" = success && test "$CLUB" = success
+          test "$SERVICES" = success && test "$CLUB" = success && test "$REPORTS" = success
