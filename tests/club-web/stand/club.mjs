@@ -39,8 +39,7 @@ export async function exercise(scenario) {
     const origin = "http://127.0.0.1:" + web;
     const browser = await chromium.launch({ channel: "chrome" });
     const pages = [], errors = [];
-    async function signIn(code, width, label, path, target) {
-      step(label + " sign-in");
+    async function openPage(width) {
       const context = await browser.newContext({
         viewport: { width, height: 900 }, reducedMotion: width < 400 ? "reduce" : "no-preference",
         serviceWorkers: "block",
@@ -55,6 +54,12 @@ export async function exercise(scenario) {
       page.setDefaultTimeout(7500);
       page.on("pageerror", () => errors.push("browser exception"));
       page.on("download", () => errors.push("unexpected export"));
+      return page;
+    }
+
+    async function signIn(code, width, label, path, target) {
+      step(label + " sign-in");
+      const page = await openPage(width);
       await page.goto(origin + "/club/staff");
       await page.getByLabel("Личный код").fill(code);
       await press(page, "Войти");
@@ -67,7 +72,7 @@ export async function exercise(scenario) {
     }
 
     try {
-      await scenario({ ...fixture, origin, step, signIn });
+      await scenario({ ...fixture, origin, step, signIn, openPage });
       step("browser checks");
       for (const page of pages)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { button, exercise, focused, press } from "./club.mjs";
 
-await exercise(async ({ owner, admin, origin, step, signIn, days }) => {
+await exercise(async ({ owner, admin, origin, step, signIn, openPage, days }) => {
   const [first, change, next, last] = days;
   const ready = "main#rates [data-rates-ready]";
   const desk = await signIn(owner, 1440, "Тарифы кортов", "/club/tariffs", ready);
@@ -58,12 +58,58 @@ await exercise(async ({ owner, admin, origin, step, signIn, days }) => {
   await version(staff, 4);
   await intact();
 
+  step("player selects the original split before both revisions");
+  const player = await openPage(768);
+  let commands = 0;
+  player.on("request", request => {
+    if (request.url() === origin + "/club/gateway" && request.method() === "POST" &&
+        request.postDataJSON().command) commands++;
+  });
+  await player.goto(origin + "/club");
+  assert.equal(player.url(), origin + "/club");
+  const date = value => player.locator('input[name=date][value="' + value + '"]');
+  const lesson = player.locator('input[name=slot][value="14:00-1"]');
+  const coach = player.locator("select[name=coach]");
+  const dialog = player.getByRole("dialog");
+  const normalize = text => text.replace(/\s+/g, " ").trim();
+  async function review(label, [court, fee, total]) {
+    await press(player, label);
+    const cost = dialog.locator('dl[aria-label="Стоимость занятия"]');
+    await cost.waitFor();
+    assert.deepEqual((await cost.locator("dt, dd").allInnerTexts()).map(normalize),
+      ["Аренда корта", court, "Тренер", fee, "Итого", total]);
+    await player.keyboard.press("Escape");
+    await focused(button(player, label));
+    assert.equal(commands, 0);
+  }
+  await date(next).check();
+  await coach.selectOption("5");
+  const trainer = await coach.locator("option:checked").innerText();
+  const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: "UTC" });
+  const lessonLabel = day.format(new Date(next)) + " · 14:00–15:00 · Корт 1 · " + trainer;
+  await lesson.press("Space");
+  await review("К проверке", ["1 600 ₽", "500 ₽", "2 100 ₽"]);
+
   step("different prices under the same ID and coached total");
   await press(desk.getByRole("listitem").filter({ hasText: "Корт 1 ·" }), "Изменить цену");
   await field(edit(desk), "since").fill(change);
   await amounts(edit(desk), "1700", "400");
   await press(desk, "Сохранить цену");
   await message(desk, "Цена изменена · версия 5");
+
+  step("unchanged total still requires review of both player prices");
+  await press(player, "Обновить");
+  const split = player.getByRole("status").filter({ hasText: "Изменилась доплата за тренера." });
+  await focused(split);
+  assert.deepEqual((await split.locator("p").allInnerTexts()).map(normalize), [
+    lessonLabel,
+    "Корт · было 1 600 ₽, теперь 1 700 ₽",
+    "Тренер · было 500 ₽, теперь 400 ₽",
+    "Итого без изменений · 2 100 ₽",
+  ]);
+  assert.ok(await date(next).isChecked() && await lesson.isChecked());
+  assert.equal(await coach.inputValue(), "5");
+  await review("Проверить новую цену", ["1 700 ₽", "400 ₽", "2 100 ₽"]);
 
   const writes = [];
   staff.on("request", request => {
@@ -96,11 +142,33 @@ await exercise(async ({ owner, admin, origin, step, signIn, days }) => {
   assert.deepEqual(writes, [["reprice", 4], ["reprice", 5]]);
   assert.equal(await draft.count(), 0);
   assert.equal(await field(add(staff), "amount").inputValue(), "9999,99");
+  step("history shows both authors, price pairs and effective dates");
   await staff.locator("summary").press("Enter");
-  const item = staff.locator("details ol > li:first-child");
-  await item.getByText(/№ 6 · .+ · Администратор/).waitFor();
-  assert.match(await item.innerText(), /Было 1\s?700\s?₽\/ч · тренер \+400\s?₽/);
-  assert.match(await item.innerText(), /1\s?876,54\s?₽\/ч · тренер \+432,1\s?₽/);
+  const history = staff.locator("details ol > li");
+  const stamp = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const display = iso => normalize(stamp.format(new Date(iso)));
+  async function revision(index, author, before, after, since) {
+    const item = history.nth(index);
+    await item.getByText(author).waitFor();
+    assert.deepEqual((await item.locator("p").allInnerTexts()).map(normalize), [
+      "Цена изменена", "Было " + before,
+      "Корт 1 · 09:00–17:00 · " + after + " " + display(since) + " — " + display(last) + " · Каждый день",
+    ]);
+  }
+  await revision(0, /№ 6 · .+ · Администратор/, "1 700 ₽/ч · тренер +400 ₽", "1 876,54 ₽/ч · тренер +432,1 ₽", next);
+  await revision(1, /№ 5 · .+ · Владелец/, "1 600 ₽/ч · тренер +500 ₽", "1 700 ₽/ч · тренер +400 ₽", change);
+
+  step("second revision changes the selected day but preserves the previous day");
+  await press(player, "Обновить");
+  const changed = player.getByRole("status").filter({ hasText: "Цена изменилась." });
+  await focused(changed);
+  assert.deepEqual((await changed.locator("p").allInnerTexts()).map(normalize), [
+    lessonLabel, "Было 2 100 ₽ · Теперь 2 308,64 ₽",
+  ]);
+  await review("Проверить новую цену", ["1 876,54 ₽", "432,1 ₽", "2 308,64 ₽"]);
+  await date(change).check();
+  await lesson.press("Space");
+  await review("К проверке", ["1 700 ₽", "400 ₽", "2 100 ₽"]);
 
   step("revoked tariff access at refresh");
   await press(desk, "Обновить");
@@ -111,5 +179,7 @@ await exercise(async ({ owner, admin, origin, step, signIn, days }) => {
   await message(staff, /Право на изменение тарифов отозвано/);
   assert.equal(await staff.locator("main#rates form").count(), 0);
   assert.deepEqual(writes, [["reprice", 4], ["reprice", 5]]);
+  assert.equal(commands, 0);
   console.log("D2 browser tariffs: both drafts, 409, review, two cutovers, history and revocation OK.");
+  console.log("D2 player prices: equal total, both parts, two dated revisions, previous day preserved, zero commands.");
 });
