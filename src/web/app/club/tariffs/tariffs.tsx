@@ -24,7 +24,9 @@ type Plan = {
   history: (Policy & { author: string; revision: number; actor: Actor; action: Write["action"]; at: string; band: Band | null; previous: Band | null; id: string | null })[];
 };
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
-type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request };
+type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean };
+type Panel = { kind:"stop"; id:string } |
+  { kind:"edit"; id:string; initial:Band; since:string; review:boolean };
 
 const weekdays = ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
 const issues: Record<string,string> = {
@@ -117,9 +119,41 @@ function RateSummary({ band: b }: { band: Band }) {
     {b.days.length===7 ? "Каждый день" : b.days.map(n=>weekdays[n-1]).join(", ")}</p>;
 }
 
-function Rates({ plan, busy, save }: { plan: Plan; busy: boolean; save: (write: Write) => void }) {
-  const [stop,setStop] = useState<string>();
-  const [edit,setEdit] = useState<string>();
+function sameBand(a: Band, b: Band) {
+  return a.court===b.court && a.from===b.from && a.through===b.through &&
+    a.start===b.start && a.end===b.end && a.price===b.price && a.coach===b.coach &&
+    a.days.length===b.days.length && a.days.every((day,i)=>day===b.days[i]);
+}
+
+function afterRefresh(previous: Plan | undefined, next: Plan, panel?: Panel): {panel?:Panel; note:Note} {
+  const normal = { text:next.rules.length ? "Тарифы загружены" : "Действуют только базовые цены" };
+  if (!previous) return {note:normal};
+  if (previous.run!==next.run || previous.actor!==next.actor)
+    return {note:{text:"Клуб перезапущен. Проверьте актуальные тарифы.",error:true}};
+  if (!next.canEdit) return {note:previous.canEdit
+    ? {text:"Право на изменение тарифов отозвано. Правка закрыта.",error:true} : normal};
+  if (!panel) return {note:normal};
+  const before = previous.rules.find(rule=>rule.id===panel.id)?.band;
+  const current = next.rules.find(rule=>rule.id===panel.id)?.band;
+  if (!before || !current || current.through<earliest(next))
+    return {note:{text:"Этот тариф больше нельзя изменить. Проверьте список.",error:true}};
+  // A reprice can change the band under the same ID. Other rules can move or disappear.
+  const changed = !sameBand(before,current) || earliest(previous)!==earliest(next);
+  if (panel.kind==="stop")
+    return {panel:changed || previous.revision!==next.revision ? undefined : panel,note:normal};
+  if (panel.review || changed) return {panel:{...panel,review:true},note:{
+    text:"Условия тарифа изменились. Сверьте черновик перед сохранением.",error:true,review:true
+  }};
+  return {panel,note:normal};
+}
+
+function Rates({ plan, busy, save, panel, show }: {
+  plan: Plan; busy: boolean; save: (write: Write) => void;
+  panel?: Panel; show: (panel?: Panel) => void;
+}) {
+  const stop = panel?.kind==="stop" ? panel.id : undefined;
+  const edit = panel?.kind==="edit" ? panel : undefined;
+  const since = useRef<HTMLInputElement>(null);
   return <section className={s.list} aria-labelledby="rules">
     <h2 id="rules">Особые тарифы</h2>
     {!plan.rules.length ? <p>Пока действуют только базовые цены. Назначьте особую цену для выбранных часов и кортов.</p> :
@@ -132,33 +166,43 @@ function Rates({ plan, busy, save }: { plan: Plan; busy: boolean; save: (write: 
           </div>
           <div><strong>{price(b.price)}/ч</strong><p>Тренер +{price(b.coach)}</p></div>
           {plan.canEdit && b.through>=earliest(plan) && <div className={s.actions}>
-            <button type="button" disabled={busy} aria-expanded={edit===id}
-              onClick={()=>{ setStop(undefined); setEdit(edit===id ? undefined : id); }}>
-              {edit===id ? "Отменить правку" : "Изменить цену"}
+            <button type="button" disabled={busy} aria-expanded={edit?.id===id}
+              onClick={()=>show(edit?.id===id ? undefined : {kind:"edit",id,initial:b,review:false,
+                since:b.from>earliest(plan) ? b.from : earliest(plan)})}>
+              {edit?.id===id ? "Отменить правку" : "Изменить цену"}
             </button>
             <button type="button" disabled={busy} aria-expanded={stop===id}
-              onClick={()=>{ setEdit(undefined); setStop(stop===id ? undefined : id); }}>
+              onClick={()=>show(stop===id ? undefined : {kind:"stop",id})}>
               {stop===id ? "Оставить" : "Завершить"}
             </button>
           </div>}
         </div>
-        {edit===id && <form className={s.edit} aria-label="Изменить цену" onSubmit={event=>{
+        {edit?.id===id && <form className={s.edit} aria-label="Изменить цену" onSubmit={event=>{
           event.preventDefault();
-          if (busy) return;
+          if (busy || edit.review || !plan.canEdit) return;
           const values = new FormData(event.currentTarget);
           save({ action:"reprice", id, band:{ ...b, from:String(values.get("since")),
             price:amount(values,"amount"), coach:amount(values,"coach") } });
         }}>
-          <fieldset disabled={busy} className={s.inputs}>
+          <fieldset disabled={busy || edit.review} className={s.inputs}>
             <legend className={s.sr}>Новые цены</legend>
             <label className={s.wide}>С какой даты изменить цену
-              <input name="since" type="date" min={b.from>earliest(plan) ? b.from : earliest(plan)}
-                max={b.through} defaultValue={b.from>earliest(plan) ? b.from : earliest(plan)} required/>
+              <input ref={since} name="since" type="date" min={b.from>earliest(plan) ? b.from : earliest(plan)}
+                max={b.through} defaultValue={edit.since} required/>
             </label>
-            <Amounts court={b.price} coach={b.coach}/>
+            <Amounts court={edit.initial.price} coach={edit.initial.coach}/>
           </fieldset>
-          <p>До выбранной даты действует прежняя цена. Суммы в созданных бронях сохранятся.</p>
-          <button type="submit" className={c.primary} aria-disabled={busy}>Сохранить цену</button>
+          {edit.review ? <div className={c.warning}>
+            <strong>Черновик не сохранён</strong>
+            <p>Сравните свои значения с текущим тарифом выше. Проверьте дату начала и обе суммы.</p>
+            <button id="review-rate" type="button" disabled={busy} onClick={()=>{
+              show({...edit,review:false});
+              requestAnimationFrame(()=>since.current?.focus());
+            }}>Продолжить правку</button>
+          </div> : <>
+            <p>До выбранной даты действует прежняя цена. Суммы в созданных бронях сохранятся.</p>
+            <button type="submit" className={c.primary} aria-disabled={busy}>Сохранить цену</button>
+          </>}
         </form>}
         {stop===id && <div className={s.confirm}>
           <p>С {when(b.from>earliest(plan) ? b.from : earliest(plan))} для этих часов вернутся базовые цены.
@@ -177,6 +221,7 @@ export default function Tariffs() {
   const [plan,setPlan] = useState<Plan>();
   const [busy,setBusy] = useState(true);
   const [note,setNote] = useState<Note>();
+  const [panel,setPanel] = useState<Panel>();
   const [added,setAdded] = useState(0);
   const message = useRef<HTMLDivElement>(null);
   const sequence = useRef(0);
@@ -205,18 +250,24 @@ export default function Tariffs() {
       if (!res.ok) {
         const error = value?.error;
         if (!Object.hasOwn(issues,error)) throw new Error("unavailable");
-        if (error==="denied" || error==="reset") setPlan(undefined);
+        if (error==="denied" || error==="reset") {
+          setPlan(undefined);
+          setPanel(undefined);
+        }
         notify({ text:issues[error], error:true, refresh:["denied","stale","reset"].includes(error) });
         return;
       }
-      if (value.actor!==request.actor || (request.action!=="read" &&
+      if (value.actor!==request.actor || !Array.isArray(value.rules) || (request.action!=="read" &&
         (value.run!==request.run || value.saved!==request.revision+1))) throw new Error("unavailable");
-      setPlan(value);
       if (manualRead) {
         // Announce completion without taking focus back if the user moved on.
-        setNote({ text:value.rules.length ? "Тарифы загружены" : "Действуют только базовые цены" });
+        const fresh = afterRefresh(plan,value,panel);
+        setPanel(fresh.panel);
+        setNote(fresh.note);
       }
+      setPlan(value);
       if (request.action!=="read") {
+        setPanel(undefined);
         if (request.action==="add") setAdded(n=>n+1);
         const text = { policy:"Настройки сохранены",add:"Тариф добавлен",reprice:"Цена изменена",stop:"Тариф завершён" }[request.action];
         notify({ text:text+" · версия "+value.saved });
@@ -249,7 +300,7 @@ export default function Tariffs() {
       <label className={c.role}><span>Сменить роль</span>
         <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || !!note?.retry}
           onChange={event=>{
-            setPlan(undefined); setNote(undefined); setBusy(true);
+            setPlan(undefined); setNote(undefined); setPanel(undefined); setBusy(true);
             setActor(event.target.value as Actor);
           }}>
           <option value="owner">Владелец</option><option value="admin">Администратор</option>
@@ -269,12 +320,15 @@ export default function Tariffs() {
         {busy && <p>{plan ? "Проверяем тарифы…" : "Загружаем тарифы…"}</p>}
         {note && <div className={note.error ? c.warning : s.success}>
           {note.text}
+          {note.review && <button type="button" onClick={()=>document.getElementById("review-rate")?.focus()}>
+            К черновику
+          </button>}
           {(note.retry || note.refresh) && <button type="button" onClick={()=>void send(note.retry ?? {action:"read",actor})}>
             {note.retry ? "Повторить" : "Обновить тарифы"}
           </button>}
         </div>}
       </div>
-      {plan && <div className={s.grid} data-rates-ready="">
+      {plan && <div key={plan.run} className={s.grid} data-rates-ready="">
         <section className={s.base} aria-labelledby="base">
           <h2 id="base">Базовые цены <span>за час</span></h2>
           <dl>
@@ -286,8 +340,11 @@ export default function Tariffs() {
         {plan.canEdit && <AddRate key={added} plan={plan} busy={blocked} save={save}
           warn={text=>notify({text,error:true})}/>}
         <div className={s.column}>
-          <Rates key={plan.revision} plan={plan} busy={blocked} save={save}/>
-          {actor==="owner" ? <form className={s.policy} key={plan.revision+"policy"} onSubmit={event=>{
+          <Rates plan={plan} busy={blocked} save={save} panel={panel} show={next=>{
+            if (note?.review) setNote(undefined);
+            setPanel(next);
+          }}/>
+          {actor==="owner" && plan.canEdit ? <form className={s.policy} key={plan.revision+"policy"} onSubmit={event=>{
             event.preventDefault();
             const values = new FormData(event.currentTarget);
             save({ action:"policy",policy:{ adminEdit:values.has("admin"),sameDay:values.has("today") } });
@@ -299,7 +356,7 @@ export default function Tariffs() {
               Разрешить изменения с сегодняшнего дня</label>
             <button type="submit" disabled={blocked}>Сохранить настройки</button>
           </form> : <p className={s.admin}>{plan.canEdit ? "Права и сроки задаёт владелец клуба." :
-            "Доступен только просмотр. Добавлять и завершать тарифы может владелец клуба."}</p>}
+            "Доступен только просмотр. Для изменения тарифов проверьте свои права."}</p>}
           <details className={s.history}>
             <summary>История изменений</summary>
             {plan.revision>13 && <p>Показаны последние 12 изменений.</p>}

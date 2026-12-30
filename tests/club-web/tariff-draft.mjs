@@ -69,7 +69,7 @@ export async function inspectStates(page,capture) {
   const load=async update=>{
     Object.assign(state.plan,update);
     await refresh.press("Enter");
-    await main.getByText("Версия "+state.plan.revision,{exact:false}).waitFor();
+    await main.getByText(new RegExp("Время клуба · Версия "+state.plan.revision+"$")).waitFor();
     await main.locator("[role=status] > div").waitFor();
   };
   await fill(add,draft);
@@ -110,8 +110,11 @@ export async function inspectStates(page,capture) {
   assert.ok(await field(edit,"amount").isDisabled());
   assert.equal(await button("Сохранить цену").count(),0);
   assert.match(await status.innerText(),/изменил/);
+  await button("К черновику").press("Enter");
+  await main.locator("#review-rate:focus").waitFor();
   await capture("conflict");
-  await button("Продолжить правку").press("Enter");
+  await page.keyboard.press("Enter");
+  await edit.locator("[name=since]:focus").waitFor();
   await checkDraft();
   assert.ok(await field(edit,"since").evaluate(node=>document.activeElement===node));
   assert.deepEqual(state.reads,[read,read,read,read]);
@@ -135,6 +138,7 @@ export async function inspectStates(page,capture) {
   await field(edit,"amount").fill("8888");
   await load({canEdit:false});
   await main.getByText(/Доступен только просмотр/).waitFor();
+  assert.match(await status.innerText(),/Право на изменение тарифов отозвано/);
   assert.equal(await main.locator("form").count(),0);
   assert.equal(await button("Завершить").count(),0);
   await capture("read-only");
