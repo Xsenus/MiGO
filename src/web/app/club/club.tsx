@@ -7,44 +7,48 @@ import type { Actor, Booking, ClubNotice, Command, Provider, ReceiptPrice } from
 import { actions, amount, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
 import { useAccessChange } from "./access-change";
 import { Payment, providers } from "./payment";
+import { messages, readInbox } from "./inbox";
 import { Poster, Wordmark } from "./club-art";
 import { CoachWeek, day, Dates, period, price, Schedule } from "./club-schedule";
 import s from "./club.module.css";
 
 type Review = { command: Omit<Command, "key">; booking?: Booking };
-const messages: Record<ClubNotice["kind"], string> = {
-  book: "Бронь подтверждена", move: "Бронь перенесена", cancel: "Бронь отменена",
-  pay: "Тестовая оплата прошла", decision: "Недобор участников", hold: "Игра состоится",
-  seat_offer: "Вам предложили место в игре", court_offer: "Вам предложили корт",
-  game_cancelled: "Игра отменена", refund_requested: "Запрошен полный возврат за место",
-};
-
 const delivery = { delivered: "доставлено", failed: "отказ", unknown: "результат неизвестен" };
 
-function Inbox({ notices, actor }: { notices: ClubNotice[]; actor: Actor }) {
-  return <details className={s.inbox}>
-    <summary>Уведомления клуба · {notices.length}</summary>
-    <a href={"/club/channels?role=" + actor}>Настроить каналы уведомлений</a>
-    <p>Последние события по времени Новосибирска. Актуальный статус доступен в карточке записи или игры.</p>
-    <ol>
-      {notices.map((n, i) => {
-        const path = n.kind === "court_offer" ? "wait" :
-          ["decision","hold","seat_offer","game_cancelled","refund_requested"].includes(n.kind) ? "play" : null;
-        return <li key={n.created + i}>
-          <div>
-            <time dateTime={n.created}>{day(n.created.slice(0,10))} · {n.created.slice(11,16)}</time>
-            <strong>{messages[n.kind]}</strong>
-            {!!n.deliveries?.length && <span>Имитация · {n.deliveries.map(d =>
-              (d.channel === "telegram" ? "Telegram" : "MAX") + " · " + delivery[d.outcome]).join(" → ")}</span>}
-            <span>Корт {n.court} · {day(n.date)} · {period(n.start)}</span>
-          </div>
-          {path ? <a href={"/club/" + path} onClick={() => {
-            try { sessionStorage.setItem("migo." + path + ".recipient", actor); } catch { /* use role selector */ }
-          }}>{path === "wait" ? "К очереди" : "К играм"}</a> : <a href="#records">К записям</a>}
-        </li>;
-      })}
-    </ol>
-  </details>;
+function Inbox({ source, actor, locked, refresh }: {
+  source?: ClubNotice[]; actor: Actor; locked: boolean; refresh?: () => void;
+}) {
+  const { entries: notices, incomplete } = readInbox(source);
+  return <>
+    {incomplete && <div className={s.warning} data-inbox-warning="">
+      <p role="status">Уведомления загрузились не полностью.</p>
+      {refresh && <button type="button" disabled={locked} onClick={refresh}>Обновить уведомления</button>}
+    </div>}
+    {notices.length > 0 && <details className={s.inbox} data-club-inbox="">
+      <summary tabIndex={0}>Уведомления клуба · {notices.length}</summary>
+      <a tabIndex={0} href={"/club/channels?role=" + actor}>Настроить каналы уведомлений</a>
+      <p>Последние события по времени Новосибирска. Актуальный статус доступен в карточке записи или игры.</p>
+      <ol>
+        {notices.map((n, i) => {
+          const path = n.kind === "court_offer" ? "wait" :
+            ["decision","hold","seat_offer","game_cancelled","refund_requested"].includes(n.kind) ? "play" : null;
+          return <li key={n.created + i}>
+            <div>
+              <time dateTime={n.created}>{day(n.created.slice(0,10))} · {n.created.slice(11,16)}</time>
+              <strong>{messages[n.kind]}</strong>
+              {n.deliveries === null && <span>Статус доставки недоступен</span>}
+              {!!n.deliveries?.length && <span>Имитация · {n.deliveries.map(d =>
+                (d.channel === "telegram" ? "Telegram" : "MAX") + " · " + delivery[d.outcome]).join(" → ")}</span>}
+              <span>Корт {n.court} · {day(n.date)} · {period(n.start)}</span>
+            </div>
+            {path ? <a tabIndex={0} href={"/club/" + path} onClick={() => {
+              try { sessionStorage.setItem("migo." + path + ".recipient", actor); } catch { /* use role selector */ }
+            }}>{path === "wait" ? "К очереди" : "К играм"}</a> : <a tabIndex={0} href="#records">К записям</a>}
+          </li>;
+        })}
+      </ol>
+    </details>}
+  </>;
 }
 const statuses = {
   confirmed: "Подтверждена", cancelled: "Отменена", attended: "Посещение отмечено", maintenance: "Ремонт",
@@ -426,7 +430,8 @@ export default function Club() {
               </>}
             </div>
           ) : null}
-        {!keepPage && !!calendar?.notices?.length && <Inbox key={actor} notices={calendar.notices} actor={actor}/>}
+        {!keepPage && calendar && <Inbox key={actor} source={calendar.notices} actor={actor}
+          locked={locked} refresh={notice?.error || pending ? undefined : club.refresh}/>}
         <div className={s.layout} data-view={player ? "player" : actor}>
           {player ? <Poster/> : <h1 className={s.staffTitle}>{trainer ? "Тренировки" : "Расписание"}</h1>}
           {reading && !calendar && <div className={s.loading}>

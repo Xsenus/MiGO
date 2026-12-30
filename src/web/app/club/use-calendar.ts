@@ -5,7 +5,7 @@ import { staffView, requestClub } from "./contract";
 import type { Actor, Booking, Calendar, Command, Pending, ReceiptPrice, Slot } from "./contract";
 
 export const roles = {
-  player: "Игрок · Саша", guest: "Второй игрок · Женя", admin: "Администратор", coach: "Тренер",
+  player: "Игрок · Саша", guest: "Игрок · Женя", admin: "Администратор", coach: "Тренер",
 };
 export const actions = {
   book: "Забронировать корт", move: "Подтвердить перенос", cancel: "Отменить бронь",
