@@ -21,7 +21,7 @@ export type Item = {
   own: boolean; repeatedAt: string | null;
 };
 export const filters = {
-  all: "Все задания", missing: "Нет в ящике", different: "Нужна сверка", repeated: "Восстановлены вручную",
+  all: "Все задания", missing: "Нет в ящике", different: "Нужна сверка", repeated: "Восстановлены",
 };
 export type Filter = keyof typeof filters;
 export type Page = Pick<Policy, "run" | "revision"> & { items: Item[]; more: boolean; filter?: Exclude<Filter, "all"> };

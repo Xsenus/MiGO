@@ -12,6 +12,16 @@ const date = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "Asia/Novosibirsk", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit",
 });
 
+function pageSummary(selection: Filter, count: number, part: number) {
+  if (!count) {
+    if (part > 1) return "В этой части больше нет заданий.";
+    return selection === "all" ? "Заданий после четырёх попыток нет." : "По этому фильтру заданий нет.";
+  }
+  const heading = selection === "all" ? "Задания после четырёх попыток" :
+    selection === "repeated" ? "Восстановлены вручную" : filters[selection];
+  return heading + " · на странице " + count + " · часть " + part;
+}
+
 function Description({ item }: { item: Item }) {
   return <>
     <strong>{titles[item.kind]} · {parties[item.recipient]}</strong>
@@ -112,11 +122,8 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
         const value = checkedPage(reply, rights, actor, undefined, before, selection);
         setPage(value);
         setCursors(path);
-        const heading = selection === "all" ? "Задания после четырёх попыток" : filters[selection];
-        const empty = path.length ? "В этой части больше нет заданий." :
-          selection === "all" ? "Заданий после четырёх попыток нет." : "По этому фильтру заданий нет.";
         setMessage((changed ? admin ? "Доступ администраторам открыт. " : "Доступ оставлен владельцу. " : "") +
-          (value.items.length ? heading + " · на странице " + value.items.length + " · часть " + (path.length + 1) : empty));
+          pageSummary(selection,value.items.length,path.length + 1));
       }
     } catch (reason) {
       if (signal.aborted) return;
