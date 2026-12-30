@@ -581,15 +581,52 @@ def decision_pages(folder, clean, codes, issues):
     print("Decision history: 10, 11 and 12 real closes, latest card, replay, stable continuation and seat OK.", flush=True)
 
 
-def decision_audit_command(folder, clean, expected=None):
+def check_audit_files(folder, before, phase):
+    """Keep comparing every byte. Only fixed labels and counts may enter CI output."""
+    after = snapshot(folder)
+    copies = sum(1 for _ in folder.parent.glob(".migo-disputes-*"))
+    if after == before and not copies:
+        return
+
+    def area(path):
+        if path == Path("postgres.log"):
+            return "server-log"
+        if path.parts[0] != "data":
+            return "installation"
+        if len(path.parts) > 1 and path.parts[1] in ("base", "global", "pg_stat", "pg_wal"):
+            return path.parts[1]
+        return "cluster"
+
+    changes = Counter()
+    for path in before.keys() | after.keys():
+        if path not in before:
+            change = "added"
+        elif path not in after:
+            change = "removed"
+        elif before[path] != after[path]:
+            change = "modified"
+        else:
+            continue
+        changes[f"{area(path)}-{change}"] += 1
+    details = ", ".join(f"{key}={count}" for key, count in sorted(changes.items())) or "unchanged"
+    raise AssertionError(f"Decision audit {phase}: source={details}, remaining copies={copies}")
+
+
+def decision_audit_command(folder, clean, expected=None, *, phase="report"):
     """The maintenance report must not leak diagnostics or alter any file."""
     import subprocess
     import sys
+    from contextlib import nullcontext
+    from club_state import installation
     from inspect_disputes import report
 
+    # Windows denies reads of the locked byte, even through our own second handle.
+    # Compare the entire directory, including launcher.lock, outside the lock.
     before = snapshot(folder)
-    result = subprocess.run([sys.executable, "-X", "utf8", ROOT / "scripts/inspect_disputes.py",
-                             "--state-dir", folder], env=clean, capture_output=True, timeout=60)
+    with installation(folder, None, ROOT) if phase == "locked" else nullcontext():
+        result = subprocess.run([sys.executable, "-X", "utf8", ROOT / "scripts/inspect_disputes.py",
+                                 "--state-dir", folder], env=clean, capture_output=True, timeout=60)
+    check_audit_files(folder, before, phase)
     if expected is None:
         require(result.returncode == 1 and not result.stdout
                 and result.stderr.decode().startswith("Сверка не завершена."), "Expected refusal without totals")
@@ -598,18 +635,14 @@ def decision_audit_command(folder, clean, expected=None):
         require(result.returncode == status and not result.stderr
                 and result.stdout.decode().splitlines() == report(expected).splitlines(),
                 "Wrong decision audit status, totals or output")
-    require(snapshot(folder) == before and not list(folder.parent.glob(".migo-disputes-*")),
-            "Decision audit changed source files or left a copy")
 
 
 def check_decision_audit(folder, clean, version):
     """Use only the last scratch fixture after the real D2 decisions and upgrades."""
-    from club_state import installation
     from inspect_disputes import Totals, inspect_disputes
 
     n = 12 if version == 3 else 1
-    with installation(folder, None, ROOT):
-        decision_audit_command(folder, clean)
+    decision_audit_command(folder, clean, phase="locked")
     decision_audit_command(folder, clean, Totals(2, 0, 1, 1, n + 1, n, 1, 0, 0, 0, 0))
 
     if version == 3:
@@ -853,7 +886,7 @@ def dispute_copy(clean, version):
                 require(result["closed"] and result["resolution"]["sequence"] == 1, "Decision lost on restart")
 
         run(source, clean, lambda port, key: verify(port, key, legacy=True))
-        decision_audit_command(source, clean)
+        decision_audit_command(source, clean, phase="legacy")
         tables = EXTRA + ("cash_event", "history_policy")
         before = evidence(source, clean, tables)
         frozen = snapshot(source)

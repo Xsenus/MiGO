@@ -1,17 +1,78 @@
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
 import inspect_disputes as audit
-from run_local_club import ROOT
+from check_club_discrepancies import check_audit_files, decision_audit_command
+from check_club_upgrade import snapshot
+from club_state import installation, private_file
+from run_local_club import ROOT, clean_environment
 
 
 def output(counts):
     return b'migo_dispute_totals = "' + counts + b'"\nmigo_dispute_complete = "ok"'
+
+
+class AuditSourceTests(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.source = Path(root.name) / "synthetic"
+        self.data = self.source / "data" / "base"
+        self.data.mkdir(parents=True)
+        self.original = self.data / "example-private"
+        self.original.write_bytes(b"fixture")
+        self.before = snapshot(self.source)
+
+    def test_busy_club_refuses_real_command_before_creating_a_copy(self):
+        club = self.source.parent.resolve() / "busy"
+        with installation(club, club.parent / "codes", ROOT) as state:
+            (club / "data").mkdir()
+            (club / "data" / "PG_VERSION").write_text("18", encoding="ascii")
+            private_file(club / "state.json", json.dumps(state))
+        run = subprocess.run
+
+        def while_locked(*args, **kwargs):
+            with self.assertRaises((PermissionError, BlockingIOError)), installation(club, None, ROOT):
+                self.fail("launcher lock missing")
+            return run(*args, **kwargs)
+
+        with patch.object(subprocess, "run", side_effect=while_locked) as command:
+            decision_audit_command(club, clean_environment(), phase="locked")
+        command.assert_called_once()
+        with installation(club, None, ROOT) as reopened:
+            self.assertEqual(reopened, state)
+
+    def test_locked_source_same_size_change_fails_without_exposing_names(self):
+        check_audit_files(self.source, self.before, "locked")
+        self.original.write_bytes(b"changed")
+        with self.assertRaises(AssertionError) as error:
+            check_audit_files(self.source, self.before, "locked")
+        self.assertEqual(str(error.exception), "Decision audit locked: source=base-modified=1, remaining copies=0")
+
+    def test_copy_alone_fails_and_is_not_removed_by_the_check(self):
+        leftover = self.source.parent / ".migo-disputes-synthetic"
+        leftover.mkdir()
+        with self.assertRaises(AssertionError) as error:
+            check_audit_files(self.source, self.before, "report")
+        self.assertEqual(str(error.exception), "Decision audit report: source=unchanged, remaining copies=1")
+        self.assertTrue(leftover.is_dir())
+
+    def test_both_failures_retain_each_signal(self):
+        (self.source.parent / ".migo-disputes-example").mkdir()
+        (self.source / "postgres.log").write_bytes(b"fixture")
+        self.original.rename(self.source / "other-private")
+        with self.assertRaises(AssertionError) as error:
+            check_audit_files(self.source, self.before, "legacy")
+        self.assertEqual(str(error.exception),
+                         "Decision audit legacy: source=base-removed=1, installation-added=1, "
+                         "server-log-added=1, remaining copies=1")
 
 
 class DecisionAuditTests(unittest.TestCase):
