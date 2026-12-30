@@ -7,6 +7,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import inspect_notice_history as history
+from run_local_club import ROOT
 
 
 class NoticeHistoryTests(unittest.TestCase):
@@ -92,7 +93,7 @@ class NoticeHistoryTests(unittest.TestCase):
 
     def test_reject_relative_or_repository_path_before_starting_postgres(self):
         with patch.object(subprocess, "run") as process:
-            for path in (Path("saved"), history.ROOT / "saved", history.ROOT / ".." / "outside"):
+            for path in (Path("saved"), ROOT / "saved", ROOT / ".." / "outside"):
                 with self.subTest(path=path), self.assertRaises(ValueError):
                     history.inspect_history(path)
             process.assert_not_called()

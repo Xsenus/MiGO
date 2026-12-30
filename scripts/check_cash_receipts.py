@@ -342,11 +342,72 @@ def previous_refund_functions():
         yield f"CREATE OR REPLACE FUNCTION club.{name}(" + body
 
 
+def check_refund_totals(target, clean, version):
+    """Exercise the reader on the updated temporary fixture, after validating the copier."""
+    import subprocess
+    import sys
+    from check_club_upgrade import snapshot
+    from club_state import installation
+    from inspect_refunds import Totals, inspect_refunds, report
+    from run_local_club import ROOT
+
+    offline(target, clean, b"""BEGIN;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+        DO $pending$
+        DECLARE ord club.payment_order%ROWTYPE; part uuid; value int;
+        BEGIN
+            SELECT * INTO STRICT ord FROM club.payment_order
+                WHERE (tenant,venue,kind,customer,state)=(1,1,'booking','guest','confirmed');
+            FOREACH value IN ARRAY ARRAY[100,200,300] LOOP
+                part := gen_random_uuid();
+                IF (SELECT decision FROM club.reserve_refund(1,1,ord.id,part,value)) IS DISTINCT FROM 'pending'
+                THEN RAISE EXCEPTION 'Missing reservation'; END IF;
+                IF value>100 THEN
+                    PERFORM club.resolve_refund(1,1,ord.id,part,value,ord.provider,ord.environment,ord.merchant,
+                        ord.provider_payment,ord.currency,gen_random_uuid(),CASE value WHEN 200 THEN 'unknown' ELSE 'declined' END);
+                END IF;
+            END LOOP;
+        END $pending$;
+        UPDATE club.payment_order SET returned=1 WHERE (tenant,venue,kind)=(1,1,'seat');
+        INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,provider,payment,version)
+            SELECT s.t,s.v,e.id,e.customer,e.court,false,e.starts,e.ends,e.price,'cancelled',e.provider,e.payment,e.version
+            FROM club.entry e CROSS JOIN (VALUES(1,2),(2,1)) s(t,v)
+            WHERE (e.tenant,e.venue,e.customer,e.payment)=(1,1,'player','paid');
+        INSERT INTO club.payment_order(tenant,venue,id,kind,entry_id,item_id,customer,request_id,revision,amount,provider,held)
+            SELECT s.t,s.v,o.id,o.kind,o.entry_id,o.item_id,o.customer,o.request_id,o.revision,o.amount,o.provider,99
+            FROM club.payment_order o CROSS JOIN (VALUES(1,2),(2,1)) s(t,v)
+            WHERE (o.tenant,o.venue,o.kind,o.customer)=(1,1,'booking','player');
+        INSERT INTO club.refund_part(tenant,venue,order_id,request_id,amount)
+            SELECT tenant,venue,id,request_id,99 FROM club.payment_order WHERE held=99;
+        COMMIT;""")
+    saved = snapshot(target)
+    mixed = Totals(3, 2, 1, 0, 0, 5, 1, 1, 2, 1, 240000, 300, 50001, 189699)
+    require(inspect_refunds(target) == mixed, "Unexpected refund totals or sibling disclosure")
+    command = [sys.executable, "-X", "utf8", ROOT / "scripts/inspect_refunds.py", "--state-dir", target]
+    with installation(target, None, ROOT):
+        busy = subprocess.run(command, capture_output=True, env=clean, timeout=60)
+        require(busy.returncode == 1 and not busy.stdout and busy.stderr.decode().startswith("Сверка не завершена."),
+                "Busy installation must refuse inspection without figures")
+    result = subprocess.run(command, capture_output=True, env=clean, timeout=60, check=True)
+    require(not result.stderr and result.stdout.decode().splitlines() == report(mixed).splitlines(),
+            "Refund command returned extra information")
+    require(snapshot(target) == saved, "Read-only inspection changed the stopped club")
+    offline(target, clean, b"""BEGIN;
+        UPDATE club.refund_event SET amount=amount+1 WHERE (tenant,venue,outcome)=(1,1,'confirmed');
+        UPDATE club.payment_order SET disputed=true WHERE (tenant,venue,customer,kind)=(1,1,'guest','booking');
+        COMMIT;""")
+    require(inspect_refunds(target) == Totals(3, 0, 1, 1, 1, 5, 1, 1, 2, 1, 0, 0, 0, 0),
+            "Included money from unverified orders")
+    require(not list(target.parent.glob(".migo-refunds-*")), "Refund reader left a copy")
+    print(f"Refund reader {version}: 5 parts, 3 independent reasons, 2 sibling sites ignored, original intact.", flush=True)
+
+
 def refund_copy(version):
     from check_cash_copy import RETURNS
     from check_club_upgrade import snapshot
     from check_owner_summary_copy import refuse
     from club_state import reopen
+    from inspect_refunds import Totals, inspect_refunds
     from upgrade_local_club import RefundCopyRefused, upgrade
 
     clean = clean_environment()
@@ -354,6 +415,7 @@ def refund_copy(version):
         source = Path(tmp).resolve() / "previous"
         target = source.parent / "checked"
         prepare_issue_orders(source, clean, version)
+        require(inspect_refunds(source) == Totals(*([0] * 14)), "Purchases alone must not count as returns")
         prior = "\n".join(previous_refund_functions())
         offline(source, clean, ("BEGIN;\n" + prior +
                 "\nDROP FUNCTION club.refund_ledger_ok(int,int,uuid,uuid);\nCOMMIT;").encode("utf-8"))
@@ -386,11 +448,15 @@ def refund_copy(version):
         offline(source, clean, b"GRANT EXECUTE ON FUNCTION club.reserve_refund(int,int,uuid,uuid,bigint) TO club_refund_probe;")
         before = evidence(source, clean, TABLES)
         frozen = snapshot(source)
+        expected = Totals(1, 1, 0, 0, 0, 2, 0, 0, 2, 0, 120000, 0, 50001, 69999)
+        require(inspect_refunds(source) == expected, "Failed to read the old ledger")
         require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
                 "Unexpected refund installation change")
+        require(inspect_refunds(target) == expected, "Refund report changed after upgrade")
         require(attempts(target) == [b"exceeds", b"denied", b"pending"], "Incorrect available amount after copy")
         require(evidence(target, clean, TABLES) == before, "Refund copy changed existing rows")
         refuse(target, flags, failure=RefundCopyRefused)
+        check_refund_totals(target, clean, version)
         require(snapshot(source) == frozen, "Original refund source changed")
         print(f"Refund copy {version}: reproduced drift, exact remainder allowed, {len(before)} tables and source intact.",
               flush=True)
