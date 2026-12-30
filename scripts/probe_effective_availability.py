@@ -1,6 +1,7 @@
 """D5: versioned effective windows и D4 запись на той же PostgreSQL D3 книге, без внешнего транспорта."""
 import argparse
 from copy import deepcopy
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,11 @@ GUARD = "migo_d5_reader_guard"
 LOGIN = ("migo_probe_resolver",WRITER)
 PLACEMENT = "migo_d5_bridge.matches_placement(uuid,uuid,uuid,uuid,uuid)"
 PLACEMENT_SQL = ROOT / "infra/stand/d5-typed-placement.sql"
+PRICE = "migo_d5_availability.service_price"
+PRICE_COLUMNS = "tenant_id venue_id principal_id booking_id snapshot_id checksum payload"
+PRICE_SQL = ROOT / "infra/stand/d5-service-price.sql"
+STORED_PRICE = "D5 stored price: full original document matched, wrong edition, club and revoked session denied."
+RESTORED_PRICE = "D5 restored price: original 1100, two rates, exact scope and intent, read only."
 CONFIRM_PRICE_RESULT = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
 HISTORY_RESULT = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 TARIFF_RESULT = "D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged."
@@ -65,6 +71,15 @@ def install_placement(db):
               RESET ROLE; ALTER FUNCTION {PLACEMENT} OWNER TO {GUARD};
               GRANT EXECUTE ON FUNCTION {PLACEMENT} TO {WRITER}; COMMIT;
               """)
+
+
+def install_prices(db, base):
+    require(restored_read_enabled(), "D5 prices require the disposable Stand workflow.")
+    contract = deepcopy(base)
+    for privilege in ("select", "insert"):
+        contract["writerOverlay"].setdefault(privilege, {})[PRICE] = PRICE_COLUMNS
+    bootstrap(db, "D5 original price on the receipt", "BEGIN;\n" + PRICE_SQL.read_text(encoding="utf-8") + "\nCOMMIT;")
+    return contract
 
 
 def migrate(db,dotnet,*,reject=False):
@@ -141,12 +156,13 @@ def run(db,dotnet,contract,d4):
                    and len(line)<=230),"без безопасного сообщения")
         results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT, HISTORY_RESULT,
-                   CONFIRM_PRICE_RESULT, DECISIONS)
+                   CONFIRM_PRICE_RESULT, STORED_PRICE, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and all(lines.count(marker) == 1 for marker in results)
                 and sum(line.startswith("D5 selection:") for line in lines) == 1
                 and sum(line.startswith("D5 priced confirmation:") for line in lines) == 1
                 and sum(line.startswith("D5 price history:") for line in lines) == 1
+                and sum(line.startswith("D5 stored price:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff:") for line in lines) == 1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
@@ -181,6 +197,7 @@ RECOVERY_TABLES = {
     "migo_d5_availability.publication": 22,
     "migo_d5_availability.resource_scope": 43,
     "migo_d5_availability.effective_window": 333,
+    PRICE: 1,
     HISTORY: 1,
 }
 
@@ -213,6 +230,17 @@ def verify_recovery(data, expected=None):
     require({(row.get("tenant_id"), row.get("venue_id"), row.get("command_key"))
              for row in data["migo_d4_confirm.receipt"]} == keys, "D5: wrong receipt scope or intent.")
     confirm_effects.verify_pairs(data)
+    price, = data[PRICE]
+    original, = [r for r in data["migo_d4_confirm.receipt"]
+                 if r["tenant_id"] == uid(1, 1) and r["command_key"] == "fixture-d5-confirmed"]
+    payload = price.get("payload")
+    require(set(price) == set(PRICE_COLUMNS.split())
+            and all(price[k] == original.get(k) for k in (*confirm_effects.IDENTITY, "principal_id"))
+            and price["principal_id"] == uid(3, 6)
+            and isinstance(payload, str) and 0 < len(payload.encode("utf-8")) <= 65536
+            and price["checksum"] == sha256(("service-price:v1\nfixture-d5-confirmed\n" + payload)
+                                            .encode("utf-8")).hexdigest().upper(),
+            "D5: stored price detached from its receipt or original document.")
     if expected is not None:
         require(json.dumps(data, sort_keys=True) == json.dumps(expected, sort_keys=True),
                 "D5: restored or original values changed.")
@@ -248,7 +276,7 @@ def read_restored(db, dotnet):
         got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
                              cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                              text=True, capture_output=True, timeout=20)
-        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS] and not got.stderr,
+        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, RESTORED_PRICE] and not got.stderr,
                 "D5: restored availability not confirmed.")
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
@@ -272,7 +300,8 @@ def restore_availability(source, contract, d4, *, dotnet=None):
 
     if dotnet and restored_read_enabled():
         confirmation.restore_closed(source, roles, d2, inspect, read_copy=lambda target: read_restored(target, dotnet))
-        result = "34 advisory decisions repeated in a new read-only process. Both logins closed, 22 tables unchanged."
+        result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} "
+                  f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
     else:
         confirmation.restore_closed(source, roles, d2, inspect)
         result = "No application login on the restored PG18."
@@ -358,6 +387,11 @@ def main():
                 confirm_effects.install(db)
                 require(manifest_matches(db,json.loads(D2_CONTRACT.read_text(encoding="utf-8")))
                         and effective(db,contract,d4), "D4 recorder changed D2 or D5 grants.")
+                contract = install_prices(db, contract)
+                require(effective(db, contract, d4) and manifest_matches(db, json.loads(D2_CONTRACT.read_text(encoding="utf-8")))
+                        and not effective(db, contract, d4, drift=f"REVOKE INSERT (payload) ON {PRICE} FROM {WRITER};")
+                        and not effective(db, contract, d4, drift=f"REVOKE SELECT (checksum) ON {PRICE} FROM {WRITER};")
+                        and effective(db, contract, d4), "Unexpected D5 price permissions.")
                 run(db,args.dotnet,contract,d4)
                 confirm_effects.check_recorder(db)
                 confirm_effects.check_source(db, with_availability=True)

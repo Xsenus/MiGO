@@ -67,8 +67,21 @@ SELECT jsonb_build_object('guards',
                                      timestamp '2044-01-16' AT TIME ZONE v.timezone_name,'[)'))
          FROM migo_d5_availability.edition e JOIN migo_catalog.venue v
            ON (e.tenant_id,e.venue_id)=(v.tenant_id,v.id) CROSS JOIN ids i)
-    AND (SELECT count(*)=10 AND bool_and(relrowsecurity AND relforcerowsecurity AND relowner='migo_owner'::regrole)
+    AND (SELECT count(*)=11 AND bool_and(relrowsecurity AND relforcerowsecurity AND relowner='migo_owner'::regrole)
          FROM guarded)
+    AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='migo_d5_availability.service_price'::regclass
+                AND conname='d5_price_receipt' AND convalidated AND contype='f'
+                AND confrelid='migo_d4_confirm.receipt'::regclass)
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='migo_d5_availability.service_price'::regclass
+                AND tgname='d5_price_immutable' AND tgenabled='O' AND tgtype=27 AND tgqual IS NULL
+                AND tgfoid='migo_booking.reject_existing_change()'::regprocedure)
+    AND (SELECT count(*)=2 AND bool_and(polroles=ARRAY['migo_d4_writer'::regrole::oid] AND
+                  ((polname='d5_price_read' AND polcmd='r' AND polqual IS NOT NULL)
+                   OR (polname='d5_price_append' AND polcmd='a' AND polwithcheck IS NOT NULL)))
+         FROM pg_policy WHERE polrelid='migo_d5_availability.service_price'::regclass)
+    AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname LIKE 'migo_%'
+        AND rolname NOT IN ('migo_bootstrap','migo_d4_writer','migo_owner')
+        AND has_any_column_privilege(oid,'migo_d5_availability.service_price','SELECT,INSERT,UPDATE,REFERENCES'))
     AND NOT EXISTS (SELECT FROM pg_trigger t JOIN guarded g ON g.oid=t.tgrelid WHERE t.tgenabled NOT IN ('O','A'))
     AND (SELECT count(DISTINCT t.tgrelid)=4 FROM pg_trigger t JOIN guarded g ON g.oid=t.tgrelid
          WHERE g.relnamespace='migo_d5_availability'::regnamespace AND t.tgname='d5_immutable'

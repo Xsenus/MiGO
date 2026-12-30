@@ -1,5 +1,6 @@
 """Cold-copy acceptance criteria for the closed synthetic D4 stand."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 from unittest import TestCase
@@ -278,13 +279,15 @@ class PriceSelectionEvidenceTest(TestCase):
 
     priced = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
 
-    def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,)):
+    stored = "D5 stored price: full original document matched, wrong edition, club and revoked session denied."
+
+    def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,)):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
-            *tariff, *history, *priced, d5.DECISIONS, "ignored fixture detail",
+            *tariff, *history, *priced, *stored, d5.DECISIONS, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -306,7 +309,14 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.tariff), 1)
         self.assertEqual(logged.count(self.history), 1)
         self.assertEqual(logged.count(self.priced), 1)
+        self.assertEqual(logged.count(self.stored), 1)
         self.assertNotIn("ignored fixture detail", logged)
+
+    def test_staged_history_cannot_substitute_for_storage(self):
+        for case in ((), (self.stored + " changed",), (self.stored, self.stored),
+                     (self.stored, "D5 stored price: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, stored=case)
 
     def test_priced_confirmation_requires_one_exact_result(self):
         for case in ((), (self.priced + " changed",), (self.priced, self.priced),
@@ -358,6 +368,24 @@ class TypedPlacementTest(TestCase):
                     d5.install_placement(object())
                 sql.assert_not_called()
 
+    def test_price_overlay_only_on_the_approved_stand(self):
+        contract = d5.typed_contract(self.base)
+        expected = deepcopy(contract)
+        fields = "tenant_id venue_id principal_id booking_id snapshot_id checksum payload"
+        for privilege in ("select", "insert"):
+            expected["writerOverlay"].setdefault(privilege, {})["migo_d5_availability.service_price"] = fields
+        with patch.object(d5, "bootstrap") as sql:
+            for key in ("GITHUB_ACTIONS", "GITHUB_WORKFLOW", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME"):
+                with patch.dict(d5.os.environ, {key: ""}), self.assertRaises(RuntimeError):
+                    d5.install_prices(object(), contract)
+            sql.assert_not_called()
+            self.assertEqual(d5.install_prices(object(), contract), expected)
+            sql.assert_called_once()
+            ddl = " ".join(sql.call_args.args[2].lower().split())
+            for forbidden in ("create role", "alter role", "grant connect", "grant update", "grant delete"):
+                self.assertNotIn(forbidden, ddl)
+        self.assertEqual(contract, d5.typed_contract(self.base))
+
     def test_only_the_two_existing_roles_participate(self):
         with patch.object(d5, "bootstrap") as sql:
             d5.install_placement(object())
@@ -379,7 +407,8 @@ class RestoredAvailabilityReadTest(TestCase):
         }))
         self.db = SimpleNamespace(socket="fixture-socket", env={})
         self.run = self.enterContext(patch.object(d5.subprocess, "run",
-            return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n",
+            return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
+                                         "D5 restored price: original 1100, two rates, exact scope and intent, read only.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -445,6 +474,8 @@ class RestoredAvailabilityReadTest(TestCase):
 
     def test_reject_partial_or_noisy_proof_with_finally_cleanup(self):
         for field, value in (("returncode", 2), ("stdout", ""), ("stderr", "private diagnostics"),
+                             ("stdout", d5.DECISIONS + "\n"), ("stdout", d5.RESTORED_PRICE + "\n"),
+                             ("stdout", f"{d5.DECISIONS}\n{d5.RESTORED_PRICE}\n{d5.RESTORED_PRICE}\n"),
                              ("stdout", "D5 advisory: 26 exact decisions on one clean backend.\n")):
             with self.subTest(field=field), patch.object(self.run.return_value, field, value):
                 with self.assertRaises(RuntimeError) as error:
@@ -474,13 +505,25 @@ class AvailabilityRecoveryTest(TestCase):
             for i in range(4)
         ]
         self.data["migo_d4_confirm.receipt"] = [
-            {**row, "operation": "confirm_booking", "command_key": key} for row, key in zip(rows, (
+            {**row, "operation": "confirm_booking", "principal_id": uid(3, 6), "command_key": key} for row, key in zip(rows, (
                 "fixture-d5-confirmed", "fixture-d5-pause", "fixture-d5-confirmed", "fixture-d5-hold-companion"
             ), strict=True)
         ]
+        payload = '{"total":1100}'
+        checksum = sha256(b'service-price:v1\nfixture-d5-confirmed\n{"total":1100}').hexdigest().upper()
+        self.data[d5.PRICE] = [dict(rows[0], principal_id=uid(3, 6), checksum=checksum, payload=payload)]
         for table in (d4.confirm_effects.AUDIT, d4.confirm_effects.OUTBOX):
             self.data[table] = [{**row, "recorded_at": "2042-01-01T10:00:00+00:00",
                                  "event_kind": "booking.confirmed", "event_version": 1} for row in rows]
+
+    def test_price_is_bound_to_exact_receipt_and_source_text(self):
+        for field, value in (("principal_id", uid(3, 7)), ("venue_id", uid(2, 2)), ("tenant_id", uid(1, 2)),
+                             ("snapshot_id", uid(5, 2)), ("booking_id", uid(4, 1)), ("payload", '{"total": 1100}'),
+                             ("checksum", "F" * 64), ("payload", None), ("extra", True)):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                data = deepcopy(self.data)
+                data[d5.PRICE][0][field] = value
+                d5.verify_recovery(data)
 
     def test_exact_snapshot_and_closed_observer(self):
         with patch.object(d5, "bootstrap", return_value=json.dumps(self.data)) as sql:
