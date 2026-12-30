@@ -13,7 +13,7 @@ from run_local_club import ROOT
 class NoticeHistoryTests(unittest.TestCase):
     def test_waiting_jobs_are_separate_from_last_attempts(self):
         response = (b'migo_notice_counts = "0|"\n'
-                    b'migo_notice_waiting = "30|6|1,2,3"\n'
+                    b'migo_notice_waiting = "30|6|1,2,3|0"\n'
                     b'migo_notice_review = "0|0,0,0"\n'
                     b'migo_notice_complete = "ok"')
         snapshot = history.parse_snapshot(response, 30)
@@ -32,9 +32,29 @@ class NoticeHistoryTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 history.parse_snapshot(bad, 30)
 
+    def test_final_lease_threshold_is_a_subset_not_another_pending_delivery(self):
+        response = (b'migo_notice_counts = "5|elapsed:absent:1,elapsed:unknown:2,active:absent:1,dead:confirmed:1"\n'
+                    b'migo_notice_waiting = "60|2|0,1,1|1"\n'
+                    b'migo_notice_review = "legacy"\n'
+                    b'migo_notice_complete = "ok"')
+        data = history.parse_snapshot(response, 60)
+        self.assertEqual(data.final_overdue, 1)
+        self.assertEqual(data.waiting, (0, 1, 1))
+        lines = history.report(data).splitlines()
+        self.assertIn("Истекла последняя аренда — 3", lines)
+        self.assertIn("  Из них ждут передачи в разбор не менее 60 мин — 1", lines)
+        self.assertIn("Ожидают обработки не менее 60 мин — 2", lines)
+        for invalid in (b"60|2|0,1,1", b"60|2|0,1,1|-1", b"60|2|0,1,1|4", b"60|2|0,1,1|1|1"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                history.parse_snapshot(response.replace(b"60|2|0,1,1|1", invalid), 60)
+        all_ages = response.replace(b"60|2|0,1,1|1", b"0|2|0,1,1|3")
+        self.assertEqual(history.parse_snapshot(all_ages, 0).final_overdue, 3)
+        with self.assertRaises(ValueError):
+            history.parse_snapshot(response.replace(b"60|2|", b"0|2|"), 0)
+
     def test_recoveries_are_an_overlay_on_matching_exhausted_messages(self):
         response = (b'migo_notice_counts = "5|dead:unrouted:2,dead:absent:1,dead:different:1,elapsed:confirmed:1"\n'
-                    b'migo_notice_waiting = "0|0|0,0,0"\n'
+                    b'migo_notice_waiting = "0|0|0,0,0|1"\n'
                     b'migo_notice_review = "3|1,1,1"\n'
                     b'migo_notice_complete = "ok"')
         summary = history.report(history.parse_snapshot(response, 0))
@@ -86,7 +106,7 @@ class NoticeHistoryTests(unittest.TestCase):
         db = Path("example/data")
         with patch.object(subprocess, "run") as process:
             process.return_value.stdout = (b'migo_notice_counts = "0|"\n'
-                                           b'migo_notice_waiting = "10|0|0,0,0"\n'
+                                           b'migo_notice_waiting = "10|0|0,0,0|0"\n'
                                            b'migo_notice_review = "legacy"\nmigo_notice_complete = "ok"')
             self.assertEqual(history.inspect_copy(db, state, {}, 10), history.Snapshot({}, (0, 0, 0), 10))
         args, kwargs = process.call_args

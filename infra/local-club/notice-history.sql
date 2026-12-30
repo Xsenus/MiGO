@@ -48,15 +48,16 @@ SELECT (SELECT count(*) FROM candidates)::text || '|' ||
        coalesce(string_agg(phase||':'||result||':'||n,',' ORDER BY phase,result),'') AS migo_notice_counts
 FROM groups;
 
--- Match NoticeQueue.Claim's due window, measured from the end of backoff
--- or lease, not from enqueue time. The fourth claim is covered above.
-SELECT @waiting_minutes@::text || '|' || count(*) || '|' ||
+-- Match both NoticeQueue.ReadDelays predicates using the same cutoff.
+-- The final lease is a subset of 'elapsed' above, never a pending delivery.
+SELECT @waiting_minutes@::text || '|' || count(*) FILTER (WHERE attempts<4) || '|' ||
        count(*) FILTER (WHERE state='ready' AND attempts=0) || ',' ||
        count(*) FILTER (WHERE state='ready' AND attempts>0) || ',' ||
-       count(*) FILTER (WHERE state='leased') AS migo_notice_waiting
+       count(*) FILTER (WHERE state='leased' AND attempts<4) || '|' ||
+       count(*) FILTER (WHERE state='leased' AND attempts=4) AS migo_notice_waiting
 FROM club.outbox
 WHERE tenant=1 AND venue=1 AND state IN ('ready','leased')
-  AND attempts<4 AND (state<>'leased' OR attempts>0)
+  AND ((state='ready' AND attempts<4) OR (state='leased' AND attempts BETWEEN 1 AND 4))
   AND available_at<=transaction_timestamp()-make_interval(mins=>@waiting_minutes@);
 
 -- Manual inbox recovery deliberately does not change outbox state or prove

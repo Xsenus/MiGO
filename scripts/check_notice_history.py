@@ -66,6 +66,9 @@ FROM (VALUES
     (1,1,25,'player','ready',1,24),
     (1,1,26,'player','leased',3,24),
     (1,1,27,'player','leased',0,-48),
+    (1,1,28,'player','leased',4,-48),
+    (1,2,28,'player','leased',4,-48),
+    (2,1,28,'guest','leased',4,-48),
     (1,2,21,'player','ready',0,-48),
     (2,1,21,'guest','leased',1,-48)
 ) AS x(t,v,n,recipient,state,attempts,offset_hours);
@@ -82,6 +85,7 @@ EXPECTED = {
     ("dead", "sequence"): 2,
     ("dead", "first_failed"): 1,
     ("elapsed", "unrouted"): 1,
+    ("elapsed", "absent"): 1,
     ("active", "unrouted"): 1,
     ("inconsistent", "unrouted"): 2,
     ("inconsistent", "absent"): 1,
@@ -95,7 +99,8 @@ def command(folder, clean, *, success, minutes=0):
         capture_output=True, env=clean, timeout=60)
     if success:
         require(result.returncode == 0 and not result.stderr, "Maintenance command failed")
-        expected = Snapshot(EXPECTED, (1, 1, 1) if minutes else (2, 1, 2), minutes, Recovery(0, 0, 0))
+        expected = Snapshot(EXPECTED, (1, 1, 1) if minutes else (2, 1, 2), minutes, Recovery(0, 0, 0),
+                            final_overdue=1 if minutes else 2)
         require(result.stdout.decode().splitlines() == report(expected).splitlines(), "Unexpected CLI result")
     else:
         require(result.returncode == 1 and not result.stdout and
@@ -115,8 +120,11 @@ def check(version):
                 "New club must have an empty history")
         offline(folder, clean, FIXTURE)
         before = snapshot(folder)
-        require(inspect_history(folder) == Snapshot(EXPECTED, (2, 1, 2), recovery=Recovery(0, 0, 0)),
+        require(inspect_history(folder) == Snapshot(EXPECTED, (2, 1, 2), recovery=Recovery(0, 0, 0), final_overdue=2),
                 "Unexpected counts or sibling data")
+        require(inspect_history(folder, 72 * 60) ==
+                Snapshot(EXPECTED, (0, 0, 0), 72 * 60, Recovery(0, 0, 0), final_overdue=0),
+                "Creation time or unrelated expired lease affected the threshold")
         command(folder, clean, success=True)
         command(folder, clean, success=True, minutes=1440)
         marker = folder / "state.json"
@@ -129,7 +137,8 @@ def check(version):
             marker.write_bytes(original)
         require(snapshot(folder) == before, "Source files changed")
         require(not list(folder.parent.glob(".migo-notices-*")), "Unexpected remaining copy")
-        print(f"Notice history: format {version}, 19 final or abnormal, 5 due, 3 due for a day, two clubs and a branch, "
+        print(f"Notice history: format {version}, 20 final or abnormal, 5 due, 3 due for a day, "
+              "2 expired final leases, 1 overdue for a day, 0 for three days, two clubs and a branch, "
               "invalid sequences, leases, busy and wrong source denied, original files unchanged.", flush=True)
 
 

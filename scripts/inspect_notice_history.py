@@ -58,18 +58,22 @@ class Snapshot(NamedTuple):
     waiting: tuple[int, int, int]
     minutes: int = 0
     recovery: Recovery | None = None
+    final_overdue: int = 0
 
 
 def parse_snapshot(output, minutes):
     counts = parse_counts(output)
-    match = re.search(rb'migo_notice_waiting = "(\d+)\|(\d+)\|(\d+),(\d+),(\d+)"', output)
+    match = re.search(rb'migo_notice_waiting = "(\d+)\|(\d+)\|(\d+),(\d+),(\d+)\|(\d+)"', output)
     if (not match or output.count(b'migo_notice_waiting = ') != 1
             or match.start() < output.index(b'migo_notice_counts = ')
             or match.end() > output.index(b'migo_notice_complete = "ok"')):
         raise ValueError("Missing or repeated waiting totals")
-    threshold, total, first, retry, expired = map(int, match.groups())
+    threshold, total, first, retry, expired, final_overdue = map(int, match.groups())
     if threshold != minutes or total != first + retry + expired:
         raise ValueError("Inconsistent waiting totals")
+    elapsed = sum(n for (phase, _), n in counts.items() if phase == "elapsed")
+    if final_overdue > elapsed or (minutes == 0 and final_overdue != elapsed):
+        raise ValueError("Inconsistent final lease totals")
     review = re.search(rb'migo_notice_review = "(legacy|(\d+)\|(\d+),(\d+),(\d+))"', output)
     if (not review or output.count(b'migo_notice_review = ') != 1 or review.start() < match.end()
             or review.end() > output.index(b'migo_notice_complete = "ok"')):
@@ -82,7 +86,7 @@ def parse_snapshot(output, minutes):
         if recorded != owner + admin + disputed or owner + admin > matching:
             raise ValueError("Inconsistent recovery totals")
         recovery = Recovery(owner, admin, disputed)
-    return Snapshot(counts, (first, retry, expired), minutes, recovery)
+    return Snapshot(counts, (first, retry, expired), minutes, recovery, final_overdue)
 
 
 def waiting_minutes(value):
@@ -104,12 +108,14 @@ def inspect_history(source, minutes=0):
 
 
 def report(snapshot):
-    counts, waiting, minutes, recovery = snapshot
+    counts, waiting, minutes, recovery, final_overdue = snapshot
     lines = ["Уведомления учебного клуба · основная площадка",
              f"Заданий с ошибкой или на последней попытке — {sum(counts.values())}"]
     for phase, label in PHASES.items():
         total = sum(n for (key, _), n in counts.items() if key == phase)
         lines.append(f"{label} — {total}")
+        if phase == "elapsed" and minutes:
+            lines.append(f"  Из них ждут передачи в разбор не менее {minutes} мин — {final_overdue}")
         for result, description in RESULTS.items():
             if (phase, result) in counts:
                 lines.append(f"  {description} — {counts[phase, result]}")
@@ -136,7 +142,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--state-dir", required=True, type=Path, help="Trusted, stopped LocalClub 3 or 5")
     parser.add_argument("--waiting-minutes", type=waiting_minutes, default=0,
-                        help="Minimum minutes since a job became due (default: all due jobs)")
+                        help="Minimum minutes since delivery became due or the final lease expired (default: all)")
     args = parser.parse_args()
     try:
         snapshot = inspect_history(args.state_dir, args.waiting_minutes)
