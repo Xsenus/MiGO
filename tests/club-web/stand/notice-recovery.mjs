@@ -1,0 +1,88 @@
+// Run only through scripts/check_notice_web.py.
+import assert from "node:assert/strict";
+import { button, exercise, focused, loseReply, press } from "./club.mjs";
+
+await exercise(async ({ owner, admin, origin, step, signIn }) => {
+  const selector = 'section[aria-label="Разбор уведомлений"]';
+  const desk = await signIn(owner, 1440, "Уведомления", "/club/channels", selector);
+  const staff = await signIn(admin, 320, "Уведомления", "/club/channels", selector);
+  const policy = desk.locator(selector), review = staff.locator(selector);
+  const restore = "Восстановить в ящике";
+  const path = origin + "/club/channels/notice";
+  async function preview(screen, party) {
+    const rows = screen.getByRole("listitem");
+    assert.equal(await rows.getByRole("button").count(), 1);
+    await rows.filter({ hasText: party }).getByRole("button").press("Enter");
+    await focused(screen.getByText(/Ящик проверен/));
+    assert.equal(await button(screen, restore).count(), 1);
+  }
+
+  step("owner-only inbox and explicit grant");
+  await press(review, "Разбор уведомлений");
+  await focused(review.getByText(/только владелец/));
+  assert.equal(await review.getByRole("listitem").count(), 0);
+  await press(policy, "Разбор уведомлений");
+  await focused(policy.getByText(/Задания после четырёх попыток/));
+  const allow = policy.getByRole("checkbox");
+  assert.equal(await allow.isChecked(), false);
+  await allow.check();
+  await press(policy, "Разрешить доступ");
+  await focused(policy.getByText(/Доступ администраторам открыт/));
+  await press(review, "Обновить список");
+  await focused(review.getByText(/часть 1$/));
+  assert.equal(await review.getByRole("checkbox").count(), 0);
+  assert.equal(await review.getByRole("listitem").count(), 10);
+  for (const reason of ["Доступ получателя закрыт", "Срок предложения истёк",
+    "Содержимое отличается. Нужна сверка"]) {
+    assert.equal(await review.getByText(reason, { exact: true }).count(), 1);
+  }
+  assert.equal(await review.getByRole("listitem").getByRole("button").count(), 1);
+
+  step("second page and acknowledgement loss");
+  await press(review, "Следующая часть");
+  await focused(review.getByText(/часть 2$/));
+  assert.equal(await review.getByRole("listitem").count(), 2);
+  await preview(review, "Игрок");
+  const once = await loseReply(staff, path, "retry", response =>
+    response.items.length === 1 && response.items[0].status === "repeated" && response.items[0].own);
+  await press(review, restore);
+  await focused(review.getByText(/Не удалось подтвердить восстановление/));
+  once();
+  assert.equal(await button(review, restore).count(), 0);
+  await press(review, "Проверить результат");
+  await focused(review.getByText(/В ящике есть восстановленное сообщение/));
+  await review.getByText(/Администратор \(вы\)/).waitFor();
+  await press(review, "Вернуться к списку");
+  await focused(review.getByText(/часть 2$/));
+  assert.equal(await review.getByRole("listitem").getByRole("button").count(), 0);
+  once();
+  await staff.unroute(path);
+
+  step("admin preview revoked before restore");
+  await press(review, "Предыдущая часть");
+  await focused(review.getByText(/часть 1$/));
+  await preview(review, "Администраторы");
+  await allow.uncheck();
+  await press(policy, "Отозвать доступ");
+  await focused(policy.getByText(/Доступ оставлен владельцу/));
+  const [denial] = await Promise.all([
+    staff.waitForResponse(r => r.url() === path && r.request().postDataJSON().action === "retry"),
+    press(review, restore),
+  ]);
+  assert.equal(denial.status(), 403);
+  await focused(review.getByText(/Доступ изменился/));
+  assert.equal(await button(review, restore).count(), 0);
+  await press(review, "Загрузить заново");
+  await focused(review.getByText(/только владелец/));
+  assert.equal(await review.getByRole("listitem").count(), 0);
+
+  step("owner recovers the remaining message");
+  await preview(policy, "Администраторы");
+  await press(policy, restore);
+  await focused(policy.getByText(/В ящике есть восстановленное сообщение/));
+  await policy.getByText(/Владелец \(вы\)/).waitFor();
+  await press(policy, "Вернуться к списку");
+  await focused(policy.getByText(/часть 1$/));
+  assert.equal(await policy.getByRole("listitem").getByRole("button").count(), 0);
+  console.log("D2 browser notices: 12 jobs, second page restored once, revoked retry refused, owner recovered one.");
+});

@@ -29,14 +29,14 @@
 
 В [запуске c6c1e16](https://github.com/Xsenus/MiGO/actions/runs/52651840897/job/162938735614) подготовка окружения и сборка заняли около 71 секунды. Основной сценарий прошёл за 446 секунд, сверка платежей за 91 секунду. Задание остановилось при проверке Open Play по общему лимиту 12 минут. Для сравнения в [предыдущем запуске](https://github.com/Xsenus/MiGO/actions/runs/52648455113) на тех же этапах прошло около 45, 363 и 59 секунд. Это наблюдения отдельных запусков.
 
-В [Stand](../.github/workflows/stand.yml) основной сценарий и семь самостоятельных команд работают на разных временных машинах Ubuntu 24.04. Обе группы получают одинаковые версии SDK и PostgreSQL, подготавливают свои сборки и используют отдельные временные каталоги. Для каждой группы действует прежний лимит 12 минут. Если обязательное задание прервано, пропущено или не прошло, итоговый статус `product-stand` не проходит. Обязательны все три задания, включая `services-and-storage`.
+В [Stand](../.github/workflows/stand.yml) основной сценарий и восемь самостоятельных команд работают на разных временных машинах Ubuntu 24.04. Обе группы получают одинаковые версии SDK и PostgreSQL, подготавливают свои сборки и используют отдельные временные каталоги. Для каждой группы действует прежний лимит 12 минут. Если обязательное задание прервано, пропущено или не прошло, итоговый статус `product-stand` не проходит. Обязательны все три задания, включая `services-and-storage`.
 
 После сборки Release и добавления PostgreSQL 18 в PATH для воспроизведения запустите команды из корня проекта в соответствующей группе.
 
 | Задание | Команды |
 |---|---|
 | `local-club` | `python scripts/run_local_club.py --check` |
-| `club-reports-and-queues` | `python scripts/check_club_discrepancies.py`, `python scripts/check_cash_receipts.py`, `python scripts/check_staff_history.py`, `python scripts/check_coach_statement.py`, `python scripts/check_notice_history.py`, `python scripts/check_play_queues.py`, [сквозная проверка в Chrome](LOCAL_CLUB.md#проверка-решений-в-браузере) через `python -B scripts/check_decision_web.py` |
+| `club-reports-and-queues` | `python scripts/check_club_discrepancies.py`, `python scripts/check_cash_receipts.py`, `python scripts/check_staff_history.py`, `python scripts/check_coach_statement.py`, `python scripts/check_notice_history.py`, `python scripts/check_play_queues.py`, [сквозная проверка в Chrome](LOCAL_CLUB.md#проверка-решений-в-браузере) через `python -B scripts/check_decision_web.py`, [проверка восстановления уведомлений](LOCAL_CLUB.md#проверка-восстановления-в-браузере) через `python -B scripts/check_notice_web.py` |
 
 При сверке результатов смотрите журнал обеих групп. Первая содержит проверку последней доставки в ящик. Вторая проверяет [сверку старых уведомлений](LOCAL_CLUB.md#сверка-старых-уведомлений), очереди на корт и место, отмены и возвраты. Изменения в проверках поиска причин и переноса сводки владельца теперь тоже запускают Stand.
 

@@ -133,6 +133,25 @@ def check(version):
               "invalid sequences, leases, busy and wrong source denied, original files unchanged.", flush=True)
 
 
+def seed_review(folder, clean):
+    """Exhausted jobs in two clubs and two venues of a fresh test installation only."""
+    offline(folder, clean, b"""BEGIN;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+        UPDATE club.access SET archived=true WHERE tenant=1 AND venue=1 AND actor='guest';
+        INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created,expires,state,attempts)
+        SELECT t,v,('20000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,
+            CASE n WHEN 5 THEN 'guest' WHEN 6 THEN 'admin' ELSE 'player' END,
+            CASE n WHEN 4 THEN 'seat_offer' ELSE 'book' END,
+            now()+make_interval(hours=>n),1,now()-interval '2 hours',
+            CASE WHEN n=4 THEN now()-interval '1 minute' END,'dead',CASE n WHEN 13 THEN 3 ELSE 4 END
+        FROM generate_series(1,13) n CROSS JOIN (VALUES(1,1),(1,2),(2,1)) sites(t,v);
+        INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
+        SELECT tenant,venue,id,recipient,kind,starts,CASE WHEN right(id::text,2)='03' THEN 2 ELSE court END,
+               created,expires FROM club.outbox WHERE tenant=1 AND venue=1
+               AND right(id::text,2) IN ('02','03','07','08','09','10','11','12');
+        COMMIT;""")
+
+
 def check_review(version, *, previous=False):
     from concurrent.futures import ThreadPoolExecutor
     from check_club_staff import staff_client
@@ -149,21 +168,7 @@ def check_review(version, *, previous=False):
         folder = Path(tmp).resolve() / "source"
         run(folder, clean, lambda *_: None, version=version)
         codes = credentials(folder.with_suffix(".txt"))
-        offline(folder, clean, b"""BEGIN;
-            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
-            UPDATE club.access SET archived=true WHERE tenant=1 AND venue=1 AND actor='guest';
-            INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created,expires,state,attempts)
-            SELECT t,v,('20000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,
-                CASE n WHEN 5 THEN 'guest' WHEN 6 THEN 'admin' ELSE 'player' END,
-                CASE n WHEN 4 THEN 'seat_offer' ELSE 'book' END,
-                now()+make_interval(hours=>n),1,now()-interval '2 hours',
-                CASE WHEN n=4 THEN now()-interval '1 minute' END,'dead',CASE n WHEN 13 THEN 3 ELSE 4 END
-            FROM generate_series(1,13) n CROSS JOIN (VALUES(1,1),(1,2),(2,1)) sites(t,v);
-            INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
-            SELECT tenant,venue,id,recipient,kind,starts,CASE WHEN right(id::text,2)='03' THEN 2 ELSE court END,
-                   created,expires FROM club.outbox WHERE tenant=1 AND venue=1
-                   AND right(id::text,2) IN ('02','03','07','08','09','10','11','12');
-            COMMIT;""")
+        seed_review(folder, clean)
         if previous:
             # Only the new, synthetic installation built inside this temporary directory
             # can enter here. Reconstruct the prior schema before exercising the real copier.
