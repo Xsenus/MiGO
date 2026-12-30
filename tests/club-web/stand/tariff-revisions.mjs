@@ -10,7 +10,9 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, days }) =>
   const edit = page => page.getByRole("form", { name: "Изменить цену" });
   const add = page => page.locator("form").filter({ has: page.getByRole("heading", { name: "Новый тариф" }) });
   const field = (root, name) => root.locator("[name=" + name + "]");
-  const message = (page, text) => page.getByRole("status").getByText(text).waitFor();
+  // The text appears before the next animation frame moves focus. Let that
+  // move finish before sending Enter to another control on this page.
+  const message = (page, text) => focused(page.getByRole("status").filter({ hasText: text }));
   const version = (page, n) => page.getByText(new RegExp("Время клуба · Версия " + n + "$")).waitFor();
   const amounts = async (form, price, coach) => {
     await field(form, "amount").fill(price);
@@ -133,25 +135,30 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, days }) =>
   assert.match(await draft.innerText(), /1\s?700\s?₽\/ч.*400\s?₽/);
   assert.deepEqual(writes, [["reprice", 4]]);
 
-  step("reviewed future price and authorship");
+  step("resume the reviewed draft and focus its date");
   await press(draft, "Продолжить правку");
   await focused(field(draft, "since"));
   await intact();
+  step("save the reviewed future price and focus the result");
   await press(draft, "Сохранить цену");
   await message(staff, "Цена изменена · версия 6");
   assert.deepEqual(writes, [["reprice", 4], ["reprice", 5]]);
   assert.equal(await draft.count(), 0);
   assert.equal(await field(add(staff), "amount").inputValue(), "9999,99");
-  step("history shows both authors, price pairs and effective dates");
+  step("open tariff history from the keyboard");
   await staff.locator("summary").press("Enter");
+  await staff.locator("details[open] ol").waitFor();
   const history = staff.locator("details ol > li");
   const stamp = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const display = iso => normalize(stamp.format(new Date(iso)));
   async function revision(index, author, before, after, since) {
+    step(index === 0 ? "administrator history at revision six" : "owner history at revision five");
     const item = history.nth(index);
     await item.getByText(author).waitFor();
-    assert.deepEqual((await item.locator("p").allInnerTexts()).map(normalize), [
-      "Цена изменена", "Было " + before,
+    const lines = (await item.locator("p").allInnerTexts()).map(normalize);
+    assert.deepEqual(lines.slice(0, 2), ["Цена изменена", "Было " + before]);
+    step(index === 0 ? "administrator revised rates and dates" : "owner revised rates and dates");
+    assert.deepEqual(lines.slice(2), [
       "Корт 1 · 09:00–17:00 · " + after + " " + display(since) + " — " + display(last) + " · Каждый день",
     ]);
   }
