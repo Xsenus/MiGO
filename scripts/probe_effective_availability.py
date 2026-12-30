@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess
@@ -139,6 +140,9 @@ def install_bridge(db,contract):
               """)
 
 
+RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
+
+
 def run(db,dotnet,contract,d4):
     roles = quoted_roles(LOGIN)
     passwords=[secrets.token_hex(24) for _ in LOGIN]
@@ -150,6 +154,7 @@ def run(db,dotnet,contract,d4):
                            cwd=ROOT,env=db.env,input="\n".join([*passwords,db.owner_password])+"\n",
                            text=True,capture_output=True,timeout=28)
         lines = got.stdout.splitlines()
+        evidence = [line for line in lines if line.startswith("D5 receipt evidence")]
         facts = [line for line in lines if line.startswith("Availability D5: ")]
         parity = [line for line in lines if line.startswith("D5 parity C3B2A: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
@@ -158,6 +163,7 @@ def run(db,dotnet,contract,d4):
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT, HISTORY_RESULT,
                    CONFIRM_PRICE_RESULT, STORED_PRICE, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
+                and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
                 and all(lines.count(marker) == 1 for marker in results)
                 and sum(line.startswith("D5 selection:") for line in lines) == 1
                 and sum(line.startswith("D5 priced confirmation:") for line in lines) == 1
@@ -167,6 +173,7 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
         print("\n".join([*facts, *parity, *results]), flush=True)
+        return evidence[0]
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -254,9 +261,11 @@ def restored_read_enabled():
             and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and os.environ.get("GITHUB_WORKFLOW") == "Stand")
 
 
-def read_restored(db, dotnet):
+def read_restored(db, dotnet, evidence):
     # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
     require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
+    require(isinstance(evidence, str) and RECEIPT_EVIDENCE.fullmatch(evidence),
+            "D5: missing source receipt comparison.")
     names = quoted_roles(LOGIN)
     closed = f"""
         SELECT (SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL
@@ -276,8 +285,8 @@ def read_restored(db, dotnet):
         got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
                              cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                              text=True, capture_output=True, timeout=20)
-        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, RESTORED_PRICE] and not got.stderr,
-                "D5: restored availability not confirmed.")
+        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, evidence, RESTORED_PRICE]
+                and not got.stderr, "D5: restored availability or receipt not confirmed.")
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -286,7 +295,7 @@ def read_restored(db, dotnet):
         require(bootstrap(db, "D5 closed after read", closed) == "t", "D5: leftover copy session or settings.")
 
 
-def restore_availability(source, contract, d4, *, dotnet=None):
+def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
     d2 = json.loads(D2_CONTRACT.read_text(encoding="utf-8"))
     roles = confirmation.recovery_roles(d2)
     roles["offlineRoles"].append(GUARD)
@@ -299,8 +308,10 @@ def restore_availability(source, contract, d4, *, dotnet=None):
         return data
 
     if dotnet and restored_read_enabled():
-        confirmation.restore_closed(source, roles, d2, inspect, read_copy=lambda target: read_restored(target, dotnet))
+        confirmation.restore_closed(source, roles, d2, inspect,
+                                    read_copy=lambda target: read_restored(target, dotnet, evidence))
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} "
+                  "Receipt and displayed offer matched the source. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
     else:
         confirmation.restore_closed(source, roles, d2, inspect)
@@ -392,10 +403,10 @@ def main():
                         and not effective(db, contract, d4, drift=f"REVOKE INSERT (payload) ON {PRICE} FROM {WRITER};")
                         and not effective(db, contract, d4, drift=f"REVOKE SELECT (checksum) ON {PRICE} FROM {WRITER};")
                         and effective(db, contract, d4), "Unexpected D5 price permissions.")
-                run(db,args.dotnet,contract,d4)
+                evidence = run(db,args.dotnet,contract,d4)
                 confirm_effects.check_recorder(db)
                 confirm_effects.check_source(db, with_availability=True)
-                restore_availability(db,contract,d4,dotnet=args.dotnet)
+                restore_availability(db,contract,d4,dotnet=args.dotnet,evidence=evidence)
         require(not location.exists(),"Временный D5 кластер не удалён.")
         print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:

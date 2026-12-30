@@ -271,6 +271,9 @@ class ConfirmRecoveryTest(TestCase):
         self.message.assert_not_called()
 
 
+SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
+
+
 class PriceSelectionEvidenceTest(TestCase):
     selection = "D5 selection: same time and price, new ID required for A, original B still valid."
     tariff = "D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged."
@@ -281,13 +284,14 @@ class PriceSelectionEvidenceTest(TestCase):
 
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
 
-    def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,)):
+    def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
+                  evidence=(SOURCE_EVIDENCE,)):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
-            *tariff, *history, *priced, *stored, d5.DECISIONS, "ignored fixture detail",
+            *tariff, *history, *priced, *stored, *evidence, d5.DECISIONS, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -295,13 +299,20 @@ class PriceSelectionEvidenceTest(TestCase):
                 patch.object(d5, "bootstrap", return_value="t") as bootstrap, \
                 patch.object(d5, "effective", return_value=True) as effective, patch("builtins.print") as log:
             try:
-                d5.run(db, "dotnet", {}, {})
+                self.assertEqual(d5.run(db, "dotnet", {}, {}), SOURCE_EVIDENCE)
             finally:
                 effective.assert_called_once_with(db, {}, {})
                 self.assertEqual(bootstrap.call_count, 3)
                 self.assertIn("NOLOGIN", bootstrap.call_args_list[1].args[2])
         log.assert_called_once()
+        self.assertNotIn(SOURCE_EVIDENCE, log.call_args.args[0])
         return log.call_args.args[0].splitlines()
+
+    def test_require_exactly_one_complete_receipt_comparison(self):
+        for case in ((), (SOURCE_EVIDENCE[:-1],), (SOURCE_EVIDENCE + "0",),
+                     (SOURCE_EVIDENCE, SOURCE_EVIDENCE), (SOURCE_EVIDENCE, "D5 receipt evidence: bad")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, evidence=case)
 
     def test_exact_selection_is_visible_but_unrelated_output_is_not(self):
         logged = self.check_run(self.selection)
@@ -410,6 +421,7 @@ class RestoredAvailabilityReadTest(TestCase):
         self.db = SimpleNamespace(socket="fixture-socket", env={})
         self.run = self.enterContext(patch.object(d5.subprocess, "run",
             return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
+                                         f"{SOURCE_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
@@ -420,17 +432,18 @@ class RestoredAvailabilityReadTest(TestCase):
             with self.subTest(key=key), patch.dict(d5.os.environ, {key: "another"}):
                 self.assertFalse(d5.restored_read_enabled())
                 with self.assertRaises(RuntimeError):
-                    d5.read_restored(self.db, "dotnet")
+                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
         self.run.assert_not_called()
         self.sql.assert_not_called()
 
     def test_only_two_read_only_sessions_no_table_grants_or_owner(self):
-        d5.read_restored(self.db, "dotnet")
+        d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
         self.run.assert_called_once()
         invocation = self.run.call_args
         self.assertEqual(invocation.args[0], ["dotnet", d5.SCHEDULE_READ_PROBE,
                                                "--read-restored-availability", "fixture-socket"])
         self.assertTrue(invocation.kwargs["capture_output"])
+        self.assertNotIn(SOURCE_EVIDENCE, str(invocation))
         values = invocation.kwargs["input"].splitlines()
         self.assertEqual(len(set(values)), 2)
         self.assertEqual(len(values), 2)
@@ -457,21 +470,38 @@ class RestoredAvailabilityReadTest(TestCase):
         source, copy = object(), object()
         with patch.object(d4, "restore_closed") as restore, patch.object(d5, "read_restored") as read:
             with patch.dict(d5.os.environ, {"GITHUB_ACTIONS": ""}):
-                d5.restore_availability(source, {}, {}, dotnet="dotnet")
+                d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=SOURCE_EVIDENCE)
                 self.assertNotIn("read_copy", restore.call_args.kwargs)
-            d5.restore_availability(source, {}, {}, dotnet="dotnet")
+            d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=SOURCE_EVIDENCE)
             read.assert_not_called()
             restore.call_args.kwargs["read_copy"](copy)
-            read.assert_called_once_with(copy, "dotnet")
+            read.assert_called_once_with(copy, "dotnet", SOURCE_EVIDENCE)
+
+    def test_missing_source_evidence_keeps_logins_closed(self):
+        for broken in (None, "", SOURCE_EVIDENCE[:-1], SOURCE_EVIDENCE + "\n"):
+            with self.subTest(broken=broken), self.assertRaises(RuntimeError):
+                d5.read_restored(self.db, "dotnet", broken)
+        self.sql.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_restored_receipt_must_match_source_even_when_both_messages_are_valid(self):
+        for changed in ("", SOURCE_EVIDENCE + "\n" + SOURCE_EVIDENCE, SOURCE_EVIDENCE[:-1] + "6"):
+            output = self.run.return_value.stdout.replace(SOURCE_EVIDENCE, changed)
+            with self.subTest(changed=changed), patch.object(self.run.return_value, "stdout", output):
+                with self.assertRaises(RuntimeError) as error:
+                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+                self.assertNotIn("receipt evidence:", str(error.exception))
+                self.assert_closed()
+        self.logged.assert_not_called()
 
     def test_read_requires_clean_start_and_cleanup(self):
         self.sql.return_value = "f"
         with self.assertRaises(RuntimeError):
-            d5.read_restored(self.db, "dotnet")
+            d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
         self.run.assert_not_called()
         self.sql.side_effect = ["t", "", "", "f"]
         with self.assertRaises(RuntimeError):
-            d5.read_restored(self.db, "dotnet")
+            d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
         self.assert_closed()
 
     def test_reject_partial_or_noisy_proof_with_finally_cleanup(self):
@@ -483,7 +513,7 @@ class RestoredAvailabilityReadTest(TestCase):
                              ("stdout", "D5 advisory: 26 exact decisions on one clean backend.\n")):
             with self.subTest(field=field), patch.object(self.run.return_value, field, value):
                 with self.assertRaises(RuntimeError) as error:
-                    d5.read_restored(self.db, "dotnet")
+                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
                 self.assertNotIn("private diagnostics", str(error.exception))
                 self.assert_closed()
         self.logged.assert_not_called()
@@ -491,7 +521,7 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_interrupt_revokes_both_roles(self):
         self.run.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
-            d5.read_restored(self.db, "dotnet")
+            d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
         self.assert_closed()
         self.logged.assert_not_called()
 

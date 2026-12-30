@@ -1,5 +1,6 @@
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.Pricing;
 using MiGO.Api.Modules.Schedule;
 using Npgsql;
 
@@ -234,6 +235,15 @@ internal sealed class ServiceBookingProof
     internal ValueTask<PricedConfirmationResult> RecoverAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
         recovery.LookupPricedAsync(context, choice, Key, Offers.DisplayedClaim, ct);
 
+    // Captured by the test controller only. Never pass the source receipt or claim into the restored process.
+    internal static string ReceiptEvidence(ConfirmBookingReceipt receipt, QuoteClaim claim)
+    {
+        var value = FormattableString.Invariant(
+            $"D5/v1|{receipt.Venue:D}|{receipt.Booking:D}|{receipt.Snapshot:D}|{claim.QuoteId:D}|{claim.Window.Start:O}|{claim.Window.End:O}|{claim.Currency}|{claim.MinorUnits}");
+        return "D5 receipt evidence: " + Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+    }
+
     internal async Task CheckReceiptsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, ConfirmBookingReceipt oldA, ConfirmBookingReceipt oldB,
         CancellationToken ct)
@@ -290,6 +300,7 @@ internal sealed class ServiceBookingProof
             await recovery.ReadPriceAsync(revoked, choice, Key, reference, price.Payload, ct) is not null)
             throw new ProofFailure("Historical price lost its receipt, account, original rates or local time.");
         Console.WriteLine("D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload.");
+        Console.WriteLine(ReceiptEvidence(oldA, claim));
         Console.WriteLine("D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied.");
         Console.WriteLine("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, " +
             "new edition denied old key, original receipts recovered with writes blocked.");

@@ -143,6 +143,8 @@ internal static class BookingAvailabilityReadProof
                 { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } same, Price: { } repeat } ||
             same != receipt || repeat.QuoteId != price.QuoteId)
             throw new ProofFailure("D5 restored priced receipt mismatch.");
+        Console.WriteLine(ServiceBookingProof.ReceiptEvidence(receipt, new(found.QuoteId,
+            new(found.Start, found.End), found.Currency, found.MinorUnits)));
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
     }
 
