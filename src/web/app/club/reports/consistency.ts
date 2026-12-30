@@ -236,7 +236,10 @@ function checkPage(page: PageInfo | undefined, after: string | undefined, dates:
   if (checked && rows.length === checked) requireComplete(previous === last);
 }
 
+export type ReasonFilter = "all" | keyof typeof reasons;
+
 export type ReasonReport = {
+  reasonFilter?: ReasonFilter;
   page?: PageInfo;
   actor: "finance";
   start?: string;
@@ -414,20 +417,32 @@ export function checkedSummary(report: OwnerSummary, date: string | null): Owner
   return report;
 }
 
-export function checkedReasons(report: ReasonReport, date: string | null, start?: string, after?: string): ReasonReport {
+export function checkedReasons(report: ReasonReport, date: string | null, start?: string, after?: string,
+  filter?: ReasonFilter): ReasonReport {
   const dates = reportDates(report, "finance", date, start);
   const { checkedRows, discrepancies, byReason } = report.total;
-  requireComplete(count(checkedRows) && checkedRows <= 500 && checkedRows >= report.rows.length &&
+  const search = filter !== undefined;
+  if (search) {
+    requireComplete(after !== undefined && report.reasonFilter === filter &&
+      (filter === "all" || Object.hasOwn(reasons, filter)) && report.rows.length <= 50 &&
+      Object.keys(report).length === 7 + Number(start !== undefined) &&
+      Object.keys(report.total).length === 3 && report.page && Object.keys(report.page).length === 3);
+  } else requireComplete(!Object.hasOwn(report, "reasonFilter") && checkedRows <= 500);
+  requireComplete(count(checkedRows) && checkedRows >= report.rows.length &&
     discrepancies === report.rows.length && byReason && typeof byReason === "object" && !Array.isArray(byReason));
   const seen = new Set<string>();
   const counts = new Map<string, number>();
   for (const row of report.rows) {
     checkReference(row, dates, seen, start);
     requireComplete(typeof row.reason === "string" && Object.hasOwn(reasons, row.reason));
+    if (search) requireComplete((filter === "all" || row.reason === filter) &&
+      Object.keys(row).length === 7 + Number(row.issues !== undefined));
     if (row.issues !== undefined) checkIssues(row.issues);
     counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
   }
-  checkPage(report.page, after, dates, start, report.rows, checkedRows);
+  // A search resumes at the last displayed match. A regular part resumes at the last checked row.
+  if (search) checkPage(report.page, after, dates, start, report.rows, report.rows.length, 50);
+  else checkPage(report.page, after, dates, start, report.rows, checkedRows);
   requireComplete(Object.keys(byReason).length === counts.size);
   for (const [reason, n] of counts) requireComplete(byReason[reason] === n);
   return report;

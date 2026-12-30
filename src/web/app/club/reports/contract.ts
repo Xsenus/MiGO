@@ -1,5 +1,5 @@
 import { clubFetch } from "../contract";
-import { checkedCash, checkedCashReview, type CashFilter, type CashRow, checkedIssuePage, type JournalRow, checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
+import { checkedCash, checkedCashReview, type CashFilter, type CashRow, checkedIssuePage, type JournalRow, checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonFilter, type ReasonReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -52,13 +52,13 @@ export type ReportData = Period & (
 );
 
 async function requestReport(actor: Role, date: string | null, signal: AbortSignal,
-  mode?: "discrepanciesOnly" | "discrepancySummary" | "cashReview", start?: string, after?: string, cashFilter?: CashFilter) {
+  mode?: "discrepanciesOnly" | "discrepancySummary" | "cashReview", start?: string, after?: string, cashFilter?: CashFilter, reasonFilter?: ReasonFilter) {
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(mode === "discrepancySummary"
       ? { actor, date, discrepancySummary: true, completeSummary: true, includeCash: true }
-      : { actor, date, start, after, cashFilter, ...(mode ? { [mode]:true } : {}) }),
+      : { actor, date, start, after, cashFilter, reasonFilter, ...(mode ? { [mode]:true } : {}) }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
@@ -113,8 +113,10 @@ export async function loadReport(actor: Role, date: string | null, signal: Abort
   return checkedReport(await requestReport(actor, date, signal, undefined, start, after), actor, date, start, after);
 }
 
-export async function loadReasons(date: string | null, signal: AbortSignal, start?: string, after?: string): Promise<ReasonReport> {
-  return checkedReasons(await requestReport("finance", date, signal, "discrepanciesOnly", start, after), date, start, after);
+export async function loadReasons(date: string | null, signal: AbortSignal, start?: string, after?: string,
+  filter?: ReasonFilter): Promise<ReasonReport> {
+  const data = await requestReport("finance", date, signal, "discrepanciesOnly", start, after, undefined, filter);
+  return checkedReasons(data, date, start, after, filter);
 }
 
 export async function loadSummary(date: string | null, signal: AbortSignal): Promise<OwnerSummary> {

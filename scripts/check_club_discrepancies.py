@@ -332,6 +332,10 @@ def issue_pages(folder, clean):
             require(post("/report", queries[hour], finance)["entries"][0]["recorded"].startswith("2081-"), "No refresh")
         post("/staff", dict(action="access", person=7, role="finance", revision=1, enabled=False), login(0))
         post("/report", body, finance, 403)
+        search = dict(actor="finance", discrepanciesOnly=True, reasonFilter="all", after="")
+        post("/report", search, finance, 403)
+        visible = post("/report", search, login(7))["rows"]
+        require(any(r.get("issues", {}).get("hasEarlier") for r in visible), "Search lost journal after revocation")
         require(post("/report", body, login(7)) == rest, "Revocation affected peer")
 
     run(folder, clean, resume)
@@ -721,6 +725,11 @@ def page_checks(folder, clean):
         require(snapshot(source) == files, "Page copy changed source files")
         print("Finance page copy: 2005 rows, 18 tables, historical seats, journal and source files OK.")
 
+    # Only mutate this temporary volume fixture after all copy checks have finished.
+    from check_reason_search import dense, verify_search
+    verify_search(folder, clean)
+    dense(folder, clean)
+
 
 def check(legacy_root=None):
     clean = clean_environment()
@@ -754,6 +763,7 @@ def check(legacy_root=None):
                 for details in (False, True):
                     result = post("/report", dict(request, after="", discrepanciesOnly=details), finance, 409)
                     require(result == {"error": "unsupported"}, "Saved club returned an incomplete page")
+                post("/report", dict(request, after="", discrepanciesOnly=True, reasonFilter="all"), finance, 409)
             report = post("/report", dict(actor="finance"), finance)
             rows = report["rows"]
             require(len(rows) == 499 and report["total"]["discrepancies"] == 7, "Wrong initial report")

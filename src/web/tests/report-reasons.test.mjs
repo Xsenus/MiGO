@@ -53,6 +53,34 @@ test("reasons support an empty day, legacy reports and 500 distinct rows in one 
   assert.equal(Object.keys(reasons).length,16);
 });
 
+test("search counts scanned payments separately from the last matching seat, including an empty period", () => {
+  const rows = Array.from({length:50}, (_,i) => ({...seat,number:"OP-0011-"+(451+i)}));
+  const last = date+"T20:00/OP-0011-500";
+  const page = {after:"",last,more:true};
+  const source = {...report(rows),start:"20:00",page,reasonFilter:"seat_log"};
+  const read = (data,after="") => checkedReasons(data,date,"20:00",after,"seat_log");
+  assert.equal(read(source),source);
+  const next = {...report([{...seat,number:"OP-0011-501"}]),start:"20:00",reasonFilter:"seat_log",
+    page:{after:last,last:date+"T20:00/OP-0011-501",more:false}};
+  next.total.checkedRows = 1003;
+  assert.equal(read(next,last),next);
+  const empty = {...report([]),start:"20:00",reasonFilter:"seat_log",page:{after:"",last:null,more:false}};
+  empty.total.checkedRows = 1503;
+  assert.equal(read(empty),empty);
+  for (const patch of [{reasonFilter:"all"},{reasonFilter:"missing_order"},{reasonFilter:undefined},
+    {page:{...page,last:date+"T20:00/OP-0011-502"}}, {page:{...page,extra:1}},
+    {total:{...source.total,checkedRows:49}}, {total:{...source.total,checkedRows:2**53}},
+    {total:{...source.total,discrepancies:500}}, {csv:"extra"}, {rows:rows.map(r=>({...r,amount:0}))},
+    report(rows.slice(0,49)), report([...rows,next.rows[0]]), report(rows.map(r=>({...r,reason:"seat_roster"})))])
+    assert.throws(()=>read({...source,...patch}),/inconsistent/);
+  assert.throws(()=>checkedReasons(source,date,"20:00",""),/inconsistent/);
+  assert.throws(()=>checkedReasons(source,date,"20:00",undefined,"seat_log"),/inconsistent/);
+  assert.throws(()=>read(next,""),/inconsistent/);
+  assert.throws(()=>read({...empty,page:{...empty.page,more:true}}),/inconsistent/);
+  const all = {...report([booking,seat]),reasonFilter:"all",page:{after:"",last:date+"T20:00/"+seat.number,more:false}};
+  assert.equal(checkedReasons(all,date,undefined,"","all"),all);
+});
+
 test("hourly reasons reject other times even when the response has no discrepancies", () => {
   const first = { ...report([booking]), start:"09:00" };
   assert.deepEqual(checkedReasons(first,date,"09:00"), first);

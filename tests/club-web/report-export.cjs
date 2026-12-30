@@ -27,9 +27,9 @@ async function deferredReports(page) {
     };
     window.fetch = (url,options) => {
       if (url !== "/club/reports/data") return original(url,options);
-      const {actor,date,start,cashNumber,cashReview,cashFilter,after,issueNumber} = JSON.parse(options.body);
+      const {actor,date,start,cashNumber,cashReview,cashFilter,reasonFilter,discrepanciesOnly,after,issueNumber} = JSON.parse(options.body);
       return new Promise(resolve => {
-        window.reportReads.push({actor,date,start,cashNumber,cashReview,cashFilter,after,issueNumber,signal:options.signal,resolve});
+        window.reportReads.push({actor,date,start,cashNumber,cashReview,cashFilter,reasonFilter,discrepanciesOnly,after,issueNumber,signal:options.signal,resolve});
       });
     };
   });
@@ -199,6 +199,7 @@ async function checkPages(page, original, changed, files) {
   await expect(rows).toHaveCount(1);
   await checkReceiptPages(page,first,last);
   await checkReceiptSearch(page,first,last);
+  await checkPaymentSearch(page,first,last);
   await button(page,"Весь период").press("Enter");
   await expect(part).toHaveCount(0);
   await expect(button(page,"Скачать CSV")).toBeEnabled();
@@ -245,6 +246,86 @@ async function checkSearchDate(page, original, changed) {
     await expect(button(page,"Скачать CSV")).toBeEnabled();
   } finally { await restore(); }
   console.log("Cash search date: limit, cancelled week, empty day and return to unfiltered payments OK");
+}
+
+async function checkPaymentSearch(page, first, last) {
+  const part = page.getByRole("navigation",{name:"Части отчёта",exact:true});
+  const data = page.locator("[data-club-report=discrepancies]");
+  const mode = page.locator("select[name=reasonFilter]");
+  const open = button(page,"Найти расхождения за период");
+  const refresh = button(page,"Обновить");
+  const date = page.locator("select[name=date]");
+  const {reply,restore} = await deferredReports(page);
+  const calls = () => page.evaluate(() => window.reportReads.map(r =>
+    [r.date,r.discrepanciesOnly,r.reasonFilter,r.after,r.cashReview]));
+  const expected = [];
+  async function requested(after,reasonFilter,day=null) {
+    expected.push([day,reasonFilter ? true : undefined,reasonFilter,after,undefined]);
+    await expect.poll(calls).toEqual(expected);
+    return expected.length-1;
+  }
+  const cursor = first.rows[49].date+"T10:00/"+first.rows[49].number;
+  const matches = (items,after,end,more,checkedRows) => ({
+    actor:"finance",date:null,days:first.days,page:{after,last:end,more},reasonFilter:"all",
+    rows:items.map(({number,date,start,seat,status,payment}) =>
+      ({number,date,start,seat,status,payment,reason:"missing_order"})),
+    total:{checkedRows,discrepancies:items.length,byReason:{missing_order:items.length}},
+  });
+  const start = matches(first.rows.slice(0,50),"",cursor,true,50);
+  const tail = matches(last.rows,cursor,last.page.last,false,451);
+  const next = button(part,"Следующая");
+  try {
+    // An ordinary part without discrepancies must still let us search the whole period.
+    await open.press("Enter");
+    await reply(await requested("","all"),start);
+    await expect(data.locator("tbody tr")).toHaveCount(50);
+    await expect(button(page,"Скачать часть")).toHaveCount(0);
+    await next.press("Enter");
+    await reply(await requested(cursor,"all"),null);
+    await expect(data).toHaveCount(0);
+    await expect(button(page,"Повторить")).toBeFocused();
+    await button(page,"Повторить").press("Enter");
+    await reply(await requested(cursor,"all"),tail);
+    await expect(refresh).toBeFocused();
+    await expect(data).toContainText("MG-0501");
+    await expect(page.getByRole("status")).toContainText(/451.*Совпадений.*1/);
+    await button(part,"К исходной части").press("Enter");
+    await reply(await requested(first.page.last),last);
+    await expect(button(page,"Скачать часть")).toBeEnabled();
+    await expect(part.getByRole("heading")).toHaveText("Часть 2 · последняя");
+    await expect(refresh).toBeFocused();
+
+    await open.press("Enter");
+    await reply(await requested("","all"),start);
+    await mode.focus();
+    await mode.selectOption("seat_log");
+    const late = await requested("","seat_log");
+    await date.focus();
+    const day = first.days[3];
+    await date.selectOption(day);
+    const current = await requested("","seat_log",day);
+    await expect.poll(() => page.evaluate(i => window.reportReads[i].signal.aborted,late)).toBe(true);
+    const empty = {actor:"finance",date:day,days:first.days,reasonFilter:"seat_log",
+      page:{after:"",last:null,more:false},total:{checkedRows:1503,discrepancies:0,byReason:{}},rows:[]};
+    await reply(current,empty);
+    await expect(data).toContainText("По этой причине расхождений нет");
+    await reply(late,{...empty,date:null,total:{...empty.total,checkedRows:0}});
+    await expect(data).toContainText("По этой причине расхождений нет");
+    await expect(date).toBeFocused();
+    await expect(mode).toHaveValue("seat_log");
+    await expect(button(part,"К исходной части")).toHaveCount(0);
+    await date.selectOption("");
+    await reply(await requested("","seat_log"),{...empty,date:null});
+    await button(part,"К платежам").press("Enter");
+    const currentWeek = await requested(undefined,undefined);
+    await page.evaluate(i => window.reportReads[i].resolve(Response.json({error:"limit"},{status:413})),currentWeek);
+    await expect(open).toBeVisible();
+    await button(page,"Открыть по частям").press("Enter");
+    await reply(await requested(""),first);
+    await expect(button(page,"Скачать часть")).toBeEnabled();
+    assert.deepEqual(await calls(),expected);
+  } finally { await restore(); }
+  console.log("Payment search UI: second-page failure, retry, payment boundary restored and stale week ignored OK");
 }
 
 async function checkReceiptSearch(page, first, last) {

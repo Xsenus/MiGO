@@ -8,14 +8,14 @@ import { CashDetails, CashStatus, CashSummary } from "./cash";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { cashProblems, matchesCash, type CashFilter, type CashReview, type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
+import { cashProblems, matchesCash, type CashFilter, type CashReview, type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonFilter, type ReasonReport } from "./consistency";
 import { downloadReport, hasCsv, loadCashReview, loadIssuePage, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
 
 type Query = {
   actor: Role; date: string | null; start?: string; details?: boolean; cash?: boolean; pages?: string[];
-  search?: { filter: CashFilter; back?: string[] };
+  search?: ({ filter: CashFilter } | { reason: ReasonFilter; backDetails?: boolean }) & { back?: string[] };
 };
 type View = {
   query: Query;
@@ -374,7 +374,32 @@ function PaymentHistory({ row, onDenied }: JournalProps) {
   );
 }
 
+const reasonLabels: Record<ReasonFilter, string> = {
+  all: "Все причины",
+  receipt_history: "История квитанций",
+  latest_receipt: "Последняя квитанция",
+  transition: "Статус брони",
+  refund_ack: "Ответ по возврату",
+  unexpected_charge: "Проверка списания",
+  payment_receipt: "Квитанция оплаты",
+  missing_order: "Нет заказа",
+  order_details: "Данные заказа",
+  payment_evidence: "События платежа",
+  refund_balance: "Сумма возврата",
+  seat_roster: "Состав игры",
+  seat_log: "Вступление в игру",
+  seat_details: "Участник и взнос",
+  game_phase: "Статус игры",
+  seat_release: "Выход из игры",
+  unclassified: "Без классификации",
+};
+
 function Reasons({ data, onDenied }: { data: ReasonReport; onDenied: () => void }) {
+  if (data.reasonFilter && !data.rows.length) return <p className={s.empty}>{data.page?.after
+    ? "В этой части больше нет совпадений. Вернитесь к предыдущей части."
+    : !data.total.checkedRows ? "За этот период нет записей для сверки."
+    : data.reasonFilter === "all" ? "За выбранный период расхождений нет."
+    : "По этой причине расхождений нет. Выберите другую причину или период."}</p>;
   if (data.page && !data.rows.length) return <p className={s.empty}>{data.total.checkedRows
     ? "В этой части нет расхождений." : "В этой части больше нет записей."}</p>;
   return data.rows.length === 0
@@ -440,6 +465,7 @@ export default function Report() {
   const pages = query.pages;
   const after = pages?.at(-1);
   const page = review?.page ?? details?.page ?? (report?.actor === "finance" ? report.page : undefined);
+  const reasonFilter = query.search && "reason" in query.search ? query.search.reason : undefined;
   const singleResultPage = query.search && pages?.length === 1 && page && !page.more;
   const downloadLabel = pages ? "Скачать часть" : "Скачать CSV";
   const downloadable = !!report && hasCsv(report) && (!pages || report.rows.length > 0);
@@ -485,10 +511,17 @@ export default function Report() {
     select({ ...query, pages: [""], search: { filter: value, back: pages } });
   }
 
+  function findReasons() {
+    refresh.current?.focus();
+    select({ ...query, details: true, pages: [""],
+      search: { reason: "all", back: pages, backDetails: !!pages && query.details } });
+  }
+
   function changePeriod(date: string | null, start?: string) {
     // A previous page belongs to its original club day and hour only.
     if (query.search) setFilter("all");
-    const search = query.search ? { filter: query.search.filter } : undefined;
+    const search = query.search && "reason" in query.search ? { reason: query.search.reason }
+      : query.search ? { filter: query.search.filter } : undefined;
     select({ ...query, date, start, search, pages: search ? [""] : undefined });
   }
 
@@ -496,12 +529,12 @@ export default function Report() {
     const controller = new AbortController();
     const { signal } = controller;
     const request = query.cash
-      ? loadCashReview(query.date, signal, query.start, after, query.search?.filter).then(review => ({ query, days: review.days, review }))
+      ? loadCashReview(query.date, signal, query.start, after, query.search && "filter" in query.search ? query.search.filter : undefined).then(review => ({ query, days: review.days, review }))
       : !query.details
       ? loadReport(query.actor, query.date, signal, query.start, after).then(report => ({ query, days: report.days, report }))
       : query.actor === "owner"
         ? loadSummary(query.date, signal).then(summary => ({ query, days: summary.days, summary }))
-        : loadReasons(query.date, signal, query.start, after).then(details => ({ query, days: details.days, details }));
+        : loadReasons(query.date, signal, query.start, after, reasonFilter).then(details => ({ query, days: details.days, details }));
     request.then(next => {
       if (signal.aborted) return;
       setView(current => current.query === query ? next : current);
@@ -513,7 +546,7 @@ export default function Report() {
       controller.abort();
       pending.current?.abort();
     };
-  }, [query, after]);
+  }, [query, after, reasonFilter]);
 
   async function download() {
     if (!report || !downloadable || pending.current) return;
@@ -566,7 +599,7 @@ export default function Report() {
       <main className={club.main} id="report" tabIndex={-1}>
         <div className={s.heading}>
           <div>
-            <h1 className={club.staffTitle}>{ownerSummary ? "Сводка расхождений" : query.actor === "owner" ? "Загрузка кортов" : query.cash ? "Сверка чеков" : "Сверка платежей"}</h1>
+            <h1 className={club.staffTitle}>{ownerSummary ? "Сводка расхождений" : query.actor === "owner" ? "Загрузка кортов" : reasonFilter ? "Расхождения в платежах" : query.cash ? "Сверка чеков" : "Сверка платежей"}</h1>
             <p className={s.period}>
               {query.date ? day(query.date) : days.length ? day(days[0]) + " — " + day(days[days.length - 1]) : "7 дней"}
               {query.start && " · " + query.start}{" · Время клуба"}
@@ -603,7 +636,7 @@ export default function Report() {
             <button type="button" ref={refresh} aria-disabled={loading} onClick={() => !loading && select({ ...query })}>
               {error ? "Повторить" : "Обновить"}
             </button>
-            {!ownerSummary && !query.cash && <button type="button" ref={exportButton} className={s.export} disabled={!downloadable} aria-disabled={file === "checking" || !downloadable}
+            {!ownerSummary && !query.cash && !reasonFilter && <button type="button" ref={exportButton} className={s.export} disabled={!downloadable} aria-disabled={file === "checking" || !downloadable}
               onClick={() => void download()}>
               <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
                 stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -617,7 +650,16 @@ export default function Report() {
           <div>
             <h2>{singleResultPage ? "Результаты поиска" :
               <>{query.search ? "Результаты поиска · часть" : "Часть"} {pages.length}{page && !page.more && " · последняя"}</>}</h2>
-            {query.search && <div className={s.filters + " " + s.searchFilter}>
+            {reasonFilter && <div className={s.filters + " " + s.searchFilter}>
+              <label>Причина расхождения
+                <select name="reasonFilter" autoComplete="off" value={reasonFilter}
+                  onChange={event => select({ ...query, pages: [""],
+                    search: { ...query.search, reason: event.target.value as ReasonFilter } })}>
+                  {Object.entries(reasonLabels).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                </select>
+              </label>
+            </div>}
+            {query.search && "filter" in query.search && <div className={s.filters + " " + s.searchFilter}>
               <label>За весь период
                 <select name="cashFilter" autoComplete="off" value={query.search.filter}
                   onChange={event => select({ ...query, pages: [""],
@@ -626,22 +668,28 @@ export default function Report() {
                 </select>
               </label>
             </div>}
-            {singleResultPage ? <p>В итогах учтены все чеки найденных записей.</p> :
+            {reasonFilter ? <p>{singleResultPage ? "Проверен весь выбранный период." :
+              "До 50 совпадений в части. Между запросами записи могут измениться."}</p> :
+              singleResultPage ? <p>В итогах учтены все чеки найденных записей.</p> :
               <p>{query.search ? "В итогах учтены все чеки показанных записей. В каждой части до 50 совпадений." :
               query.cash ? "Итоги и фильтр чеков относятся только к этой части." :
               "Суммы, расхождения и CSV относятся только к этой части."} Между запросами записи могут измениться.</p>}
           </div>
+          {report?.actor === "finance" && <button type="button" onClick={findReasons}>Найти расхождения за период</button>}
           {!singleResultPage && <PartButtons index={pages.length} more={!!page?.more} onTurn={turn}/>}
           <button type="button" onClick={() => {
             refresh.current?.focus();
-            select({ ...query, search: undefined, pages: query.search?.back });
-          }}>{query.search ? query.search.back ? "К исходной части" : "Ко всем записям" : "Весь период"}</button>
+            const details = query.search && "reason" in query.search ? query.search.backDetails : query.details;
+            select({ ...query, details, search: undefined, pages: query.search?.back });
+          }}>{reasonFilter && !query.search?.back ? "К платежам" :
+            query.search ? query.search.back ? "К исходной части" : "Ко всем записям" : "Весь период"}</button>
         </nav>}
-        {query.actor === "finance" && (query.details || (report?.actor === "finance" && report.total.discrepancies > 0)) &&
+        {query.actor === "finance" && !reasonFilter && (query.details || (report?.actor === "finance" && report.total.discrepancies > 0)) &&
           <div className={s.review + (query.details ? "" : " " + club.warning)}>
             {query.details
               ? <h2>Причины расхождений</h2>
               : <p role="alert">Есть расхождения с журналом событий. Проверьте отмеченные строки перед использованием итогов.</p>}
+            {details && <button type="button" onClick={findReasons}>Найти расхождения за период</button>}
             <button type="button" onClick={() => {
               if (query.details) refresh.current?.focus();
               select({ ...query, details: !query.details });
@@ -653,7 +701,8 @@ export default function Report() {
             <p>{query.cash ? "Можно сверять до 500 записей за раз." :
               "Можно открыть до 500 записей за раз и скачать каждую часть отдельно."}</p>
           </div>
-          {query.cash && <button type="button" onClick={() => search("issues")}>Найти чеки к разбору</button>}
+          {query.cash ? <button type="button" onClick={() => search("issues")}>Найти чеки к разбору</button> :
+            <button type="button" onClick={findReasons}>Найти расхождения за период</button>}
           <button type="button" className={s.export} onClick={() => turn(0)}>Открыть по частям</button>
         </div>}
         <div role={offerPages ? undefined : "status"} aria-atomic="true">
@@ -664,10 +713,14 @@ export default function Report() {
             {summary.cash ? <>Чеков к разбору — {count(cashProblems(summary.cash))} из {count(summary.cash.documents)}.
               Ждут ответа — {count(summary.cash.pending)}.</> : "Сводка по чекам недоступна."}
           </span>}
-          {details && <p className={s.checked}>
+          {details && reasonFilter && <p className={s.checked}>
+            {singleResultPage ? "Проверено записей" : "Проверено в этой части"} — {count(details.total.checkedRows)}.{" "}
+            Совпадений — {count(details.total.discrepancies)}.{page?.more && " Есть следующая часть."}
+          </p>}
+          {details && !reasonFilter && <p className={s.checked}>
             Проверено записей — {count(details.total.checkedRows)}. Расхождений — {count(details.total.discrepancies)}.
           </p>}
-          {loading && <p className={club.progress}>{query.search ? "Ищем чеки за выбранный период…" : "Загружаем отчёт…"}</p>}
+          {loading && <p className={club.progress}>{reasonFilter ? "Ищем расхождения за выбранный период…" : query.search ? "Ищем чеки за выбранный период…" : "Загружаем отчёт…"}</p>}
           {review?.cashFilter && <p className={s.checked}>
             {singleResultPage ? "Найдено записей" : "Совпадений в этой части"} — {review.rows.length}.
             {review.page?.more && " Есть следующая часть."}</p>}
@@ -675,6 +728,7 @@ export default function Report() {
             ? "Доступ к отчёту закрыт. Войдите в кабинет и проверьте роль."
             : error === "unsupported"
             ? query.cash ? "В этой версии клуба нет общей сверки чеков. Вернитесь к платежам."
+              : reasonFilter ? "В этой версии клуба нет поиска по всем частям. Вернитесь к платежам."
               : pages ? "Эта версия клуба не поддерживает просмотр по частям. Выберите более короткий период."
               : "В этой версии клуба сводка ещё недоступна. Можно вернуться к загрузке кортов."
             : error === "inconsistent"
@@ -702,7 +756,7 @@ export default function Report() {
             <PartButtons index={pages.length} more={page.more} onTurn={turn}/>
           </nav>}
       </main>
-      <footer className={club.footer}>Тестовые данные · {query.cash ? "Учебная касса. Настоящие чеки не выпускаются" : ownerSummary ? "Сводка по броням и местам в открытых играх" : pages ? "CSV содержит только строки выбранной части" : query.details ? "CSV доступен в полном отчёте" : "CSV содержит отчёт для выбранной роли и периода"}</footer>
+      <footer className={club.footer}>Тестовые данные · {query.cash ? "Учебная касса. Настоящие чеки не выпускаются" : ownerSummary ? "Сводка по броням и местам в открытых играх" : reasonFilter ? "CSV доступен в отчёте по платежам" : pages ? "CSV содержит только строки выбранной части" : query.details ? "CSV доступен в полном отчёте" : "CSV содержит отчёт для выбранной роли и периода"}</footer>
     </div>
   );
 }

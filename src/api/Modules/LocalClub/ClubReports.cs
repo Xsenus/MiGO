@@ -11,7 +11,7 @@ namespace MiGO.Api.Modules.LocalClub;
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
     bool DiscrepancySummary = false, string? Start = null, string? After = null, bool CompleteSummary = false,
     string? IssueNumber = null, string? IssueBefore = null, string? CashNumber = null, bool CashReview = false,
-    bool IncludeCash = false, string? CashFilter = null);
+    bool IncludeCash = false, string? CashFilter = null, string? ReasonFilter = null);
 
 internal static class ClubReports
 {
@@ -27,6 +27,8 @@ internal static class ClubReports
                 throw new ClubFailure("denied");
             if (filter.CashFilter is not null && (!filter.CashReview || filter.After is null ||
                 filter.CashFilter is not ("issues" or "pending" or "complete"))) throw new ClubFailure("invalid");
+            if (filter.ReasonFilter is not null && (!filter.DiscrepanciesOnly || filter.After is null ||
+                filter.IssueNumber is not null || filter.CashNumber is not null)) throw new ClubFailure("invalid");
             if (filter.CashReview && (filter.DiscrepanciesOnly || filter.CashNumber is not null))
                 throw new ClubFailure("invalid");
             if ((filter.IssueNumber is not null && !filter.DiscrepanciesOnly) ||
@@ -81,7 +83,11 @@ internal sealed partial class ClubStore
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Start,
         string[] Days, PageInfo Page, object Total, object Rows,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Csv = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CashFilter = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CashFilter = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasonFilter = null);
+
+    private const string FinancePageSql =
+        "SELECT * FROM club.finance_page(1,1,$1,$2,$3,$4,$5) ORDER BY slot,ref,seat_no LIMIT 501";
 
     internal async Task<object> Report(HttpContext http, ReportFilter filter, CancellationToken ct)
     {
@@ -130,8 +136,16 @@ internal sealed partial class ClubStore
             await CommitWeb(tx,admission,ct);
             return review;
         }
+        if (filter.ReasonFilter is { } reasonFilter)
+        {
+            if (cursor is null || (reasonFilter != "all" && Cause(reasonFilter) != reasonFilter))
+                throw new ClubFailure("invalid");
+            var result = await SearchReasons(c, filter, days, cursor, until, ct);
+            await CommitWeb(tx,admission,ct);
+            return result;
+        }
         var query = cursor is not null
-            ? "SELECT * FROM club.finance_page(1,1,$1,$2,$3,$4,$5) ORDER BY slot,ref,seat_no LIMIT 501"
+            ? FinancePageSql
             : withCash ? "SELECT * FROM club.owner_cash_review(1,1,$1,$2) ORDER BY reason NULLS FIRST"
             : complete ? "SELECT reason,bookings,seats FROM club.complete_review(1,1,$1,$2)"
             : filter.DiscrepancySummary ? "SELECT reason,bookings,seats FROM club.review_totals(1,1,$1,$2)"
@@ -381,6 +395,78 @@ internal sealed partial class ClubStore
         return new { filter.Actor, filter.Date, days, total, rows };
     }
 
+    private static Discrepancy ReadReason(NpgsqlDataReader reader, string number, DateTimeOffset slot, string reason) =>
+        new(number, ClubRules.Date(slot), ClubRules.Time(slot), !reader.IsDBNull(7),
+            reader.GetString(3), reader.GetString(4), reason, Issues(reader));
+
+    // The existing finance_page contract returns 500 records and one lookahead,
+    // including matched payments. Seek by the 500th record even inside one game.
+    // The public cursor, in contrast, refers to the last displayed discrepancy.
+    private static async Task<PagedReport> SearchReasons(NpgsqlConnection c, ReportFilter filter, string[] days,
+        FinanceCursor cursor, DateTimeOffset until, CancellationToken ct)
+    {
+        const int limit = 50;
+        var rows = new List<Discrepancy>(limit);
+        var byReason = new SortedDictionary<string,int>(StringComparer.Ordinal);
+        long scanned = 0, throughLast = 0;
+        string? last = null;
+        PagedReport Result(bool more) => new(filter.Actor, filter.Date, filter.Start, days,
+            new(filter.After!, last, more),
+            new { checkedRows = more ? throughLast : scanned, discrepancies = rows.Count, byReason },
+            rows, ReasonFilter: filter.ReasonFilter);
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(7));
+        var token = budget.Token;
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                await using var cmd = new NpgsqlCommand(FinancePageSql, c);
+                cmd.Parameters.AddWithValue(cursor.Slot.UtcDateTime);
+                cmd.Parameters.AddWithValue(until.UtcDateTime);
+                cmd.Parameters.AddWithValue(cursor.Ref);
+                cmd.Parameters.AddWithValue(cursor.Seat);
+                cmd.Parameters.AddWithValue(true);
+                await using var reader = await cmd.ExecuteReaderAsync(token);
+                FinanceCursor? boundary = null;
+                for (int i = 1; i <= 500; i++)
+                {
+                    if (!await reader.ReadAsync(token)) return Result(false);
+                    scanned++;
+                    if (i == 500)
+                        boundary = new(new DateTimeOffset(reader.GetDateTime(1)), reader.GetInt64(0),
+                            reader.IsDBNull(7) ? 0L : reader.GetInt64(7));
+                    if (reader.GetBoolean(5)) continue;
+                    var reason = Cause(reader.IsDBNull(8) ? null : reader.GetString(8));
+                    if (filter.ReasonFilter != "all" && reason != filter.ReasonFilter) continue;
+                    // If there is a 51st match, do not count any part of the next search page.
+                    if (rows.Count == limit) return Result(true);
+                    var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
+                    var row = ReadReason(reader, ReportNumber(reader), slot, reason);
+                    rows.Add(row);
+                    byReason[reason] = byReason.GetValueOrDefault(reason) + 1;
+                    last = $"{row.Date}T{row.Start}/{row.Number}";
+                    throughLast = scanned;
+                }
+                if (!await reader.ReadAsync(token)) return Result(false);
+                if (boundary is null || boundary.Slot >= until ||
+                    (boundary.Slot, boundary.Ref, boundary.Seat).CompareTo((cursor.Slot, cursor.Ref, cursor.Seat)) <= 0)
+                    throw new ClubFailure("invalid");
+                cursor = boundary;
+            }
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UndefinedFunction)
+        {
+            throw new ClubFailure("unsupported");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            throw new ClubFailure("unavailable");
+        }
+    }
+
     private static async Task<object> Discrepancies(NpgsqlDataReader reader, ReportFilter filter, string[] days,
         CancellationToken ct)
     {
@@ -406,8 +492,7 @@ internal sealed partial class ClubStore
             if (reader.GetBoolean(5)) continue;
             string reason = Cause(reader.IsDBNull(8) ? null : reader.GetString(8));
             byReason[reason] = byReason.GetValueOrDefault(reason) + 1;
-            rows.Add(new(number, ClubRules.Date(slot), ClubRules.Time(slot), !reader.IsDBNull(7),
-                reader.GetString(3), reader.GetString(4), reason, Issues(reader)));
+            rows.Add(ReadReason(reader, number, slot, reason));
         }
         var total = new { checkedRows, discrepancies = rows.Count, byReason };
         if (filter.After is not null)
