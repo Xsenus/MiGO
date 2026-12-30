@@ -111,7 +111,7 @@ export function RuleForm({day,today,trainers,current,busy,review,name}:RuleProps
         <button className={c.primary} type="submit">Проверить правило</button>
         {current && old && target===current.coachId && <button className={c.cancel} type="button" disabled={!from || from<today || from>plus(today,365)}
           onClick={e=>review(e.currentTarget,"stop",{from,coachId:current.coachId},"Остановить правило",
-            name(current.coachId)+" · с "+when(from)+". "+(current.coachId ?
+            name(current.coachId)+" · с "+when(from)+" "+(current.coachId ?
               "С этой даты действует общее правило клуба, если оно задано." : "Персональные правила сохранятся."))}>
           Остановить правило
         </button>}

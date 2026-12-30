@@ -196,6 +196,7 @@ export async function inspectStates(page,capture) {
   await page.keyboard.press("Escape");
   await dialog.waitFor({state:"hidden"});
   await focus(issue);
+  assert.doesNotMatch(await issue.innerText(),/\.\./);
   for (const locator of [issue,retry]) {
     assert.ok(await locator.evaluate(el=>{
       const {top,bottom}=el.getBoundingClientRect();
