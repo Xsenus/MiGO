@@ -49,17 +49,39 @@ type Notice = {
 export const amount = (slot: Slot, draft: Draft) => draft.coach ? slot.coachedPrice : slot.price;
 
 export function available(slot: Slot, draft: Draft, moving?: Booking) {
+  if (slot.elapsed || !slot.available) return false;
   const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start &&
     (moving.coachId ?? undefined) === draft.coachId;
   const free = slot.availableCoaches == null ? slot.withCoach :
     draft.coachId != null && slot.availableCoaches.includes(draft.coachId);
-  return slot.available && (!draft.coach || free || !!sameLesson);
+  return !draft.coach || free || !!sameLesson;
+}
+
+function chosenSlot(calendar: Calendar, draft: Draft) {
+  if (!draft.start) return;
+  return calendar.slots.find(s => s.date === draft.date && s.start === draft.start && s.court === draft.court);
+}
+
+function selectable(calendar: Calendar, draft: Draft, slot: Slot) {
+  const moving = draft.move && calendar.bookings.find(b => b.id === draft.move?.id);
+  return available(slot, draft, moving);
 }
 
 export function selected(calendar: Calendar, draft: Draft) {
-  const moving = draft.move && calendar.bookings.find(b => b.id === draft.move?.id);
-  return calendar.slots.find(slot => slot.date === draft.date &&
-    slot.start === draft.start && slot.court === draft.court && available(slot, draft, moving));
+  const slot = chosenSlot(calendar, draft);
+  return slot && selectable(calendar, draft, slot) ? slot : undefined;
+}
+
+// A busy response may refer to a coach. The club clock and roster come from the same read.
+function slotProblem(calendar: Calendar, draft: Draft) {
+  if (draft.date && !calendar.days.includes(draft.date))
+    return "Выбранный день больше не входит в расписание. Выберите время заново.";
+  const slot = chosenSlot(calendar, draft);
+  if (!slot) return "Этот час больше не входит в расписание. Выберите другое время.";
+  if (slot.elapsed) return "Это время уже прошло. Выберите другой час.";
+  if (slot.available && draft.coach && !selectable(calendar, draft, slot))
+    return "В этот час тренер недоступен. Измените выбор тренера или времени.";
+  return problems.busy;
 }
 
 // A stale command can refer to a different choice after a receipt lookup.
@@ -73,7 +95,7 @@ function matchesChoice(command: Command, draft: Draft) {
 
 function changedPrice(updated: Calendar, draft: Draft, previous?: Calendar, command?: Command) {
   const slot = selected(updated, draft);
-  if (!slot || slot.elapsed || draft.repair || (command && !matchesChoice(command, draft))) return;
+  if (!slot || draft.repair || (command && !matchesChoice(command, draft))) return;
   const old = previous && selected(previous, draft);
   const before = command ? command.price : old && amount(old, draft);
   if (before == null || !Number.isSafeInteger(before) || before < 0) return;
@@ -172,7 +194,7 @@ function reconcile(calendar: Calendar, draft: Draft) {
       warning: "Тренер больше недоступен. Выберите время заново." };
   }
   if (draft.start && !selected(calendar, draft)) {
-    return { draft: { ...draft, date, start: undefined }, warning: problems.busy, slotConflict: true };
+    return { draft: { ...draft, date, start: undefined }, warning: slotProblem(calendar, draft), slotConflict: true };
   }
   return { draft: { ...draft, date } };
 }
@@ -220,7 +242,8 @@ export function useCalendar() {
     saveDraft(next, actor);
     // Only the user's new choice resolves a slot conflict. Keep receipts and other warnings.
     setNotice(current => current?.shifted || current?.previousPrice != null ||
-      (current?.slotConflict && next.start) ? undefined : current);
+      (current?.slotConflict && (next.start || next.date !== draft.date || next.coach !== draft.coach ||
+        next.coachId !== draft.coachId)) ? undefined : current);
   }
 
   async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false) {
@@ -285,8 +308,10 @@ export function useCalendar() {
           command?.action === "cancel" ? "Отмена не выполнена." :
           command?.action === "attend" ? "Посещение не отмечено." : undefined
         );
+        const text = error === "busy" && updated && command && matchesChoice(command, choice)
+          ? slotProblem(updated, choice) : problems[error];
         setNotice(row && conflict ? { text: "Данные изменились. " + conflict, error: true, id: row.id }
-          : { text: problems[error], error: true, slotConflict: error === "busy" });
+          : { text, error: true, slotConflict: error === "busy" });
         if (error === "busy") next = { ...choice, start: undefined };
         if (error === "reset") next = initial;
       }

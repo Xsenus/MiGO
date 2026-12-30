@@ -82,6 +82,7 @@ export async function inspectStates(page, capture) {
   assert.equal(await hour("15:00").count(), 0);
 
   await coach.selectOption("none");
+  assert.equal(await feedback.count(), 0);
   await hour("15:00").press("Space");
   assert.equal(await feedback.count(), 0);
   assert.equal(await chosen.inputValue(), "15:00-1");

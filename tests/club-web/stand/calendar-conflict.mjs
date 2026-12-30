@@ -107,6 +107,18 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   assert.ok(await date(player).isChecked());
   assert.equal(await coach.inputValue(), "5");
 
+  step("administrator reviews the same coach on an independent court");
+  await press(desk, "Ручная бронь");
+  const customer = desk.locator("select[name=customer]");
+  const staffCoach = desk.locator("select[name=coach]");
+  const otherCourt = desk.locator('input[name=slot][value="15:00-3"]');
+  await customer.selectOption("guest");
+  await staffCoach.selectOption("5");
+  await otherCourt.press("Space");
+  await press(desk, check);
+  const confirm = button(desk.getByRole("dialog"), "Забронировать корт");
+  await confirm.waitFor();
+
   step("replacement hour and exact price receipt");
   const replacement = hour(player, "15:00");
   await replacement.press("Space");
@@ -120,5 +132,30 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   await booking.waitFor();
   assert.match(await booking.innerText(), /2\s?200,5\s?₽/);
   assert.equal(commandLog.length, 4);
+
+  step("busy coach does not imply a busy court");
+  const rejected = desk.waitForResponse(r => r.url() === origin + "/club/gateway" &&
+    r.request().postDataJSON().command?.action === "book");
+  await confirm.press("Enter");
+  const reply = await rejected;
+  assert.equal(reply.status(), 409);
+  const data = await reply.json();
+  assert.equal(data.error, "busy");
+  assert.ok(!data.result && !data.receiptPrice);
+  const free = data.calendar.slots.find(s => s.date === day && s.start === "15:00" && s.court === 3);
+  assert.ok(free?.available && !free.availableCoaches.includes(5));
+  const warning = status(desk, "В этот час тренер недоступен. Измените выбор тренера или времени.");
+  await focused(warning);
+  assert.equal(await status(desk, "Это время уже заняли.").count(), 0);
+  assert.equal(await customer.inputValue(), "guest");
+  assert.equal(await staffCoach.inputValue(), "5");
+  assert.ok(await button(desk, check).isDisabled());
+  assert.equal(await otherCourt.count(), 0);
+  await staffCoach.selectOption("none");
+  await otherCourt.press("Space");
+  await focused(otherCourt);
+  assert.ok(await otherCourt.isChecked() && await button(desk, check).isEnabled());
+  assert.equal(await warning.count(), 0);
+  console.log("D2 coach conflict: court three still free, guest retained, no automatic booking.");
   console.log("D2 booking conflict: two stale prices, busy court, replacement hour, one priced booking after reload.");
 });
