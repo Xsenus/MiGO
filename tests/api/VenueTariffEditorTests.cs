@@ -29,7 +29,7 @@ public sealed class VenueTariffEditorTests
     }
 
     private static TariffOperator Staff(Guid club, StandRole role, Guid? account = null) =>
-        new(new(Guid.NewGuid(), new(club, account ?? Guid.NewGuid())), role);
+        new(new(Guid.NewGuid(), new(club, account ?? Guid.NewGuid())), new(club, RoleScopeKind.Venue, Venue), role);
 
     private static RoleAssignment Permit(TariffOperator staff) => new(
         staff.Role == StandRole.ClubOwner ? new(staff.Session.Scope.TenantId, RoleScopeKind.Tenant)
@@ -66,8 +66,80 @@ public sealed class VenueTariffEditorTests
         change = new(Target, 1, id, "XXX", new(Spring, 1950));
     }
 
-    private StandAuditRow[] Rows(Guid club) =>
-        JsonSerializer.Deserialize<StandAuditSnapshot>(audit.Capture(club)!.Contents)!.Rows;
+    private StandAuditRow[] Rows(Guid club, StandAuditJournal? journal = null) =>
+        JsonSerializer.Deserialize<StandAuditSnapshot>((journal ?? audit).Capture(club)!.Contents)!.Rows;
+
+    [Fact]
+    public void ClubOwnerMustExplicitlySelectTheTargetVenueBeforePreview()
+    {
+        Assert.True(editor.TryRefresh(access));
+        var correct = editor.Preview(owner, change)!;
+        foreach (var elsewhere in new RoleScope[] { default, new(A, RoleScopeKind.Tenant),
+                     new(A, RoleScopeKind.Venue, Guid.NewGuid()), new(B, RoleScopeKind.Venue, Venue) })
+        {
+            var switched = owner with { SelectedVenue = elsewhere };
+            Assert.Null(editor.Preview(switched, change));
+            Assert.Null(editor.Publish(switched, correct));
+        }
+        Assert.Empty(Rows(A));
+        Assert.Same(correct.Before, source.Read(Target));
+    }
+
+    [Fact]
+    public async Task CompetingStaffObtainOneRevisionAndOnlyTheWinnerCanRepeat()
+    {
+        var log = new StandAuditJournal([A, B], clock, 8, 4096);
+        var shared = new VenueTariffEditor(Target, source, sessions, log);
+        Assert.True(shared.TryRefresh(access with { AdminEdit = true }));
+        var pending = new[] { owner, admin, colleague }.Select((staff, index) =>
+            (Staff: staff, Draft: shared.Preview(staff, change with { Replacement = new(Spring, 1500 + index) })!)).ToArray();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = pending.Select(async item =>
+        {
+            await start.Task;
+            return shared.Publish(item.Staff, item.Draft);
+        }).ToArray();
+        start.SetResult();
+        var results = await Task.WhenAll(requests);
+        var winner = Assert.Single(results, result => result is not null);
+        Assert.Same(winner, source.Read(Target));
+        Assert.Equal(2, winner!.Revision);
+        foreach (var item in pending)
+        {
+            var replay = shared.Publish(item.Staff, item.Draft);
+            if (item.Draft.After == winner) Assert.Same(winner, replay);
+            else Assert.Null(replay);
+        }
+        Assert.Single(Rows(A, log));
+        Assert.Empty(Rows(B, log));
+    }
+
+    [Fact]
+    public void AdminCanApplyOnlyAnExplicitGrantToTheMatchingVenueWithRoomInTheJournal()
+    {
+        var config = access with { AdminEdit = true, Editors = [Permit(admin)] };
+        Assert.True(editor.TryRefresh(config));
+        config.Editors[0] = Permit(colleague);
+        Assert.Null(editor.Preview(colleague, change));
+        var draft = editor.Preview(admin, change);
+        Assert.NotNull(draft);
+        var elsewhere = Permit(admin) with { Scope = new(A, RoleScopeKind.Venue, Guid.NewGuid()) };
+        Assert.True(editor.TryRefresh(config with { Revision = 2, Editors = [elsewhere] }));
+        Assert.Null(editor.Preview(admin, change));
+        Assert.Null(editor.Publish(admin, draft));
+        foreach (var log in new[] { new StandAuditJournal([B], clock, 4, 4096),
+                     new StandAuditJournal([A], clock, 4, 90) })
+        {
+            var isolated = new VenueTariffEditor(Target, source, sessions, log);
+            Assert.True(isolated.TryRefresh(access with { AdminEdit = true }));
+            Assert.Null(isolated.Publish(admin, isolated.Preview(admin, change)!));
+            Assert.Same(draft.Before, source.Read(Target));
+        }
+        Assert.True(editor.TryRefresh(access with { Revision = 3, AdminEdit = true }));
+        var fresh = editor.Preview(admin, change)!;
+        Assert.Same(fresh.After, editor.Publish(admin, fresh));
+        Assert.Single(Rows(A));
+    }
 
     [Fact]
     public void SameVenuePlanSubjectAndPriceIdsDoNotCrossTenantSessionOrRole()

@@ -126,7 +126,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     {
         var scope = request.Scope;
         var clock = new Clock(request.Replacement.Window.Start.ToUniversalTime().AddHours(-2));
-        TariffOperator Staff(Guid tenant, StandRole role) => new(new(Guid.NewGuid(), new(tenant, Guid.NewGuid())), role);
+        TariffOperator Staff(Guid tenant, StandRole role) => new(new(Guid.NewGuid(), new(tenant, Guid.NewGuid())),
+            new(tenant, RoleScopeKind.Venue, scope.VenueId), role);
         var owner = Staff(scope.TenantId, StandRole.ClubOwner);
         var admin = Staff(scope.TenantId, StandRole.VenueAdmin);
         var foreign = Staff(other.TenantId, StandRole.ClubOwner);

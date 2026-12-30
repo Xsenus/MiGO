@@ -8,7 +8,7 @@ namespace MiGO.Api.Modules.Pricing;
 internal sealed record VenueTariffAccess(TariffScope Scope, long Revision, TimeZoneInfo Zone,
     bool TenantActive, RoleAssignment[] Editors, bool AdminEdit = false, bool SameDay = false);
 
-internal readonly record struct TariffOperator(StandSessionSelection Session, StandRole Role);
+internal readonly record struct TariffOperator(StandSessionSelection Session, RoleScope SelectedVenue, StandRole Role);
 
 // One shared editor for the plan. A new roster, policy or zone invalidates every pending draft.
 internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, StandIdentityBoundary sessions,
