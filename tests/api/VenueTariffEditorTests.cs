@@ -69,6 +69,27 @@ public sealed class VenueTariffEditorTests
     private StandAuditRow[] Rows(Guid club, StandAuditJournal? journal = null) =>
         JsonSerializer.Deserialize<StandAuditSnapshot>((journal ?? audit).Capture(club)!.Contents)!.Rows;
 
+    private RateChange Later(long price = 900) => change with
+    {
+        Replacement = new(new(Spring.End.AddHours(6), Spring.End.AddHours(7)), price)
+    };
+
+    [Fact]
+    public void SeparateDraftsCannotChangeTwoWindowsFromTheSameRevision()
+    {
+        var log = new StandAuditJournal([A], clock, 4, 4096);
+        var single = new VenueTariffEditor(Target, source, sessions, log);
+        Assert.True(single.TryRefresh(access));
+        var morning = single.Preview(owner, change)!;
+        var evening = single.Preview(owner, Later())!;
+        Assert.Same(morning.After, single.Publish(owner, morning));
+        Assert.Null(single.Publish(owner, evening));
+        var current = source.Read(Target)!.Active;
+        Assert.Equal(1950L, TariffCalculator.Calculate(Target, current, Spring).Amount!.MinorUnits);
+        Assert.Equal(1200L, TariffCalculator.Calculate(Target, current, Later().Replacement.Window).Amount!.MinorUnits);
+        Assert.Single(Rows(A, log));
+    }
+
     [Fact]
     public void ClubOwnerMustExplicitlySelectTheTargetVenueBeforePreview()
     {
