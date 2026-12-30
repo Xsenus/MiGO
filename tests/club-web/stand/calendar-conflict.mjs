@@ -160,4 +160,58 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   assert.equal(await warning.count(), 0);
   console.log("D2 coach conflict: court three still free, active player retained, no automatic booking.");
   console.log("D2 booking conflict: two stale prices, busy court, replacement hour, one priced booking after reload.");
+
+  step("player reviews an unpaid move before another rate change");
+  await press(booking, "Перенести");
+  const transfer = player.getByRole("group", { name: /^Перенос № / });
+  await transfer.waitFor();
+  const candidate = hour(player, "16:00");
+  await candidate.press("Space");
+  await review(check, ["1575,5", "625", "2200,5"]);
+  await press(rates.getByRole("listitem").filter({ hasText: "Корт 2 ·" }), "Изменить цену");
+  await edit.locator("[name=coach]").fill("425");
+  await press(edit, "Сохранить цену");
+  await focused(status(rates, "Цена изменена · версия 10"));
+
+  step("stale move keeps the original booking and both times");
+  const moveReply = player.waitForResponse(r => r.url() === origin + "/club/gateway" &&
+    r.request().postDataJSON().command?.action === "move");
+  await press(dialog, "Подтвердить перенос");
+  const move = await moveReply;
+  assert.equal(move.status(), 409);
+  const refused = await move.json();
+  assert.equal(refused.error, "stale");
+  assert.ok(!refused.result && !refused.receiptPrice);
+  assert.equal(refused.calendar.bookings.length, 1);
+  const original = refused.calendar.bookings[0];
+  assert.equal(original.start, "15:00");
+  assert.equal(original.price, 220050);
+  assert.equal(original.payment, "unpaid");
+  const { key, ...sent } = commandLog[4];
+  assert.equal(refused.key, key);
+  assert.ok(key && commandLog.slice(0, 4).every(previous => previous.key !== key));
+  assert.deepEqual(sent, { action: "move", id: original.id, version: original.version,
+    date: day, start: "16:00", court: 2, coach: true, coachId: 5, expectedCourtPrice: 157550, price: 220050 });
+  const declined = status(player, "Цена изменилась. Перенос не выполнен.");
+  await focused(declined);
+  const text = await declined.innerText();
+  const dateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: "UTC" })
+    .format(new Date(day));
+  assert.ok(text.includes("Текущая бронь · " + dateLabel + " · 15:00–16:00 · Корт 2"));
+  assert.ok(text.includes("Новое время · " + dateLabel + " · 16:00–17:00 · Корт 2"));
+  assert.doesNotMatch(text, /Сумма должна совпадать с оплатой/);
+  assert.ok(await candidate.isChecked());
+
+  step("a new review and escape do not move the booking");
+  await review(next, ["1575,5", "425", "2000,5"]);
+  await player.keyboard.press("Escape");
+  await focused(button(player, next));
+  await press(transfer, "Оставить как есть");
+  await focused(date(player));
+  assert.equal(await declined.count(), 0);
+  await player.reload();
+  await booking.waitFor();
+  assert.match(await booking.innerText(), /2\s?200,5\s?₽/);
+  assert.equal(commandLog.length, 5);
+  console.log("D2 move conflict: both hours shown, new price reviewed, one unpaid booking at its original price after reload.");
 });

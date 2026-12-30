@@ -62,7 +62,9 @@ def check_booking_conflict(folder, clean, codes, day):
         require((row["date"], row["start"], row["court"], row["coachId"], row["price"],
                  row["status"], row["payment"]) == (day, "15:00", 2, 5, 220050, "confirmed", "unpaid")
                 and not slot(calendar, day, "14:00", 2)["available"]
-                and not slot(calendar, day, "15:00", 2)["available"],
+                and not slot(calendar, day, "15:00", 2)["available"]
+                and slot(calendar, day, "16:00", 2)["available"]
+                and slot(calendar, day, "16:00", 2)["coachedPrice"] == 200050,
                 "Calendar disagrees with maintenance or the replacement booking")
 
     run(folder, clean, conflict)
