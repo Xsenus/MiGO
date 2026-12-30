@@ -122,11 +122,16 @@ internal static class BookingAvailabilityReadProof
             throw new ProofFailure("D5 restored service price mismatch.");
         // No ID is passed to the restored process. Exercise repeatability with the recovered ID.
         // The independent comparison with the actual displayed claim runs on the source database.
-        var claim = new QuoteClaim(price.QuoteId, new(original.Start, original.End), "XXX", 1100);
+        var local = TimeSpan.FromHours(1);
+        var claim = new QuoteClaim(price.QuoteId, new(original.Start.ToOffset(local), original.End.ToOffset(local)),
+            "XXX", 1100);
+        var shifted = claim with { Window = new(claim.Window.Start, original.End) };
         var first = await prices.LookupPricedAsync(A, original, claim, ct);
         if (first is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt, Price: { } found } ||
             !found.Slices.SequenceEqual(price.Slices) || found with { Slices = price.Slices } != price ||
             await prices.LookupPricedAsync(A, original, claim with { MinorUnits = 1101 }, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await prices.LookupPricedAsync(A, original, shifted, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
             await prices.LookupPricedAsync(A, original, claim with { QuoteId = Guid.Empty }, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||

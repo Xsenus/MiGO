@@ -135,7 +135,7 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
             if (!offers.TryGetValue(key, out stored) || !CurrentTariff(current))
                 return null;
         }
-        if (!claim.Window.Start.EqualsExact(stored.Slot.Start) || !claim.Window.End.EqualsExact(stored.Slot.End))
+        if (!claim.MatchesDisplay(stored.Slot.Start, stored.Slot.End))
             return null;
         var result = await stored.CheckAsync(verifier, context, selection, current, claim, ct);
         if (result is null)

@@ -76,6 +76,47 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task RepeatedLocalHourRequiresBothDisplayedOffsetsEvenWhenInstantsMatch()
+    {
+        var instant = new DateTimeOffset(2044, 10, 30, 0, 30, 0, TimeSpan.Zero);
+        var request = First with { Start = instant };
+        source.RepeatedHour = true;
+        source.Indices = [0];
+        var terms = Terms();
+        terms = terms with { Version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX",
+            [new(new(instant, instant.AddHours(1)), 1800)])! };
+        var book = Book(terms);
+        var page = await book.SearchAsync(Context, request, 1, 1, terms, Deadline, default);
+        var view = Assert.Single(page!);
+        Assert.Equal(view.Start.DateTime, view.End.DateTime);
+        Assert.NotEqual(view.Start.Offset, view.End.Offset);
+        var claim = Claim(view);
+        var selected = request with { Start = view.Start };
+        var stored = await book.PreparePriceAsync(Context, selected, terms, claim, PriceKey, default);
+        Assert.NotNull(stored);
+        var command = ServiceBooking.Command(stored.Source.Offer.Window, request.Service, PriceKey);
+        var fingerprint = (command with { PriceChecksum = stored.Checksum }).Fingerprint();
+        var price = PreparedServicePrice.FromReceipt(Context, command, fingerprint, stored.Checksum, stored.Payload);
+        Assert.NotNull(price);
+        var recovery = new ServiceConfirmationLookup(calendar, new RecoveryReader(Context, command, price));
+        QuoteClaim[] normalized =
+        [
+            claim with { Window = new(view.Start.ToOffset(view.End.Offset), view.End) },
+            claim with { Window = new(view.Start, view.End.ToOffset(view.Start.Offset)) },
+            claim with { Window = new(view.Start.ToUniversalTime(), view.End.ToUniversalTime()) }
+        ];
+        foreach (var other in normalized)
+        {
+            Assert.Equal(claim.Window, other.Window);
+            Assert.Null(await book.CheckAsync(Context, selected, terms, other, default));
+            AssertNoPair(await recovery.LookupPricedAsync(Context, request, PriceKey, other, default));
+        }
+        var result = await recovery.LookupPricedAsync(Context, request, PriceKey, claim, default);
+        Assert.Equal(Receipt, result.Receipt);
+        Assert.Same(price, result.Price);
+    }
+
+    [Fact]
     public async Task RecoveryChecksHistoryAndCurrentAuthorityWithoutFallingBack()
     {
         var (reader, claim, _) = await StoredAsync();

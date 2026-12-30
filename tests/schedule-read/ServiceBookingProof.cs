@@ -251,10 +251,13 @@ internal sealed class ServiceBookingProof
         // Simulate response loss. Only the displayed selection goes into recovery, never oldA or the payload.
         var claim = Offers.DisplayedClaim;
         var replaced = claim with { QuoteId = second.Source.Offer.Price.Id };
+        var shifted = claim with { Window = new(claim.Window.Start.ToUniversalTime(), claim.Window.End) };
         var recovered = await recovery.LookupPricedAsync(a, choice, Key, claim, ct);
         if (recovered is not { Status: ConfirmationLookupStatus.Confirmed, Price: { } recoveredPrice } ||
             recovered.Receipt != oldA ||
             await recovery.LookupPricedAsync(a, choice, Key, replaced, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await recovery.LookupPricedAsync(a, choice, Key, shifted, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
             await recovery.LookupPricedAsync(b, choice, Key, claim, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||

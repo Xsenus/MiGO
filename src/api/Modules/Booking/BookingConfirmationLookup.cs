@@ -29,8 +29,8 @@ internal readonly record struct PricedConfirmationResult
         if (lookup.Status == ConfirmationLookupStatus.Unavailable)
             return default;
         if (lookup is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt } ||
-            price is null || accepted != new QuoteClaim(price.QuoteId, new(price.Start, price.End),
-                price.Currency, price.MinorUnits))
+            price is null || accepted.QuoteId != price.QuoteId || accepted.Currency != price.Currency ||
+            accepted.MinorUnits != price.MinorUnits || !accepted.MatchesDisplay(price.Start, price.End))
             return new(ConfirmationLookupStatus.Indeterminate);
         return new(ConfirmationLookupStatus.Confirmed, receipt, price);
     }
