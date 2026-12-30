@@ -277,6 +277,7 @@ SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
 class PriceSelectionEvidenceTest(TestCase):
     selection = "D5 selection: same time and price, new ID required for A, original B still valid."
     tariff = "D5 tariff: two independent books accepted one publication, waiting confirmation and selection declined, equal total in A, B unchanged."
+    shared = "D5 shared tariff: repriced after inserts, all effects rolled back, both books require a new selection, B unchanged."
 
     history = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 
@@ -285,13 +286,13 @@ class PriceSelectionEvidenceTest(TestCase):
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
-                  evidence=(SOURCE_EVIDENCE,)):
+                  shared=(shared,), evidence=(SOURCE_EVIDENCE,)):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
-            *tariff, *history, *priced, *stored, *evidence, d5.DECISIONS, "ignored fixture detail",
+            *tariff, *shared, *history, *priced, *stored, *evidence, d5.DECISIONS, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -318,6 +319,7 @@ class PriceSelectionEvidenceTest(TestCase):
         logged = self.check_run(self.selection)
         self.assertEqual(logged.count(self.selection), 1)
         self.assertEqual(logged.count(self.tariff), 1)
+        self.assertEqual(logged.count(self.shared), 1)
         self.assertEqual(logged.count(self.history), 1)
         self.assertEqual(logged.count(self.priced), 1)
         self.assertEqual(logged.count(self.stored), 1)
@@ -349,6 +351,12 @@ class PriceSelectionEvidenceTest(TestCase):
                      (self.tariff, "D5 tariff: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, tariff=case)
+
+    def test_shared_rate_rollback_must_be_proven_separately_from_waiting(self):
+        for case in ((), (self.shared + " changed",), (self.shared, self.shared),
+                     (self.shared, "D5 shared tariff: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, shared=case)
 
     def test_rejects_missing_changed_or_repeated_selection(self):
         for case in ((), (self.selection + " changed",), (self.selection, self.selection),

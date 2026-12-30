@@ -39,6 +39,7 @@ RESTORED_PRICE = "D5 restored price: original 1100, two exact rate windows, stab
 CONFIRM_PRICE_RESULT = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
 HISTORY_RESULT = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 TARIFF_RESULT = "D5 tariff: two independent books accepted one publication, waiting confirmation and selection declined, equal total in A, B unchanged."
+SHARED_TARIFF_RESULT = "D5 shared tariff: repriced after inserts, all effects rolled back, both books require a new selection, B unchanged."
 SELECTION_RESULT = "D5 selection: same time and price, new ID required for A, original B still valid."
 PRICES_RESULT = "D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection."
 STARTS_RESULT = "D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked."
@@ -160,8 +161,8 @@ def run(db,dotnet,contract,d4):
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
         results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
-                   SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT, HISTORY_RESULT,
-                   CONFIRM_PRICE_RESULT, STORED_PRICE, DECISIONS)
+                   SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT,
+                   SHARED_TARIFF_RESULT, HISTORY_RESULT, CONFIRM_PRICE_RESULT, STORED_PRICE, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
                 and all(lines.count(marker) == 1 for marker in results)
@@ -170,6 +171,7 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("D5 price history:") for line in lines) == 1
                 and sum(line.startswith("D5 stored price:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff:") for line in lines) == 1
+                and sum(line.startswith("D5 shared tariff:") for line in lines) == 1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
         print("\n".join([*facts, *parity, *results]), flush=True)
