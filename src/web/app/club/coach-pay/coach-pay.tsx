@@ -26,16 +26,20 @@ function AnotherDay({failed,today,load}:{failed:string; today?:string; load:(dat
   const [date,select] = useState(failed);
   const min = today ? plus(today,-365) : "0001-01-01";
   const max = today ? plus(today,365) : "9999-12-31";
-  const valid = date.length===10 && date!==failed && date>=min && date<=max;
+  const outside = !!date && (date.length!==10 || date<min || date>max);
+  const valid = !!date && date!==failed && !outside;
   return <form className={s.actions+" "+s.otherDay} onSubmit={event=>{
     event.preventDefault();
     if (valid) load(date);
   }}>
     <label>Другой день занятий
       <input type="date" name="day" required min={min} max={max} value={date}
+        aria-describedby="day-range" aria-invalid={outside || undefined}
         onChange={event=>select(event.target.value)}/>
     </label>
     <button type="submit" className={c.primary} disabled={!valid}>Показать</button>
+    <p className={s.note} id="day-range">{today ? "С "+when(min)+" по "+when(max) :
+      "Можно выбрать день в пределах 365 дней до или после сегодняшней даты клуба."}</p>
   </form>;
 }
 
@@ -127,7 +131,7 @@ function Owner({user}:{user:Staff}) {
       const reason = e instanceof Denial ? e.message : "";
       const issue = reason==="upgrade_required" ? "Этой копии клуба нужно обновление для работы с начислениями." :
         reason==="inconsistent" ? "Данные не сходятся. Проверьте бронь, оплату, тариф и правило начисления." :
-        reason==="invalid" ? "Выберите дату в пределах года от сегодняшнего дня клуба." :
+        reason==="invalid" ? "Дата вне доступного периода. Выберите другой день." :
         reason==="limit" ? "Слишком много записей для расчёта за день." : "Не удалось получить данные. Повторите загрузку.";
       say({text:(saved ? note+" " : "")+issue,error:true,reload:reason!=="upgrade_required",
         today:data?.today ?? feedback?.today});
@@ -158,9 +162,13 @@ function Owner({user}:{user:Staff}) {
     if (busy && !data && day) progress.current?.focus();
   },[busy,data,day]);
 
-  // Finish focus restoration before the user can tab to the next action.
+  // WebKit can leave the page scrolled to the dialog opener on Escape,
+  // even when the new message has focus. Reveal the whole notice and retry.
   useLayoutEffect(()=>{
-    if (feedback && !busy) message.current?.focus();
+    const notice = message.current;
+    if (!feedback || busy || !notice) return;
+    notice.focus({preventScroll:true});
+    notice.scrollIntoView({block:"nearest",behavior:"instant"});
   },[feedback,busy]);
 
   useLayoutEffect(()=>{
@@ -328,7 +336,7 @@ function Owner({user}:{user:Staff}) {
           <label>День занятий<input type="date" disabled={busy || !!reconcile} min={plus(data.today,-365)} max={plus(data.today,365)}
             value={day} onChange={e=>pick(e.target.value)}/></label>
           <button disabled={busy || !!reconcile || !day || day<plus(data.today,-365) || day>plus(data.today,365)}
-            onClick={()=>void load(day, "Показаны данные за "+when(day)+".")}>
+            onClick={()=>void load(day, "Показаны данные за "+when(day))}>
             {day===data.day ? "Обновить" : "Показать"}</button>
           <button disabled={locked} onClick={()=>{say(undefined);setStatement(true);}}>Ведомость за период</button>
         </div>}
@@ -336,9 +344,9 @@ function Owner({user}:{user:Staff}) {
       {!panel && notice}
       {!data && !busy && !lost && !reconcile && feedback?.reload &&
         <AnotherDay failed={day} today={feedback.today}
-          load={date=>void load(date,"Показаны данные за "+when(date)+".")}/>}
+          load={date=>void load(date,"Показаны данные за "+when(date))}/>}
       {data && !busy && !reconcile && data.day!==day && <p className={s.note} role="status">
-        Открыт день {when(data.day)}. Нажмите «Показать», чтобы перейти к выбранной дате.</p>}
+        Открыт день {when(data.day)} Нажмите «Показать», чтобы перейти к выбранной дате.</p>}
       {busy && !panel && <p ref={progress} tabIndex={-1} role="status" className={c.progress}>
         <span>Обновляем начисления{!data && day ? <> за <time dateTime={day}>{when(day)}</time></> : "…"}</span>
       </p>}

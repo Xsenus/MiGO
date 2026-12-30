@@ -2,8 +2,9 @@
 // response never reaches a server. No real session, writes or downloads.
 import assert from "node:assert/strict";
 
-export const requiredStates = ["inconsistent","loading","alternate","retried","first-failure","uncertain","upgrade_required","denied"];
+export const requiredStates = ["inconsistent","loading","alternate","retried","first-failure","lost-reply","uncertain","upgrade_required","denied"];
 const cases = new WeakMap();
+const http = {denied:403,invalid:400,limit:413,offline:503,inconsistent:409,upgrade_required:409};
 const today = "2028-02-28", failed = "2028-02-29", alternate = "2028-03-01";
 const run = "11111111-2222-4333-8444-555555555555";
 const trainer = {person:6,role:"coach",name:"Александра Константинова-Разумовская",enabled:true};
@@ -45,7 +46,7 @@ export async function prepare(page) {
     state.reads.push(body.day ?? null);
     const error = state.error;
     if (state.gate) await state.gate.promise;
-    if (error) return route.fulfill({status:error==="denied" ? 403 : error==="offline" ? 503 : 409,json:{error}});
+    if (error) return route.fulfill({status:http[error],json:{error}});
     return route.fulfill({json:snapshot(body.day ?? today)});
   });
 }
@@ -61,10 +62,11 @@ export async function inspectStates(page,capture) {
   const focus = async locator => {
     await locator.waitFor();
     await page.waitForFunction(el=>document.activeElement===el,await locator.elementHandle(),{timeout:4000});
-    assert.ok(await locator.evaluate(el=>{
+    const visible = await locator.evaluate(el=>{
       const rect=el.getBoundingClientRect();
       return rect.bottom>0 && rect.top<innerHeight;
-    }));
+    });
+    assert.ok(visible,"Focused control off screen: "+locator);
   };
   const hidden = async () => {
     assert.equal(await desk.locator("#lessons, #rules, article, dl").count(),0);
@@ -89,9 +91,22 @@ export async function inspectStates(page,capture) {
   await focus(retry);
   await page.keyboard.press("Tab");
   await focus(other);
-  await other.fill("2030-01-01");
+  assert.equal(await other.getAttribute("aria-describedby"),"day-range");
+  const range = desk.locator("#day-range");
+  assert.match(await range.innerText(),/28 февраля 2027.*27 февраля 2029/);
+  for (const boundary of ["2027-02-28","2029-02-27"]) {
+    await other.fill(boundary);
+    assert.ok(await show.isEnabled());
+  }
+  for (const outside of ["2027-02-27","2029-02-28"]) {
+    await other.fill(outside);
+    assert.ok(await show.isDisabled());
+    assert.equal(await other.getAttribute("aria-invalid"),"true");
+  }
+  await other.fill("");
   assert.ok(await show.isDisabled());
   await other.fill(alternate);
+  assert.equal(await other.getAttribute("aria-invalid"),null);
   assert.ok(await show.isEnabled());
   assert.equal(await issue.locator("time").getAttribute("datetime"),failed);
   // Editing the draft and pressing Retry must still re-read the failed day.
@@ -118,6 +133,7 @@ export async function inspectStates(page,capture) {
   await desk.getByText(/MG-0003/).waitFor();
   await focus(status);
   assert.equal(await date.inputValue(),alternate);
+  assert.doesNotMatch(await status.innerText(),/\.\./);
   assert.equal(await issue.count(),0);
   assert.equal(await desk.getByText(/MG-0001|MG-0002/).count(),0);
   await capture("alternate");
@@ -154,6 +170,14 @@ export async function inspectStates(page,capture) {
   assert.ok(await show.isDisabled());
   await hidden();
   await capture("first-failure",{ready:"main[data-coach-pay] [role=alert]"});
+  assert.match(await range.innerText(),/365/);
+  await other.fill("2030-01-01");
+  state.error="invalid";
+  await show.press("Enter");
+  await issue.getByText(/Дата вне доступного периода/).waitFor();
+  await focus(issue);
+  assert.equal(await issue.locator("time").getAttribute("datetime"),"2030-01-01");
+  await hidden();
   await other.fill(today);
   state.error=null;
   await show.press("Enter");
@@ -172,6 +196,13 @@ export async function inspectStates(page,capture) {
   await page.keyboard.press("Escape");
   await dialog.waitFor({state:"hidden"});
   await focus(issue);
+  for (const locator of [issue,retry]) {
+    assert.ok(await locator.evaluate(el=>{
+      const {top,bottom}=el.getBoundingClientRect();
+      return top>=0 && bottom<=innerHeight;
+    }),"Incomplete notice after Escape: "+locator);
+  }
+  await capture("lost-reply",{ready:"main[data-coach-pay] [role=alert]"});
   assert.ok(await date.isDisabled());
   state.error="inconsistent";
   await retry.press("Enter");
@@ -204,7 +235,7 @@ export async function inspectStates(page,capture) {
     assert.match(await issue.innerText(),error==="denied" ? /Доступ изменился/ : /нужно обновление/);
     await capture(error,{ready:"main[data-coach-pay] [role=alert]"});
   }
-  assert.deepEqual(state.reads,[null,failed,failed,alternate,failed,failed,null,today,alternate,alternate,alternate,null,today]);
+  assert.deepEqual(state.reads,[null,failed,failed,alternate,failed,failed,null,"2030-01-01",today,alternate,alternate,alternate,null,today]);
   assert.deepEqual(state.stops,[[6,alternate]]);
   assert.deepEqual(state.unexpected,[]);
 }
