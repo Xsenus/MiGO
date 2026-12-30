@@ -2,7 +2,8 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { clubFetch, staffView } from "../contract";
-import { checkedPage, checkedPolicy, parties, results, titles, type Item, type Page, type Policy, type Reviewer } from "./notice-data";
+import { checkedPage, checkedPolicy, filters, parties, results, titles,
+  type Filter, type Item, type Page, type Policy, type Reviewer } from "./notice-data";
 import c from "../club.module.css";
 import s from "./notice.module.css";
 
@@ -29,11 +30,13 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
   const active = useRef<AbortController | null>(null);
   const title = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
+  const chooser = useRef<HTMLSelectElement>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<Task>();
   const [policy, setPolicy] = useState<Policy>();
   const [admin, setAdmin] = useState(false);
   const [page, setPage] = useState<Page>();
+  const [filter, setFilter] = useState<Filter>("all");
   const [cursors, setCursors] = useState<string[]>([]);
   const [item, setItem] = useState<Item>();
   const [verify, setVerify] = useState<Item>();
@@ -43,16 +46,20 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
 
   useLayoutEffect(() => () => active.current?.abort(), []);
   useLayoutEffect(() => {
-    if (!busy && message) feedback.current?.focus();
+    if (!busy && message && document.activeElement !== chooser.current) feedback.current?.focus();
   }, [busy, message]);
 
-  async function run(action: Task, target?: Item, path: string[] = []) {
-    if (active.current) return;
+  async function run(action: Task, target?: Item, path: string[] = [], selection = filter) {
+    if (active.current) {
+      if (busy !== "list" || action !== "list") return;
+      active.current.abort();
+    }
     const controller = new AbortController();
     const { signal } = controller;
     active.current = controller;
     setOpen(true);
     setBusy(action);
+    setFilter(selection);
     setMessage("");
     setProblem(false);
     setItem(undefined);
@@ -81,6 +88,8 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
         setAdmin(rights.admin);
       }
       if (!rights.permitted) {
+        setFilter("all");
+        setCursors([]);
         setMessage("В этом клубе разбирать уведомления может только владелец.");
         return;
       }
@@ -99,19 +108,29 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
           current.status === "repeated" ? "В ящике есть восстановленное сообщение." : "Повтор недоступен.");
       } else {
         const before = path.at(-1);
-        const value = checkedPage(await read("list", { ...version, before }), rights, actor, undefined, before);
+        const reply = await read("list", { ...version, before, filter: selection === "all" ? undefined : selection });
+        const value = checkedPage(reply, rights, actor, undefined, before, selection);
         setPage(value);
         setCursors(path);
+        const heading = selection === "all" ? "Задания после четырёх попыток" : filters[selection];
+        const empty = path.length ? "В этой части больше нет заданий." :
+          selection === "all" ? "Заданий после четырёх попыток нет." : "По этому фильтру заданий нет.";
         setMessage((changed ? admin ? "Доступ администраторам открыт. " : "Доступ оставлен владельцу. " : "") +
-          (value.items.length ? "Задания после четырёх попыток · часть " + (path.length + 1) : "Заданий после четырёх попыток нет."));
+          (value.items.length ? heading + " · на странице " + value.items.length + " · часть " + (path.length + 1) : empty));
       }
     } catch (reason) {
       if (signal.aborted) return;
       setProblem(true);
       setPolicy(undefined);
       const code = reason instanceof Error ? reason.message : "";
-      if (code === "upgrade_required") setMessage("Для разбора уведомлений требуется обновление учебного клуба.");
-      else if (code === "denied") setMessage("Доступ изменился. Проверьте роль и разрешение владельца.");
+      if (code === "upgrade_required") setMessage(selection === "all" ?
+        "Для разбора уведомлений требуется обновление учебного клуба." :
+        "Для фильтров требуется обновление учебного клуба. Откройте весь список.");
+      else if (code === "denied") {
+        setFilter("all");
+        setCursors([]);
+        setMessage("Доступ изменился. Проверьте роль и разрешение владельца.");
+      }
       else if (code === "stale" || code === "reset" || code === "changed")
         setMessage("Данные изменились. Загрузите список заново.");
       else if (changed) setMessage("Правило сохранено. Не удалось обновить список.");
@@ -135,6 +154,7 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
     active.current?.abort();
     active.current = null;
     setOpen(false);
+    setFilter("all");
     setBusy(undefined);
     setPolicy(undefined);
     setPage(undefined);
@@ -158,12 +178,19 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
           {admin ? "Разрешить доступ" : "Отозвать доступ"}
         </button>}
       </div>}
+      {policy?.permitted && !item && !verify && busy !== "inspect" && busy !== "retry" &&
+        <label className={s.filter}>Состояние сообщения
+          <select ref={chooser} name="noticeFilter" value={filter} disabled={!!busy && busy !== "list"}
+            onChange={event => void run("list",undefined,[],event.target.value as Filter)}>
+            {Object.entries(filters).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>}
       <div role="status" aria-atomic="true">
         {busy ? <p className={c.progress}>{busy === "save" ? "Сохраняем правило…" :
           busy === "retry" ? "Восстанавливаем сообщение…" : "Проверяем данные…"}</p> :
           <p ref={feedback} tabIndex={-1} className={problem ? c.warning : s.info}>{message}</p>}
       </div>
-      {page && <ol className={s.rows}>
+      {page && page.items.length > 0 && <ol className={s.rows}>
         {page.items.map((row,index) => <li key={row.handle}>
           <Description item={row}/>
           {row.status === "absent" && <button type="button"
@@ -185,6 +212,9 @@ export function NoticeDesk({ actor, view }: { actor: Reviewer; view: string }) {
             {page?.more && <button type="button" onClick={() => void run("list",undefined,
               [...cursors,page.items[page.items.length-1].handle])}>Следующая часть</button>}
             <button type="button" onClick={() => void run("options")}>{problem ? "Загрузить заново" : "Обновить список"}</button>
+            {problem && filter !== "all" && <button type="button" onClick={() => void run("options",undefined,[],"all")}>
+              Показать все задания
+            </button>}
           </>}
       </div>}
     </div>}

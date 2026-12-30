@@ -20,7 +20,11 @@ export type Item = {
   created: string; expires: string | null; status: keyof typeof results; byRole: Reviewer | null;
   own: boolean; repeatedAt: string | null;
 };
-export type Page = Pick<Policy, "run" | "revision"> & { items: Item[]; more: boolean };
+export const filters = {
+  all: "Все задания", missing: "Нет в ящике", different: "Нужна сверка", repeated: "Восстановлены вручную",
+};
+export type Filter = keyof typeof filters;
+export type Page = Pick<Policy, "run" | "revision"> & { items: Item[]; more: boolean; filter?: Exclude<Filter, "all"> };
 
 function ensure(ok: unknown): asserts ok {
   if (!ok) throw new Error("incomplete");
@@ -41,8 +45,11 @@ function time(text: string | null) {
     Number.isFinite(Date.parse(text));
 }
 
-export function checkedPage(page: Page, policy: Policy, actor: Reviewer, selected?: Item, before?: string) {
-  ensure(policy.permitted && page && Object.keys(page).length === 4 && page.run === policy.run &&
+export function checkedPage(page: Page, policy: Policy, actor: Reviewer, selected?: Item, before?: string,
+  filter: Filter = "all") {
+  ensure(policy.permitted && page && Object.hasOwn(filters,filter) && page.run === policy.run &&
+    (filter === "all" ? Object.keys(page).length === 4 && !Object.hasOwn(page,"filter") :
+      !selected && Object.keys(page).length === 5 && page.filter === filter) &&
     page.revision === policy.revision && Array.isArray(page.items) && page.items.length <= 10 &&
     typeof page.more === "boolean" && (!page.more || page.items.length === 10));
   const seen = new Set([before]);
@@ -55,6 +62,8 @@ export function checkedPage(page: Page, policy: Policy, actor: Reviewer, selecte
       typeof item.status === "string" && Object.hasOwn(results,item.status) &&
       time(item.created) && time(item.starts) && (item.expires === null || time(item.expires)) &&
       Number.isInteger(item.court) && item.court >= 1 && item.court <= 3 && typeof item.own === "boolean");
+    if (filter === "missing") ensure(["absent","blocked","expired"].includes(item.status));
+    else if (filter !== "all") ensure(item.status === filter);
     if (item.status === "repeated")
       ensure(time(item.repeatedAt) && (item.byRole === "admin" || item.byRole === "owner") &&
         (!item.own || item.byRole === actor));

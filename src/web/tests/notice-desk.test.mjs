@@ -19,6 +19,22 @@ test("the owner sees the actual role rule and only a matching update is confirme
     assert.throws(() => checkedPolicy({...granted,...patch},"owner",policy));
 });
 
+test("notice filters require the requested subset even on an empty page", () => {
+  const check = (filter, reply) => checkedPage(reply,policy,"owner",undefined,undefined,filter);
+  const missing = {...page, filter:"missing"};
+  for (const status of ["absent","expired","blocked"])
+    check("missing",{...missing,items:[{...item,status}]});
+  check("different",{...page,filter:"different",items:[{...item,status:"different"}]});
+  check("repeated",{...page,filter:"repeated",items:[]});
+  for (const wrong of [page,{...page,items:[]},{...missing,filter:"different",items:[]},
+    {...missing,items:[{...item,status:"present"}]},{...missing,items:[{...item,status:"different"}]}])
+    assert.throws(() => check("missing",wrong));
+  assert.throws(() => check("all",missing));
+  assert.throws(() => check("different",{...page,filter:"different"}));
+  assert.throws(() => check("invalid",{...page,filter:"invalid",items:[]}));
+  assert.throws(() => checkedPage(missing,policy,"owner",item,undefined,"missing"));
+});
+
 test("notice review never accepts another event or an unsupported retry state", () => {
   const check = patch => checkedPage({...page,items:[{...item,...patch}]},policy,"owner",item);
   assert.deepEqual(check({}),page);
