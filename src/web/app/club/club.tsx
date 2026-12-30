@@ -396,14 +396,18 @@ export default function Club() {
                 {notice?.previousPrice != null && slot && total != null ? <>
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
-                    <p>{day(slot.date)} · {period(slot.start)} · Корт {slot.court}
+                    {moving && <p>
+                      <b>Текущая бронь</b> · {day(moving.date)} · <span className={s.when}>{period(moving.start)} · Корт {moving.court}</span>
+                    </p>}
+                    <p>{moving && <><b>Новое время</b> · </>}{day(slot.date)} ·{" "}
+                      <span className={s.when}>{period(slot.start)} · Корт {slot.court}</span>
                       {" · "}{draft.coach ? coachName(draft.coachId) ?? calendar?.coachName : "Без тренера"}</p>
                     {notice.previousCourtPrice != null ? <>
                       <PriceChange label="Корт" before={notice.previousCourtPrice} now={slot.price}/>
                       <PriceChange label="Тренер" before={notice.previousPrice - notice.previousCourtPrice} now={total - slot.price}/>
                       <PriceChange label="Итого" before={notice.previousPrice} now={total}/>
                     </> : <p>Было {price(notice.previousPrice)} · Теперь {price(total)}</p>}
-                    {wrongPrice && <p>Для переноса выберите время за {price(moving.price)}.</p>}
+                    {wrongPrice && <p>Сумма должна совпадать с оплатой. Для переноса выберите время за {price(moving.price)}.</p>}
                   </div>
                   {!wrongPrice && <button type="button" disabled={locked} aria-haspopup="dialog" onClick={check}>
                     {notice.previousPrice === total ? "Проверить новые условия" : "Проверить новую цену"}
