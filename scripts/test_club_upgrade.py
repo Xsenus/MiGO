@@ -421,6 +421,39 @@ class UpgradeTests(unittest.TestCase):
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, refund_report_format=5)
         self.assertNotIn("private", str(err.exception))
 
+    def test_owner_decision_totals_require_the_prior_d2_journal(self):
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, owner_decisions_format=invalid)
+        for option in ("accounts", "channels", "dispute_format", "owner_cash_format", "refund_report_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "owner_decisions_format": 5}, **{option: 5}))
+        for conflict in ({}, {"existing": True, "owner": True}, {"existing": True, "disputes": True},
+                         {"existing": True, "refund_report": True}):
+            with self.assertRaises(ValueError):
+                copy.cash_upgrade(owner_decisions=True, **conflict)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, owner_decisions_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, owner_decisions_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE FUNCTION club.last_dispute(", b"CREATE FUNCTION club.owner_decision_review(",
+                              b"club.dispute_snapshot(", b"club.dispute_rights(", b"club.d2_binding()",
+                              b"Expected prior owner decision source", b"COMMIT;"):
+                    self.assertIn(token, block)
+                # The launcher's installation check writes the same version back once.
+                self.assertEqual(block.count(b"UPDATE club."), 1)
+                self.assertIn(f"UPDATE club.installation SET format={version} WHERE singleton AND format={version} AND id=".encode(), block)
+                for token in (b"-- include", b"CREATE ROLE", b"DROP ", b"INSERT INTO club.",
+                              b"CREATE TABLE club.", b"CREATE OR REPLACE FUNCTION", b"GRANT SELECT"):
+                    self.assertNotIn(token, block)
+        fail = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected prior owner decision source private")
+        with patch.object(subprocess, "run", return_value=fail), self.assertRaises(copy.OwnerDecisionsCopyRefused) as err:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, owner_decisions_format=3)
+        self.assertNotIn("private", str(err.exception))
+
     def test_dispute_copy_preserves_format_and_refuses_unrecognized_inputs(self):
         for invalid in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

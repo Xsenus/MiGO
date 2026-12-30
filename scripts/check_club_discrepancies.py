@@ -493,6 +493,8 @@ def decision_pages(folder, clean, codes, issues):
 
         opened = request(booking, "inspect")
         require(not opened["closed"], "A new conflict must reopen the booking")
+        if sequence == 12:
+            check_summary(post, owner, None, unreviewed=1, reopened=1, closed=1)
         written = request(booking, "close", stamp=opened["stamp"], decision="corrected")
         require(written["resolution"]["sequence"] == sequence, "Skipped or overwritten decision")
         if sequence < 10:
@@ -503,6 +505,7 @@ def decision_pages(folder, clean, codes, issues):
         if sequence == 11:
             checkpoint.extend(head["entries"])
         if sequence == 12:
+            check_summary(post, owner, None, unreviewed=1, reopened=0, closed=2)
             tail = request(booking, "history", before=checkpoint[-1]["sequence"])
             require(not tail["hasEarlier"] and [entry["sequence"] for entry in checkpoint + tail["entries"]]
                     == list(range(11, 0, -1)) and tail["entries"][0]["decision"] == "reconciled",
@@ -530,7 +533,7 @@ def dispute_copy(clean, version):
     """Simulate the previous schema only in a fixture created inside this call."""
     from check_owner_summary_copy import refuse
     from club_state import reopen
-    from upgrade_local_club import DisputeCopyRefused
+    from upgrade_local_club import DisputeCopyRefused, OwnerDecisionsCopyRefused
 
     with TemporaryDirectory(prefix="migo-dispute-upgrade-") as temp:
         source = Path(temp).resolve() / "previous"
@@ -589,6 +592,8 @@ def dispute_copy(clean, version):
         before = evidence(source, clean, tables)
         frozen = snapshot(source)
         flags = dict(dispute_format=version)
+        summary_flags = dict(owner_decisions_format=version)
+        refuse(source, summary_flags, failure=OwnerDecisionsCopyRefused)
         require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
                 "Changed installation identity or format")
         run(target, clean, verify)
@@ -596,8 +601,37 @@ def dispute_copy(clean, version):
         run(target, clean, lambda port, key: verify(port, key, restart=True))
         refuse(target, flags, failure=DisputeCopyRefused)
         require(before == evidence(target, clean, tables), "Decisions changed financial evidence or staff policy")
+        # Model a stopped installation with real decisions but no aggregate.
+        # Only this disposable, freshly populated fixture is changed.
+        offline(target, clean, b"""BEGIN;
+            DROP FUNCTION club.owner_decision_review(int,int,timestamptz,timestamptz);
+            DROP FUNCTION club.last_dispute(int,int,bigint,bigint);
+            REVOKE EXECUTE ON FUNCTION club.dispute_evidence(int,int,text,uuid,uuid) FROM club_reports;
+            COMMIT;""")
+        refuse(target, summary_flags, failure=OwnerDecisionsCopyRefused)
+        offline(target, clean, b"GRANT EXECUTE ON FUNCTION club.dispute_evidence(int,int,text,uuid,uuid) TO club_reports;")
+        history = tables + ("dispute_decision", "dispute_policy")
+        expected = evidence(target, clean, history)
+        baseline = snapshot(target)
+        updated = source.parent / "with-totals"
+        require(upgrade(target, updated, **summary_flags) == version and reopen(updated) == reopen(target),
+                "Changed installation identity when adding owner totals")
+        require(evidence(updated, clean, history) == expected, "Decision totals copy changed history")
+        refuse(updated, summary_flags, failure=OwnerDecisionsCopyRefused)
+        decision_scope(updated, clean)
+
+        def verify_totals(port, key):
+            post, login = staff_client(Club(port, key), codes)
+            for idx in (0, 1):
+                check_summary(post, login(idx), None, unreviewed=1, reopened=0, closed=2)
+
+        run(updated, clean, verify_totals)
+        require(evidence(updated, clean, history) == expected, "Reading the owner summary changed evidence")
         if version == 3:
-            decision_pages(target, clean, codes, saved["rows"])
+            decision_pages(updated, clean, codes, saved["rows"])
+        require(snapshot(target) == baseline, "Decision history source changed on upgrade")
+        print(f"Owner decision copy {version}: {len(expected)} tables, two owners, two decisions, three refusals OK.",
+              flush=True)
         require(frozen == snapshot(source), "Decision copy changed the stopped source")
         print(f"Dispute copy {version}: earlier club, owner only, revocation, restart, 20 tables and source OK.",
               flush=True)

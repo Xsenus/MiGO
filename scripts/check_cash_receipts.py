@@ -338,10 +338,24 @@ def check(folder, clean):
 
     run(folder, clean, revoke)
 
+    # The guest's receipt-only dispute is already closed. A new payment issue
+    # on the very same booking must reopen it, without creating a fourth case.
+    offline(folder, clean, b"""BEGIN;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+        SELECT club.record_payment(tenant,venue,provider,environment,merchant,id,provider_payment,
+                   gen_random_uuid(),amount,currency,'declined')
+        FROM club.payment_order WHERE tenant=1 AND venue=1 AND customer='guest' AND state='confirmed';
+        COMMIT;""")
     offline(folder, clean, b"ALTER FUNCTION club.finance_refunds(int,int,timestamptz,bigint,bigint) RENAME TO saved_refunds;")
 
     def previous(port, key):
         post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
+        review = post("/report", dict(actor="owner", discrepancySummary=True, completeSummary=True,
+                      includeCash=True, includeDecisions=True), login(0))
+        require(review["total"]["bookingDiscrepancies"] == 2 and review["cash"]["flagged"] == 2
+                and review["decisions"] == dict(records=3, unreviewed=1, reopened=1, closed=1),
+                "Payment and receipt dispute counted twice")
+        print("Owner decisions: new payment issue reopened a receipt-only case without double counting.", flush=True)
         finance = login(7)
         row = post("/report", dict(actor="finance", date=day), finance)["rows"][0]
         request = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
