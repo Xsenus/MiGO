@@ -15,7 +15,7 @@ class NoticeHistoryTests(unittest.TestCase):
         response = (b'migo_notice_counts = "0|"\n'
                     b'migo_notice_waiting = "30|6|1,2,3|0"\n'
                     b'migo_notice_review = "0|0,0,0"\n'
-                    b'migo_notice_done = "0|0,0,0,0"\n'
+                    b'migo_notice_done = "0|0,0,0,0|0"\n'
                     b'migo_notice_complete = "ok"')
         snapshot = history.parse_snapshot(response, 30)
         self.assertEqual(snapshot.counts, {})
@@ -37,7 +37,7 @@ class NoticeHistoryTests(unittest.TestCase):
         response = (b'migo_notice_counts = "5|elapsed:absent:1,elapsed:unknown:2,active:absent:1,dead:confirmed:1"\n'
                     b'migo_notice_waiting = "60|2|0,1,1|1"\n'
                     b'migo_notice_review = "legacy"\n'
-                    b'migo_notice_done = "0|0,0,0,0"\n'
+                    b'migo_notice_done = "0|0,0,0,0|0"\n'
                     b'migo_notice_complete = "ok"')
         data = history.parse_snapshot(response, 60)
         self.assertEqual(data.final_overdue, 1)
@@ -58,7 +58,7 @@ class NoticeHistoryTests(unittest.TestCase):
         response = (b'migo_notice_counts = "5|dead:unrouted:2,dead:absent:1,dead:different:1,elapsed:confirmed:1"\n'
                     b'migo_notice_waiting = "0|0|0,0,0|1"\n'
                     b'migo_notice_review = "3|1,1,1"\n'
-                    b'migo_notice_done = "0|0,0,0,0"\n'
+                    b'migo_notice_done = "0|0,0,0,0|0"\n'
                     b'migo_notice_complete = "ok"')
         summary = history.report(history.parse_snapshot(response, 0))
         for label in ("Исчерпаны попытки — 4", "восстановлено вручную — 2", "Владельцем — 1",
@@ -80,12 +80,14 @@ class NoticeHistoryTests(unittest.TestCase):
         response = (b'migo_notice_counts = "1|dead:different:1"\n'
                     b'migo_notice_waiting = "0|0|0,0,0|0"\n'
                     b'migo_notice_review = "legacy"\n'
-                    b'migo_notice_done = "10|4,3,2,1"\n'
+                    b'migo_notice_done = "10|4,3,2,1|3"\n'
                     b'migo_notice_complete = "ok"')
         data = history.parse_snapshot(response, 0)
         self.assertEqual(data.completed, history.Completed(4, 3, 2, 1))
+        self.assertEqual(data.invalid_sequences, 3)
         lines = history.report(data).splitlines()
         for line in ("Заданий с ошибкой или на последней попытке — 1", "Завершённые задания — 10",
+                     "    Из них нарушен порядок попыток канала — 3",
                      "  Запись в ящике совпадает — 4", "  Содержимое записи в ящике отличается — 3",
                      "  Записи нет, срок не задан или ещё действует — 2",
                      "  Записи нет, срок истёк к моменту сверки — 1"):
@@ -97,12 +99,13 @@ class NoticeHistoryTests(unittest.TestCase):
         response = (b'migo_notice_counts = "0|"\n'
                     b'migo_notice_waiting = "0|0|0,0,0|0"\n'
                     b'migo_notice_review = "legacy"\n'
-                    b'migo_notice_done = "7|2,2,2,1"\n'
+                    b'migo_notice_done = "7|2,2,2,1|2"\n'
                     b'migo_notice_complete = "ok"')
         self.assertEqual(sum(history.parse_snapshot(response, 0).completed), 7)
-        for invalid in (b"7|2,2,2", b"7|2,2,2,1,0", b"0|2,2,2,1", b"5|2,2,2,-1", b"legacy", b""):
+        for invalid in (b"7|2,2,2|0", b"7|2,2,2,1,0|1", b"0|2,2,2,1|0", b"5|2,2,2,-1|0", b"legacy", b"",
+                        b"7|2,2,2,1", b"7|2,2,2,1|3", b"7|2,2,2,1|-1", b"7|2,2,2,1|1|0"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                history.parse_snapshot(response.replace(b"7|2,2,2,1", invalid), 0)
+                history.parse_snapshot(response.replace(b"7|2,2,2,1|2", invalid), 0)
         parts = response.splitlines()
         for order in ((0, 1, 2, 4), (0, 1, 3, 2, 4), (0, 1, 2, 4, 3), (0, 1, 2, 3, 3, 4)):
             with self.subTest(order=order), self.assertRaises(ValueError):
@@ -143,7 +146,7 @@ class NoticeHistoryTests(unittest.TestCase):
             process.return_value.stdout = (b'migo_notice_counts = "0|"\n'
                                            b'migo_notice_waiting = "10|0|0,0,0|0"\n'
                                            b'migo_notice_review = "legacy"\n'
-                                           b'migo_notice_done = "0|0,0,0,0"\nmigo_notice_complete = "ok"')
+                                           b'migo_notice_done = "0|0,0,0,0|0"\nmigo_notice_complete = "ok"')
             self.assertEqual(history.inspect_copy(db, state, {}, 10), history.Snapshot({}, (0, 0, 0), 10))
         args, kwargs = process.call_args
         self.assertEqual(args[0][:4], ["postgres", "--single", "-D", db])

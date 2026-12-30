@@ -412,6 +412,7 @@ class UpgradeTests(unittest.TestCase):
                 self.assertIn(b"AFTER UPDATE OF state ON club.outbox", block)
                 self.assertIn(b"AS RESTRICTIVE FOR SELECT TO club_channels", block)
                 self.assertIn(b"SELECT * INTO pref FROM club.channel_plan", block)
+                self.assertIn(b"CREATE OR REPLACE FUNCTION club.resolve_channel", block)
                 self.assertEqual(block.count(b"INSERT INTO"), 1)
                 self.assertIn(b"INSERT INTO club.delivery", block)
                 self.assertIn(b"AS RESTRICTIVE FOR SELECT TO club_runtime", block)
@@ -426,6 +427,21 @@ class UpgradeTests(unittest.TestCase):
         with patch.object(subprocess, "run", return_value=result), self.assertRaises(copy.InboxMatchCopyRefused) as error:
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, inbox_match_format=3)
         self.assertNotIn("private", str(error.exception))
+
+    def test_inbox_upgrade_recognizes_both_legacy_simulators_and_calendar_functions(self):
+        from hashlib import sha256
+        from check_notice_history import previous_simulator
+
+        prior, handler = previous_simulator().split("CREATE OR REPLACE FUNCTION club.resolve_channel(")
+        reader = (copy.SQL / "inbox-match.sql").read_text(encoding="utf-8")
+        route = (copy.SQL / "upgrade-inbox-match.sql").read_text(encoding="utf-8")
+        for definition in (handler, prior, prior.replace("INTO pref FROM", "INTO STRICT pref FROM"),
+                           reader.split("FUNCTION club.inbox_recipient(")[1],
+                           reader.split("FUNCTION club.inbox_visible(")[1]):
+            self.assertIn(sha256(definition.split("$$")[1].encode()).hexdigest(), route)
+        new = copy.report_definition((copy.SQL / "channels.sql").read_text(encoding="utf-8"),
+                                     "simulate_channels", paged=True)
+        self.assertNotIn(sha256(new.split("$$")[1].encode()).hexdigest(), route)
 
     def test_notice_filters_only_add_a_reader_to_an_existing_journal(self):
         for invalid in (0, 2, 4, 6):

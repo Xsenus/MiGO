@@ -67,6 +67,7 @@ class Snapshot(NamedTuple):
     recovery: Recovery | None = None
     final_overdue: int = 0
     completed: Completed = Completed(0, 0, 0, 0)
+    invalid_sequences: int = 0
 
 
 def parse_snapshot(output, minutes):
@@ -94,14 +95,15 @@ def parse_snapshot(output, minutes):
         if recorded != owner + admin + disputed or owner + admin > matching:
             raise ValueError("Inconsistent recovery totals")
         recovery = Recovery(owner, admin, disputed)
-    done = re.search(rb'migo_notice_done = "(\d+)\|(\d+),(\d+),(\d+),(\d+)"', output)
+    done = re.search(rb'migo_notice_done = "(\d+)\|(\d+),(\d+),(\d+),(\d+)\|(\d+)"', output)
     if (not done or output.count(b'migo_notice_done = ') != 1 or done.start() < review.end()
             or done.end() > output.index(b'migo_notice_complete = "ok"')):
         raise ValueError("Missing or repeated completed totals")
-    completed = Completed(*map(int, done.groups()[1:]))
-    if sum(completed) != int(done[1]):
+    completed = Completed(*map(int, done.groups()[1:5]))
+    invalid_sequences = int(done[6])
+    if sum(completed) != int(done[1]) or invalid_sequences > completed.matching:
         raise ValueError("Inconsistent completed totals")
-    return Snapshot(counts, (first, retry, expired), minutes, recovery, final_overdue, completed)
+    return Snapshot(counts, (first, retry, expired), minutes, recovery, final_overdue, completed, invalid_sequences)
 
 
 def waiting_minutes(value):
@@ -123,7 +125,7 @@ def inspect_history(source, minutes=0):
 
 
 def report(snapshot):
-    counts, waiting, minutes, recovery, final_overdue, completed = snapshot
+    counts, waiting, minutes, recovery, final_overdue, completed, invalid_sequences = snapshot
     lines = ["Уведомления учебного клуба · основная площадка",
              f"Заданий с ошибкой или на последней попытке — {sum(counts.values())}"]
     for phase, label in PHASES.items():
@@ -144,6 +146,7 @@ def report(snapshot):
                       "Восстановление в ящике не подтверждает доставку через мессенджер."])
     lines.extend([f"Завершённые задания — {sum(completed)}",
                   f"  Запись в ящике совпадает — {completed.matching}",
+                  f"    Из них нарушен порядок попыток канала — {invalid_sequences}",
                   f"  Содержимое записи в ящике отличается — {completed.different}",
                   f"  Записи нет, срок не задан или ещё действует — {completed.absent}",
                   f"  Записи нет, срок истёк к моменту сверки — {completed.expired_absent}"])

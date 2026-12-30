@@ -675,8 +675,10 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
         template = resource("upgrade-inbox-match.sql")
         if template.count("-- include simulator.sql") != 1 or template.count("-- include inbox-match.sql") != 1:
             raise ValueError("Missing inbox checks")
-        definition = report_definition(resource("channels.sql"), "simulate_channels", paged=True)
-        simulator = "CREATE OR REPLACE FUNCTION club.simulate_channels(" + definition
+        channels_sql = resource("channels.sql")
+        simulator = "\n".join(f"CREATE OR REPLACE FUNCTION club.{name}(" +
+                              report_definition(channels_sql, name, paged=True)
+                              for name in ("simulate_channels", "resolve_channel"))
         match = template.replace("-- include simulator.sql", simulator)
         sql = sql.replace("-- include channels.sql", match.replace("-- include inbox-match.sql", resource("inbox-match.sql")))
     elif owner_cases_format:
@@ -963,7 +965,7 @@ if __name__ == "__main__":
     parser.add_argument("--notice-review", type=int, choices=(3, 5),
                         help="Add owner-only inbox recovery on a stopped D2 copy. Use alone.")
     parser.add_argument("--inbox-match", type=int, choices=(3, 5),
-                        help="Verify inbox messages before acknowledgement, simulation and calendar display on a stopped copy. Use alone.")
+                        help="Verify inbox messages and prevent duplicate channel attempts on a stopped copy. Use alone.")
     parser.add_argument("--notice-filters", type=int, choices=(3, 5),
                         help="Add inbox filters on a stopped D2 copy with manual recovery. Use alone.")
     parser.add_argument("--refund-balance", type=int, choices=(3, 5),

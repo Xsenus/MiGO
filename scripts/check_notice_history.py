@@ -509,19 +509,43 @@ def check_calendar_visibility(folder, clean, codes):
     run(folder, clean, calendar)
 
 
+def previous_simulator():
+    """Reconstruct the simulator and late reply handler from the prior calendar."""
+    from hashlib import sha256
+    from upgrade_local_club import SQL, report_definition
+
+    channels = (SQL / "channels.sql").read_text(encoding="utf-8")
+    current = report_definition(channels, "simulate_channels", paged=True)
+    start = current.index("        WHERE i.tenant=t AND i.venue=v AND (d.event_id IS NULL")
+    end = current.index("        ORDER BY i.created,i.id LIMIT 16", start)
+    prior = current[:start] + """        WHERE i.tenant=t AND i.venue=v AND (d.event_id IS NULL OR
+          (coalesce(d.resolution,d.outcome)='failed' AND NOT EXISTS
+             (SELECT FROM club.delivery r WHERE r.tenant=t AND r.venue=v AND r.event_id=i.id AND r.attempt=2)))
+""" + current[end:]
+    require(prior != current and sha256(prior.split("$$")[1].encode()).hexdigest() ==
+            "b5c125bd48ea1abcf9e41f545b0928c942234416ad8b223efc02ab0238977f28", "Unknown prior simulator")
+    handler = report_definition(channels, "resolve_channel", paged=True)
+    old_handler = handler[:handler.index("    -- A late failure")] + """    UPDATE club.delivery SET resolution=p_result
+      WHERE tenant=t AND venue=v AND event_id=p_event AND channel=p_channel AND outcome='unknown' AND resolution IS NULL;
+""" + handler[handler.index("    RETURN FOUND;"):]
+    require(sha256(old_handler.split("$$")[1].encode()).hexdigest() ==
+            "7d0eacc6588508785e565735fdfce66eda937559187db3b6078b98e55e225ded", "Unknown prior reply handler")
+    return prior + "\nCREATE OR REPLACE FUNCTION club.resolve_channel(" + old_handler
+
+
 def check_inbox_match(version):
     """Compare the previous and current dispatch rules on throwaway installations."""
     from check_club_finance_copy import evidence
     from check_club_upgrade import credentials
     from check_owner_summary_copy import refuse
     from club_state import reopen
-    from upgrade_local_club import InboxMatchCopyRefused, SQL, report_definition, upgrade
+    from upgrade_local_club import InboxMatchCopyRefused, upgrade
 
     clean = clean_environment()
     with TemporaryDirectory(prefix="migo-inbox-match-") as tmp:
         source, target = (Path(tmp).resolve() / name for name in ("old", "new"))
         run(source, clean, lambda *_: None, version=version)
-        current = report_definition((SQL / "channels.sql").read_text(encoding="utf-8"), "simulate_channels", paged=True)
+        current = previous_simulator()
         old = current.replace("INTO pref FROM", "INTO STRICT pref FROM")
         require(current != old, "Unknown simulator format")
         remove_reader = b"""
@@ -633,6 +657,7 @@ def check_inbox_match(version):
         # Reconstruct the dispatch-only release with one existing delivery in
         # each scope. Even an earlier 'delivered' result cannot vouch for a row.
         offline(target, clean, b"BEGIN;" + remove_reader + b"""
+            CREATE OR REPLACE FUNCTION club.simulate_channels(""" + current.encode() + b"""
             INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome)
             SELECT tenant,venue,id,1,'telegram','delivered' FROM club.inbox;
             ALTER TABLE club.outbox DISABLE TRIGGER inbox_delivery_match;
@@ -655,8 +680,125 @@ def check_inbox_match(version):
               f"three scopes, {len(original)} tables, missing grant, disabled trigger and repeat refused.", flush=True)
 
 
+def check_channel_sequence(version):
+    """Prove both previous failure modes on a disposable pre-upgrade calendar."""
+    from check_club_finance_copy import evidence
+    from check_local_club import Club
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import InboxMatchCopyRefused, upgrade
+
+    clean = clean_environment()
+    with TemporaryDirectory(prefix="migo-channel-sequence-") as tmp:
+        source, target = (Path(tmp).resolve() / name for name in ("old", "new"))
+        run(source, clean, lambda *_: None, version=version)
+        offline(source, clean, b"""BEGIN;
+            CREATE OR REPLACE FUNCTION club.simulate_channels(""" + previous_simulator().encode() + b"""
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+            INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred)
+            SELECT tenant,venue,actor,2,gen_random_uuid(),card_version,
+                   CASE WHEN actor='owner' THEN 'delivered' ELSE 'allow' END,
+                   CASE WHEN actor='owner' THEN 'delivered' ELSE 'allow' END,'telegram'
+            FROM club.access WHERE tenant=1 AND venue=1 AND actor IN ('player','owner');
+            INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,state,attempts)
+            SELECT t,v,('50000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,'player','book',
+                   '2030-01-05 08:00+07'::timestamptz+make_interval(hours=>n),1,'done',1
+            FROM generate_series(1,11) n CROSS JOIN (VALUES(1,1),(1,2),(2,1)) sites(t,v)
+            WHERE n=1 OR (t,v)=(1,1);
+            INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created)
+            SELECT tenant,venue,id,recipient,kind,starts,court,created FROM club.outbox;
+            INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome,resolution)
+            SELECT 1,1,i.id,x.a,x.channel,x.outcome,x.resolution
+            FROM club.inbox i JOIN (VALUES
+              (1,2,'max','unknown',NULL),(2,2,'none','skipped',NULL),
+              (3,1,'telegram','delivered',NULL),(3,2,'max','delivered',NULL),
+              (4,1,'telegram','unknown',NULL),(4,2,'none','skipped',NULL),
+              (5,1,'none','skipped',NULL),(5,2,'max','delivered',NULL),
+              (6,1,'telegram','unknown','failed'),
+              (7,1,'telegram','failed',NULL),(7,2,'none','skipped',NULL),
+              (8,1,'telegram','unknown',NULL),
+              (10,1,'telegram','failed',NULL),(10,2,'max','unknown',NULL)
+            ) x(n,a,channel,outcome,resolution) ON right(i.id::text,2)::int=x.n
+            WHERE i.tenant=1 AND i.venue=1;
+            COMMIT;""")
+        route = b"""BEGIN;
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL ROLE club_dispatch;
+            """
+        first = offline(source, clean, route + b"""
+            SELECT club.simulate_channels(1,1);
+            RESET ROLE;
+            SELECT count(*) AS invented FROM club.delivery WHERE attempt=1 AND right(event_id::text,2) IN ('01','02');
+            ROLLBACK;""")
+        require(b'invented = "2"' in first, "Prior simulator did not reconstruct the missing attempts")
+        offline(source, clean, b"""INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome)
+            VALUES(1,1,'50000000-0000-0000-0000-000000000011',2,'telegram','delivered');""")
+        collision = offline(source, clean, route + b"""
+            DO $test$ BEGIN
+                PERFORM club.simulate_channels(1,1);
+                RAISE EXCEPTION 'Missing legacy channel collision';
+            EXCEPTION WHEN unique_violation THEN NULL;
+            END $test$;
+            RESET ROLE;
+            SELECT count(*) AS unaffected FROM club.delivery WHERE right(event_id::text,2)='09';
+            ROLLBACK;""")
+        require(b'unaffected = "0"' in collision, "Another message escaped the old batch rollback")
+        flags = dict(inbox_match_format=version)
+        offline(source, clean, b"ALTER FUNCTION club.inbox_visible(int,int,uuid) VOLATILE;")
+        refuse(source, flags, failure=InboxMatchCopyRefused)
+        offline(source, clean, b"ALTER FUNCTION club.inbox_visible(int,int,uuid) STABLE;")
+        tables = ("outbox", "inbox", "channel_plan", "delivery", "notice_repeat", "notice_policy")
+        before, frozen = evidence(source, clean, tables), snapshot(source)
+        require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
+                "Calendar update changed installation")
+        require(evidence(target, clean, tables) == before and snapshot(source) == frozen,
+                "Calendar update rewrote source files or evidence")
+        refuse(target, flags, failure=InboxMatchCopyRefused)
+        routed = offline(target, clean, route + b"""
+            SELECT NOT club.resolve_channel(1,1,'50000000-0000-0000-0000-000000000001','max','delivered')
+               AND NOT club.resolve_channel(1,1,'50000000-0000-0000-0000-000000000004','telegram','failed')
+               AND club.resolve_channel(1,1,'50000000-0000-0000-0000-000000000010','max','delivered') AS late_ok;
+            SELECT NOT club.resolve_channel(1,1,'50000000-0000-0000-0000-000000000010','max','failed') AS final_ok;
+            SELECT club.simulate_channels(1,1) AS processed;
+            SELECT club.simulate_channels(1,1) AS repeated;
+            RESET ROLE;
+            SELECT count(*) AS invented FROM club.delivery WHERE attempt=1 AND right(event_id::text,2) IN ('01','02','11');
+            SELECT count(*) AS foreign_writes FROM club.delivery WHERE (tenant,venue)<>(1,1);
+            SET LOCAL ROLE club_dispatch;
+            SET LOCAL club.venue='2';
+            SELECT club.simulate_channels(1,2) AS branch;
+            SET LOCAL club.tenant='2'; SET LOCAL club.venue='1';
+            SELECT club.simulate_channels(2,1) AS neighbour;
+            COMMIT;""")
+        require(all(item in routed for item in (b'late_ok = "t"', b'final_ok = "t"',
+                b'processed = "2"', b'repeated = "0"', b'invented = "0"',
+                b'foreign_writes = "0"', b'branch = "1"', b'neighbour = "1"')), "Wrong routing scope or retry")
+        audit = inspect_history(target)
+        require(audit.completed == Completed(11, 0, 0, 0) and audit.invalid_sequences == 6 and not audit.counts,
+                "Channel audit lost a completed message or counted it twice")
+
+        def calendar(port, key):
+            api = Club(port, key)
+            notices = sorted(api.read("player")["notices"], key=lambda n: n["start"])
+            require([n["start"] for n in notices] == [f"{hour:02d}:00" for hour in range(9,20)],
+                    "Missing messages in a mixed calendar")
+            failure = dict(channel="telegram", outcome="failed")
+            fallback = dict(channel="max", outcome="delivered")
+            require([item["deliveries"] for item in notices] == [
+                None, None, None, None, None, [failure, fallback], [failure],
+                [dict(channel="telegram", outcome="unknown")], [dict(channel="telegram", outcome="delivered")],
+                [failure, fallback], None], "Unverified fallback shown or valid channel suppressed")
+            require(not api.read("guest")["notices"], "Foreign inbox history")
+
+        preserved = evidence(target, clean, tables)
+        run(target, clean, calendar)
+        require(evidence(target, clean, tables) == preserved, "Restart changed channel attempts")
+        print(f"Channel sequence {version}: prior resend and batch rollback reproduced, 6 invalid histories isolated, "
+              "one fresh and one fallback routed once, three scopes and calendar after restart OK.", flush=True)
+
+
 if __name__ == "__main__":
     for version in (3, 5):
+        check_channel_sequence(version)
         check_inbox_match(version)
         check(version)
         check_review(version)

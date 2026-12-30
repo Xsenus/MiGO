@@ -86,6 +86,8 @@ GRANT EXECUTE ON FUNCTION club.delivery_version(int,int,text) TO club_channels;
 
 -- A damaged legacy row may not even name a recipient with a plan.
 -- An absent preference yields a terminal skip for this row only.
+-- Any second attempt is terminal, even when the first row is missing.
+-- Never reconstruct an earlier send or let it block the rest of the batch.
 CREATE FUNCTION club.simulate_channels(t int,v int) RETURNS int
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
 DECLARE
@@ -109,9 +111,9 @@ BEGIN
           ON (o.tenant,o.venue,o.id,o.recipient)=(i.tenant,i.venue,i.id,i.recipient)
         LEFT JOIN club.delivery d
           ON (d.tenant,d.venue,d.event_id,d.attempt)=(i.tenant,i.venue,i.id,1)
-        WHERE i.tenant=t AND i.venue=v AND (d.event_id IS NULL OR
-          (coalesce(d.resolution,d.outcome)='failed' AND NOT EXISTS
-             (SELECT FROM club.delivery r WHERE r.tenant=t AND r.venue=v AND r.event_id=i.id AND r.attempt=2)))
+        WHERE i.tenant=t AND i.venue=v AND (d.event_id IS NULL OR coalesce(d.resolution,d.outcome)='failed')
+          AND NOT EXISTS (SELECT FROM club.delivery r
+              WHERE (r.tenant,r.venue,r.event_id,r.attempt)=(i.tenant,i.venue,i.id,2))
         ORDER BY i.created,i.id LIMIT 16
     LOOP
         SELECT * INTO pref FROM club.channel_plan WHERE tenant=t AND venue=v AND actor=item.recipient
@@ -146,8 +148,15 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS
 BEGIN
     IF club.scoped(t,v) IS NOT TRUE OR p_result IS NULL OR p_result NOT IN ('failed','delivered')
     THEN RETURN false; END IF;
-    UPDATE club.delivery SET resolution=p_result
-      WHERE tenant=t AND venue=v AND event_id=p_event AND channel=p_channel AND outcome='unknown' AND resolution IS NULL;
+    -- A late failure cannot retroactively justify an existing second send.
+    UPDATE club.delivery d SET resolution=p_result
+      WHERE d.tenant=t AND d.venue=v AND d.event_id=p_event AND d.channel=p_channel
+        AND d.outcome='unknown' AND d.resolution IS NULL
+        AND ((d.attempt=1 AND NOT EXISTS (SELECT FROM club.delivery b
+                WHERE (b.tenant,b.venue,b.event_id,b.attempt)=(t,v,p_event,2)))
+          OR (d.attempt=2 AND EXISTS (SELECT FROM club.delivery a
+                WHERE (a.tenant,a.venue,a.event_id,a.attempt)=(t,v,p_event,1)
+                  AND coalesce(a.resolution,a.outcome)='failed')));
     RETURN FOUND;
 END $$;
 ALTER FUNCTION club.resolve_channel(int,int,uuid,text,text) OWNER TO club_channels;

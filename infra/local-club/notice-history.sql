@@ -101,14 +101,18 @@ WITH completed AS (
                 WHEN i.id IS NULL THEN 'absent'
                 WHEN (i.recipient,i.kind,i.starts,i.court,i.created,i.expires) IS DISTINCT FROM
                      (q.recipient,q.kind,q.starts,q.court,q.created,q.expires) THEN 'different'
-                ELSE 'matching' END AS result
+                ELSE 'matching' END AS result,
+           b.attempt IS NOT NULL AND coalesce(a.resolution,a.outcome) IS DISTINCT FROM 'failed' AS invalid_sequence
     FROM club.outbox q LEFT JOIN club.inbox i USING(tenant,venue,id)
+    LEFT JOIN club.delivery b ON (b.tenant,b.venue,b.event_id,b.attempt)=(q.tenant,q.venue,q.id,2)
+    LEFT JOIN club.delivery a ON (a.tenant,a.venue,a.event_id,a.attempt)=(b.tenant,b.venue,b.event_id,1)
     WHERE q.tenant=1 AND q.venue=1 AND q.state='done'
 )
 SELECT count(*) || '|' || count(*) FILTER (WHERE result='matching') || ',' ||
        count(*) FILTER (WHERE result='different') || ',' ||
        count(*) FILTER (WHERE result='absent') || ',' ||
-       count(*) FILTER (WHERE result='expired') AS migo_notice_done
+       count(*) FILTER (WHERE result='expired') || '|' ||
+       count(*) FILTER (WHERE result='matching' AND invalid_sequence) AS migo_notice_done
 FROM completed;
 COMMIT;
 SELECT 'ok' AS migo_notice_complete;

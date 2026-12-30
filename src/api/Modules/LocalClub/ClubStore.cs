@@ -87,11 +87,16 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         }
         var notices = new List<object>();
         await using (var inbox = Query(c, """
-            SELECT i.kind,i.starts,i.court,i.created,coalesce((
-              SELECT jsonb_agg(jsonb_build_object('channel',d.channel,'outcome',coalesce(d.resolution,d.outcome))
-                               ORDER BY d.attempt)
-              FROM club.delivery d WHERE (d.tenant,d.venue,d.event_id)=(i.tenant,i.venue,i.id) AND d.channel<>'none'
-            ),'[]'::jsonb) FROM club.inbox i
+            SELECT i.kind,i.starts,i.court,i.created,(
+              -- Validate the stored positions before omitting skips. Otherwise
+              -- a lone fallback looks like a successful first attempt.
+              SELECT CASE WHEN bool_or(d.attempt=2) AND
+                               NOT bool_or(d.attempt=1 AND coalesce(d.resolution,d.outcome)='failed')
+                     THEN 'null'::jsonb
+                     ELSE coalesce(jsonb_agg(jsonb_build_object('channel',d.channel,'outcome',coalesce(d.resolution,d.outcome))
+                                             ORDER BY d.attempt) FILTER (WHERE d.channel<>'none'),'[]'::jsonb) END
+              FROM club.delivery d WHERE (d.tenant,d.venue,d.event_id)=(i.tenant,i.venue,i.id)
+            ) FROM club.inbox i
             WHERE tenant=1 AND venue=1 AND recipient=club.actor()
               AND (expires IS NULL OR expires>statement_timestamp())
             ORDER BY created DESC,id LIMIT 12
