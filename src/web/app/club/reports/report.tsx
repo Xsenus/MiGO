@@ -5,6 +5,7 @@ import { StaffHeader, useStaff } from "../staff/access";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccessChange } from "../access-change";
 import { CashDetails, CashStatus, CashSummary } from "./cash";
+import { DisputeButton } from "./dispute";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
@@ -121,6 +122,7 @@ function FinanceRow({ row, onDenied }: { row: CashRow; onDenied: () => void }) {
             Чеки<span className={s.sr}> по записи {row.number}</span>
             <span aria-hidden="true">{open ? "−" : "+"}</span>
           </button>
+          {(!row.matched || !!row.cash?.flagged) && <DisputeButton row={row}/>}
         </td>
       </tr>
       {open && <tr className={s.cashExpanded}>
@@ -423,6 +425,7 @@ function Reasons({ data, onDenied }: { data: ReasonReport; onDenied: () => void 
             <td><span className={s.label} aria-hidden="true">Что проверить</span>
               <span className={s.warn}>{reasons[row.reason]}</span>
               {row.issues && <PaymentHistory row={{ ...row, issues: row.issues }} onDenied={onDenied}/>}
+              <DisputeButton row={row}/>
             </td>
           </tr>
         ))}</tbody>
@@ -606,6 +609,8 @@ export default function Report() {
             </p>
           </div>
           <div className={s.filters}>
+            {(summary || (query.actor === "finance" && (details || review || report))) &&
+              <DisputeButton dates={days} date={query.date}/>}
             {query.actor === "owner" && <button type="button" className={s.switchReport}
               onClick={() => select({ ...query, details: !query.details })}>
               {ownerSummary ? "К загрузке кортов" : "Сводка расхождений"}

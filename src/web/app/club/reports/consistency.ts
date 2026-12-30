@@ -458,3 +458,87 @@ export function checkedReport(report: ReportData, actor: Role, date: string | nu
   else requireComplete(after === undefined && !Object.hasOwn(report, "page"));
   return csv === lines.join("\r\n") + "\r\n" ? report : { ...report, csv: null };
 }
+
+export const decisions = {
+  reconciled: "Данные сверены",
+  duplicate: "Дубль подтверждён",
+  corrected: "Исправление проверено",
+};
+export const disputeReasons = { ...reasons, receipt: "Есть оспоренные чеки." };
+export type Decision = keyof typeof decisions;
+export type DisputeTarget = Pick<CashRow, "date" | "start" | "number">;
+export type Access = { run: string; revision: number; finance: boolean; permitted: boolean };
+type Version = Pick<Access, "run" | "revision">;
+type Finding = { reason: keyof typeof disputeReasons; flagged: number };
+export type Resolution = Finding & {
+  sequence: number; slot: string; recorded: string; decision: Decision; rule: number; actor: Role; own: boolean;
+};
+export type Inspection = DisputeTarget & Version & Finding & {
+  stamp: string; closed: boolean; resolution: Resolution | null;
+};
+export type LogPage = Version & { entries: Resolution[]; hasEarlier: boolean };
+
+export function validTarget(target: DisputeTarget, dates: string[]) {
+  try {
+    position(target.date + "T" + target.start + "/" + target.number, dates);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function checkedAccess(value: Access, actor: Role, previous?: Access) {
+  requireComplete(value && Object.keys(value).length === 4 && typeof value.run === "string" &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.run) && count(value.revision) &&
+    typeof value.finance === "boolean" && value.permitted === (actor === "owner" || value.finance));
+  if (previous) requireComplete(actor === "owner" && value.run === previous.run &&
+    value.finance !== previous.finance && value.revision === previous.revision + 1);
+  return value;
+}
+
+function checkFinding(item: Finding) {
+  requireComplete(item && typeof item.reason === "string" && Object.hasOwn(disputeReasons, item.reason)
+    && count(item.flagged) && (item.reason !== "receipt" || item.flagged > 0));
+}
+
+function checkDecision(entry: Resolution, access: Access, actor: Role) {
+  checkFinding(entry);
+  const time = (value: string) => typeof value === "string" &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?\+07:00$/.test(value) && Number.isFinite(Date.parse(value));
+  requireComplete(Object.keys(entry).length === 9 && count(entry.sequence) && entry.sequence > 0 &&
+    time(entry.recorded) && time(entry.slot) && typeof entry.decision === "string" && Object.hasOwn(decisions, entry.decision) &&
+    count(entry.rule) && entry.rule <= access.revision && (entry.actor === "owner" || entry.actor === "finance") &&
+    typeof entry.own === "boolean" && (!entry.own || actor === entry.actor));
+}
+
+export function checkedInspection(item: Inspection, access: Access, actor: Role, target: DisputeTarget,
+  write?: { stamp: string; decision: Decision }) {
+  checkFinding(item);
+  requireComplete(access.permitted && Object.keys(item).length === 10 && item.run === access.run &&
+    item.revision === access.revision && item.number === target.number && item.date === target.date &&
+    item.start === target.start && typeof item.stamp === "string" && /^[a-f0-9]{64}$/.test(item.stamp) &&
+    item.closed === (item.resolution !== null));
+  if (item.resolution !== null) {
+    const entry = item.resolution;
+    checkDecision(entry, access, actor);
+    requireComplete(entry.reason === item.reason && entry.flagged === item.flagged &&
+      entry.slot.slice(0, 16) === target.date + "T" + target.start);
+  }
+  if (write) requireComplete(item.stamp === write.stamp && item.resolution?.own &&
+    item.resolution.decision === write.decision && item.resolution.rule === access.revision);
+  return item;
+}
+
+export function checkedDecisions(page: LogPage, access: Access, actor: Role, before?: number) {
+  requireComplete(access.permitted && page && Object.keys(page).length === 4 &&
+    page.run === access.run && page.revision === access.revision && Array.isArray(page.entries) &&
+    page.entries.length <= 10 && (before === undefined || page.entries.length > 0));
+  let previous = before;
+  for (const entry of page.entries) {
+    checkDecision(entry, access, actor);
+    requireComplete(previous === undefined || previous === entry.sequence + 1);
+    previous = entry.sequence;
+  }
+  requireComplete(page.hasEarlier === ((previous ?? 1) > 1) && (!page.hasEarlier || page.entries.length === 10));
+  return page;
+}
