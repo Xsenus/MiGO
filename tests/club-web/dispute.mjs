@@ -1,0 +1,149 @@
+// Local Playwright + axe fixture. Only synthetic API replies, no real login or payment changes.
+import assert from "node:assert/strict";
+
+export const requiredStates = ["permission", "open", "uncertain", "closed", "history", "denied", "finance"];
+const cases = new WeakMap();
+const days = ["2028-02-27","2028-02-28","2028-02-29","2028-03-01","2028-03-02","2028-03-03","2028-03-04"];
+const booking = { number: "MG-0011", date: days[2], start: "11:00" };
+const seat = { number: "OP-12345678901234567-11111111111111111", date: days[3], start: "14:00" };
+const run = "32e5a740-bc74-424a-8b8a-5de36e262462";
+const staff = actor => ({
+  actor, name:"Александра Константинова-Разумовская", view: (actor === "owner" ? "a" : "b").repeat(32),
+});
+
+function report(actor, summary) {
+  const base = { actor, date:null, days };
+  if (actor === "finance") return { ...base,
+    total:{ collected:120000, refunded:0, review:0, requested:0, net:120000, discrepancies:1 },
+    rows:[{...seat,seat:true,matched:false,status:"confirmed",payment:"paid",provider:"local",price:120000}],
+    csv:"Номер;Дата игры;Время;Стоимость (коп.);Бронь;Оплата;Сверка;Чек;Тестовый провайдер\r\n" +
+      [seat.number,seat.date,seat.start,120000,"Место подтверждено","Оплачено","Расхождение","Не выпускался","Симулятор клуба"].join(";")+"\r\n",
+  };
+  if (summary) return { ...base,
+    total:{ checkedBookings:3, checkedSeats:2, bookingDiscrepancies:1, seatDiscrepancies:1 },
+    rows:[{reason:"payment_evidence",bookings:1,seats:1}],
+    cash:{documents:5,confirmed:4,pending:0,unknown:0,declined:0,flagged:1},
+  };
+  const usage = { booked:0, attended:0, maintenance:0, cancelled:0, capacity:12 };
+  const rows = days.flatMap(date => [1,2,3].map(court => ({ ...usage, date, court })));
+  return { ...base,rows,total:{...usage,capacity:252},
+    csv:"Дата игры;Корт;Часы брони;Посещения;Часы ремонта;Отмены;Часы без ремонта\r\n" +
+      rows.map(row => [row.date,row.court,0,0,0,0,12].join(";")+"\r\n").join(""),
+  };
+}
+
+export async function prepare(page) {
+  const state = { actor:"owner", revision:0, finance:false, writes:0, entries:new Map() };
+  cases.set(page,state);
+  await page.route("**/club/staff/data", route => route.fulfill({ json:staff(state.actor) }));
+  await page.route("**/club/reports/data", route =>
+    route.fulfill({ json:report(state.actor,route.request().postDataJSON().discrepancySummary) }));
+  await page.route("**/club/reports/dispute", async route => {
+    const req = route.request(), body = req.postDataJSON(), {actor, action} = body;
+    assert.equal(req.headers()["x-club-view"],staff(state.actor).view);
+    assert.equal(actor,state.actor);
+    if (action !== "options") {
+      assert.equal(body.run,run);
+      assert.equal(body.revision,state.revision);
+    }
+    if (action === "save") {
+      assert.equal(actor,"owner");
+      state.revision++;
+      state.finance = body.finance;
+    }
+    const version = { run,revision:state.revision };
+    const permitted = actor === "owner" || state.finance;
+    if (["save","options"].includes(action))
+      return route.fulfill({json:{...version,finance:state.finance,permitted}});
+    assert.ok(permitted);
+    const target = actor === "owner" ? booking : seat;
+    for (const field of ["number","date","start"]) assert.equal(body[field],target[field]);
+    const finding = { reason:actor === "owner" ? "receipt" : "payment_evidence",flagged:actor === "owner" ? 1 : 0 };
+    const stamp = (actor === "owner" ? "d" : "e").repeat(64);
+    if (action === "close") {
+      assert.equal(body.stamp,stamp);
+      assert.equal(state.entries.has(target.number),false);
+      state.writes++;
+      state.entries.set(target.number,{ ...finding, decision:body.decision, rule:state.revision,
+        actor, own:true, sequence:1, slot:target.date+"T"+target.start+":00+07:00", recorded:"2028-02-29T09:22:00+07:00" });
+      // The first write succeeds but the reply is incomplete. Never retry a write automatically.
+      if (actor === "owner") return route.fulfill({ json:{...version} });
+    }
+    const resolution = state.entries.get(target.number) ?? null;
+    if (action === "history")
+      return route.fulfill({json:{...version,entries:resolution?[resolution]:[],hasEarlier:false}});
+    return route.fulfill({json:{...version,...target,...finding,stamp,closed:!!resolution,resolution}});
+  });
+}
+
+export async function inspectStates(page,capture) {
+  const state = cases.get(page);
+  const button = (name,root=page) => root.getByRole("button",{name,exact:true});
+  const dialog = page.getByRole("dialog");
+  const focus = async locator => {
+    await locator.waitFor();
+    await page.waitForFunction(el => document.activeElement === el,await locator.elementHandle(),{timeout:4000});
+  };
+  const snapshot = async name => {
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+    await capture(name,{ready:"dialog[open] #review-title"});
+  };
+  await button("Сводка расхождений").click();
+  const trigger = button("Разбор расхождений");
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const checkbox = dialog.getByRole("checkbox");
+  assert.equal(await checkbox.isChecked(),false);
+  await checkbox.focus();
+  await page.keyboard.press("Space");
+  await button("Разрешить доступ").click();
+  await focus(dialog.getByText("Финансисты теперь могут закрывать расхождения."));
+  await snapshot("permission");
+  await dialog.locator("[name=bookingNumber]").fill(booking.number.toLowerCase());
+  await dialog.locator("[name=gameDate]").selectOption(booking.date);
+  await dialog.locator("[name=gameStart]").selectOption(booking.start);
+  await button("Проверить запись").click();
+  await focus(dialog.getByText("Расхождение открыто"));
+  assert.equal(await button("Закрыть расхождение").isEnabled(),false);
+  await dialog.locator("[name=resolution]").selectOption("reconciled");
+  await snapshot("open");
+  await button("Закрыть расхождение").press("Enter");
+  await focus(dialog.getByText(/Не удалось подтвердить/));
+  assert.equal(state.writes,1);
+  assert.equal(await button("Закрыть расхождение").count(),0);
+  await snapshot("uncertain");
+  await button("Проверить ещё раз").click();
+  await focus(dialog.getByText("Расхождение закрыто"));
+  await dialog.getByText("Данные сверены").waitFor();
+  assert.equal(state.writes,1);
+  await snapshot("closed");
+  await button("История решений").click();
+  await focus(dialog.getByText("История решений по записи "+booking.number));
+  await snapshot("history");
+  await checkbox.uncheck();
+  await button("Отозвать доступ").click();
+  await focus(dialog.getByText("Доступ оставлен только владельцу."));
+  await page.keyboard.press("Escape");
+  await focus(trigger);
+  state.actor = "finance";
+  await page.reload();
+  const row = button("Решение по записи "+seat.number);
+  await row.click();
+  await dialog.getByText(/только владелец/).waitFor();
+  assert.equal(await button("Закрыть расхождение").count(),0);
+  await snapshot("denied");
+  await page.keyboard.press("Escape");
+  await focus(row);
+  state.finance = true;
+  state.revision++;
+  await row.press("Enter");
+  await focus(dialog.getByText("Расхождение открыто"));
+  await dialog.locator("[name=resolution]").selectOption("duplicate");
+  await button("Закрыть расхождение").click();
+  await focus(dialog.getByText("Расхождение закрыто"));
+  await dialog.getByText("Дубль подтверждён").waitFor();
+  assert.equal(state.writes,2);
+  await snapshot("finance");
+  await page.keyboard.press("Escape");
+  await focus(row);
+}
