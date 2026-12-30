@@ -112,7 +112,9 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   const customer = desk.locator("select[name=customer]");
   const staffCoach = desk.locator("select[name=coach]");
   const otherCourt = desk.locator('input[name=slot][value="15:00-3"]');
-  await customer.selectOption("guest");
+  // The earlier inbox exercise archived the guest. Keep the active player in both views.
+  assert.equal(await customer.inputValue(), "player");
+  assert.equal(await customer.locator('option[value="guest"]').count(), 0);
   await staffCoach.selectOption("5");
   await otherCourt.press("Space");
   await press(desk, check);
@@ -147,7 +149,7 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   const warning = status(desk, "В этот час тренер недоступен. Измените выбор тренера или времени.");
   await focused(warning);
   assert.equal(await status(desk, "Это время уже заняли.").count(), 0);
-  assert.equal(await customer.inputValue(), "guest");
+  assert.equal(await customer.inputValue(), "player");
   assert.equal(await staffCoach.inputValue(), "5");
   assert.ok(await button(desk, check).isDisabled());
   assert.equal(await otherCourt.count(), 0);
@@ -156,6 +158,6 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   await focused(otherCourt);
   assert.ok(await otherCourt.isChecked() && await button(desk, check).isEnabled());
   assert.equal(await warning.count(), 0);
-  console.log("D2 coach conflict: court three still free, guest retained, no automatic booking.");
+  console.log("D2 coach conflict: court three still free, active player retained, no automatic booking.");
   console.log("D2 booking conflict: two stale prices, busy court, replacement hour, one priced booking after reload.");
 });
