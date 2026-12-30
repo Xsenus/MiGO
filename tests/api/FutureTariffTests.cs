@@ -124,6 +124,26 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public void FutureRateRequiresAnExplicitServerTime()
+    {
+        var version = Terms().Version;
+        var source = new TariffSource([version]);
+        clock.Now = default(DateTimeOffset).ToOffset(TimeSpan.FromHours(2));
+        Assert.Null(source.PreviewRate(version.Scope, ChangeRate(version, Segment(20, 40, 1000)), clock));
+    }
+
+    [Fact]
+    public void FutureRateRejectsATimeEarlierThanItsPreview()
+    {
+        var version = Terms().Version;
+        var source = new TariffSource([version]);
+        var edit = source.PreviewRate(version.Scope, ChangeRate(version, Segment(20, 40, 1000)), clock)!;
+        clock.Now = clock.Now.AddTicks(-1);
+        Assert.False(source.TryApplyRate(version.Scope, edit));
+        Assert.Same(version, source.Read(version.Scope)!.Active);
+    }
+
+    [Fact]
     public void FutureRateChecksTheClockAgainAtAcceptanceAndRejectsAConflictingDraft()
     {
         var version = Terms().Version;
