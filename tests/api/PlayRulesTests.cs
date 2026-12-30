@@ -84,6 +84,53 @@ public sealed class PlayRulesTests
         else Assert.Throws<ClubFailure>(() => g.Decide(false,g.Cutoff));
     }
 
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    public void OnlyAdminCanHoldAnUnderfilledGameStrictlyBeforeStart(int ticks, bool canHold)
+    {
+        var game = new PlayEvent(Rules, Start);
+        var row = new GameRow(Guid.NewGuid(), 3, 1, false, game);
+        var now = Start.AddTicks(ticks);
+        JsonElement Card(string actor) =>
+            JsonSerializer.SerializeToElement(row.Show(actor, [], null, now), JsonSerializerOptions.Web);
+
+        game.Seats.Add(new("player", Guid.NewGuid(), Rules.Fee, "confirmed"));
+        game.Queue.Enqueue(Rules.Seats, "guest");
+        game.Evaluate(game.Cutoff.AddMinutes(-1));
+        var offer = Assert.IsType<Invitation>(game.Queue.Offer);
+        Assert.False(Card("admin").GetProperty("canHold").GetBoolean());
+        game.Evaluate(game.Cutoff);
+        game.Evaluate(now);
+        Assert.Equal("decision", game.Phase);
+        Assert.Equal(canHold, Card("admin").GetProperty("canHold").GetBoolean());
+        Assert.False(Card("player").GetProperty("canHold").GetBoolean());
+        Assert.True(Card("player").GetProperty("registered").GetBoolean());
+        Assert.False(Card("guest").GetProperty("registered").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, Card("guest").GetProperty("offer").ValueKind);
+        Assert.Throws<ClubFailure>(() => game.Participate("guest", "accept", offer.Id, Rules.Fee, now));
+        Assert.Null(game.DecidedAt);
+        Assert.Equal("confirmed", Assert.Single(game.Seats).State);
+        if (canHold)
+        {
+            game.Decide(true, now);
+            Assert.Equal("running", game.Phase);
+            Assert.Throws<ClubFailure>(() => game.Participate("guest", "accept", offer.Id, Rules.Fee, now));
+            Assert.Equal(1, game.Count);
+        }
+        else
+        {
+            Assert.Throws<ClubFailure>(() => game.Decide(true, now));
+            Assert.Null(game.DecidedAt);
+            Assert.Equal(1, game.Count);
+            game.Decide(false, now);
+            Assert.Equal("cancelled", game.Phase);
+            Assert.Equal("refund_requested", Assert.Single(game.Seats).State);
+        }
+        Assert.False(Card("admin").GetProperty("canHold").GetBoolean());
+    }
+
     [Fact]
     public void AnExplicitDecisionReopensRegistrationAndDoesNotTriggerAnotherUnderfill()
     {

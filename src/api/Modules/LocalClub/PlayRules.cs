@@ -112,11 +112,12 @@ internal sealed class PlayEvent(PlayTerms terms, DateTimeOffset starts)
             Queue.Issue(Terms.Seats, now, Phase == "open" ? Cutoff : Starts);
     }
 
+    internal bool CanHold(DateTimeOffset now) => Phase == "decision" && now < Starts;
+
     internal void Decide(bool holdGame, DateTimeOffset now)
     {
         Evaluate(now);
-        if (Phase != "decision") throw new ClubFailure("stale");
-        if (holdGame && now >= Starts) throw new ClubFailure("stale");
+        if (holdGame ? !CanHold(now) : Phase != "decision") throw new ClubFailure("stale");
         Phase = holdGame ? "running" : "cancelled";
         DecidedAt = now;
         if (holdGame) return;

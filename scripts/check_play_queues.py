@@ -136,15 +136,44 @@ def check_underfilled_queue(api, play, at, board, pending):
             and not paused["reserved"] and not paused["nominees"] and paused["waitingCount"] == 0
             and not slot(api.read("player"), paused["date"], "14:00", 2)["available"],
             "Underfill must stop the seat queue but keep the court")
+    for actor in ("player", "guest"):
+        card = at(play(actor)["board"], 14)
+        require(not card["canHold"] and not card["registered"] and not card["waiting"]
+                and card["offer"] is None and not card["reserved"], "Player retained an offer or decision")
+    require(play("player", action("accept", paused, offer=pending["offer"]["id"], fee=0), 409)
+            == {"error": "stale"}, "An invitation survived the cutoff")
     cancelled = at(play("admin", action("cancel", paused))["board"], 14)
     require(cancelled["phase"] == "cancelled" and cancelled["revision"] == paused["revision"] + 1
-            and not cancelled["reserved"] and cancelled["count"] == cancelled["waitingCount"] == 0
+            and not cancelled["canHold"] and not cancelled["reserved"] and cancelled["count"] == cancelled["waitingCount"] == 0
             and slot(api.read("player"), paused["date"], "14:00", 2)["available"],
             "Cancelling the empty game failed to release only the court")
     play("player", action("accept", cancelled, offer=pending["offer"]["id"], fee=0), 409)
     play("guest", action("wait", cancelled), 409)
     require(at(play()["board"], 14) == cancelled, "Late commands reopened the cancelled game")
     print("D2 seats: decline, private handoff, rejoin, cutoff with a pending offer and court release OK.")
+
+
+def check_decision_race(play, at, paused, decision, fee):
+    """The same seat request must fail on either side of the decision and during it."""
+    hour = int(paused["start"][:2])
+    stale = action("join", paused, fee=fee)
+    require(play("guest", stale, 409) == {"error": "stale"}, "Registration open before decision")
+    gate = Barrier(2)
+
+    def submit(actor, cmd, status):
+        gate.wait(timeout=5)
+        return play(actor, cmd, status)
+
+    with ThreadPoolExecutor(2) as pool:
+        signup = pool.submit(submit, "guest", dict(stale, key=str(uuid4())), 409)
+        ruling = pool.submit(submit, "admin", decision, 200)
+        require(signup.result() == {"error": "stale"}, "Concurrent request granted a seat")
+        result = at(ruling.result()["board"], hour)
+    require(play("guest", stale, 409) == {"error": "stale"}, "Old request granted a seat after decision")
+    require(result["revision"] == paused["revision"] + 1 and not result["canHold"]
+            and not result["reserved"] and result["waitingCount"] == 0
+            and result == at(play("admin", decision)["board"], hour), "Decision replay changed the game")
+    return result
 
 
 def check_usage_audit(folder, clean, day, days, expected):
@@ -363,27 +392,33 @@ def check():
                 time.sleep(0.5)
             require([(at(board,h)["count"], at(board,h)["phase"]) for h in range(10,14)] ==
                     [(1,"running"),(1,"decision"),(1,"decision"),(2,"running")], "Wrong N-1, N or N+1 outcome")
-            for hour in (11, 12):
-                play("guest", join(hour), 409)
+            require([at(board, h)["canHold"] for h in range(10, 15)] == [False, True, True, False, True],
+                    "Admin decision offered in the wrong phase")
+            for actor in ("player", "guest"):
+                cards = play(actor)["board"]
+                for hour in (11, 12):
+                    card = at(cards, hour)
+                    require(card["registered"] == (actor == "player") and not card["canHold"]
+                            and card["refunds"] == 0, "Incorrect personal state during underfill")
             require(not at(lines("guest"),11)["offer"], "Pending decision released court")
             require(report()["total"]["requested"] == 0, "Early refund")
             hours(5, 0, week=True)
             check_underfilled_queue(api, play, at, board, pending)
             hours(4, 1)
             hold = action("hold", at(board,12))
-            play("admin", hold)
-            play("admin", hold)
+            reopened = check_decision_race(play, at, at(board,12), hold, 0)
+            require(reopened["phase"] == "running" and reopened["count"] == 1, "Hold added a seat")
             held = at(play("guest", join(12))["board"],12)
             require(held["count"] == 2 and held["phase"] == "running", "Holding failed to reopen registration")
             hours(4, 1)
             cancel = action("cancel", at(board,11))
             play("admin", cancel, 403, coach)
-            cancelled = at(play("admin", cancel)["board"],11)
+            cancelled = check_decision_race(play, at, at(board,11), cancel, 47000)
             require(cancelled["phase"] == "cancelled" and cancelled["count"] == 0 and
                     cancelled["refunds"] == 47000 and cancelled["refunded"] == 0, "Missing refund request")
             play("admin", action("hold", at(board,11)), 409, peer)
             play("guest", join(11), 409)
-            require(at(play("admin", cancel)["board"],11)["revision"] == cancelled["revision"], "Duplicate cancel")
+            print("D2 decisions: registration before, during and after hold/cancel, single revision and replay OK.")
             require(report()["total"] == dict(collected=47000, requested=47000, refunded=0, net=47000,
                                               review=0, discrepancies=0), "Request counted as settled")
             require(slot(api.read("player"), day, "11:00", 1)["availableCoaches"] == [5,6],
@@ -408,7 +443,7 @@ def check():
                 require(time.monotonic() < deadline, "Missing simulated refund acknowledgement")
                 time.sleep(0.5)
             require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
-            saved.update(admin=admin, day=day, cancel=cancel, board=play()["board"], seat=accept_seat,
+            saved.update(admin=admin, day=day, cancel=cancel, hold=hold, board=play()["board"], seat=accept_seat,
                          accept=accept, receipt=receipt,
                          report=check_settled(), schedule=timetable(coach), lines=lines("guest"),
                          week=hours(4, 2, week=True), decline=decline)
@@ -423,6 +458,8 @@ def check():
             require(not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
                     "Foreign roster, court or seat in new club")
             post("/play", dict(board, command=saved["cancel"]), admin, 403)
+            require(post("/play", dict(board, command=saved["hold"]), admin, 403)
+                    == {"error": "denied"}, "Foreign decision exposed a game")
             post("/play", dict(board, actor="guest", command=saved["seat"]), None, 403)
             require(post("/play", dict(board, actor="guest", command=saved["decline"]), None, 403)
                     == {"error": "denied"}, "Foreign decline exposed a queue")

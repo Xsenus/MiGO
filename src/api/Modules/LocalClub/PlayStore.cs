@@ -44,7 +44,7 @@ internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revis
 
 internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, PlayEvent Game)
 {
-    internal object Show(string actor, HashSet<Guid> settled, int? assignedCoach)
+    internal object Show(string actor, HashSet<Guid> settled, int? assignedCoach, DateTimeOffset now)
     {
         var g = Game;
         var local = ClubRules.Local(g.Starts);
@@ -56,7 +56,7 @@ internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, Pla
         return new
         {
             Id, Revision, Court, Coach, coachId = admin ? assignedCoach : null, date = ClubRules.Date(local), start = ClubRules.Time(local),
-            g.Terms, g.Count, g.Phase, deadline = ClubRules.Local(g.Cutoff),
+            g.Terms, g.Count, g.Phase, deadline = ClubRules.Local(g.Cutoff), canHold = admin && g.CanHold(now),
             waiting = g.Queue.Waiting.Contains(actor), waitingCount = g.Queue.Waiting.Count,
             registered = seats.Any(s => s.State == "confirmed" && s.Actor == actor),
             canRejoin = g.Terms.Seats.Rejoin == true || !g.Queue.Closed.Contains(actor),
@@ -271,7 +271,7 @@ internal sealed partial class ClubStore
             if (changes.Count == 1) await SaveGame(c, changes[0], ct);
             else if (changes.Count > 1) await SaveTransitions(c, changes, ct);
         }
-        var board = page.Rows.Select(item => item.Row.Show(actor, item.Settled, item.CoachId)).ToArray();
+        var board = page.Rows.Select(item => item.Row.Show(actor, item.Settled, item.CoachId, now)).ToArray();
         return (board, page.Previous, page.Next, page.Previous is null ? null : page.Rows[0].Row.Id);
     }
 

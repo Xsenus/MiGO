@@ -21,7 +21,7 @@ type Game = {
   terms: Rules; phase: "open" | "decision" | "running" | "cancelled" | "started"; deadline: string;
   count: number; waitingCount: number; registered: boolean; waiting: boolean; canRejoin: boolean;
   reserved: boolean; offer?: { id: string; until: string }; nominees?: Player[]; participants?: Player[]; refunds: number;
-  refunded: number;
+  refunded: number; canHold?: boolean; outdated?: true;
 };
 type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | "wait" | "hold" | "cancel" | "invite";
 type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number; provider?: Provider;
@@ -152,6 +152,10 @@ function Match({ game: g, actor, apply, options, trainer }: {
   const confirm = useRef<HTMLDialogElement>(null);
   const offerId = useId();
   const offerContext = offerId + "-time " + offerId + "-rate " + offerId + "-until";
+  if (g.outdated) return <article className={s.game}>
+    <h2>{day(g.date)} · {period(g.start)}</h2>
+    <p>Корт {g.court} · Данные игры устарели. Обновите список.</p>
+  </article>;
   return <article className={s.game} data-phase={phase}>
     <div className={c.line}><h2 id={offerId+"-time"}>{day(g.date)} · {period(g.start)}</h2><strong className={s.phase}>{phases[phase]}</strong></div>
     <div>
@@ -166,12 +170,20 @@ function Match({ game: g, actor, apply, options, trainer }: {
     {active && <p>{terms.seats.order === "fifo" ? "По порядку заявки" : "Приглашает администратор"} ·
       на ответ до {terms.seats.minutes} мин</p>}
     {g.participants?.length ? <p>Играют {g.participants.map(id => names[id]).join(", ")}</p> : null}
-    {phase === "decision" && <p>Игроков меньше минимума. Запись приостановлена до решения администратора.</p>}
+    {phase === "decision" && <>
+      <p>Игроков меньше минимума. Запись приостановлена до решения администратора.</p>
+      {actor !== "admin" && <strong>{g.registered
+        ? "Ваша запись сохранена."
+        : "Место не подтверждено. Прежние приглашения больше не действуют."}</strong>}
+    </>}
     {g.refunds > 0 && <p className={s.refund}>Запрошен возврат {price(g.refunds)}. Подтверждения ещё нет.</p>}
     {g.refunded > 0 && <p><strong>Возвращено {price(g.refunded)}</strong> · тестовая операция</p>}
     {actor === "admin" ? <>
+      {phase === "decision" && g.canHold !== true && <p>{g.canHold === false
+        ? "Время начала уже наступило. Можно только отменить игру."
+        : "Обновите список, чтобы проверить, можно ли провести игру."}</p>}
       {phase === "decision" && <div className={s.actions}>
-        <button className={s.primary} onClick={() => act("hold")}>Провести игру</button>
+        {g.canHold === true && <button className={s.primary} onClick={() => act("hold")}>Провести игру</button>}
         <button onClick={() => confirm.current?.showModal()}>Отменить игру</button>
         <dialog ref={confirm} className={c.review} aria-label="Отменить игру">
           <h2>Отменить игру?</h2>
@@ -329,6 +341,13 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           request.command.coachId != null;
         setError(gameConflict ? "Корт или тренер уже заняты. Обновите список и выберите свободное время." :
           booked || messages[next.error as keyof typeof messages]);
+        // A rejected command invalidates this card until a fresh board arrives.
+        // A lost response instead keeps the original pending command for replay.
+        const command = request?.command;
+        if (!courts && response.status === 409 && next.error === "stale" && command && "id" in command && command.id) {
+          setData(current => current && { ...current, board: current.board.map(row =>
+            row.id === command.id && "terms" in row ? { ...row, outdated: true as const } : row) });
+        }
         if (next.error === "denied" || next.error === "reset") { setData(undefined); setCalendar(undefined); }
       } else {
         if (!Array.isArray(next.board) || !next.run || next.key !== (request?.command.key ?? null) ||
@@ -361,7 +380,9 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           }
           setCalendar(current.calendar);
           setCalendarStale(false);
-          if (!request && !move && !courts && error) setNotice("Список обновлён. Проверьте тренера и время игры.");
+          if (!request && !move && !courts && error) setNotice(data?.board.some(row => "terms" in row && row.outdated)
+            ? "Список обновлён. Проверьте состояние игры."
+            : "Список обновлён. Проверьте тренера и время игры.");
         } catch {
           if (seq.current === serial) {
             setCalendarStale(true);
