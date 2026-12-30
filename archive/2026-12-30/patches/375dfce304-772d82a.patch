@@ -1,0 +1,249 @@
+diff --git a/tests/api/ConcurrentReloadTests.cs b/tests/api/ConcurrentReloadTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4de14c747de9e9ba66879d4d7116f1737c5c647
+--- /dev/null
++++ b/tests/api/ConcurrentReloadTests.cs
+@@ -0,0 +1,77 @@
++using MiGO.Api.Modules.Access;
++using MiGO.Api.Modules.Booking;
++using Xunit;
++
++namespace MiGO.Api.Tests;
++
++// Archive supplement. Two dedicated workers, one shared history per round. No PostgreSQL or HTTP.
++public sealed class ConcurrentReloadTests
++{
++    [Fact]
++    public async Task StartingConfirmationAndInstallingAnOverlappingEditionHaveOneWinner()
++    {
++        const int rounds = 512;
++        Guid tenant = Guid.NewGuid(), venue = Guid.NewGuid(), service = Guid.NewGuid();
++        Guid oldId = Guid.NewGuid(), newId = Guid.NewGuid();
++        var context = new VerifiedVenueCalendarContext("fixture-a", new(Guid.NewGuid(), new(tenant, Guid.NewGuid())));
++        var choice = new BookingSelectionRequest(venue, new(service, oldId), Guid.NewGuid(), null,
++            new DateTimeOffset(2044, 1, 15, 8, 0, 0, TimeSpan.Zero), 45);
++        var next = choice with { Service = new(service, newId), Minutes = 60 };
++
++        string Rule(Guid edition, string from, int duration, long revision) => $$$"""
++            {"tenant":"{{{tenant}}}", "venue":"{{{venue}}}", "service":"{{{service}}}",
++             "version":"{{{edition}}}", "scheduleRevision":{{{revision}}}, "from":"{{{from}}}", "minutes":[{{{duration}}}],"range":null,
++             "court":{"beforeSeconds":300,"afterSeconds":600},"coach":null}
++            """;
++        var first = Rule(oldId, "2044-01-01T00:00:00Z", 45, 1);
++        var updated = Rule(oldId, "2044-01-01T00:00:00Z", 45, 2);
++        var changed = Rule(newId, "2044-01-15T08:00:00Z", 60, 2);
++        string initial = $"[{first}]";
++        string full = $"[{updated},{changed}]";
++        var calendars = Enumerable.Range(0, rounds).Select(_ => BookingServiceTimes.Parse(initial)!).ToArray();
++        var started = new bool[rounds];
++        var results = new ServiceReload[rounds];
++        using var phase = new Barrier(2);
++        void Sync()
++        {
++            if (!phase.SignalAndWait(TimeSpan.FromSeconds(5)))
++                throw new TimeoutException("One of the competing workers stopped.");
++        }
++
++        Task Worker(Action<int> body) => Task.Factory.StartNew(() =>
++        {
++            for (int i = 0; i < rounds; i++)
++            {
++                Sync();
++                body(i);
++            }
++        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
++
++        var writer = Worker(i =>
++        {
++            using var registration = calendars[i].BeginConfirmation(context, choice);
++            started[i] = registration is not null;
++            Sync(); // Keep the registration until the publication attempt has returned.
++        });
++        var publisher = Worker(i =>
++        {
++            results[i] = calendars[i].TryReload(full);
++            Sync();
++        });
++        await Task.WhenAll(writer, publisher);
++
++        for (int i = 0; i < rounds; i++)
++        {
++            Assert.Equal(started[i] ? ServiceReload.InUse : ServiceReload.Applied, results[i]);
++            Assert.Equal(started[i], calendars[i].Current(context, choice) is not null);
++            Assert.Equal(started[i] ? ServiceReload.Applied : ServiceReload.Unchanged, calendars[i].TryReload(full));
++            Assert.Null(calendars[i].Current(context, choice));
++            Assert.NotNull(calendars[i].Historical(context, choice));
++            Assert.Equal(2L, calendars[i].Current(context, next)?.ExpectedPublication);
++            Assert.Equal(2L, calendars[i].Historical(context, choice)?.ExpectedPublication);
++            Assert.Equal(ServiceReload.RevisionConflict, calendars[i].TryReload(
++                full.Replace("\"scheduleRevision\":2", "\"scheduleRevision\":1", StringComparison.Ordinal)));
++            Assert.Equal(2L, calendars[i].Current(context, next)?.ExpectedPublication);
++        }
++    }
++}
+diff --git a/tests/api/OfferMatrixTests.cs b/tests/api/OfferMatrixTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfbb4288e506b03c3eaeb8e6d9594088dd0b2384
+--- /dev/null
++++ b/tests/api/OfferMatrixTests.cs
+@@ -0,0 +1,94 @@
++using System.Globalization;
++using MiGO.Api.Modules.Access;
++using MiGO.Api.Modules.Booking;
++using MiGO.Api.Modules.Pricing;
++using MiGO.Api.Modules.Schedule;
++using Xunit;
++
++namespace MiGO.Api.Tests;
++
++// Independent arithmetic check for the archived revision. This test never opens a database.
++public sealed class OfferMatrixTests
++{
++    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
++    {
++        public override DateTimeOffset GetUtcNow() => now;
++    }
++
++    private sealed class Gate : IBookingAvailability
++    {
++        public ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context,
++            BookingWindow window, CancellationToken cancellation) => ValueTask.FromResult(AvailabilityDecision.Eligible);
++    }
++
++    [Theory]
++    [InlineData("ru-RU", true)]
++    [InlineData("ru-RU", false)]
++    [InlineData("tr-TR", true)]
++    [InlineData("tr-TR", false)]
++    [InlineData("en-US", true)]
++    [InlineData("en-US", false)]
++    public async Task AmountAndPreparationStayIndependent(string culture, bool paired)
++    {
++        var old = CultureInfo.CurrentCulture;
++        try
++        {
++            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
++            var utc = new DateTimeOffset(2044, 1, 15, 8, 0, 0, TimeSpan.Zero);
++            var tenant = Guid.NewGuid();
++            var venue = Guid.NewGuid();
++            var court = Guid.NewGuid();
++            Guid? trainer = paired ? Guid.NewGuid() : null;
++            var account = Guid.NewGuid();
++            var service = new BookingServiceVersion(Guid.NewGuid(), Guid.NewGuid());
++            var context = new VerifiedVenueCalendarContext("fixture-a", new(Guid.NewGuid(), new(tenant, account)));
++            var scope = new TariffScope(tenant, venue, Guid.NewGuid());
++            string coach = paired ? """{"beforeSeconds":121,"afterSeconds":31}""" : "null";
++            var calendar = BookingServiceTimes.Parse($$$"""
++                [{"tenant":"{{{tenant}}}", "venue":"{{{venue}}}", "service":"{{{service.ServiceId}}}",
++                  "version":"{{{service.VersionId}}}", "scheduleRevision":9007199254740993, "from":"2044-01-15T11:00:00+03:00",
++                  "minutes":null, "range":{"min":30,"max":120,"step":5},
++                  "court":{"beforeSeconds":71,"afterSeconds":620},"coach":{{{coach}}}}]
++                """);
++            Assert.NotNull(calendar);
++            var reader = new ServicePriceOffer.Reader(calendar, new Gate(), new FixedClock(utc.AddDays(-1)));
++            int count = 0;
++            foreach (var offset in new[] { -720, -210, 0, 345, 840 })
++            for (int minutes = 30; minutes <= 120; minutes += 5)
++            {
++                var start = utc.ToOffset(TimeSpan.FromMinutes(offset));
++                var request = new BookingSelectionRequest(venue, service, court, trainer, start, minutes);
++                int first = minutes / 3;
++                long left = 1201 + minutes, right = 1817 - minutes;
++                var point = utc.AddMinutes(first);
++                var end = utc.AddMinutes(minutes);
++                var tariff = TariffVersion.Create(scope, Guid.NewGuid(), "XXX",
++                    [new(new(utc, point), left), new(new(point, end), right)]);
++                Assert.NotNull(tariff);
++                var terms = new ServicePriceTerms(new(scope, account), service, court, trainer, tariff, new("XXX", 7));
++                var offer = await reader.IssueAsync(context, request, terms, utc.AddHours(-2), default);
++                Assert.NotNull(offer);
++                Assert.Equal(9007199254740993L, offer.Window.ExpectedPublication);
++                var expected = (long)decimal.Round((left * first + right * (minutes - first)) / 60m,
++                    0, MidpointRounding.AwayFromZero) - 7;
++                Assert.Equal(expected, offer.Price.MinorUnits);
++                Assert.Equal(new ScheduleWindow(utc, end), offer.Price.Window);
++                var pair = offer.Window.PaddedWindows()!.Value;
++                Assert.Equal(new ScheduleWindow(utc.AddSeconds(-71), end.AddSeconds(620)), pair.Court.Time);
++                if (paired)
++                    Assert.Equal(new ScheduleWindow(utc.AddSeconds(-121), end.AddSeconds(31)), pair.Coach!.Value.Time);
++                else
++                    Assert.Null(pair.Coach);
++                var claim = new QuoteClaim(offer.Price.Id, new(start, start.AddMinutes(minutes)), "XXX", expected);
++                Assert.Same(offer, await reader.CheckAsync(context, request with { Start = utc }, terms, offer, claim, default));
++                Assert.Null(await reader.CheckAsync(context, request, terms, offer,
++                    claim with { MinorUnits = expected + 1 }, default));
++                Assert.Null(await reader.IssueAsync(context, request with { Minutes = minutes + 1 },
++                    terms, utc.AddHours(-2), default));
++                count++;
++            }
++            Assert.Equal(95, count);
++        }
++        finally { CultureInfo.CurrentCulture = old; }
++    }
++}
+diff --git a/tests/api/VenueDayTests.cs b/tests/api/VenueDayTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..97f7eb6c5fa75a2187863e445fdb12160f3251dc
+--- /dev/null
++++ b/tests/api/VenueDayTests.cs
+@@ -0,0 +1,60 @@
++using MiGO.Api.Modules.Booking;
++using Xunit;
++
++namespace MiGO.Api.Tests;
++
++// Archive supplement. The operating system's zone data supplies the offsets, independent of PostgreSQL.
++public sealed class VenueDayTests
++{
++    [Theory]
++    [InlineData("Europe/Berlin", 3, 30, 1380, 60, 0)]
++    [InlineData("Europe/Berlin", 10, 26, 1500, 0, 60)]
++    [InlineData("Australia/Lord_Howe", 4, 6, 1470, 0, 30)]
++    [InlineData("Australia/Lord_Howe", 10, 5, 1410, 30, 0)]
++    [InlineData("Asia/Kathmandu", 10, 26, 1440, 0, 0)]
++    [InlineData("UTC", 3, 30, 1440, 0, 0)]
++    public void EveryMinuteHasExactlyOneLocalDateAndOffset(string id, int month, int day, int minutes, int gap, int repeat)
++    {
++        var zone = TimeZoneInfo.FindSystemTimeZoneById(id);
++        var date = new DateTime(2025, month, day, 0, 0, 0, DateTimeKind.Unspecified);
++        var lo = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(date, zone));
++        var hi = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(date.AddDays(1), zone));
++        Assert.Equal(minutes, (hi - lo).TotalMinutes);
++        var observed = new Dictionary<DateTime, List<ServiceSlot>>();
++        var venue = Guid.NewGuid();
++        var court = new ConfirmResource(Guid.NewGuid(), 300, 600);
++        for (var utc = lo; utc < hi; utc = utc.AddMinutes(1))
++        {
++            var end = utc.AddMinutes(45);
++            var game = new BookingWindow(venue, court, null, utc.ToOffset(TimeSpan.FromHours(-3)), end)
++                { ExpectedPublication = 1 };
++            var slot = ServiceSlot.Project(game, id,
++                (int)zone.GetUtcOffset(utc).TotalSeconds, (int)zone.GetUtcOffset(end).TotalSeconds);
++            Assert.NotNull(slot);
++            Assert.True(slot.Start.EqualsExact(TimeZoneInfo.ConvertTime(utc, zone)));
++            Assert.True(slot.End.EqualsExact(TimeZoneInfo.ConvertTime(end, zone)));
++            Assert.Equal(45, (slot.End - slot.Start).TotalMinutes);
++            Assert.True(slot.Matches(slot.Start.DateTime, slot.Start.Offset));
++            Assert.False(slot.Matches(slot.Start.DateTime, null));
++            Assert.Equal(date, slot.Start.Date);
++            if (!observed.TryGetValue(slot.Start.DateTime, out var group))
++                observed.Add(slot.Start.DateTime, group = []);
++            group.Add(slot);
++        }
++        Assert.Equal(gap, 1440 - observed.Count);
++        Assert.Equal(repeat, observed.Count(p => p.Value.Count == 2));
++        for (int i = 0; i < 1440; i++)
++        {
++            var local = date.AddMinutes(i);
++            var expected = zone.IsInvalidTime(local) ? 0 : zone.IsAmbiguousTime(local) ? 2 : 1;
++            var options = observed.GetValueOrDefault(local) ?? [];
++            Assert.Equal(expected, options.Count);
++            if (expected == 2)
++            {
++                Assert.False(options[0].Matches(local, options[1].Start.Offset));
++                Assert.False(options[1].Matches(local, options[0].Start.Offset));
++                Assert.NotEqual(options[0].Start, options[1].Start);
++            }
++        }
++    }
++}

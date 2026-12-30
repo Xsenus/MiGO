@@ -1,0 +1,157 @@
+diff --git a/tests/local-club/OpenPlayLoadProof.cs b/tests/local-club/OpenPlayLoadProof.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fa2d0bc5edc4d39e380f731d6de27beabb8330f
+--- /dev/null
++++ b/tests/local-club/OpenPlayLoadProof.cs
+@@ -0,0 +1,137 @@
++using System.Diagnostics;
++using System.Text.Json;
++using Microsoft.AspNetCore.Http;
++using Microsoft.Extensions.DependencyInjection;
++using MiGO.Api.Modules.LocalClub;
++using Npgsql;
++
++// Extra fixture in a separate clone of 375dfce or 8ad5106. Only the disposable demo's DB initializer calls this.
++internal static class OpenPlayLoadProof
++{
++    internal static async Task Run(NpgsqlConnection fixture, NpgsqlConnectionStringBuilder games)
++    {
++        if (Environment.GetEnvironmentVariable("CLUB_MODE") != "demo" ||
++            Environment.GetEnvironmentVariable("CLUB_INSTALLATION") != null || games.Pooling)
++            throw new InvalidOperationException("Needs a disposable local demo with independent connections.");
++        await using var readers = NpgsqlDataSource.Create(games.ConnectionString);
++        await using var services = new ServiceCollection()
++            .AddSingleton(new ClubSignIn(TimeProvider.System)).AddSingleton(new ClubStaff()).BuildServiceProvider();
++        var run = Guid.NewGuid();
++        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
++        var starts = Enumerable.Range(0,101).Select(i =>
++            new DateTimeOffset(2099, 2, 1, 2, 0, 0, TimeSpan.Zero).AddDays(i/12).AddHours(i%12)).ToArray();
++        // One game per separate court hour. The last row is a look-ahead cursor and must never advance.
++        var ids = starts.Select(_ => Guid.NewGuid()).ToArray();
++        var previous = starts.Select(_ => Guid.NewGuid()).ToArray();
++        var rows = starts.Select((start, i) => JsonSerializer.Serialize(
++            new PlayEvent(new(1,1,0,60,new("fifo",10,false)),start)
++            {
++                Queue = new()
++                {
++                    Offer = new(previous[i],"player",start.AddHours(-2)),
++                    Waiting = ["guest"]
++                }
++            })).ToArray();
++        await using var insert = new NpgsqlCommand("""
++            WITH added AS (
++                INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)
++                SELECT 1,1,id,'openplay',2,false,t,t+interval '1 hour',0,'confirmed','unpaid',1
++                FROM unnest($1::uuid[],$2::timestamptz[]) s(id,t)
++                RETURNING tenant,venue,id,starts,court,coach
++            )
++            INSERT INTO club.game(tenant,venue,id,starts,court,coach,revision,roster)
++            SELECT tenant,venue,id,starts,court,coach,1,r::jsonb
++            FROM added JOIN unnest($1::uuid[],$3::text[]) x(id,r) USING(id)
++            """,fixture);
++        insert.Parameters.AddWithValue(ids);
++        insert.Parameters.AddWithValue(starts);
++        insert.Parameters.AddWithValue(rows);
++        if (await insert.ExecuteNonQueryAsync()!=101) throw new InvalidOperationException("Test setup.");
++
++        async Task<(JsonElement Board, double Elapsed)> Read(Task go)
++        {
++            var http = new DefaultHttpContext { RequestServices = services };
++            http.Request.ContentType = "application/json";
++            http.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new PlayRequest("guest",run,null),web));
++            await go;
++            var watch = Stopwatch.StartNew();
++            var response = await ClubStore.Play(http,readers,run,CancellationToken.None);
++            watch.Stop();
++            var page = JsonSerializer.SerializeToElement(((IValueHttpResult)response).Value,web);
++            if (!page.TryGetProperty("board",out var board) || board.GetArrayLength()!=100 ||
++                page.GetProperty("next").GetGuid()!=ids[100]) throw new InvalidOperationException("Page or cursor.");
++            return (board,watch.Elapsed.TotalMilliseconds);
++        }
++
++        foreach (var due in new[]{0,1,100})
++        {
++            var ms = new List<double>();
++            for (int round=0; round<=5; round++)
++            {
++                // In each case also expire the invitation on the next page, outside this read.
++                await using var reset = new NpgsqlCommand("""
++                    UPDATE club.game g SET revision=1, roster=CASE WHEN x.n<=$3 OR x.n=101
++                      THEN jsonb_set(x.r::jsonb,'{Queue,Offer,Until}',to_jsonb(clock_timestamp())) ELSE x.r::jsonb END
++                    FROM unnest($1::uuid[],$2::text[]) WITH ORDINALITY AS x(id,r,n)
++                    WHERE g.id=x.id AND tenant=1 AND venue=1
++                    """,fixture);
++                reset.Parameters.AddWithValue(ids);
++                reset.Parameters.AddWithValue(rows);
++                reset.Parameters.AddWithValue(due);
++                if (await reset.ExecuteNonQueryAsync()!=101) throw new InvalidOperationException("Fixture lost.");
++                await using var tx = await fixture.BeginTransactionAsync();
++                // Stable reads must succeed even with all 101 rows locked. Otherwise, lock only
++                // the look-ahead game to catch cross-page writes. The eight readers race freely.
++                await using var gate = new NpgsqlCommand("""
++                    SELECT id FROM club.game WHERE tenant=1 AND venue=1 AND ($1=0 OR id=$2) FOR UPDATE
++                    """,fixture,tx);
++                gate.Parameters.AddWithValue(due);
++                gate.Parameters.AddWithValue(ids[100]);
++                await gate.ExecuteNonQueryAsync();
++                var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++                var readers8 = Enumerable.Range(0,8).Select(_ => Read(go.Task)).ToArray();
++                go.SetResult();
++                var results = await Task.WhenAll(readers8);
++                await tx.CommitAsync();
++                var offers = new HashSet<Guid>();
++                await using var check = new NpgsqlCommand("""
++                    SELECT id,revision,(roster#>>'{Queue,Offer,Id}')::uuid,roster#>>'{Queue,Offer,Actor}'
++                    FROM club.game WHERE tenant=1 AND venue=1 ORDER BY starts,id
++                    """,fixture);
++                await using var records = await check.ExecuteReaderAsync();
++                for (int i=0; i<=100; i++)
++                {
++                    if (!await records.ReadAsync() || records.GetGuid(0)!=ids[i] ||
++                        records.GetInt32(1)!=(i<due?2:1) || records.GetString(3)!=(i<due?"guest":"player"))
++                        throw new InvalidOperationException("Wrong revision or recipient.");
++                    var offer = records.GetGuid(2);
++                    if (!offers.Add(offer) || offer==Guid.Empty || (i<due)==(offer==previous[i]))
++                        throw new InvalidOperationException("Duplicate or wrong invitation.");
++                    if (i==100) continue;
++                    foreach (var result in results)
++                    {
++                        var row=result.Board[i];
++                        var value=row.GetProperty("offer");
++                        if (row.GetProperty("id").GetGuid()!=ids[i] ||
++                            row.GetProperty("revision").GetInt32()!=records.GetInt32(1) ||
++                            (i<due ? value.GetProperty("id").GetGuid()!=offer : value.ValueKind!=JsonValueKind.Null))
++                            throw new InvalidOperationException("Concurrent read and committed game differ.");
++                    }
++                }
++                if (await records.ReadAsync()) throw new InvalidOperationException("Wrong club.");
++                if (round>0) ms.AddRange(results.Select(x=>x.Elapsed));
++            }
++            ms.Sort();
++            Console.WriteLine(FormattableString.Invariant($"FIFO load: due={due} n={ms.Count} p50={ms[19]:F2} p95={ms[37]:F2} max={ms[^1]:F2} ms"));
++        }
++        await using var cleanup = new NpgsqlCommand("""
++            WITH removed AS (
++                DELETE FROM club.game WHERE tenant=1 AND venue=1 AND id=ANY($1) RETURNING tenant,venue,id
++            )
++            DELETE FROM club.entry WHERE (tenant,venue,id) IN (SELECT * FROM removed) AND customer='openplay'
++            """,fixture);
++        cleanup.Parameters.AddWithValue(ids);
++        if (await cleanup.ExecuteNonQueryAsync()!=101) throw new InvalidOperationException("Cleanup.");
++        Console.WriteLine("FIFO load: exact page, private offers, single transitions and unchanged next page OK.");
++    }
++}
+diff --git a/tests/local-club/Program.cs b/tests/local-club/Program.cs
+index c2da0efdd831a43aeb3cbef162ef507666fc4961..260cfea87fb9cfab0450609af9a0c94d8c098af4 100644
+--- a/tests/local-club/Program.cs
++++ b/tests/local-club/Program.cs
+@@ -583,6 +583,9 @@ if (args.Length == 0 && Environment.GetEnvironmentVariable("CLUB_MODE") == "demo
+     Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
+     await GameDeadlineProof.Run(init, games);
+ await Run(init,"DELETE FROM club.line_log; DELETE FROM club.court_line; DELETE FROM club.game_refund; DELETE FROM club.game");
++if (args.Length == 0 && Environment.GetEnvironmentVariable("CLUB_MODE") == "demo" &&
++    Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is null)
++    await OpenPlayLoadProof.Run(init, games);
+ // Separate payment and refund evidence in two clubs and two venues, using the same seat ID.
+ const string paidSeatFixture = """
+     INSERT INTO club.access(tenant,venue,actor,enabled) VALUES (2,1,'openplay',false),(1,2,'openplay',false);

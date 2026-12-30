@@ -1,0 +1,96 @@
+diff --git a/tests/api/PricedServiceStartsTests.cs b/tests/api/PricedServiceStartsTests.cs
+index b2a26834b3b0b547381e910289b7cc2244f7ee1c..71e621716520515a4baf8b926786317c2964d7ec 100644
+--- a/tests/api/PricedServiceStartsTests.cs
++++ b/tests/api/PricedServiceStartsTests.cs
+@@ -551,4 +551,91 @@ public sealed class PricedServiceStartsTests
+         source.Indices = [0];
+         Assert.Null(await Search(0, 0));
+     }
++
++    private sealed class ParkedAvailability : IBookingAvailability
++    {
++        private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        internal int Calls;
++        internal void Resume() => release.TrySetResult();
++
++        public async ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context,
++            BookingWindow window, CancellationToken ct)
++        {
++            Interlocked.Increment(ref Calls);
++            await release.Task.WaitAsync(ct);
++            return AvailabilityDecision.Eligible;
++        }
++    }
++
++    [Fact]
++    public async Task RepriceOneClubUnderFullCapacityWith64PendingChecks()
++    {
++        var clubs = new[] { Tenant, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
++        var users = new[] { Account, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
++        var manifests = clubs.Select(id => Manifest.Replace(Tenant.ToString(), id.ToString())).ToArray();
++        Assert.Equal(ServiceReload.Applied, calendar.TryReload(
++            "[" + string.Join(",", manifests.Select(m => m[1..^1])) + "]"));
++        var prices = clubs.Select(c => Terms(minutes: 150, tenant: c)).ToArray();
++        source.Indices = Enumerable.Range(0, 64).ToArray();
++        var samples = new List<double>();
++        for (int round = 0; round <= 20; round++)
++        {
++            var wait = new ParkedAvailability();
++            var book = new ServiceOfferBook(calendar, source, wait, clock, prices.Select(t => t.Version).ToArray());
++            var checks = new List<(int Club, Guid Quote, Task<ServicePriceOffer?> Pending)>();
++            var contexts = new List<VerifiedVenueCalendarContext>();
++            var ids = new HashSet<Guid>();
++            for (int c = 0; c < 4; c++)
++            {
++                for (int page = 0; page < 16; page++)
++                {
++                    var who = Context with { Session = Context.Session with {
++                        Scope = new(clubs[c], users[page % 4]), SessionId = Guid.NewGuid() } };
++                    if (c == 0) contexts.Add(who);
++                    var plan = prices[c] with { Scope = prices[c].Scope with { SubjectId = users[page % 4] } };
++                    var issued = await book.SearchAsync(who, First, 64, 1, plan, Deadline, default);
++                    Assert.NotNull(issued);
++                    Assert.Equal(64, issued.Length);
++                    foreach (var view in issued) Assert.True(ids.Add(view.QuoteId));
++                    var first = issued[0];
++                    var pending = book.CheckAsync(who, First with { Start = first.Start }, plan, Claim(first), default);
++                    checks.Add((c, first.QuoteId, pending.AsTask()));
++                }
++            }
++
++            Assert.Equal(4096, ids.Count);
++            Assert.Equal(64, wait.Calls);
++            Assert.All(checks, c => Assert.False(c.Pending.IsCompleted));
++            var version = TariffVersion.Create(prices[0].Scope.Tariff, Guid.NewGuid(), "XXX", prices[0].Version.Rates)!;
++            var tick = System.Diagnostics.Stopwatch.GetTimestamp();
++            bool published;
++            try
++            {
++                published = book.TryPublishTariff(version.Scope, 1, version);
++                var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
++                if (round > 0) samples.Add(elapsed);
++            }
++            finally { wait.Resume(); }
++            Assert.True(published);
++            foreach (var (club, id, pending) in checks)
++            {
++                var result = await pending;
++                if (club == 0) Assert.Null(result);
++                else Assert.Equal(id, result?.Price.Id);
++            }
++            foreach (var who in contexts)
++            {
++                var plan = prices[0] with { Version = version, Scope = new(version.Scope, who.Session.Scope.AccountId) };
++                var fresh = await book.SearchAsync(who, First, 64, 1, plan, Deadline, default);
++                Assert.NotNull(fresh);
++                Assert.Equal(64, fresh.Length);
++                foreach (var view in fresh) Assert.True(ids.Add(view.QuoteId));
++            }
++            Assert.Equal(5120, ids.Count);
++            Assert.Null(await book.SearchAsync(contexts[0], First, 64, 1,
++                prices[0] with { Version = version }, Deadline, default));
++        }
++        Console.WriteLine("MIGO_RATE_MS " + string.Join(" ", samples.Select(ms =>
++            ms.ToString("F6", System.Globalization.CultureInfo.InvariantCulture))));
++    }
+ }

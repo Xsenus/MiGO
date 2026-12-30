@@ -1,0 +1,116 @@
+using Npgsql;
+using System.Diagnostics;
+using System.Text.Json;
+
+string Get(string k) => Environment.GetEnvironmentVariable(k) ?? throw new Exception(k);
+var init = Get("CLUB_INIT");
+var cs = new NpgsqlConnectionStringBuilder {Host="127.0.0.1",Port=int.Parse(Get("CLUB_PORT")), Database="postgres",
+    Username="init_"+init[..16],Password=init,Pooling=false,Timeout=3,SslMode=SslMode.Disable};
+await using var admin = new NpgsqlConnection(cs.ConnectionString);
+await admin.OpenAsync();
+if(admin.PostgreSqlVersion.Major!=18 || !string.Equals((string?)await new NpgsqlCommand("SHOW data_directory",admin).ExecuteScalarAsync(),Get("CLUB_PRIVATE_PATH"),StringComparison.OrdinalIgnoreCase))
+    throw new Exception("only a private database");
+await using (var seed = new NpgsqlCommand("""
+    DO $$ DECLARE site record;
+    BEGIN
+        FOR site IN SELECT tenant,venue FROM club.access WHERE actor='player' LOOP
+            PERFORM set_config('club.tenant',site.tenant::text,true),set_config('club.venue',site.venue::text,true),
+                    set_config('club.actor','player',true);
+            INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version,provider)
+            SELECT site.tenant,site.venue,gen_random_uuid(),'player',c,false,slot,slot+interval '1 hour',120000,
+                'confirmed','paid',2,'local'
+            FROM (SELECT s AT TIME ZONE 'Asia/Novosibirsk' AS slot FROM
+                generate_series('2026-01-01 09:00'::timestamp,'2026-01-07 20:00'::timestamp,interval '1 hour') s
+                WHERE extract(hour FROM s) BETWEEN 9 AND 20) hours
+            CROSS JOIN generate_series(1,3) c;
+            INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+            SELECT e.tenant,e.venue,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),x.a,e.id,x.v,
+                to_jsonb(e)||jsonb_build_object('payment',x.p,'version',x.v,'provider',CASE WHEN x.v=2 THEN 'local' END)
+            FROM club.entry e CROSS JOIN (VALUES('book',1,'unpaid'),('pay',2,'paid')) AS x(a,v,p)
+            WHERE e.tenant=site.tenant AND e.venue=site.venue;
+        END LOOP;
+    END $$;
+    ANALYZE;
+    """,admin)) await seed.ExecuteNonQueryAsync();
+
+
+// Two different real rows in one synthetic merchant, same price, same provider, different requests.
+async Task Run(string sql)
+{
+    await using var q=new NpgsqlCommand(sql,admin);
+    await q.ExecuteNonQueryAsync();
+}
+async Task<T> Read<T>(string sql)
+{
+    await using var q=new NpgsqlCommand(sql,admin);
+    return (T)(await q.ExecuteScalarAsync()??throw new InvalidOperationException("missing value"));
+}
+async Task Require(string sql,string step)
+{
+    if(!await Read<bool>(sql)) throw new InvalidOperationException(step);
+}
+var rows=new List<(Guid order,Guid payment,Guid evt,long reference)>();
+await using(var q=new NpgsqlCommand("""
+    SELECT o.id,o.provider_payment,x.event_id,e.number
+    FROM club.payment_order o JOIN club.payment_event x ON (x.tenant,x.venue,x.order_id)=(o.tenant,o.venue,o.id)
+    JOIN club.entry e ON (e.tenant,e.venue,e.id)=(o.tenant,o.venue,o.entry_id)
+    WHERE o.tenant=1 AND o.venue=1 ORDER BY e.number LIMIT 2
+    """,admin))
+await using(var r=await q.ExecuteReaderAsync())
+    while(await r.ReadAsync())rows.Add((r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetInt64(3)));
+var (a,b)=(rows[0],rows[1]);
+if(a.order==b.order||a.payment==b.payment||a.evt==b.evt||a.reference==b.reference)
+    throw new InvalidOperationException("fixture");
+const string report="club.reconciliation(1,1,'2026-01-01 00:00Z'::timestamptz,'2026-01-08 00:00Z'::timestamptz)";
+const string setup="SET LOCAL club.tenant='1';SET LOCAL club.venue='1';SET LOCAL club.actor='finance';";
+async Task CheckRows(params long[] failures)
+{
+    await Run("SET LOCAL ROLE club_runtime");
+    var refs=failures.Length==0?"FALSE":"ref IN ("+string.Join(",",failures)+")";
+    await Require($"SELECT count(*)=252 AND count(DISTINCT ref)=252 AND bool_and(matched IS NOT NULL AND matched<>({refs})) AND count(*) FILTER(WHERE NOT matched)={failures.Length} FROM {report}","report mismatch");
+    foreach(var (t,v) in new[]{(1,2),(2,1)}){
+        await Run($"SET LOCAL club.tenant='{t}';SET LOCAL club.venue='{v}'");
+        await Require("SELECT count(*)=0 FROM "+report,"foreign scope");
+        await Require("SELECT count(*)=252 AND bool_and(matched) FROM "+report.Replace("(1,1,", $"({t},{v},"),"neighbor");
+    }
+    await Run("RESET ROLE;"+setup);
+}
+foreach(var m in new[]{"swapped","missing","reused","refund","same-order"})
+{
+    await using var tx=await admin.BeginTransactionAsync();
+    await Run(setup);
+    await CheckRows();
+    if(m=="swapped"){
+        await Run($"UPDATE club.payment_event SET provider_payment=CASE WHEN order_id='{a.order}' THEN '{b.payment}'::uuid ELSE '{a.payment}'::uuid END WHERE tenant=1 AND venue=1 AND order_id IN ('{a.order}','{b.order}')");
+        await CheckRows(a.reference,b.reference);
+    }else if(m=="missing"){
+        await Run($"DELETE FROM club.payment_event WHERE tenant=1 AND venue=1 AND order_id='{b.order}'");
+        await CheckRows(b.reference);
+    }else if(m=="reused"){
+        await Run("SET LOCAL ROLE club_payment_input");
+        await Require($"SELECT club.record_payment(1,1,'local','training','club-1-1','{b.order}','{b.payment}','{a.evt}',120000,'RUB','confirmed')='reused'","order collision");
+        await Run("RESET ROLE");
+        await CheckRows(b.reference);
+        await Require($"SELECT count(*)=1 FROM club.payment_event WHERE event_id='{a.evt}' AND order_id='{a.order}' AND provider_payment='{a.payment}'","original evidence");
+    }else{
+        var (one,two,evt)=(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid());
+        var other=m=="refund"?b:a;
+        await Run("SET LOCAL ROLE club_refund_probe");
+        await Require($"SELECT club.reserve_refund(1,1,'{a.order}','{one}',40000)='pending'","reserve A");
+        await Require($"SELECT club.reserve_refund(1,1,'{other.order}','{two}',40000)='pending'","reserve B");
+        var settle=$"SELECT club.resolve_refund(1,1,'{a.order}','{one}',40000,'local','training','club-1-1','{a.payment}','RUB','{evt}','confirmed')";
+        await Require(settle+"='confirmed'","first refund ok");
+        await Require($"SELECT club.resolve_refund(1,1,'{other.order}','{two}',40000,'local','training','club-1-1','{other.payment}','RUB','{evt}','confirmed')='conflict'","conflicting callback");
+        await Require(settle+"='duplicate'","original replay");
+        await Require($"SELECT club.reserve_refund(1,1,'{other.order}','{Guid.NewGuid()}',1)='denied'","frozen payment");
+        await Run("RESET ROLE");
+        await Require($"SELECT count(*)=1 AND bool_and(request_id='{one}') FROM club.refund_event","refund evidence");
+        await Require($"SELECT state='pending' FROM club.refund_part WHERE request_id='{two}'","hold");
+        await Require($"SELECT sum(held)=40000 AND sum(returned)=40000 AND bool_and(disputed=(id='{other.order}')) FROM club.payment_order","balance");
+        await CheckRows(m=="refund"?new[]{a.reference,b.reference}:new[]{a.reference});
+    }
+    await tx.RollbackAsync();
+    Console.WriteLine(m+" OK");
+}
+Console.WriteLine("OK 5/5");
+

@@ -1,0 +1,84 @@
+diff --git a/tests/api/ColdPriceFixture.cs b/tests/api/ColdPriceFixture.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..11dda86e8c76560d9f71f126d04ad830f4eb384a
+--- /dev/null
++++ b/tests/api/ColdPriceFixture.cs
+@@ -0,0 +1,78 @@
++using System.Text.Json;
++using MiGO.Api.Modules.Access;
++using MiGO.Api.Modules.Booking;
++using Xunit;
++
++namespace MiGO.Api.Tests;
++
++public sealed partial class PricedServiceStartsTests
++{
++    // Extra offline exercise for bf8fcb1. Both runs use synthetic fixtures and a receipt double.
++    private sealed record Saved(Guid Operator, Guid Club, Guid Site, Guid Resource, Guid ServiceId,
++        Guid Edition, Guid Booking, Guid Snapshot, Guid Quote, Guid Tariff, string Rules, string Digest,
++        string Bytes, int Producer);
++
++    private static string DirectoryPath => Environment.GetEnvironmentVariable("MIGO_TEST_PRICE_DIRECTORY")
++        ?? throw new InvalidOperationException("Set an empty, private test directory.");
++
++    [Fact]
++    public async Task ColdPriceWriter()
++    {
++        Assert.Empty(Directory.GetFileSystemEntries(DirectoryPath));
++        for (int i = 0; i < 128; i++)
++        {
++            clock.Now = Deadline.AddMinutes(-5);
++            var terms = Terms(discount: i);
++            var (snapshot, start) = await PrepareAsync(terms);
++            var row = new Saved(Account, Tenant, Venue, Court, Service, Version, Receipt.Booking, Receipt.Snapshot,
++                start.QuoteId, terms.Version.Id, Manifest, snapshot.Checksum, snapshot.Payload, Environment.ProcessId);
++            await using var stream = File.Open(Path.Combine(DirectoryPath, $"{i}.json"), FileMode.CreateNew);
++            await JsonSerializer.SerializeAsync(stream, row);
++        }
++    }
++
++    [Fact]
++    public async Task ColdPriceReader()
++    {
++        Assert.Equal(128, Directory.GetFiles(DirectoryPath, "*.json").Length);
++        for (int i = 0; i < 128; i++)
++        {
++            await using var stream = File.OpenRead(Path.Combine(DirectoryPath, $"{i}.json"));
++            var data = await JsonSerializer.DeserializeAsync<Saved>(stream);
++            Assert.NotNull(data);
++            Assert.NotEqual(Environment.ProcessId, data.Producer);
++            Assert.NotEqual(Tenant, data.Club);
++            var manifest = data.Rules.Replace("Revision\":1", "Revision\":2");
++            var rules = BookingServiceTimes.Parse(manifest)!;
++            var context = new VerifiedVenueCalendarContext("fixture-a",
++                new(Guid.NewGuid(), new(data.Club, data.Operator)));
++            var first = new BookingSelectionRequest(data.Site, new(data.ServiceId, data.Edition),
++                data.Resource, null, Start, 60);
++            var receipt = new ConfirmBookingReceipt(data.Booking, data.Snapshot, data.Site);
++            var reference = new ServicePriceReference(receipt, data.Digest);
++            var reader = new Lookup { Confirmed = receipt };
++            var lookup = new ServiceConfirmationLookup(rules, reader);
++            Assert.Equal(2, rules.Historical(context, first)!.Value.ExpectedPublication);
++            var price = await lookup.ReadPriceAsync(context, first, PriceKey, reference, data.Bytes, default);
++            Assert.NotNull(price);
++            Assert.Equal(data.Quote, price.QuoteId);
++            Assert.Equal(data.Tariff, price.TariffVersionId);
++            Assert.Equal(1500 - i, price.MinorUnits);
++            Assert.Equal(i, price.DiscountMinorUnits);
++            Assert.Equal(1, price.Publication);
++            Assert.Equal(2, price.Slices.Count);
++            Assert.Equal(Deadline.AddTicks(-1), price.CheckedAt);
++            Assert.Equal(TimeSpan.FromHours(1), price.Start.Offset);
++            var other = context with { Session = new(Guid.NewGuid(), new(data.Club, Account)) };
++            Assert.Null(await lookup.ReadPriceAsync(other, first, PriceKey, reference, data.Bytes, default));
++            reader.Confirmed = receipt with { Booking = Guid.NewGuid() };
++            Assert.Null(await lookup.ReadPriceAsync(context, first, PriceKey, reference, data.Bytes, default));
++            reader.Confirmed = receipt;
++            reader.Phase = ConfirmBookingPhase.NoAccess;
++            Assert.Null(await lookup.ReadPriceAsync(context, first, PriceKey, reference, data.Bytes, default));
++            reader.Phase = ConfirmBookingPhase.Reconciled;
++            Assert.Null(await lookup.ReadPriceAsync(context, first, PriceKey, reference, data.Bytes + " ", default));
++            Assert.Equal(4, reader.Calls);
++        }
++    }
++}

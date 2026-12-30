@@ -1,0 +1,99 @@
+diff --git a/tests/api/OfferMatrixTests.cs b/tests/api/OfferMatrixTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f4dd8e1b8efdff04264b06df96d1325ca4490a7
+--- /dev/null
++++ b/tests/api/OfferMatrixTests.cs
+@@ -0,0 +1,93 @@
++using System.Globalization;
++using MiGO.Api.Modules.Access;
++using MiGO.Api.Modules.Booking;
++using MiGO.Api.Modules.Pricing;
++using MiGO.Api.Modules.Schedule;
++using Xunit;
++
++namespace MiGO.Api.Tests;
++
++// Independent arithmetic check for the archived revision. This test never opens a database.
++public sealed class OfferMatrixTests
++{
++    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
++    {
++        public override DateTimeOffset GetUtcNow() => now;
++    }
++
++    private sealed class Gate : IBookingAvailability
++    {
++        public ValueTask<AvailabilityDecision> ReadAsync(VerifiedVenueCalendarContext context,
++            BookingWindow window, CancellationToken cancellation) => ValueTask.FromResult(AvailabilityDecision.Eligible);
++    }
++
++    [Theory]
++    [InlineData("ru-RU", true)]
++    [InlineData("ru-RU", false)]
++    [InlineData("tr-TR", true)]
++    [InlineData("tr-TR", false)]
++    [InlineData("en-US", true)]
++    [InlineData("en-US", false)]
++    public async Task AmountAndPreparationStayIndependent(string culture, bool paired)
++    {
++        var old = CultureInfo.CurrentCulture;
++        try
++        {
++            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
++            var utc = new DateTimeOffset(2044, 1, 15, 8, 0, 0, TimeSpan.Zero);
++            var tenant = Guid.NewGuid();
++            var venue = Guid.NewGuid();
++            var court = Guid.NewGuid();
++            Guid? trainer = paired ? Guid.NewGuid() : null;
++            var account = Guid.NewGuid();
++            var service = new BookingServiceVersion(Guid.NewGuid(), Guid.NewGuid());
++            var context = new VerifiedVenueCalendarContext("fixture-a", new(Guid.NewGuid(), new(tenant, account)));
++            var scope = new TariffScope(tenant, venue, Guid.NewGuid());
++            string coach = paired ? """{"beforeSeconds":121,"afterSeconds":31}""" : "null";
++            var calendar = BookingServiceTimes.Parse($$$"""
++                [{"tenant":"{{{tenant}}}", "venue":"{{{venue}}}", "service":"{{{service.ServiceId}}}",
++                  "version":"{{{service.VersionId}}}", "from":"2044-01-15T11:00:00+03:00",
++                  "minutes":null, "range":{"min":30,"max":120,"step":5},
++                  "court":{"beforeSeconds":71,"afterSeconds":620},"coach":{{{coach}}}}]
++                """);
++            Assert.NotNull(calendar);
++            var reader = new ServicePriceOffer.Reader(calendar, new Gate(), new FixedClock(utc.AddDays(-1)));
++            int count = 0;
++            foreach (var offset in new[] { -720, -210, 0, 345, 840 })
++            for (int minutes = 30; minutes <= 120; minutes += 5)
++            {
++                var start = utc.ToOffset(TimeSpan.FromMinutes(offset));
++                var request = new BookingSelectionRequest(venue, service, court, trainer, start, minutes);
++                int first = minutes / 3;
++                long left = 1201 + minutes, right = 1817 - minutes;
++                var point = utc.AddMinutes(first);
++                var end = utc.AddMinutes(minutes);
++                var tariff = TariffVersion.Create(scope, Guid.NewGuid(), "XXX",
++                    [new(new(utc, point), left), new(new(point, end), right)]);
++                Assert.NotNull(tariff);
++                var terms = new ServicePriceTerms(new(scope, account), service, court, trainer, tariff, new("XXX", 7));
++                var offer = await reader.IssueAsync(context, request, terms, utc.AddHours(-2), default);
++                Assert.NotNull(offer);
++                var expected = (long)decimal.Round((left * first + right * (minutes - first)) / 60m,
++                    0, MidpointRounding.AwayFromZero) - 7;
++                Assert.Equal(expected, offer.Price.MinorUnits);
++                Assert.Equal(new ScheduleWindow(utc, end), offer.Price.Window);
++                var pair = offer.Window.PaddedWindows()!.Value;
++                Assert.Equal(new ScheduleWindow(utc.AddSeconds(-71), end.AddSeconds(620)), pair.Court.Time);
++                if (paired)
++                    Assert.Equal(new ScheduleWindow(utc.AddSeconds(-121), end.AddSeconds(31)), pair.Coach!.Value.Time);
++                else
++                    Assert.Null(pair.Coach);
++                var claim = new QuoteClaim(offer.Price.Id, new(start, start.AddMinutes(minutes)), "XXX", expected);
++                Assert.Same(offer, await reader.CheckAsync(context, request with { Start = utc }, terms, offer, claim, default));
++                Assert.Null(await reader.CheckAsync(context, request, terms, offer,
++                    claim with { MinorUnits = expected + 1 }, default));
++                Assert.Null(await reader.IssueAsync(context, request with { Minutes = minutes + 1 },
++                    terms, utc.AddHours(-2), default));
++                count++;
++            }
++            Assert.Equal(95, count);
++        }
++        finally { CultureInfo.CurrentCulture = old; }
++    }
++}

@@ -1,0 +1,61 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using MiGO.Schedule.ReadProbe;
+using System.Collections.Concurrent;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], EnvironmentName = "Production" });
+builder.Configuration.Sources.Clear();
+builder.Logging.ClearProviders();
+builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, ep => ep.Protocols = HttpProtocols.Http1));
+await using var app = builder.Build();
+var tickets = new ConcurrentDictionary<string,Ticket>();
+using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+var ct = guard.Token;
+app.MapPost("/local-test/{id}",async (HttpContext http, string id) => {
+    if (!tickets.TryRemove(id, out var ticket) || http.Request.ContentLength != 2) return Results.BadRequest();
+    var body = new byte[2];
+    await http.Request.Body.ReadExactlyAsync(body, http.RequestAborted);
+    if (!body.AsSpan().SequenceEqual("{}"u8)) return Results.BadRequest();
+    ticket.Abort.Bind(http.RequestAborted);
+    using var old = http.RequestAborted.Register(() => ticket.HandlerSignal.TrySetResult());
+    using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct,http.RequestAborted);
+    ticket.Ready.TrySetResult();
+    try { await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(bound.Token); }
+    catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) {
+        ticket.Done.TrySetResult(!http.Response.HasStarted && !ct.IsCancellationRequested);
+    }
+    return Results.Empty;
+});
+await app.StartAsync(ct);
+try {
+    var port=new Uri(app.Urls.Single()).Port;
+    int lost=0;
+    for (int i=0;i<32;i++) {
+        string id=Guid.NewGuid().ToString("N");
+        var t=new Ticket();
+        if (!tickets.TryAdd(id,t)) throw new Exception("ticket");
+        using (var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp)) {
+            await socket.ConnectAsync(IPAddress.Loopback,port,ct);
+            using var stream=new NetworkStream(socket,false);
+            var msg=Encoding.ASCII.GetBytes($"POST /local-test/{id} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\n\r\n{{}}");
+            await stream.WriteAsync(msg,ct);
+            await t.Ready.Task.WaitAsync(ct);
+            if (socket.Available!=0 || socket.Poll(0,SelectMode.SelectRead) || t.Abort.IsRequested || t.Done.Task.IsCompleted) throw new Exception("Early completion");
+            socket.LingerState=new(true,0);
+            socket.Dispose();
+        }
+        if(i%2==0) await t.Abort.WaitAsync(ct);
+        if (!await t.Done.Task.WaitAsync(ct)) throw new Exception("No cancellation evidence");
+        if(i%2!=0) await t.Abort.WaitAsync(ct);
+        if(!t.Abort.IsRequested) throw new Exception("No abort");
+        if(!t.HandlerSignal.Task.IsCompleted) lost++;
+    }
+    Console.WriteLine($"Real Kestrel loopback/HTTP1: 32/32 with native RequestAborted and no response started. Handler callback still missing at check: {lost}/32. No DB.");
+} finally { await app.StopAsync(CancellationToken.None); }
+sealed class Ticket {
+    internal StandNativeRequestAbort Abort {get;}=new();
+    internal TaskCompletionSource Ready {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource HandlerSignal {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource<bool> Done {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+}

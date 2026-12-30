@@ -1,0 +1,49 @@
+diff --git a/tests/api/PricedServiceStartsTests.cs b/tests/api/PricedServiceStartsTests.cs
+index 51aaa3691924b3b12b42b6487b9aab7ec705370b..f31260f2b04922f083c40945b78cf53ac8dae8a0 100644
+--- a/tests/api/PricedServiceStartsTests.cs
++++ b/tests/api/PricedServiceStartsTests.cs
+@@ -59,6 +59,7 @@ public sealed class PricedServiceStartsTests
+             BookingWindow window, CancellationToken ct)
+         {
+             Checks++;
++            Wait?.Invoke();
+             return ValueTask.FromResult(Decision);
+         }
+     }
+@@ -314,6 +315,36 @@ public sealed class PricedServiceStartsTests
+         Assert.True(applied);
+     }
+ 
++    [Theory]
++    [InlineData(false, false)]
++    [InlineData(false, true)]
++    [InlineData(true, false)]
++    public async Task RepricingDuringAvailabilityRejectsOldResponses(bool recheck, bool empty)
++    {
++        var terms = Terms();
++        var replacement = terms with { Version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX",
++            [new(new(Start, Start.AddMinutes(30)), 1800),
++             new(new(Start.AddMinutes(30), Start.AddMinutes(120)), 1200)])! };
++        var book = Book();
++        var original = (await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default))![0];
++        var selected = First with { Start = original.Start };
++        if (empty) source.Indices = [];
++        var current = terms;
++        source.Wait = () => current = replacement;
++        object? result = recheck
++            ? await book.CheckAsync(Context, selected, current, Claim(original), default)
++            : await book.SearchAsync(Context, First, 3, 30, current, Deadline, default);
++        Assert.Same(replacement, current);
++        Assert.Null(result);
++        source.Wait = null;
++        source.Indices = [0];
++        var fresh = Assert.Single((await book.SearchAsync(Context, First, 1, 1, current, Deadline, default))!);
++        Assert.Equal(original.MinorUnits, fresh.MinorUnits);
++        Assert.NotEqual(original.QuoteId, fresh.QuoteId);
++        Assert.NotNull(await book.CheckAsync(Context, selected, current, Claim(fresh), default));
++        Assert.Null(await book.CheckAsync(Context, selected, terms, Claim(original), default));
++    }
++
+     [Fact]
+     public async Task ParallelReadersCannotPublishMoreThanTheAccountLimit()
+     {

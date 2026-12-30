@@ -1,0 +1,79 @@
+diff --git a/tests/api/PricedServiceStartsTests.cs b/tests/api/PricedServiceStartsTests.cs
+index 51aaa3691924b3b12b42b6487b9aab7ec705370b..b0fa695a4d371bde10ffab9ea8956f00a6a92785 100644
+--- a/tests/api/PricedServiceStartsTests.cs
++++ b/tests/api/PricedServiceStartsTests.cs
+@@ -326,4 +326,74 @@ public sealed class PricedServiceStartsTests
+         Assert.Equal(128, accepted.Length);
+         Assert.Equal(384, accepted.SelectMany(a => a).Select(v => v.QuoteId).Distinct().Count());
+     }
++
++    [Fact]
++    public async Task ReclaimOnlySupersededPricesAtClubAndProcessLimits()
++    {
++        var clubs = new[] { Tenant, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
++        var users = new[] { Account, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
++        var manifests = clubs.Select(id => Manifest.Replace(Tenant.ToString(), id.ToString())).ToArray();
++        string History() => "[" + string.Join(",", manifests.Select(m => m[1..^1])) + "]";
++        Assert.Equal(ServiceReload.Applied, calendar.TryReload(History()));
++        var book = Book();
++        VerifiedVenueCalendarContext Who(int club, int user) => Context with
++        {
++            Session = Context.Session with { Scope = new(clubs[club], users[user]) }
++        };
++        var prices = clubs.Select(c => Terms(minutes: 150, tenant: c)).ToArray();
++        ServicePriceTerms Price(int club, int user) => prices[club] with
++        {
++            Scope = prices[club].Scope with { SubjectId = users[user] }
++        };
++        ValueTask<ServiceStartView[]?> Search(int club, int user) =>
++            book.SearchAsync(Who(club, user), First, 64, 1, Price(club, user), Deadline, default);
++        ValueTask<ServicePriceOffer?> Check(int club, int user, ServiceStartView v) =>
++            book.CheckAsync(Who(club, user), First with { Start = v.Start }, Price(club, user), Claim(v), default);
++
++        var controls = new List<(int Club, int User, ServiceStartView View)>();
++        for (int c = 0; c < 4; c++)
++        {
++            source.Indices = Enumerable.Range(0, 64).ToArray();
++            for (int page = 0; page < 15; page++)
++            {
++                var issued = await Search(c, page % 4);
++                Assert.NotNull(issued);
++                Assert.Equal(64, issued.Length);
++                controls.Add((c, page % 4, issued[^1]));
++            }
++            source.Indices = Enumerable.Range(0, 63).ToArray();
++            Assert.Equal(63, (await Search(c, 3))!.Length);
++            // 1023 in this club, 4095 in the process for the final club.
++            source.Indices = [0, 1];
++            Assert.Null(await Search(c, 0));
++            source.Indices = [0];
++            var last = Assert.Single((await Search(c, 0))!);
++            controls.Add((c, 0, last));
++            Assert.Null(await Search(c, 0));
++        }
++
++        Assert.Null(await Search(4, 0)); // Empty club cannot displace any live prices.
++        foreach (var (c, u, v) in controls)
++            Assert.Equal(v.QuoteId, (await Check(c, u, v))?.Price.Id);
++
++        manifests[0] = manifests[0].Replace("Revision\":1", "Revision\":2");
++        Assert.Equal(ServiceReload.Applied, calendar.TryReload(History()));
++        source.Indices = Enumerable.Range(0, 64).ToArray();
++        var pages = await Task.WhenAll(Enumerable.Range(0, 20).Select(i =>
++            Task.Run(async () => await Search(4, i % 4))));
++        var accepted = pages.OfType<ServiceStartView[]>().ToArray();
++        Assert.Equal(16, accepted.Length);
++        Assert.All(accepted, page => Assert.Equal(64, page.Length));
++        Assert.Equal(1024, accepted.SelectMany(page => page).Select(v => v.QuoteId).Distinct().Count());
++        for (int i = 0; i < pages.Length; i++)
++            if (pages[i] is { } page)
++                Assert.Equal(page[0].QuoteId, (await Check(4, i % 4, page[0]))?.Price.Id);
++        foreach (var (c, u, v) in controls)
++            if (c == 0)
++                Assert.Null(await Check(c, u, v));
++            else
++                Assert.Equal(v.QuoteId, (await Check(c, u, v))?.Price.Id);
++        source.Indices = [0];
++        Assert.Null(await Search(0, 0));
++    }
+ }

@@ -1,0 +1,49 @@
+using Npgsql;
+
+string Required(string k) => Environment.GetEnvironmentVariable(k) ?? throw new Exception(k);
+var init = Required("CLUB_INIT");
+var builder = new NpgsqlConnectionStringBuilder {
+    Host = "127.0.0.1", Port = int.Parse(Required("CLUB_PORT")), Database = "postgres",
+    Username = "init_" + init[..16], Password = init, SslMode = SslMode.Disable,
+    Pooling = false, Timeout = 3, CommandTimeout = 5
+};
+using var db = new NpgsqlConnection(builder.ConnectionString);
+db.Open();
+object? Query(string sql) {
+    using var cmd = new NpgsqlCommand(sql,db);
+    return cmd.ExecuteScalar();
+}
+if (db.PostgreSqlVersion.Major!=18 || !string.Equals((string?)Query("SHOW data_directory"),
+    Required("CLUB_PRIVATE_PATH"),StringComparison.OrdinalIgnoreCase)) throw new Exception("not a private fixture");
+Console.WriteLine("ready");
+while(Console.ReadLine() is string line) {
+    if(line=="lock") {
+        Query("BEGIN");
+        Query("SELECT pg_advisory_xact_lock(hashtextextended('club:tariffs:1:1',0))");
+        Console.WriteLine("locked");
+    } else if (line=="1" || line=="2") {
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        while (true) {
+            var n=(long)Query("""
+                SELECT count(*) FROM pg_locks waiter JOIN pg_locks holder
+                  USING(locktype,database,classid,objid,objsubid)
+                WHERE holder.pid=pg_backend_pid() AND holder.locktype='advisory'
+                  AND holder.granted AND NOT waiter.granted
+                """)!;
+            if (n==int.Parse(line)) break;
+            if(clock.ElapsedMilliseconds>1900) throw new Exception("expected PG waiters not reached");
+            Thread.Sleep(4);
+        }
+        Console.WriteLine("queued"+line);
+    } else if (line=="release") {
+        Query("COMMIT");
+        Console.WriteLine("released");
+    } else if (line=="receipt") {
+        Console.WriteLine(Query("""
+          SELECT concat(count(*),':',min(tariff_revision),':',min((snapshot->>'price')::bigint))
+          FROM club.receipt WHERE action='book' AND tenant=1 AND venue=1
+          """));
+    } else if(line=="quit") return;
+    else throw new Exception("unknown command");
+}
+

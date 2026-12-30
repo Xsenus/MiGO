@@ -1,0 +1,89 @@
+using Npgsql;
+using System.Diagnostics;
+using System.Text.Json;
+
+string Get(string k) => Environment.GetEnvironmentVariable(k) ?? throw new Exception(k);
+var init = Get("CLUB_INIT");
+var cs = new NpgsqlConnectionStringBuilder {Host="127.0.0.1",Port=int.Parse(Get("CLUB_PORT")), Database="postgres",
+    Username="init_"+init[..16],Password=init,Pooling=false,Timeout=3,SslMode=SslMode.Disable};
+await using var admin = new NpgsqlConnection(cs.ConnectionString);
+await admin.OpenAsync();
+if(admin.PostgreSqlVersion.Major!=18 || !string.Equals((string?)await new NpgsqlCommand("SHOW data_directory",admin).ExecuteScalarAsync(),Get("CLUB_PRIVATE_PATH"),StringComparison.OrdinalIgnoreCase))
+    throw new Exception("only a private database");
+await using (var seed = new NpgsqlCommand("""
+    DO $$ DECLARE site record;
+    BEGIN
+        FOR site IN SELECT tenant,venue FROM club.access WHERE actor='player' LOOP
+            PERFORM set_config('club.tenant',site.tenant::text,true),set_config('club.venue',site.venue::text,true),
+                    set_config('club.actor','player',true);
+            INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version,provider)
+            SELECT site.tenant,site.venue,gen_random_uuid(),'player',c,false,slot,slot+interval '1 hour',120000,
+                'confirmed','paid',2,'local'
+            FROM (SELECT s AT TIME ZONE 'Asia/Novosibirsk' AS slot FROM
+                generate_series('2026-01-01 09:00'::timestamp,'2026-01-07 20:00'::timestamp,interval '1 hour') s
+                WHERE extract(hour FROM s) BETWEEN 9 AND 20) hours
+            CROSS JOIN generate_series(1,3) c;
+            INSERT INTO club.receipt(tenant,venue,actor,request_id,fingerprint,action,entry_id,version,snapshot)
+            SELECT e.tenant,e.venue,'player',gen_random_uuid(),decode(repeat('00',32),'hex'),x.a,e.id,x.v,
+                to_jsonb(e)||jsonb_build_object('payment',x.p,'version',x.v,'provider',CASE WHEN x.v=2 THEN 'local' END)
+            FROM club.entry e CROSS JOIN (VALUES('book',1,'unpaid'),('pay',2,'paid')) AS x(a,v,p)
+            WHERE e.tenant=site.tenant AND e.venue=site.venue;
+        END LOOP;
+    END $$;
+    ANALYZE;
+    """,admin)) await seed.ExecuteNonQueryAsync();
+
+cs.Username="club_runtime";cs.Password=Get("CLUB_PASSWORD");
+await using var runtime=new NpgsqlConnection(cs.ConnectionString);
+await runtime.OpenAsync();
+await using(var scope=new NpgsqlCommand("SET club.tenant='1';SET club.venue='1';SET club.actor='finance'",runtime)) await scope.ExecuteNonQueryAsync();
+const string query="SELECT * FROM club.reconciliation(1,1,'2026-01-01 00:00Z'::timestamptz,'2026-01-08 00:00Z'::timestamptz)";
+foreach(var pair in new[]{(2,1),(1,2),(1,1)}){
+    var (t,v)=pair;
+    var refs=new HashSet<long>();
+    await using(var numbers=new NpgsqlCommand($"SELECT number FROM club.entry WHERE tenant={t} AND venue={v}",admin))
+    await using(var rows=await numbers.ExecuteReaderAsync()) while(await rows.ReadAsync()) refs.Add(rows.GetInt64(0));
+    if(refs.Count!=252)throw new Exception("incomplete seed");
+    await using(var change=new NpgsqlCommand($"SET club.tenant='{t}'; SET club.venue='{v}'",runtime)) await change.ExecuteNonQueryAsync();
+    await using(var verify=new NpgsqlCommand(query.Replace("(1,1,", $"({t},{v},"),runtime))
+    await using(var rows=await verify.ExecuteReaderAsync()) while(await rows.ReadAsync()) {
+        if(!refs.Remove(rows.GetInt64(0))||!rows.GetBoolean(5))throw new Exception("duplicate or foreign reference");
+    }
+    if(refs.Count!=0) throw new Exception("missing references");
+}
+await using var cmd=new NpgsqlCommand(query,runtime);
+var profile=new List<object>();
+async Task<double> Measure()
+{
+    var t=Stopwatch.StartNew();
+    await using var reader=await cmd.ExecuteReaderAsync();
+    int rows=0;
+    while(await reader.ReadAsync()){
+        if(!reader.GetBoolean(5) || reader.GetInt64(2)!=120000 || reader.GetString(6)!="local")
+            throw new Exception("unmatched payment");
+        ++rows;
+    }
+    if(rows!=252)throw new Exception("scope");
+    return t.Elapsed.TotalMilliseconds;
+}
+double cold=await Measure();
+for(int i=1;i<10;i++) await Measure();
+for(int k=1;k<=3;k++){
+  var raw=new List<double>();
+  for(int n=0;n<100;n++)raw.Add(await Measure());
+  var ordered=raw.Order().ToArray();
+  var result=new {series=k, p50=Math.Round(ordered[49],2),p95=Math.Round(ordered[94],2),p99=Math.Round(ordered[98],2)};
+  Console.WriteLine(JsonSerializer.Serialize(result));profile.Add(new {result,raw});
+}
+var plan=(string)(await new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) "+query,runtime).ExecuteScalarAsync())!;
+Console.WriteLine("252 paid bookings, 3 scopes, 3 x 100 reads");
+// Explain the SQL body of the scoped function separately, using its actual NOLOGIN owner and the same tenant.
+await using var explainTx=await admin.BeginTransactionAsync();
+await using(var scope=new NpgsqlCommand("SET LOCAL ROLE club_reports;SET LOCAL club.tenant='1';SET LOCAL club.venue='1';SET LOCAL club.actor='finance'",admin)) await scope.ExecuteNonQueryAsync();
+var body=await File.ReadAllTextAsync(args[1]);
+var details=(string)(await new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) "+body,admin).ExecuteScalarAsync())!;
+await explainTx.RollbackAsync();
+Console.WriteLine("read p95, one connection, PostgreSQL "+runtime.PostgreSqlVersion.ToString());
+await File.WriteAllTextAsync(args[0],JsonSerializer.Serialize(new{revision=Get("BENCH_REV"),version=runtime.PostgreSqlVersion.ToString(),
+    driver=typeof(NpgsqlConnection).Assembly.GetName().Version!.ToString(),query,firstReadAfterVerification=cold,profile,innerPlan=JsonDocument.Parse(details).RootElement,plan=JsonDocument.Parse(plan).RootElement}));
+

@@ -1,0 +1,24 @@
+using System;
+var Booking=Guid.NewGuid();
+var Item1=Guid.NewGuid();
+bool Old(ObservedVenueBookingMove committed) => committed is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed };
+bool Current(ObservedVenueBookingMove committed) => committed is { Result.Status: VenueBookingMoveStatus.Committed, Phase: VenueBookingMovePhase.Committed } &&
+                        committed.Result.Receipt == new VenueBookingMoveReceipt(Booking, Item1, 3);
+ObservedVenueBookingMove Send(VenueBookingMoveReceipt? value) => new(new(VenueBookingMoveStatus.Committed,value),VenueBookingMovePhase.Committed);
+var good=new VenueBookingMoveReceipt(Booking,Item1,3);
+if (!Old(Send(good)) || !Current(Send(good))) throw new Exception("Own receipt rejected");
+foreach(var value in new VenueBookingMoveReceipt?[]{null,good with {Booking=Guid.NewGuid()},good with {Item=Guid.NewGuid()},good with {Revision=2}}) {
+  if (!Old(Send(value)) || Current(Send(value))) throw new Exception("Unexpected mutation result");
+}
+if(Current(Send(good) with {Phase=VenueBookingMovePhase.Replayed}) ||
+   Current(Send(good) with {Result=new(VenueBookingMoveStatus.Unavailable,good)})) throw new Exception("Wrong envelope accepted");
+Console.WriteLine("C# D2 predicates: original accepted 4/4 unintended receipt variants, revised rejected all 4; correct A1 v3 accepted, bad phase or status rejected.");
+internal enum VenueBookingMoveStatus { Unavailable, Committed, Indeterminate }
+internal enum VenueBookingMovePhase
+{
+    NoAccess, FirstAccessDenied, PostWriteAccessDenied, RelationshipRejected, ExpectedVersionRejected,
+    IntentConflict, NoReceipt, Committed, Replayed, Reconciled, StorageFailure, CommitUnknown, CommitConstraintRejected,
+}
+internal readonly record struct VenueBookingMoveReceipt(Guid Booking, Guid Item, long Revision);
+internal readonly record struct VenueBookingMoveResult(VenueBookingMoveStatus Status, VenueBookingMoveReceipt? Receipt = null);
+internal readonly record struct ObservedVenueBookingMove(VenueBookingMoveResult Result, VenueBookingMovePhase Phase);
