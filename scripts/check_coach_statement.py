@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 from unittest.mock import patch
+from uuid import uuid4
 
 import run_local_club as launcher
 from check_club_staff import staff_client
@@ -40,6 +41,53 @@ def ledger(folder, clean, count=2, *, policies=1):
     rows = re.findall(rb'(policies|postings) = "([0-9a-f]{64})"', output)
     require([name for name, _ in rows] == [b"policies", b"postings"], "Incomplete ledger fixture")
     return dict(rows)
+
+
+def check_original(folder, clean, codes, first):
+    # Only the 500-lesson fixture created below. Change one original on the
+    # first day by one kopeck without touching its later, valid correction.
+    before = ledger(folder, clean, 1000)
+    changed = offline(folder, clean, b"""BEGIN;
+        WITH edited AS (
+            UPDATE club.coach_accrual SET amount=15301
+            WHERE tenant=1 AND venue=1 AND sequence=1 AND amount=15300 AND entry_id=(
+                SELECT id FROM club.entry WHERE tenant=1 AND venue=1 AND coach_id=6 AND status='cancelled'
+                ORDER BY starts,id LIMIT 1
+            ) RETURNING entry_id
+        ) SELECT entry_id::text AS changed FROM edited;
+        COMMIT;""")
+    entry, = re.findall(rb'changed = "([0-9a-f-]{36})"', changed)
+    altered = ledger(folder, clean, 1000)
+    require(before != altered, "Missing wrong initial posting")
+
+    def reject(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        owner = login(0)
+        route = "/coach-pay"
+        day = first.isoformat()
+        other = (first+timedelta(days=1)).isoformat()
+        read = dict(actor="owner", action="read", day=day)
+        statement = dict(read, action="statement", **{"from": day})
+        history = dict(actor="owner", action="journal", entry=entry.decode("ascii"))
+        journal = post(route, history, owner)
+        require([row["amount"] for row in journal["journal"]] == [12500, 15301],
+                "The corrected amount concealed the broken original in the journal")
+        correction = dict(read, action="correct", run=journal["run"], entry=history["entry"],
+                          revision=1, version=2, sequence=2, key=str(uuid4()), amount=12501, reason="rate_error")
+        for body in (read, statement, dict(statement, coachId=5), correction):
+            require(post(route, body, owner, 409) == {"error": "inconsistent"},
+                    "Wrong original amount reached the preview, export or correction")
+        require(post(route, history, owner) == journal, "Rejected command changed the journal")
+        valid = post(route, dict(statement, day=other, **{"from": other}), owner)["report"]
+        require(valid["total"]["recorded"] == 3125000, "Intact statement lost")
+
+    run(folder, clean, reject)
+    require(ledger(folder, clean, 1000) == altered, "Rejected operation wrote to the ledger")
+    offline(folder, clean, b"""UPDATE club.coach_accrual SET amount=15300
+        WHERE tenant=1 AND venue=1 AND sequence=1 AND amount=15301;""")
+    require(ledger(folder, clean, 1000) == before, "Original synthetic fixture not restored")
+    print("Coach original: one kopeck behind a correction refused before filtering, preview and write blocked, "
+          "journal, intact day and 1000 postings checked.")
 
 
 def check(old_root=None):
@@ -128,6 +176,7 @@ def check(old_root=None):
             print(f"Coach statement: 500 in {elapsed:.3f}s locally, 501 refused before filtering, single day OK.")
 
         run(folder, clean, verify)
+        check_original(folder, clean, codes, first)
 
         # A broken original quote on an excluded coach must not disappear behind
         # the filter. Corrupt only the stopped throwaway fixture, never a saved club.

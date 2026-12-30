@@ -27,8 +27,8 @@ internal sealed partial class ClubStore
         }
 
         // Bound and validate the entire period before applying the optional filter.
-        // Never reprice a statement using the current rules. Empty rules still check
-        // each historical quote, the last booking receipt and the payment evidence.
+        // Pass no current rules. CoachLessons checks each initial posting with
+        // its own historical policy, quote, booking receipt and payment evidence.
         var start = midnight.AddDays(first.DayNumber-today.DayNumber);
         var lessons = await CoachLessons(c,site,start,[],ct,last.DayNumber-first.DayNumber+1);
         var rows = new List<object>();

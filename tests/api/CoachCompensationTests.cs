@@ -94,6 +94,55 @@ public sealed class CoachCompensationTests
     }
 
     [Fact]
+    public void OriginalPostingUsesTheStoredPersonalRuleAndRoundedFee()
+    {
+        var saved = Standard with { CoachId=5,Terms=new(new("percent",5000)) };
+        var current = saved with { Revision=2,Terms=new(new("fixed",7000)) };
+        Assert.Equal(7000,CoachCompensation.Estimate(Home,Lesson,1,Original,[saved,current],Start).Amount);
+        CoachCompensation.VerifyOriginal(Home,Lesson,saved,50001,Start,"lesson",25001);
+        CoachCompensation.VerifyOriginal(Home,Lesson,saved,0,Start,"lesson",0);
+        var wrong = Assert.Throws<ClubFailure>(()=>
+            CoachCompensation.VerifyOriginal(Home,Lesson,saved,50001,Start,"lesson",25000));
+        Assert.Equal("inconsistent",wrong.Code);
+    }
+
+    [Fact]
+    public void EqualAmountsCannotReplaceTheOriginalRuleScopeDateOrOutcome()
+    {
+        var saved = Standard with { Terms=Terms with { Cancellation=new("fixed",30000),NoShow=new("fixed",30000) } };
+        void Refuse(ClubEntry entry,CoachPolicy rule,string reason)
+        {
+            var failure = Assert.Throws<ClubFailure>(()=>
+                CoachCompensation.VerifyOriginal(Home,entry,rule,80000,Start.AddHours(1),reason,30000));
+            Assert.Equal("inconsistent",failure.Code);
+        }
+        foreach (var other in new[] { saved with { Site=new(1,2) },saved with { Site=new(2,1) },
+            saved with { CoachId=6 },saved with { From=Day.AddDays(1) },saved with { Terms=null },
+            saved with { Terms=Terms with { Trigger="unknown" } } })
+            Refuse(Lesson,other,"lesson");
+        Refuse(Lesson,saved,"cancelled");
+        Refuse(Lesson,saved,"no_show");
+        Refuse(Lesson with { Payment="unpaid" },saved,"lesson");
+        var cancelled = Lesson with { Status="cancelled",Payment="requested" };
+        Refuse(cancelled,saved,"lesson");
+        CoachCompensation.VerifyOriginal(Home,cancelled,saved,80000,Start.AddDays(-1),"cancelled",30000);
+    }
+
+    [Theory]
+    [InlineData("no_show")]
+    [InlineData("lesson")]
+    public void OriginalUnattendedPostingRequiresTheHourToHaveEndedAtRecording(string reason)
+    {
+        var entry = Lesson with { Status="confirmed" };
+        var rule = Standard with { Terms=Terms with { Trigger="paid",NoShow=new("fixed",30000) } };
+        var end = Start.AddHours(1);
+        var early = Assert.Throws<ClubFailure>(() =>
+            CoachCompensation.VerifyOriginal(Home,entry,rule,80000,end.AddTicks(-1),reason,30000));
+        Assert.Equal("inconsistent",early.Code);
+        CoachCompensation.VerifyOriginal(Home,entry,rule,80000,end,reason,30000);
+    }
+
+    [Fact]
     public void IntegerArithmeticAndStrictInput()
     {
         Assert.Equal(100_000_000,new CoachRate("percent",10000).Amount(100_000_000));

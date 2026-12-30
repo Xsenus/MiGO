@@ -118,9 +118,19 @@ internal sealed partial class ClubStore
         catch (NpgsqlException) { return Results.Json(new { error="unavailable" },statusCode:503); }
     }
 
-    private static CoachTerms? ReadTerms(NpgsqlDataReader r,int column) =>
-        r.IsDBNull(column) ? null : JsonSerializer.Deserialize<CoachTerms>(r.GetString(column))
-            ?? throw new ClubFailure("inconsistent");
+    private static CoachTerms? ReadTerms(NpgsqlDataReader r,int column)
+    {
+        if (r.IsDBNull(column)) return null;
+        try
+        {
+            var terms = JsonSerializer.Deserialize<CoachTerms>(r.GetString(column))
+                ?? throw new ClubFailure("inconsistent");
+            terms.Validate();
+            return terms;
+        }
+        catch (JsonException) { throw new ClubFailure("inconsistent"); }
+        catch (ClubFailure e) when (e.Code=="invalid") { throw new ClubFailure("inconsistent"); }
+    }
 
     private static async Task<int> SaveCoachTerms(NpgsqlConnection c,ClubSite site,CoachPayRequest cmd,
         int revision,DateOnly today,CancellationToken ct)
@@ -181,7 +191,8 @@ internal sealed partial class ClubStore
                 recent.sequence,recent.rule_revision,recent.fee,recent.amount,recent.reason,
                 original.reason,recent.entry_version,recent.quote_version,
                 t.base_day,t.base_evening,t.evening_from,t.base_coach,
-                original.amount,original.rule_revision,original.fee,original.entry_version,original.quote_version
+                original.amount,original.rule_revision,original.fee,original.entry_version,original.quote_version,
+                original.recorded_at,basis.coach_id,basis.effective,basis.terms
             FROM lessons l
             LEFT JOIN club.tariff_log t ON t.tenant=$1 AND t.venue=$2 AND t.revision=l.tariff_revision
             LEFT JOIN LATERAL (
@@ -190,6 +201,8 @@ internal sealed partial class ClubStore
             ) recent ON true
             LEFT JOIN club.coach_accrual original ON (original.tenant,original.venue,original.entry_id,original.sequence)
                 =($1,$2,l.id,1)
+            LEFT JOIN club.coach_policy basis ON (basis.tenant,basis.venue,basis.revision)
+                =(original.tenant,original.venue,original.rule_revision)
             ORDER BY l.starts,l.id
             """,site.Tenant,site.Venue,start.UtcDateTime,dayCount);
         await using var r = await q.ExecuteReaderAsync(ct);
@@ -203,13 +216,22 @@ internal sealed partial class ClubStore
             {
                 HistoricalBase=new(r.GetInt64(22),r.GetInt64(23),r.GetInt32(24),r.GetInt64(25))
             };
-            var posted = r.IsDBNull(14) ? null : new PostedPay(r.GetInt32(14),r.GetInt32(15),r.GetInt64(16),
-                r.GetInt64(17),r.GetString(18),r.GetString(19));
+            PostedPay? posted = null;
+            if (!r.IsDBNull(14))
+            {
+                if (r.IsDBNull(26) || r.IsDBNull(33)) throw new ClubFailure("inconsistent");
+                posted = new(r.GetInt32(14),r.GetInt32(15),r.GetInt64(16),r.GetInt64(17),r.GetString(18),r.GetString(19));
+                if (r.GetInt32(20)!=entry.Version || r.GetInt32(21)!=r.GetInt32(9) ||
+                    r.GetInt32(27)!=posted.RuleRevision || r.GetInt64(28)!=posted.Fee ||
+                    r.GetInt32(29)!=entry.Version || r.GetInt32(30)!=r.GetInt32(9))
+                    throw new ClubFailure("inconsistent");
+                var saved = new CoachPolicy(site,posted.RuleRevision,r.IsDBNull(32) ? null : r.GetInt32(32),
+                    r.GetFieldValue<DateOnly>(33),ReadTerms(r,34));
+                CoachCompensation.VerifyOriginal(site,entry,saved,posted.Fee,new(r.GetDateTime(31)),
+                    posted.Outcome,r.GetInt64(26));
+            }
             var estimate = CoachCompensation.Estimate(site,entry,r.GetInt32(10),sheet,rules,now,posted?.Outcome=="no_show");
-            if (posted != null && (posted.Fee!=estimate.Fee || r.GetInt32(20)!=entry.Version ||
-                r.GetInt32(21)!=r.GetInt32(9) || r.IsDBNull(26) || r.GetInt32(27)!=posted.RuleRevision ||
-                r.GetInt64(28)!=posted.Fee || r.GetInt32(29)!=entry.Version || r.GetInt32(30)!=r.GetInt32(9)))
-                throw new ClubFailure("inconsistent");
+            if (posted != null && posted.Fee!=estimate.Fee) throw new ClubFailure("inconsistent");
             // Confirmed lessons are still movable or attendable until the end of the hour.
             var ended = now >= entry.Starts.AddHours(1);
             var canRecord = posted is null && (entry.Status!="confirmed" || ended) && estimate.Amount.HasValue;

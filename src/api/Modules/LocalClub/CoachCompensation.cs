@@ -69,6 +69,29 @@ internal static class CoachCompensation
         var (court, fee) = historical.Quote(local, entry.Court);
         if (entry.Price != court + fee) throw new ClubFailure("inconsistent");
         var rule = CoachPolicy.At(policies, site, entry.CoachId.Value, DateOnly.FromDateTime(local.Date));
+        return Calculate(entry,rule,fee,noShow);
+    }
+
+    // Reproduce sequence 1 only. Later corrections deliberately replace the
+    // amount and a newer personal policy must never reprice the original.
+    internal static void VerifyOriginal(ClubSite site, ClubEntry entry, CoachPolicy saved, long fee,
+        DateTimeOffset recordedAt, string outcome, long amount)
+    {
+        var day = DateOnly.FromDateTime(ClubRules.Local(entry.Starts).Date);
+        if (entry.CoachId is not int coach || saved.Site != site || saved.From > day ||
+            saved.CoachId is int personal && personal != coach ||
+            entry.Status=="confirmed" && recordedAt < entry.Starts.AddHours(1) ||
+            outcome=="no_show" && entry.Status!="confirmed")
+            throw new ClubFailure("inconsistent");
+        CoachEstimate expected;
+        try { expected = Calculate(entry,saved,fee,outcome=="no_show"); }
+        catch (ClubFailure e) when (e.Code=="invalid") { throw new ClubFailure("inconsistent"); }
+        if (expected.Reason != outcome || expected.Amount != amount)
+            throw new ClubFailure("inconsistent");
+    }
+
+    private static CoachEstimate Calculate(ClubEntry entry, CoachPolicy? rule, long fee, bool noShow)
+    {
         if (rule?.Terms is not { } terms) return new(rule?.Revision, fee, "unconfigured", null);
         terms.Validate();
 
