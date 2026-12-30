@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -8,6 +9,24 @@ from unittest.mock import Mock, patch
 import club_state
 import run_local_club as runner
 from check_club_state import check_roster
+
+
+class NoticeWatchTests(unittest.TestCase):
+    def test_watch_is_explicit_and_never_inherited(self):
+        with patch.dict(os.environ, {"CLUB_NOTICE_WAIT_MINUTES": "55"}):
+            self.assertNotIn("CLUB_NOTICE_WAIT_MINUTES", runner.clean_environment())
+        self.assertEqual(runner.notice_watch(SimpleNamespace()), {})
+        self.assertEqual(runner.notice_watch(SimpleNamespace(notice_waiting_minutes=12)),
+                         {"CLUB_NOTICE_WAIT_MINUTES": "12"})
+
+    def test_invalid_or_non_interactive_watch_is_refused(self):
+        for value in (0, -1, 2_147_483_648):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                runner.notice_watch(SimpleNamespace(notice_waiting_minutes=value))
+        for mode in ("database_only", "link_staff", "unlink_staff", "tariff_sites", "check", "state_check",
+                     "staff_check", "report_limit", "tariffs", "recovery_check", "channel_lab"):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                runner.notice_watch(SimpleNamespace(notice_waiting_minutes=1, **{mode: True}))
 
 
 class StaffRosterTests(unittest.TestCase):

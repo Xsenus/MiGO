@@ -17,10 +17,10 @@ from club_state import installation, reopen
 from upgrade_local_club import CoachCopyRefused, upgrade
 
 
-def run(folder, clean, verify, *, version=None):
+def run(folder, clean, verify, *, version=None, notice_waiting_minutes=None):
     staff = folder.with_suffix(".txt") if version else None
     args = SimpleNamespace(append_staff=None, staff_codes=staff, staff_roster=None,
-                           database_only=False, port=launcher.port())
+                           database_only=False, port=launcher.port(), notice_waiting_minutes=notice_waiting_minutes)
     with installation(folder, staff, launcher.ROOT, channels=version == 5) as state:
         launcher.run(args, clean, folder, state=state, verify=verify)
 

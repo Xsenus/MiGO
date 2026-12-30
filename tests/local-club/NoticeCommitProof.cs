@@ -1,8 +1,22 @@
 using MiGO.Api.Modules.LocalClub;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 internal static class NoticeCommitProof
 {
+    private sealed class WatchLog : ILogger<NoticeWatch>
+    {
+        internal List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => level >= LogLevel.Warning;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error,
+            Func<TState, Exception?, string> format)
+        {
+            Require(level == LogLevel.Warning && error is null, "unexpected log severity or diagnostics");
+            Lines.Add(format(state, error));
+        }
+    }
+
     private static void Require(bool ok, string detail)
     {
         if (!ok) throw new InvalidOperationException("Inbox commit: " + detail);
@@ -26,19 +40,51 @@ internal static class NoticeCommitProof
         }
 
         const string expire = """
-            UPDATE club.outbox SET available_at=clock_timestamp()-interval '1 second'
+            UPDATE club.outbox SET available_at=clock_timestamp()-interval '2 hours'
             WHERE tenant=1 AND venue=1 AND state='leased'
             """;
         await Sql("""
             INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court)
             SELECT t,v,'10000000-0000-0000-0000-000000000001',recipient,'book',now(),1
-            FROM (VALUES (1,1,'player'),(1,2,'player'),(2,1,'guest')) AS s(t,v,recipient)
+            FROM (VALUES (1,1,'player'),(1,2,'player'),(2,1,'guest')) AS s(t,v,recipient);
+            UPDATE club.outbox SET available_at=now()-interval '2 hours' WHERE tenant<>1 OR venue<>1
             """);
+        var branchQueue = new NoticeQueue(dispatch,1,2);
+        var otherQueue = new NoticeQueue(dispatch,2,1);
+        Require(!await queue.IsWaiting(60,ct) && await branchQueue.IsWaiting(60,ct) &&
+            await otherQueue.IsWaiting(60,ct) && !await otherQueue.IsWaiting(180,ct),
+            "wait threshold or club scope lost");
+        var log = new WatchLog();
+        using var watch = new NoticeWatch(queue, 60, log);
+        await watch.CheckOnce(ct);
+        await Sql("UPDATE club.outbox SET available_at=now()-interval '2 hours' WHERE tenant=1 AND venue=1");
+        await using (var locked = await init.BeginTransactionAsync(ct))
+        {
+            await Sql("SELECT id FROM club.outbox WHERE tenant=1 AND venue=1 FOR UPDATE");
+            Require((await queue.Claim(ct)).Count==0 && await queue.IsWaiting(60,ct),
+                "watch missed a locked first attempt");
+            await watch.CheckOnce(ct);
+            Require(log.Lines.Count==0, "noise after one observation");
+            await watch.CheckOnce(ct);
+            await watch.CheckOnce(ct);
+            Require(log.Lines is ["Local inbox work has waited at least 60 min. Check the worker."],
+                "duplicate, missing or identifying queue warning");
+            await locked.CommitAsync(ct);
+        }
         // Lose the first three leases before delivery. Lose the fourth response after commit.
         for (int attempt=1; attempt<4; attempt++)
         {
             Require((await queue.Claim(ct)).Count==1,"lost attempt");
+            Require(!await queue.IsWaiting(60,ct),"live lease reported overdue");
+            if (attempt==1)
+            {
+                await watch.CheckOnce(ct);
+                await watch.CheckOnce(ct);
+                Require(log.Lines is [_, "Local inbox delay check recovered. No overdue work before the final attempt."],
+                    "missing or repeated recovery");
+            }
             await Sql(expire);
+            Require(await queue.IsWaiting(60,ct),"elapsed lease not observed");
         }
         var last = (await queue.Claim(ct)).Single();
         Require(await queue.Deliver(last,ct)==1,"fourth delivery");
@@ -58,8 +104,6 @@ internal static class NoticeCommitProof
             ""","recovery touched another scope");
 
         // All three events have the same ID. Hold actual current leases on the two other sites.
-        var branchQueue = new NoticeQueue(dispatch,1,2);
-        var otherQueue = new NoticeQueue(dispatch,2,1);
         var branch = (await branchQueue.Claim(ct)).Single();
         var other = (await otherQueue.Claim(ct)).Single();
         Require(branch.Id==last.Id && other.Id==last.Id &&
@@ -83,7 +127,9 @@ internal static class NoticeCommitProof
             ""","failed insert was acknowledged");
         Require(await branchQueue.Fail(branch,ct)==1 && (await branchQueue.Claim(ct)).Count==0,
             "original lease or retry delay lost");
-        await Sql("UPDATE club.outbox SET available_at=now() WHERE tenant=1 AND venue=2");
+        Require(!await branchQueue.IsWaiting(60,ct),"backoff reported overdue");
+        await Sql("UPDATE club.outbox SET available_at=now()-interval '2 hours' WHERE tenant=1 AND venue=2");
+        Require(await branchQueue.IsWaiting(60,ct),"retry was not observed");
         var again = (await branchQueue.Claim(ct)).Single();
         Require(await branchQueue.Deliver(branch,ct)==0,"stale worker wrote after retry");
         var writes = await Task.WhenAll(Enumerable.Range(0,8).Select(_ => branchQueue.Deliver(again,ct)));
@@ -146,12 +192,14 @@ internal static class NoticeCommitProof
             Require(await queue.Deliver(abandoned,ct)==0 && await queue.Fail(abandoned,ct)==0,
                 "expired lease changed state");
         }
+        Require(!await restart.IsWaiting(60,ct),"expired final lease counted as a pending delivery");
         Require((await restart.Claim(ct)).Count==0,"exhausted event reissued");
+        Require(!await restart.IsWaiting(60,ct),"dead letter counted as pending");
         await Check("""
             SELECT state='dead' AND lease IS NULL AND attempts=4 AND NOT EXISTS
                 (SELECT FROM club.inbox WHERE kind='pay') FROM club.outbox WHERE kind='pay'
             ""","missing dead letter");
         await Sql("DELETE FROM club.inbox; DELETE FROM club.outbox");
-        Console.WriteLine("Inbox commit: fourth delivery, restart, rollback, legacy retry, 8 workers, lock wait, expiry, dead letter and 3 scopes OK.");
+        Console.WriteLine("Inbox commit: fourth delivery, restart, rollback, legacy retry, 8 workers, lock wait, expiry, delay watch, dead letter and 3 scopes OK.");
     }
 }

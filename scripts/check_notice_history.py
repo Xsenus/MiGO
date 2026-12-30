@@ -106,7 +106,11 @@ def check(version):
     clean = clean_environment()
     with TemporaryDirectory(prefix="migo-notice-check-") as tmp:
         folder = Path(tmp).resolve() / "source"
-        run(folder, clean, lambda port, key: command(folder, clean, success=False), version=version)
+        # Start the registered watcher on format 5 and retain the default path on format 3.
+        run(folder, clean, lambda port, key: command(folder, clean, success=False),
+            version=version, notice_waiting_minutes=30 if version == 5 else None)
+        require("CLUB_NOTICE_WAIT_MINUTES" not in json.loads((folder / "state.json").read_bytes()),
+                "Transient queue monitoring setting persisted")
         require(inspect_history(folder) == Snapshot({}, (0, 0, 0)), "New club must have an empty history")
         offline(folder, clean, FIXTURE)
         before = snapshot(folder)

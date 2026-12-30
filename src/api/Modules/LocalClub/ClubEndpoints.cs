@@ -34,6 +34,15 @@ internal static class ClubEndpoints
         };
         services.AddKeyedSingleton<NpgsqlDataSource>("dispatch", (_, _) => NpgsqlDataSource.Create(worker.ConnectionString));
         services.AddHostedService<ClubWorker>();
+        if (Environment.GetEnvironmentVariable("CLUB_NOTICE_WAIT_MINUTES") is { } threshold)
+        {
+            if (!int.TryParse(threshold, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var minutes) || minutes < 1)
+                throw new InvalidOperationException("Invalid local inbox wait threshold.");
+            services.AddHostedService(sp => new NoticeWatch(
+                new NoticeQueue(sp.GetRequiredKeyedService<NpgsqlDataSource>("dispatch"), 1, 1),
+                minutes, sp.GetRequiredService<ILogger<NoticeWatch>>()));
+        }
         services.AddSingleton(new ClubSignIn(TimeProvider.System));
         var staff = new ClubStaff();
         services.AddSingleton(staff);

@@ -275,6 +275,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
         api_url = f"http://{HOST}:{api_port}"
         api_env = dict(private, DOTNET_ENVIRONMENT="LocalClub", ASPNETCORE_ENVIRONMENT="LocalClub",
                        ASPNETCORE_URLS=api_url, CLUB_KEY=key, Logging__LogLevel__Default="Warning")
+        api_env.pop("CLUB_NOTICE_WAIT_MINUTES", None)
+        api_env.update(notice_watch(args))
         if recovery_fixture is not None:
             prefix = b"Recovery fixture "
             registration, = [line[len(prefix):] for line in prepared.stdout.splitlines() if line.startswith(prefix)]
@@ -370,6 +372,20 @@ def clean_environment():
         ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
 
 
+def notice_watch(options):
+    minutes = getattr(options, "notice_waiting_minutes", None)
+    if minutes is None:
+        return {}
+    if not 1 <= minutes <= 2_147_483_647:
+        raise ValueError("--notice-waiting-minutes requires a positive 32-bit integer")
+    if any(getattr(options, mode, False) for mode in (
+            "database_only", "link_staff", "unlink_staff", "tariff_sites", "tariffs", "report_limit",
+            "check", "state_check", "staff_check", "channel_lab", "channel_check", "recovery_check",
+            "recovery_web_check", "recovery_client_web_check")):
+        raise ValueError("Use --notice-waiting-minutes only when starting an interactive club")
+    return {"CLUB_NOTICE_WAIT_MINUTES": str(minutes)}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--channel-lab", action="store_true", help="Start a disposable club and interactive test client")
@@ -394,11 +410,17 @@ if __name__ == "__main__":
     parser.add_argument("--database-only", action="store_true")
     parser.add_argument("--port", type=int, default=3137)
     parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--notice-waiting-minutes", type=int,
+                        help="Warn locally when inbox work is overdue by this many minutes (off by default)")
     parser.add_argument("--channel-check", action="store_true", help="Run the synthetic staff messenger check alone")
     parser.add_argument("--recovery-check", action="store_true", help="Check separate synthetic channel approvals")
     parser.add_argument("--recovery-web-check", action="store_true", help="Exercise two browsers and a separate test client")
     parser.add_argument("--recovery-client-web-check", action="store_true", help="Verify recovery after signing out")
     options = parser.parse_args()
+    try:
+        notice_watch(options)
+    except ValueError as error:
+        parser.error(str(error))
     if options.channel_lab and len(sys.argv) != 2:
         parser.error("--channel-lab runs separately")
     if options.recovery_client_web_check and len(sys.argv) != 2:
