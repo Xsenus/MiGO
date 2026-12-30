@@ -188,6 +188,13 @@ internal sealed partial class ClubStore
                 documents.Add(new(kind,amount,status,reason));
             } while (await reader.ReadAsync(ct));
             var total = new { sale, refunds, verifiedSale, verifiedRefunds };
+            if (filter.IncludeRefunds)
+            {
+                await reader.CloseAsync();
+                var refund = await RefundSummary(c, row, price, sale, refunds, documents.Count, ct);
+                return new { filter.Actor, filter.Date, filter.Start, number = filter.CashNumber,
+                    price, payment, matched, documents, total, refund };
+            }
             return new { filter.Actor, filter.Date, filter.Start, number = filter.CashNumber,
                 price, payment, matched, documents, total };
         }

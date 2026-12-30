@@ -11,7 +11,7 @@ namespace MiGO.Api.Modules.LocalClub;
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
     bool DiscrepancySummary = false, string? Start = null, string? After = null, bool CompleteSummary = false,
     string? IssueNumber = null, string? IssueBefore = null, string? CashNumber = null, bool CashReview = false,
-    bool IncludeCash = false, string? CashFilter = null, string? ReasonFilter = null);
+    bool IncludeCash = false, string? CashFilter = null, string? ReasonFilter = null, bool IncludeRefunds = false);
 
 internal static class ClubReports
 {
@@ -22,9 +22,10 @@ internal static class ClubReports
             var filter = await http.Request.ReadFromJsonAsync<ReportFilter>(ct);
             if (filter?.Actor is not ("owner" or "finance") ||
                 ((filter.DiscrepanciesOnly || filter.CashReview) && filter.Actor != "finance") ||
-                ((filter.IssueNumber is not null || filter.CashNumber is not null) && filter.Actor != "finance") ||
+                ((filter.IssueNumber is not null || filter.CashNumber is not null || filter.IncludeRefunds) && filter.Actor != "finance") ||
                 ((filter.DiscrepancySummary || filter.CompleteSummary || filter.IncludeCash) && filter.Actor != "owner"))
                 throw new ClubFailure("denied");
+            if (filter.IncludeRefunds && filter.CashNumber is null) throw new ClubFailure("invalid");
             if (filter.CashFilter is not null && (!filter.CashReview || filter.After is null ||
                 filter.CashFilter is not ("issues" or "pending" or "complete"))) throw new ClubFailure("invalid");
             if (filter.ReasonFilter is not null && (!filter.DiscrepanciesOnly || filter.After is null ||

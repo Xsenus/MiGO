@@ -217,6 +217,8 @@ await using (var setup = await init.BeginTransactionAsync())
     await Run(init, await issuePage.ReadToEndAsync());
     using var cashSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("cash-receipts.sql")!);
     await Run(init, await cashSql.ReadToEndAsync());
+    using var refundReport = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("refund-report.sql")!);
+    await Run(init, await refundReport.ReadToEndAsync());
     using var cashReviewSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("cash-review.sql")!);
     await Run(init, await cashReviewSql.ReadToEndAsync());
     using var ownerCashSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("owner-cash.sql")!);

@@ -131,6 +131,26 @@ def scope(folder, clean):
             "Cash read or write scope changed")
 
 
+def refund_report_scope(folder, clean):
+    sql = """BEGIN READ ONLY;
+    SELECT set_config('probe.slot',starts::text,true),set_config('probe.number',number::text,true)
+      FROM club.entry WHERE tenant=1 AND venue=1 AND customer='player' AND payment='paid';
+    SET LOCAL ROLE club_runtime;
+    SELECT NOT has_function_privilege(current_user,'club.order_refunds(int,int,text,uuid,uuid)','EXECUTE')
+      AND NOT has_any_column_privilege(current_user,'club.refund_part','SELECT')
+      AND NOT has_any_column_privilege(current_user,'club.refund_event','SELECT') AS isolated;
+    """
+    for actor, tenant, venue in (("finance", 1, 1), ("owner", 1, 1), ("admin", 1, 1), ("coach", 1, 1),
+                                 ("finance", 2, 1), ("finance", 1, 2)):
+        sql += f"""SET LOCAL club.tenant='{tenant}'; SET LOCAL club.venue='{venue}'; SET LOCAL club.actor='{actor}';
+        SELECT count(*) AS visible FROM club.finance_refunds(1,1,current_setting('probe.slot')::timestamptz,
+            current_setting('probe.number')::bigint,0);
+        """
+    result = offline(folder, clean, (sql + "COMMIT;").encode())
+    require(b'isolated = "t"' in result and re.findall(rb'visible = "(\d+)"', result) == [b"1"] + [b"0"]*5,
+            "Refund record crossed role or site")
+
+
 def check_owner_proof(folder, clean):
     # Only rewrite an observation in the disposable fixture, then roll back.
     # Neither a late confirmation nor absent proof may hide the order's three documents.
@@ -166,6 +186,7 @@ def check(folder, clean):
     day, other = prepare_issue_orders(folder, clean, 5)
     simulate(folder, clean)
     scope(folder, clean)
+    refund_report_scope(folder, clean)
     before = evidence(folder, clean, TABLES)
     check_owner_proof(folder, clean)
 
@@ -237,6 +258,12 @@ def check(folder, clean):
                 dict(kind="refund" if i else "sale", amount=a, status=s, reason=r)
                 for i, (a, s, r) in enumerate(expected)], "Sale and refund status changed")
             has_parts = row["start"] == "10:00"
+            refund = dict(status="verified", reserved=0, returned=50001 if has_parts else 0,
+                          remainder=row["price"] - (50001 if has_parts else 0),
+                          pending=0, unknown=0, confirmed=2 if has_parts else 0, declined=0) if expected else dict(status="none")
+            for principal in (finance, peer):
+                require(post("/report", dict(query, includeRefunds=True), principal) == dict(result, refund=refund),
+                        "Refund ledger must remain independent of receipt confirmations")
             require(result["total"] == dict(sale=expected[0][0] if expected else 0,
                     refunds=50001 if has_parts else 0, verifiedSale=120000 if has_parts else 0,
                     verifiedRefunds=35001 if has_parts else 0), "Cash totals differ")
@@ -258,6 +285,14 @@ def check(folder, clean):
                       dict(discrepanciesOnly=True), dict(after=""), dict(action="confirm")):
             post("/report", dict(query, **extra), finance, 400)
         post("/report", dict(query, start="09:00"), finance, 409)
+        details = dict(query, includeRefunds=True)
+        for principal in (None, owner, login(2), login(4)):
+            post("/report", details, principal, 403)
+        post("/report", dict(details, actor="owner"), owner, 403)
+        for extra in (dict(cashNumber=None), dict(after=""), dict(tenant=2), dict(venue=2),
+                      dict(cashReview=True), dict(amount=1), dict(action="confirm")):
+            post("/report", dict(details, **extra), finance, 400)
+        post("/report", dict(details, start="09:00"), finance, 409)
 
     run(folder, clean, verify)
     require(before == evidence(folder, clean, TABLES), "Report changed stored evidence")
@@ -281,6 +316,9 @@ def check(folder, clean):
         require(post("/report", summary, owner) == saved, "Active owner lost cash totals")
         post("/staff", dict(action="access", person=7, role="finance", revision=1, enabled=False), login(0))
         post("/report", request, finance, 403)
+        post("/report", dict(request, includeRefunds=True), finance, 403)
+        require(post("/report", dict(request, includeRefunds=True), peer)["refund"]["remainder"] == 69999,
+                "Revoking one finance assignment changed the other")
         post("/report", review, finance, 403)
         post("/report", search, finance, 403)
         require(post("/report", search, peer) == found, "Other finance search affected")
@@ -288,6 +326,20 @@ def check(folder, clean):
         require(post("/report", request, peer) == original, "Other finance account affected")
 
     run(folder, clean, revoke)
+
+    offline(folder, clean, b"ALTER FUNCTION club.finance_refunds(int,int,timestamptz,bigint,bigint) RENAME TO saved_refunds;")
+
+    def previous(port, key):
+        post, login = staff_client(Club(port, key), credentials(folder.with_suffix(".txt")))
+        finance = login(7)
+        row = post("/report", dict(actor="finance", date=day), finance)["rows"][0]
+        request = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
+        original = post("/report", request, finance)
+        require(post("/report", dict(request, includeRefunds=True), finance)
+                == dict(original, refund=dict(status="unsupported")), "Earlier club lost its receipts")
+
+    run(folder, clean, previous)
+    print("Refund record: full totals, unpaid booking, seat, 2 finance accounts, revoke and earlier club OK.", flush=True)
 
     # Reproduce an earlier installation on this temporary fixture only.
     offline(folder, clean, b"""ALTER FUNCTION club.finance_cash(int,int,timestamptz,bigint,bigint) RENAME TO saved_cash;

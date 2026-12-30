@@ -29,6 +29,7 @@
     <EmbeddedResource Include="report-limit.sql" LogicalName="report-limit.sql" />
     <EmbeddedResource Include="../../infra/local-club/fixture.sql" LogicalName="fixture.sql" />
     <EmbeddedResource Include="../../infra/local-club/refunds.sql" LogicalName="refunds.sql" />
+    <EmbeddedResource Include="../../infra/local-club/refund-report.sql" LogicalName="refund-report.sql" />
     <EmbeddedResource Include="../../infra/local-club/payments.sql" LogicalName="payments.sql" />
     <EmbeddedResource Include="../../infra/local-club/reports.sql" LogicalName="reports.sql" />
     <EmbeddedResource Include="../../infra/local-club/play.sql" LogicalName="play.sql" />
