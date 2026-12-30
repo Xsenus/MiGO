@@ -1,5 +1,6 @@
 """Two disposable D2 clubs: seat, court, underfill and confirmed refund across restart."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -51,6 +52,39 @@ def decision_inboxes(api, post, admin, day):
             require(notice["deliveries"] == (fallback if actor == "player" else []),
                     f"Wrong delivery order or missing consent for {actor}")
     return inboxes
+
+
+def check_offer_deadlines(club, clean, day, seat, handoff, court):
+    """Compare the four private offers with both queues after the last restart."""
+    from check_coach_statement import offline
+
+    def expiry(value):
+        instant = datetime.fromisoformat(value)
+        require(instant.utcoffset() is not None, "Missing offset in offer deadline")
+        return instant.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+
+    expected = [
+        f"guest|seat_offer|{day} 10:00|{expiry(seat)}",
+        f"guest|seat_offer|{day} 14:00|{expiry(handoff)}",
+        f"player|seat_offer|{day} 14:00|{expiry(handoff)}",
+        f"guest|court_offer|{day} 11:00|{expiry(court)}",
+    ]
+    # Expired seats must be absent from the live calendar but still accounted
+    # for here. Match by event id so repeated offers cannot stand in for one another.
+    output = offline(club, clean, b"""BEGIN READ ONLY;
+        SELECT CASE WHEN q.state='done' AND q.court=2 AND q.created<q.expires
+                 AND (i.recipient,i.kind,i.starts,i.court,i.created,i.expires)
+                   = (q.recipient,q.kind,q.starts,q.court,q.created,q.expires)
+            THEN q.recipient || '|' || q.kind || '|' ||
+                 to_char(q.starts AT TIME ZONE 'Asia/Novosibirsk','YYYY-MM-DD HH24:MI') || '|' ||
+                 to_char(q.expires AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US')
+            ELSE 'inconsistent' END AS offer_snapshot
+        FROM club.outbox q LEFT JOIN club.inbox i USING (tenant,venue,id)
+        WHERE (q.tenant,q.venue)=(1,1) AND q.kind IN ('seat_offer','court_offer');
+        COMMIT;""")
+    actual = re.findall(rb'offer_snapshot = "([^"]*)"', output)
+    require(sorted(actual) == sorted(row.encode("ascii") for row in expected),
+            "Stored seat or court notice disagrees with the offer shown to its recipient")
 
 
 def usage(post, owner, days, day, booked, cancelled, *, week=False):
@@ -135,7 +169,8 @@ def prepare_seat_handoff(play, at, day, fifo):
     queued = game("guest", action("wait", full))
     game("player", action("leave", queued))
     offered = game("guest")
-    require(offered["offer"] and not offered["count"], "Missing first seat invitation")
+    require(offered["offer"] and not offered["count"] and offered["offer"]["until"] == offered["deadline"],
+            "Missing first seat invitation or wrong cutoff")
     waiting = game("player", action("wait", offered))
     require(waiting["waiting"] and waiting["waitingCount"] == 1 and waiting["reserved"]
             and waiting["offer"] is None, "Next player could see or bypass the invitation")
@@ -148,6 +183,7 @@ def prepare_seat_handoff(play, at, day, fifo):
             and refused["reserved"] and refused["offer"] is None and refused["canRejoin"]
             and next_player["offer"] and next_player["offer"]["id"] != old_id
             and next_player["offer"]["until"] == next_player["deadline"]
+            and next_player["deadline"] == offered["deadline"]
             and not next_player["waitingCount"] and not next_player["count"],
             "Decline did not hand the place to the next player in one revision")
     require(game("guest", decline) == refused, "Replaying the decline changed the queue")
@@ -386,7 +422,8 @@ def check():
             play("guest", action("wait", full))
             play("player", action("leave", at(play()["board"], 10)))
             offer = at(play("guest")["board"], 10)
-            require(offer["offer"] and not at(lines("guest"),10)["offer"], "Seat released the court")
+            require(offer["offer"] and offer["offer"]["until"] == offer["deadline"]
+                    and not at(lines("guest"),10)["offer"], "Wrong seat cutoff or court release")
             require(not slot(api.read("player"), day, "10:00", 2)["available"], "Offered seat freed the court")
             hours(4, 0)
             accept_seat = action("accept", offer, offer=offer["offer"]["id"], fee=0)
@@ -483,6 +520,7 @@ def check():
                 time.sleep(0.5)
             require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
             saved.update(admin=admin, day=day, cancel=cancel, hold=hold, board=play()["board"], seat=accept_seat,
+                         deadlines=(offer["offer"]["until"], pending["offer"]["until"], target["offer"]["until"]),
                          inboxes=decision_inboxes(api, post, admin, day),
                          accept=accept, receipt=receipt,
                          report=check_settled(), schedule=timetable(coach), lines=lines("guest"),
@@ -540,6 +578,8 @@ def check():
                                    database_only=False, port=launcher.port())
             with installation(folder, codes, launcher.ROOT) as state:
                 launcher.run(args, clean, folder, state=state, verify=callback)
+        check_offer_deadlines(club, clean, saved["day"], *saved["deadlines"])
+        print("D2 offer deadlines: 3 seats, 1 court, matching outbox and inbox after restart OK.")
         check_stopped_hours(club, clean, saved)
         print("D2 queues: N-1/N/N+1, hold, cancel, seat vs court, competing claims, refund, second club and restart OK.")
 
