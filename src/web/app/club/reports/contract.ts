@@ -76,7 +76,7 @@ export async function loadCash(row: CashRow, signal: AbortSignal) {
   const response = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor:"finance", date:row.date, start:row.start, cashNumber:row.number }),
+    body: JSON.stringify({ actor:"finance", date:row.date, start:row.start, cashNumber:row.number, includeRefunds:true }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });

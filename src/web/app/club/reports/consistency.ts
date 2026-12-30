@@ -43,15 +43,35 @@ export const cashReasons = {
   conflict: "Получены разные итоговые статусы.",
 };
 
+export type RefundSummary = {
+  status: "verified";
+  reserved: number; returned: number; remainder: number;
+  pending: number; unknown: number; confirmed: number; declined: number;
+} | { status: "none" | "unsupported" | "balance" | "events" | "payment" };
+
 type CashReport = Pick<CashRow, "number" | "date" | "start" | "price" | "payment" | "matched"> & {
   actor: "finance";
+  refund?: RefundSummary;
   documents: { kind: "sale" | "refund"; amount: number; status: keyof typeof cashStates;
     reason: keyof typeof cashReasons | null }[];
   total: { sale: number; refunds: number; verifiedSale: number; verifiedRefunds: number };
 };
 
+function consistentRefund(item: RefundSummary | undefined, data: CashReport) {
+  if (!item || typeof item.status !== "string") return false;
+  if (item.status !== "verified") return Object.keys(item).length === 1 &&
+    (item.status === "none" ? !data.documents.length : ["unsupported", "balance", "events", "payment"].includes(item.status));
+  const { reserved, returned, remainder, confirmed, pending, unknown, declined } = item;
+  return Object.keys(item).length === 8 &&
+    [reserved, returned, remainder, confirmed, pending, unknown, declined].every(count) &&
+    data.price > 0 && data.total.sale === data.price && returned === data.total.refunds &&
+    confirmed === data.documents.length - 1 && (returned === 0) === (confirmed === 0) &&
+    (reserved === 0) === (pending + unknown === 0) && pending + unknown <= reserved &&
+    reserved <= data.price && returned <= data.price - reserved && remainder === data.price - reserved - returned;
+}
+
 export function checkedCash(data: CashReport, row: CashRow) {
-  requireComplete(data && Object.keys(data).length === 9 && data.actor === "finance" &&
+  requireComplete(data && Object.keys(data).length === (Object.hasOwn(data, "refund") ? 10 : 9) && data.actor === "finance" &&
     data.date === row.date && data.start === row.start && data.number === row.number &&
     data.total && Object.keys(data.total).length === 4 &&
     Array.isArray(data.documents) && data.documents.length <= 500);
@@ -78,6 +98,7 @@ export function checkedCash(data: CashReport, row: CashRow) {
   requireComplete(data.total.sale === sale && data.total.refunds === refunds &&
     data.total.verifiedSale === verifiedSale && data.total.verifiedRefunds === verifiedRefunds);
   checkExpected(row, sale, refunds);
+  if (Object.hasOwn(data, "refund") && !consistentRefund(data.refund, data)) throw new Error("refund");
   if (row.cash) {
     const current = { ...tally, ...data.total };
     if (cashFields.some(key => row.cash?.[key] !== current[key])) throw new Error("changed");

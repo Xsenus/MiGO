@@ -523,7 +523,7 @@ async function checkCash(page, report) {
   const toggle = button(page,"Чеки по записи MG-0001");
   const panel = section.locator("td[colspan]");
   const message = panel.locator("[aria-live]");
-  const request = {actor:"finance",date:report.rows[0].date,start:"10:00",cashNumber:"MG-0001"};
+  const request = {actor:"finance",date:report.rows[0].date,start:"10:00",cashNumber:"MG-0001",includeRefunds:true};
   const data = {actor:"finance",date:request.date,start:request.start,number:request.cashNumber,matched:true,
     payment:"paid",price:120000,documents:[{kind:"sale",amount:120000,status:"confirmed",reason:null},
       {kind:"refund",amount:35001,status:"unknown",reason:null}],

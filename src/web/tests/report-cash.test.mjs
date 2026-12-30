@@ -9,6 +9,28 @@ const last = {...part,amount:15000,status:"unknown"};
 const total = {sale:120000,refunds:50001,verifiedSale:120000,verifiedRefunds:35001};
 const data = {...row,actor:"finance",documents:[sale,part,last],total};
 
+test("refund balance uses settled parts independently of receipt acknowledgements", () => {
+  const refund = {status:"verified",reserved:300,returned:50001,remainder:69699,
+    pending:1,unknown:1,confirmed:2,declined:0};
+  const read = item => checkedCash({...data,refund:item},row);
+  assert.equal(read(refund).refund,refund);
+  for (const status of ["payment","events","balance","unsupported"]) {
+    assert.deepEqual(read({status}).refund,{status});
+    assert.throws(() => read({status,reserved:0}),/refund/);
+  }
+  for (const patch of [{reserved:0,remainder:69999},{pending:0,unknown:0},{remainder:69700},
+    {returned:35001,remainder:84699},{confirmed:1},{reserved:70000,remainder:-1},
+    {reserved:1,remainder:69998},{pending:-1},{declined:0.1},{unknown:"1"},{declined:2**53},
+    {internal:1},{status:"payment"}])
+    assert.throws(() => read({...refund,...patch}),/refund/);
+  for (const invalid of [null,undefined,{status:"none"},{status:"constructor"},{status:["events"]}])
+    assert.throws(() => read(invalid),/refund/);
+  const empty = {...row,payment:"unpaid",matched:true};
+  const none = {...empty,actor:"finance",documents:[],total:{sale:0,refunds:0,verifiedSale:0,verifiedRefunds:0},
+    refund:{status:"none"}};
+  assert.equal(checkedCash(none,empty),none);
+});
+
 test("synthetic confirmations are independent per sale and settled refund part", () => {
   assert.equal(checkedCash(data,row),data);
   const seat = {...row,number:"OP-0001-1",matched:true};

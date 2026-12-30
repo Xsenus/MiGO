@@ -144,6 +144,25 @@
 .cash tbody:not(:last-child) td { border-radius: 0; }
 .cashTotal { display: grid; gap: 8px; margin-bottom: 12px; }
 .cashTotal strong { display: block; font-variant-numeric: tabular-nums; }
+.refund {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.balances {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 8px 16px;
+  margin: 4px 0;
+}
+.balances dt { color: var(--muted); font-size: .875rem; }
+.refundCounts { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.balances dd { margin: 0; font-size: 1rem; font-weight: 700; }
 
 .summary {
   display: grid;

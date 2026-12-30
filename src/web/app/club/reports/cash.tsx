@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { price } from "../club-schedule";
-import { cashProblems, cashReasons, cashStates, type CashReview, type CashRow, type CashTotals } from "./consistency";
+import { cashProblems, cashReasons, cashStates, type CashReview, type CashRow, type CashTotals, type RefundSummary } from "./consistency";
 import { loadCash } from "./contract";
 import s from "./report.module.css";
 
@@ -51,6 +51,7 @@ function problem(code: string) {
     case "changed": return "Запись изменилась. Обновите отчёт.";
     case "limit": return "Больше 500 чеков по одной записи. Суммы не показаны.";
     case "inconsistent": return "Не удалось сверить суммы чеков.";
+    case "refund": return "Не удалось сверить остаток с данными о возвратах.";
     default: return "Не удалось загрузить чеки.";
   }
 }
@@ -59,6 +60,35 @@ function label(data?: Cash) {
   if (!data) return "Загружаем чеки…";
   if (!data.documents.length) return "Нет подтверждённых операций.";
   return "Суммы, подтверждённые учебной кассой";
+}
+
+const refundProblems = {
+  unsupported: "Для сверки возвратов обновите учебный клуб. Чеки доступны.",
+  balance: "Остаток скрыт. Суммы заявок расходятся с итогами платежа.",
+  events: "Остаток скрыт. Проверьте подтверждения по каждому возврату.",
+  payment: "Остаток скрыт. Проверьте исходный платёж и данные записи.",
+};
+
+function RefundDetails({ item, row }: { item: RefundSummary; row: CashRow }) {
+  if (item.status === "none") return null;
+  return (
+    <section className={s.refund} aria-label={"Возвраты по записи " + row.number}>
+      <strong>Возвраты по платежу</strong>
+      {item.status !== "verified" ? <div className={s.warn}>{refundProblems[item.status]}</div> : <>
+        <dl className={s.balances}>
+          <div><dt>Возвращено</dt><dd>{receiptAmount(item.returned)}</dd></div>
+          <div><dt>В резерве</dt><dd>{receiptAmount(item.reserved)}</dd></div>
+          <div><dt>Остаток</dt><dd>{receiptAmount(item.remainder)}</dd></div>
+        </dl>
+        <div className={s.refundCounts}>
+          <span>Подтверждено · {item.confirmed}</span><span>В ожидании · {item.pending}</span>
+          <span>Без ответа · {item.unknown}</span><span>Отказано · {item.declined}</span>
+        </div>
+        {item.reserved > 0 && <div>Резерв включает заявки в ожидании и без ответа.</div>}
+        {!row.matched && <div className={s.warn}>Суммы по платежу. Расхождение с записью требует сверки.</div>}
+      </>}
+    </section>
+  );
 }
 
 export function CashDetails({row, onDenied}: Props) {
@@ -109,6 +139,7 @@ export function CashDetails({row, onDenied}: Props) {
             </li>
           ))}
         </ol>}
+      {data?.refund && <RefundDetails item={data.refund} row={row}/>}
     </div>
   );
 }
