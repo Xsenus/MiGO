@@ -196,6 +196,13 @@ internal static class EffectiveAvailabilityD5Proof
                 "A provisional booking survived a shared tariff change.");
             Console.WriteLine("D5 shared tariff: repriced after inserts, all effects rolled back, both books require a new selection, B unchanged.");
 
+            stage="D5 tariff history after suspension";
+            await services.CheckTariffHistoryAsync(a, b, rates, ct);
+            Require(await AuditedSnapshotAsync(observe, ct) == onlyPair &&
+                    await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible,
+                "A tariff reload changed the ledger or occupied the court.");
+            Console.WriteLine("D5 tariff history: restart from pause and live catch-up agree, old version IDs rejected, B unchanged, no ledger writes.");
+
             stage="перерыв/исключение/сутки/целая пара";
             var pauseEdge=At(Venue1,Resource1,siteA1.Start.AddHours(10),siteA1.Start.AddHours(10.5),"fixture-d5-pause",false);
             await DenyAsync(a,pauseEdge with { Court=pauseEdge.Court with { After=1 } },AvailabilityDecision.Break);

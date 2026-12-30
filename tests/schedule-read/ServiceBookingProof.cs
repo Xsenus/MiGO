@@ -213,6 +213,45 @@ internal sealed class ServiceBookingProof
         await second.CheckNewPriceAsync(second.Terms with { Version = revised }, other, ct);
     }
 
+    internal async Task CheckTariffHistoryAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        TariffPublication update, CancellationToken ct)
+    {
+        var running = currentOffers.CreateBook(booking, a, b);
+        var initial = await currentOffers.SelectAsync(running, a, true, ct);
+        var other = await laggingOffers.SelectAsync(running, b, false, ct);
+        var scope = initial.Terms.Scope.Tariff;
+        var first = TariffPublication.Create(scope, 1, initial.Terms.Version)!;
+        var neighbor = TariffPublication.Create(other.Terms.Scope.Tariff, 1, other.Terms.Version)!;
+        var pause = TariffPublication.Create(scope, 3, null)!;
+        var resume = TariffPublication.Create(scope, 4,
+            TariffVersion.Create(scope, Guid.NewGuid(), "XXX", update.Active!.Rates))!;
+        // A missing second edition must neither suspend A nor consume the ID of the new price.
+        if (running.TrySynchronize(pause) || running.TryCatchUp(resume, [pause]) ||
+            (await initial.CheckAsync(ct))?.Price.Id != initial.View.QuoteId ||
+            !running.TryCatchUp(resume, [update, pause]) ||
+            running.TrySynchronize(TariffPublication.Create(scope, 5, update.Active)!))
+            throw new ProofFailure("Incomplete history replaced the active tariff or lost an intermediate ID.");
+        await initial.CheckNewPriceAsync(initial.Terms with { Version = resume.Active! }, other, ct);
+
+        // The restarted reader receives independent canonical copies. No offers migrate with the rates.
+        var restored = TariffSource.FromHistory([Copy(pause), Copy(neighbor)], [Copy(first), Copy(update)])
+            ?? throw new ProofFailure("Could not reload a complete tariff history.");
+        var cold = currentOffers.Open(booking, restored);
+        var unaffected = await laggingOffers.SelectAsync(cold, b, false, ct);
+        var loaded = Copy(resume);
+        if (await cold.SearchAsync(a, initial.Request, 1, 1, initial.Terms, initial.View.ExpiresAt, ct) is not null ||
+            restored.TrySynchronize(TariffPublication.Create(scope, 4, first.Active)!) ||
+            restored.TrySynchronize(TariffPublication.Create(scope, 4, update.Active)!) ||
+            !restored.TrySynchronize(loaded) || !resume.Active!.SameDefinition(loaded.Active))
+            throw new ProofFailure("A paused plan resumed with a previously used version.");
+        await (initial with { Book = cold }).CheckNewPriceAsync(initial.Terms with { Version = loaded.Active! },
+            unaffected, ct);
+
+        static TariffPublication Copy(TariffPublication value) =>
+            TariffPublication.Decode(value.Scope, value.Revision, value.Active?.Id, value.Encode())
+                ?? throw new ProofFailure("Invalid tariff document in the history.");
+    }
+
     internal ValueTask<ObservedConfirm> ConfirmAfternoonAsync(ServicePriceOfferProof.Selection selected,
         string key, PreparedServicePrice price, CancellationToken ct) =>
         booking.ConfirmSelectionAsync(selected.Context, selected.Request, key, selected.Book, price, ct,
