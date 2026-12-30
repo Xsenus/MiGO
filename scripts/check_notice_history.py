@@ -1,0 +1,108 @@
+"""Exercise the maintenance report on two fresh synthetic installations only."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from check_club_upgrade import snapshot
+from check_coach_statement import offline
+from check_coach_upgrade import run
+from check_local_club import require
+from inspect_notice_history import inspect_history, report
+from run_local_club import ROOT, clean_environment
+
+# 1 shares its ID with two other sites. 3 and 18 disagree on recipient or expiry.
+# 10 and 11 have impossible route histories. 13/19 are expired/live fourth leases.
+# 14/15 must be ignored, 16/20 have inconsistent attempt counts.
+FIXTURE = b"""BEGIN;
+SET LOCAL club.tenant='1';
+SET LOCAL club.venue='1';
+INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,expires,state,attempts,lease,available_at)
+SELECT 1,1,('10000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,'player',
+       CASE WHEN n IN (17,18) THEN 'seat_offer' ELSE 'book' END, now()+interval '1 hour',1,
+       CASE WHEN n IN (17,18) THEN now()-interval '1 minute' END,
+       CASE WHEN n IN (13,19) THEN 'leased' WHEN n=14 THEN 'done' WHEN n IN (15,20) THEN 'ready' ELSE 'dead' END,
+       CASE n WHEN 16 THEN 3 WHEN 15 THEN 0 ELSE 4 END, CASE WHEN n IN (13,19) THEN gen_random_uuid() END,
+       CASE WHEN n=19 THEN now()+interval '1 day' ELSE now()-interval '1 hour' END
+FROM generate_series(1,20) AS s(n);
+INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,state,attempts)
+SELECT t,v,'10000000-0000-0000-0000-000000000001',r,'cancel',now(),2,'dead',4
+FROM (VALUES(1,2,'player'),(2,1,'guest')) AS x(t,v,r);
+INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
+SELECT tenant,venue,id,CASE WHEN n=3 THEN 'guest' ELSE recipient END,
+       kind,starts,court,created,CASE WHEN n<>18 THEN expires END
+FROM (SELECT *,right(id::text,2)::int n FROM club.outbox) f
+WHERE tenant=2 OR n<>1;
+INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome,resolution)
+SELECT i.tenant,i.venue,i.id,v.a,v.channel,v.outcome,v.resolution
+FROM club.inbox i JOIN (VALUES
+ (1,1,'max','unknown',NULL),
+ (4,1,'max','unknown',NULL),
+ (5,1,'max','unknown','delivered'),
+ (6,1,'max','unknown','failed'),(6,2,'telegram','delivered',NULL),
+ (7,1,'none','skipped',NULL),
+ (8,1,'max','failed',NULL),(8,2,'telegram','failed',NULL),
+ (9,1,'max','failed',NULL),(9,2,'telegram','unknown',NULL),
+ (10,2,'max','delivered',NULL),
+ (11,1,'max','delivered',NULL),(11,2,'telegram','delivered',NULL),
+ (12,1,'max','failed',NULL)
+) v(n,a,channel,outcome,resolution) ON right(i.id::text,2)::int=v.n;
+COMMIT;"""
+
+EXPECTED = {
+    ("dead", "absent"): 1,
+    ("dead", "unrouted"): 2,
+    ("dead", "different"): 2,
+    ("dead", "unknown"): 2,
+    ("dead", "confirmed"): 2,
+    ("dead", "skipped"): 1,
+    ("dead", "both_failed"): 1,
+    ("dead", "sequence"): 2,
+    ("dead", "first_failed"): 1,
+    ("elapsed", "unrouted"): 1,
+    ("active", "unrouted"): 1,
+    ("inconsistent", "unrouted"): 2,
+}
+
+
+def command(folder, clean, *, success):
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", ROOT / "scripts/inspect_notice_history.py", "--state-dir", folder],
+        capture_output=True, env=clean, timeout=60)
+    if success:
+        require(result.returncode == 0 and not result.stderr, "Maintenance command failed")
+        require(result.stdout.decode().splitlines() == report(EXPECTED).splitlines(), "Unexpected CLI result")
+    else:
+        require(result.returncode == 1 and not result.stdout and
+                result.stderr.decode().startswith("Сверка не завершена."), "Expected refusal without counts")
+
+
+def check(version):
+    clean = clean_environment()
+    with TemporaryDirectory(prefix="migo-notice-check-") as tmp:
+        folder = Path(tmp).resolve() / "source"
+        run(folder, clean, lambda port, key: command(folder, clean, success=False), version=version)
+        require(inspect_history(folder) == {}, "New club must have an empty history")
+        offline(folder, clean, FIXTURE)
+        before = snapshot(folder)
+        require(inspect_history(folder) == EXPECTED, "Unexpected counts or sibling data")
+        command(folder, clean, success=True)
+        marker = folder / "state.json"
+        original = marker.read_bytes()
+        try:
+            # Syntactically valid marker for another installation must not produce zero counts.
+            marker.write_text(json.dumps(dict(json.loads(original), CLUB_INSTALLATION=uuid4().hex)), encoding="utf-8")
+            command(folder, clean, success=False)
+        finally:
+            marker.write_bytes(original)
+        require(snapshot(folder) == before, "Source files changed")
+        require(not list(folder.parent.glob(".migo-notices-*")), "Unexpected remaining copy")
+        print(f"Notice history: format {version}, empty then 18 jobs, two clubs and a branch, late result, "
+              "invalid sequences, leases, busy and wrong source denied, original files unchanged.", flush=True)
+
+
+if __name__ == "__main__":
+    for version in (3, 5):
+        check(version)

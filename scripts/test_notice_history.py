@@ -1,0 +1,66 @@
+import io
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import inspect_notice_history as history
+
+
+class NoticeHistoryTests(unittest.TestCase):
+    def test_only_complete_bounded_groups(self):
+        output = b'migo_notice_counts = "3|dead:unrouted:1,elapsed:unknown:2"\nmigo_notice_complete = "ok"'
+        counts = history.parse_counts(output)
+        self.assertEqual(counts, {("dead", "unrouted"): 1, ("elapsed", "unknown"): 2})
+        summary = history.report(counts)
+        self.assertIn("Исчерпаны попытки — 1", summary)
+        self.assertIn("Истекла последняя аренда — 2", summary)
+        self.assertIn("результат канала неизвестен — 2", summary)
+        self.assertIn("Повторная отправка не выполнялась", summary)
+        empty = b'migo_notice_counts = "0|"\nmigo_notice_complete = "ok"'
+        self.assertEqual(history.parse_counts(empty), {})
+        for bad in (b"", output + output, output.splitlines()[0], output.splitlines()[1],
+                    b"\n".join(reversed(output.splitlines())), output.replace(b"3|", b"4|"),
+                    output.replace(b"unrouted", b"invalid"), output.replace(b"dead", b"other"),
+                    output.replace(b"dead:unrouted", b"elapsed:unknown"),
+                    empty.replace(b"0|", b"0|dead:absent:0"), empty.replace(b"0|", b"1|")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                history.parse_counts(bad)
+
+    def test_read_only_single_user_copy_with_typed_identity(self):
+        state = dict(format="local-club/5", CLUB_INSTALLATION=uuid4().hex)
+        db = Path("example/data")
+        with patch.object(subprocess, "run") as process:
+            process.return_value.stdout = b'migo_notice_counts = "0|"\nmigo_notice_complete = "ok"'
+            self.assertEqual(history.inspect_copy(db, state, {}), {})
+        args, kwargs = process.call_args
+        self.assertEqual(args[0][:4], ["postgres", "--single", "-D", db])
+        self.assertIn("default_transaction_read_only=on", args[0])
+        self.assertTrue(kwargs["capture_output"] and kwargs["check"])
+        sql = kwargs["input"]
+        self.assertIn(b"REPEATABLE READ READ ONLY", sql)
+        self.assertIn(b"format=5", sql)
+        self.assertNotIn(b"@", sql)
+        self.assertEqual(sql.count(b"\n\n"), 1)
+        self.assertLess(sql.index(b"COMMIT;"), sql.index(b"migo_notice_complete"))
+
+    def test_refusal_produces_no_counts_or_raw_diagnostics(self):
+        for error in (ValueError("private"), OSError("private"), subprocess.TimeoutExpired("private", 30),
+                      subprocess.CalledProcessError(1, "private", output=b"private")):
+            with self.subTest(error=type(error)), patch.object(sys, "argv", ["report", "--state-dir", "saved"]), \
+                    patch.object(history, "inspect_history", side_effect=error), \
+                    patch.object(sys, "stdout", new_callable=io.StringIO) as out, \
+                    patch.object(sys, "stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(history.main(), 1)
+                self.assertFalse(out.getvalue())
+                self.assertNotIn("private", err.getvalue())
+                self.assertIn("Сверка не завершена", err.getvalue())
+
+    def test_reject_relative_or_repository_path_before_starting_postgres(self):
+        with patch.object(subprocess, "run") as process:
+            for path in (Path("saved"), history.ROOT / "saved", history.ROOT / ".." / "outside"):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    history.inspect_history(path)
+            process.assert_not_called()

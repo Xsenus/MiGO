@@ -74,14 +74,18 @@ def plain(path):
         raise ValueError("Expected private files and folders without links")
 
 
+def check_private_path(path):
+    if not path.is_absolute() or ".." in path.parts or path.resolve().is_relative_to(ROOT):
+        raise ValueError("Use private absolute paths outside this repository")
+    for parent in reversed(path.parents):
+        plain(parent)
+        if (parent / ".git").exists():
+            raise ValueError("Keep the club outside version control")
+
+
 def check_paths(source, destination):
-    for path in (source, destination):
-        if not path.is_absolute() or ".." in path.parts or path.resolve().is_relative_to(ROOT):
-            raise ValueError("Use private absolute paths outside this repository")
-        for parent in reversed(path.parents):
-            plain(parent)
-            if (parent / ".git").exists():
-                raise ValueError("Keep the club outside version control")
+    check_private_path(source)
+    check_private_path(destination)
     plain(source)
     if os.path.lexists(destination) or destination.resolve().is_relative_to(source.resolve()):
         raise ValueError("Choose a new folder outside the source")

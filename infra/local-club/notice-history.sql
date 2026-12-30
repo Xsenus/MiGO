@@ -1,0 +1,50 @@
+-- Offline maintenance on a disposable LocalClub copy. No worker or application grants.
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL search_path = pg_catalog,pg_temp;
+SET LOCAL statement_timeout = '15s';
+SET LOCAL club.tenant = '1';
+SET LOCAL club.venue = '1';
+DO $verify$
+BEGIN
+    IF current_setting('server_version_num')::int / 10000 <> 18
+       OR current_setting('transaction_read_only') <> 'on'
+       OR NOT EXISTS (SELECT FROM club.installation WHERE singleton AND format=@format@ AND id='@installation@')
+       OR NOT EXISTS (SELECT FROM club.access WHERE tenant=1 AND venue=1 AND actor='owner')
+    THEN RAISE EXCEPTION 'Unsupported LocalClub source'; END IF;
+END $verify$;
+
+-- Same fixed home site as ClubWorker. Include the last lease even before the next
+-- Claim marks it dead. No inference about eligibility for another delivery.
+WITH candidates AS MATERIALIZED (
+    SELECT tenant,venue,id,recipient,kind,starts,court,created,expires,
+           CASE WHEN attempts<>4 OR state='ready' THEN 'inconsistent'
+                WHEN state='dead' THEN 'dead'
+                WHEN available_at<=transaction_timestamp() THEN 'elapsed'
+                ELSE 'active' END AS phase
+    FROM club.outbox
+    WHERE tenant=1 AND venue=1 AND (state='dead' OR (attempts=4 AND state IN ('leased','ready')))
+), evidence AS (
+    SELECT q.phase,
+           CASE WHEN i.id IS NULL THEN 'absent'
+                WHEN (i.recipient,i.kind,i.starts,i.court,i.created,i.expires) IS DISTINCT FROM
+                     (q.recipient,q.kind,q.starts,q.court,q.created,q.expires) THEN 'different'
+                WHEN b.attempt IS NOT NULL AND coalesce(a.resolution,a.outcome) IS DISTINCT FROM 'failed'
+                     THEN 'sequence'
+                WHEN a.attempt IS NULL THEN 'unrouted'
+                WHEN coalesce(b.resolution,b.outcome,a.resolution,a.outcome)='unknown' THEN 'unknown'
+                WHEN coalesce(b.resolution,b.outcome,a.resolution,a.outcome)='delivered' THEN 'confirmed'
+                WHEN coalesce(b.resolution,b.outcome,a.resolution,a.outcome)='skipped' THEN 'skipped'
+                WHEN b.attempt IS NULL THEN 'first_failed'
+                ELSE 'both_failed' END AS result
+    FROM candidates q
+    LEFT JOIN club.inbox i USING(tenant,venue,id)
+    LEFT JOIN club.delivery a ON (a.tenant,a.venue,a.event_id,a.attempt)=(q.tenant,q.venue,q.id,1)
+    LEFT JOIN club.delivery b ON (b.tenant,b.venue,b.event_id,b.attempt)=(q.tenant,q.venue,q.id,2)
+), groups AS (
+    SELECT phase,result,count(*) AS n FROM evidence GROUP BY phase,result
+)
+SELECT (SELECT count(*) FROM candidates)::text || '|' ||
+       coalesce(string_agg(phase||':'||result||':'||n,',' ORDER BY phase,result),'') AS migo_notice_counts
+FROM groups;
+COMMIT;
+SELECT 'ok' AS migo_notice_complete;

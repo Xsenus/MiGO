@@ -54,6 +54,9 @@ on:
       - 'scripts/check_staff_history.py'
       - 'scripts/check_play_coach.py'
       - 'scripts/check_play_queues.py'
+      - 'scripts/inspect_notice_history.py'
+      - 'scripts/check_notice_history.py'
+      - 'scripts/test_notice_history.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
@@ -317,6 +320,9 @@ jobs:
 
       - name: Check coach statement limits and incomplete historical prices
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_coach_statement.py
+
+      - name: Inspect final leases and inbox records on disposable copies of both LocalClub formats
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_notice_history.py
 
       - name: Reconcile D2 Open Play queues, cancellations, refunds and court usage
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_play_queues.py
