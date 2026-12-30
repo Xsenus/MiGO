@@ -251,6 +251,10 @@ def check(folder, clean):
         original = post("/report", request, finance)
         review = dict(actor="finance", cashReview=True)
         previous = post("/report", review, finance)
+        search = dict(review, cashFilter="issues", after="")
+        found = post("/report", search, finance)
+        require(found["rows"] == [r for r in previous["rows"] if r["cash"]["unknown"] or r["cash"]["flagged"]]
+                and found["total"] == previous["total"] and found["cashFilter"] == "issues", "Wrong cash search")
         owner, deputy = login(0), login(1)
         summary = dict(actor="owner", discrepancySummary=True, completeSummary=True, includeCash=True)
         saved = post("/report", summary, deputy)
@@ -260,6 +264,8 @@ def check(folder, clean):
         post("/staff", dict(action="access", person=7, role="finance", revision=1, enabled=False), login(0))
         post("/report", request, finance, 403)
         post("/report", review, finance, 403)
+        post("/report", search, finance, 403)
+        require(post("/report", search, peer) == found, "Other finance search affected")
         require(post("/report", review, peer) == previous, "Other finance review affected")
         require(post("/report", request, peer) == original, "Other finance account affected")
 
@@ -281,7 +287,8 @@ def check(folder, clean):
         request = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
         require(post("/report", request, peer, 409) == {"error": "unsupported"}, "Legacy cash status fabricated")
 
-        for request in (dict(actor="finance", cashReview=True), dict(actor="finance", cashReview=True, after="")):
+        for request in (dict(actor="finance", cashReview=True), dict(actor="finance", cashReview=True, after=""),
+                        dict(actor="finance", cashReview=True, after="", cashFilter="issues")):
             require(post("/report", request, peer, 409) == {"error": "unsupported"}, "Empty legacy review")
 
     run(folder, clean, legacy)

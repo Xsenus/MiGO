@@ -11,7 +11,7 @@ namespace MiGO.Api.Modules.LocalClub;
 internal sealed record ReportFilter(string Actor, string? Date, bool DiscrepanciesOnly = false,
     bool DiscrepancySummary = false, string? Start = null, string? After = null, bool CompleteSummary = false,
     string? IssueNumber = null, string? IssueBefore = null, string? CashNumber = null, bool CashReview = false,
-    bool IncludeCash = false);
+    bool IncludeCash = false, string? CashFilter = null);
 
 internal static class ClubReports
 {
@@ -25,6 +25,8 @@ internal static class ClubReports
                 ((filter.IssueNumber is not null || filter.CashNumber is not null) && filter.Actor != "finance") ||
                 ((filter.DiscrepancySummary || filter.CompleteSummary || filter.IncludeCash) && filter.Actor != "owner"))
                 throw new ClubFailure("denied");
+            if (filter.CashFilter is not null && (!filter.CashReview || filter.After is null ||
+                filter.CashFilter is not ("issues" or "pending" or "complete"))) throw new ClubFailure("invalid");
             if (filter.CashReview && (filter.DiscrepanciesOnly || filter.CashNumber is not null))
                 throw new ClubFailure("invalid");
             if ((filter.IssueNumber is not null && !filter.DiscrepanciesOnly) ||
@@ -36,7 +38,7 @@ internal static class ClubReports
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
         catch (ClubFailure error)
         {
-            var status = error.Code switch { "limit" => 413, "denied" => 403, "unsupported" or "changed" => 409, _ => 400 };
+            var status = error.Code switch { "limit" => 413, "denied" => 403, "unavailable" => 503, "unsupported" or "changed" => 409, _ => 400 };
             return Results.Json(new { error = error.Code }, statusCode: status);
         }
         catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
@@ -78,7 +80,8 @@ internal sealed partial class ClubStore
     private sealed record PagedReport(string Actor, string? Date,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Start,
         string[] Days, PageInfo Page, object Total, object Rows,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Csv = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Csv = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CashFilter = null);
 
     internal async Task<object> Report(HttpContext http, ReportFilter filter, CancellationToken ct)
     {
@@ -121,9 +124,13 @@ internal sealed partial class ClubStore
         }
         if (owner && filter.After is not null) throw new ClubFailure("invalid");
         var cursor = filter.After is null ? null : FinanceCursor.Parse(filter.After, first, until);
-        var query = filter.CashReview
-            ? "SELECT * FROM club.finance_cash_page(1,1,$1,$2,$3,$4) ORDER BY slot,ref,seat_no LIMIT 501"
-            : cursor is not null
+        if (filter.CashReview)
+        {
+            var review = await CashRows(c, filter, days, cursor ?? new(first, 0, 0), until, ct);
+            await CommitWeb(tx,admission,ct);
+            return review;
+        }
+        var query = cursor is not null
             ? "SELECT * FROM club.finance_page(1,1,$1,$2,$3,$4,$5) ORDER BY slot,ref,seat_no LIMIT 501"
             : withCash ? "SELECT * FROM club.owner_cash_review(1,1,$1,$2) ORDER BY reason NULLS FIRST"
             : complete ? "SELECT reason,bookings,seats FROM club.complete_review(1,1,$1,$2)"
@@ -141,11 +148,11 @@ internal sealed partial class ClubStore
         await using var cmd = new NpgsqlCommand(query,c);
         cmd.Parameters.AddWithValue((cursor?.Slot ?? first).UtcDateTime);
         cmd.Parameters.AddWithValue(until.UtcDateTime);
-        if (cursor is not null || filter.CashReview)
+        if (cursor is not null)
         {
-            cmd.Parameters.AddWithValue(cursor?.Ref ?? 0L);
-            cmd.Parameters.AddWithValue(cursor?.Seat ?? 0L);
-            if (!filter.CashReview) cmd.Parameters.AddWithValue(filter.DiscrepanciesOnly);
+            cmd.Parameters.AddWithValue(cursor.Ref);
+            cmd.Parameters.AddWithValue(cursor.Seat);
+            cmd.Parameters.AddWithValue(filter.DiscrepanciesOnly);
         }
         object report;
         try
@@ -159,7 +166,7 @@ internal sealed partial class ClubStore
                 _ => await Finance(reader, filter, days, ct)
             };
         }
-        catch (PostgresException e) when ((filter.DiscrepancySummary || filter.CashReview || cursor is not null) && e.SqlState == PostgresErrorCodes.UndefinedFunction)
+        catch (PostgresException e) when ((filter.DiscrepancySummary || cursor is not null) && e.SqlState == PostgresErrorCodes.UndefinedFunction)
         {
             // A saved installation without this projection must not report an empty result.
             throw new ClubFailure("unsupported");
@@ -414,7 +421,6 @@ internal sealed partial class ClubStore
     {
         long collected = 0, refunded = 0, review = 0, requested = 0;
         int discrepancies = 0;
-        var receipts = new CashTotals();
         var rows = new List<object>();
         string? last = null;
         bool more = false;
@@ -441,13 +447,6 @@ internal sealed partial class ClubStore
             var price = reader.GetInt64(2);
             string status = reader.GetString(3), payment = reader.GetString(4);
             bool matched = reader.GetBoolean(5);
-            if (filter.CashReview)
-            {
-                var cash = CashTotals.Read(reader);
-                receipts = receipts.Add(cash);
-                rows.Add(new { number, date, start, price, status, payment, matched, seat, provider, cash });
-                continue;
-            }
             if (payment != "unpaid") collected = checked(collected + price);
             if (payment == "refunded") refunded = checked(refunded + price);
             if (payment == "review") review = checked(review + price);
@@ -466,13 +465,6 @@ internal sealed partial class ClubStore
             var check = matched ? "Совпадает" : "Расхождение";
             output.Append(CultureInfo.InvariantCulture,
                 $"{number};{date};{start};{price};{state};{pay};{check};Не выпускался;{route}\r\n");
-        }
-        if (filter.CashReview)
-        {
-            if (filter.After is not null)
-                return new PagedReport(filter.Actor, filter.Date, filter.Start, days, new(filter.After, last, more), receipts, rows);
-            if (filter.Start is not null) return new { filter.Actor, filter.Date, filter.Start, days, total = receipts, rows };
-            return new { filter.Actor, filter.Date, days, total = receipts, rows };
         }
         var total = new { collected, refunded, review, requested, net = collected - refunded, discrepancies };
         var csv = output.ToString();

@@ -1,5 +1,5 @@
 import { clubFetch } from "../contract";
-import { checkedCash, checkedCashReview, type CashRow, checkedIssuePage, type JournalRow, checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
+import { checkedCash, checkedCashReview, type CashFilter, type CashRow, checkedIssuePage, type JournalRow, checkedReasons, checkedReport, checkedSummary, type OwnerSummary, type PageInfo, type ReasonReport } from "./consistency";
 
 export type Role = "owner" | "finance";
 
@@ -52,13 +52,13 @@ export type ReportData = Period & (
 );
 
 async function requestReport(actor: Role, date: string | null, signal: AbortSignal,
-  mode?: "discrepanciesOnly" | "discrepancySummary" | "cashReview", start?: string, after?: string) {
+  mode?: "discrepanciesOnly" | "discrepancySummary" | "cashReview", start?: string, after?: string, cashFilter?: CashFilter) {
   const res = await clubFetch("/club/reports/data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(mode === "discrepancySummary"
       ? { actor, date, discrepancySummary: true, completeSummary: true, includeCash: true }
-      : { actor, date, start, after, ...(mode ? { [mode]:true } : {}) }),
+      : { actor, date, start, after, cashFilter, ...(mode ? { [mode]:true } : {}) }),
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
@@ -67,8 +67,9 @@ async function requestReport(actor: Role, date: string | null, signal: AbortSign
   return res.json();
 }
 
-export async function loadCashReview(date: string | null, signal: AbortSignal, start?: string, after?: string) {
-  return checkedCashReview(await requestReport("finance", date, signal, "cashReview", start, after), date, start, after);
+export async function loadCashReview(date: string | null, signal: AbortSignal, start?: string, after?: string, filter?: CashFilter) {
+  const data = await requestReport("finance", date, signal, "cashReview", start, after, filter);
+  return checkedCashReview(data, date, start, after, filter);
 }
 
 export async function loadCash(row: CashRow, signal: AbortSignal) {

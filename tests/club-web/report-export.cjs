@@ -27,9 +27,9 @@ async function deferredReports(page) {
     };
     window.fetch = (url,options) => {
       if (url !== "/club/reports/data") return original(url,options);
-      const {actor,date,start,cashNumber,cashReview,after,issueNumber} = JSON.parse(options.body);
+      const {actor,date,start,cashNumber,cashReview,cashFilter,after,issueNumber} = JSON.parse(options.body);
       return new Promise(resolve => {
-        window.reportReads.push({actor,date,start,cashNumber,cashReview,after,issueNumber,signal:options.signal,resolve});
+        window.reportReads.push({actor,date,start,cashNumber,cashReview,cashFilter,after,issueNumber,signal:options.signal,resolve});
       });
     };
   });
@@ -198,10 +198,144 @@ async function checkPages(page, original, changed, files) {
   await button(page,"Повторить").press("Enter");
   await expect(rows).toHaveCount(1);
   await checkReceiptPages(page,first,last);
+  await checkReceiptSearch(page,first,last);
   await button(page,"Весь период").press("Enter");
   await expect(part).toHaveCount(0);
   await expect(button(page,"Скачать CSV")).toBeEnabled();
   console.log("Finance pages: 500+1, late export ignored, cursor rechecked, wrong CSV blocked, retry and week OK");
+}
+
+async function checkSearchDate(page, original, changed) {
+  const section = page.locator("[data-club-report=cash]");
+  const date = page.locator("select[name=date]");
+  const {reply,restore} = await deferredReports(page);
+  try {
+    const reads = () => page.evaluate(() => window.reportReads.map(r =>
+      [r.date, r.cashFilter, r.after, r.signal.aborted]));
+    const other = changed.days[3];
+    const zero = {sale:0,refunds:0,verifiedSale:0,verifiedRefunds:0,confirmed:0,pending:0,unknown:0,declined:0,flagged:0};
+    const day = {actor:"finance",date:other,days:changed.days,page:{after:"",last:null,more:false},
+      cashFilter:"issues",rows:[],total:zero};
+    await button(page,"Сверка чеков").press("Enter");
+    await expect.poll(reads).toEqual([[null,undefined,undefined,false]]);
+    await page.evaluate(() => window.reportReads[0].resolve(Response.json({error:"limit"},{status:413})));
+    await button(page,"Найти чеки к разбору").press("Enter");
+    await expect.poll(async () => (await reads()).at(-1)).toEqual([null,"issues","",false]);
+    await expect(page.getByRole("status")).toContainText("Ищем чеки");
+    await date.focus();
+    await date.selectOption(other);
+    await expect.poll(async () => (await reads()).slice(1)).toEqual([[null,"issues","",true],[other,"issues","",false]]);
+    await reply(2,day);
+    await expect(section).toContainText("За выбранный период совпадений нет");
+    const row = changed.rows[0], cash = {...zero,sale:row.price,declined:1};
+    await reply(1,{...day,date:null,rows:[{...row,cash}],total:cash,
+      page:{...day.page,last:row.date+"T"+row.start+"/"+row.number}});
+    await expect(date).toBeFocused();
+    await expect(date).toHaveValue(other);
+    await expect(section).toContainText("За выбранный период совпадений нет");
+    await expect(section.locator("tbody")).toHaveCount(0);
+    await expect(button(page,"К исходной части")).toHaveCount(0);
+    await button(page,"К платежам").press("Enter");
+    await expect.poll(async () => (await reads()).at(-1)).toEqual([other,undefined,undefined,false]);
+    await reply(3,{...original,date:other});
+    await expect(button(page,"Скачать CSV")).toBeEnabled();
+    await date.selectOption("");
+    await expect.poll(async () => (await reads()).at(-1)).toEqual([null,undefined,undefined,false]);
+    await reply(4,original);
+    await expect(button(page,"Скачать CSV")).toBeEnabled();
+  } finally { await restore(); }
+  console.log("Cash search date: limit, cancelled week, empty day and return to unfiltered payments OK");
+}
+
+async function checkReceiptSearch(page, first, last) {
+  const part = page.getByRole("navigation",{name:"Части отчёта",exact:true});
+  const data = page.locator("[data-club-report=cash]");
+  const local = data.locator("select[name=receipts]");
+  const mode = page.locator("select[name=cashFilter]");
+  const date = page.locator("select[name=date]");
+  const refresh = button(page,"Обновить");
+  const pending = {sale:120000,refunds:0,verifiedSale:0,verifiedRefunds:0,
+    confirmed:0,pending:1,unknown:0,declined:0,flagged:0};
+  const disputed = {...pending,pending:0,flagged:1};
+  const record = last.rows[0];
+  const snapshot = (items,cash,page,filter) => ({
+    actor:"finance",date:null,days:first.days,page,cashFilter:filter,
+    rows:items.map(row=>({...row,cash})),
+    total:Object.fromEntries(Object.entries(cash).map(([k,v])=>[k,v*items.length])),
+  });
+  const start = snapshot(first.rows,pending,first.page);
+  const end = snapshot(last.rows,disputed,last.page);
+  const found = snapshot(last.rows,disputed,{...last.page,after:""},"issues");
+  const {reply,restore} = await deferredReports(page);
+  const calls = () => page.evaluate(() => window.reportReads.map(r =>
+    [r.date,r.cashReview,r.cashFilter,r.after,r.cashNumber]));
+  const expected = [];
+  async function requested(after, cashFilter, day=null, cashNumber) {
+    expected.push([day,cashNumber ? undefined : true,cashFilter,after,cashNumber]);
+    await expect.poll(calls).toEqual(expected);
+    return expected.length-1;
+  }
+  async function card() {
+    const toggle = button(page,"Чеки по записи MG-0501");
+    await toggle.press("Enter");
+    await reply(await requested(undefined,undefined,record.date,record.number),{
+      actor:"finance",number:record.number,date:record.date,start:record.start,matched:true,price:120000,payment:"paid",
+      documents:[{kind:"sale",amount:120000,status:"confirmed",reason:"conflict"}],
+      total:{sale:120000,refunds:0,verifiedSale:0,verifiedRefunds:0},
+    });
+    await expect(toggle).toHaveAttribute("aria-expanded","true");
+    await expect(data.locator("td[colspan]")).toContainText("Получены разные итоговые статусы.");
+    await toggle.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded","false");
+    await expect(data.locator("td[colspan]")).toHaveCount(0);
+    await expect(toggle).toBeFocused();
+    await expect(date).toHaveValue("");
+    await expect(data.locator("dd").first()).toHaveText("1");
+    await expect(data.locator("dd").nth(1)).toHaveText("0");
+    assert.deepEqual(await calls(),expected);
+  }
+  try {
+    await button(page,"Сверка чеков").press("Enter");
+    await reply(await requested(first.page.last),end);
+    await local.selectOption("issues");
+    await card();
+    await expect(local).toHaveValue("issues");
+    await expect(part.getByRole("heading")).toHaveText("Часть 2 · последняя");
+    await button(part,"Предыдущая").press("Enter");
+    await reply(await requested(""),start);
+    await expect(data).toContainText("0 из 500");
+    await button(page,"Найти за весь период").press("Enter");
+    await reply(await requested("","issues"),{...found,cashFilter:"pending"});
+    await expect(data).toHaveCount(0);
+    await expect(page.getByRole("status")).toContainText("неполны");
+    await button(page,"Повторить").press("Enter");
+    await reply(await requested("","issues"),found);
+    await expect(refresh).toBeFocused();
+    await expect(mode).toHaveValue("issues");
+    await card();
+    await expect(mode).toHaveValue("issues");
+    // 50 matches, then a different record. Keep the search boundary out of payments.
+    await mode.selectOption("pending");
+    const rows = first.rows.slice(0,50);
+    const cursor = record.date+"T10:00/"+rows.at(-1).number;
+    await reply(await requested("","pending"),snapshot(rows,pending,{after:"",last:cursor,more:true},"pending"));
+    await expect(data.locator("tbody")).toHaveCount(50);
+    await button(part,"Следующая").press("Enter");
+    await reply(await requested(cursor,"pending"),snapshot(last.rows,pending,{...last.page,after:cursor},"pending"));
+    await expect(data).toContainText("MG-0501");
+    await expect(part.getByRole("heading")).toHaveText("Результаты поиска · часть 2 · последняя");
+    await button(part,"К исходной части").press("Enter");
+    await reply(await requested(""),start);
+    await expect(local).toHaveValue("issues");
+    await expect(data).toContainText("0 из 500");
+    await button(part,"Следующая").press("Enter");
+    await reply(await requested(first.page.last),end);
+    await button(page,"К платежам").press("Enter");
+    await expect.poll(() => page.evaluate(() => window.reportReads.at(-1).after)).toBe(first.page.last);
+    await reply(expected.length,last);
+    await expect(button(page,"Скачать часть")).toBeEnabled();
+  } finally { await restore(); }
+  console.log("Cash search: 500+1, focused details, wrong filter and retry, 50+1 results and original page OK");
 }
 
 async function checkReceiptPages(page, first, last) {
@@ -756,6 +890,7 @@ async function scenario(engine, width) {
       total:{...original.total,collected:120000,net:120000},
       csv:original.csv+"MG-0001;"+date+";10:00;120000;Подтверждена;Оплачено;Совпадает;Не выпускался;Симулятор клуба\r\n"};
     await checkPages(page, original, changed, files);
+    await checkSearchDate(page, original, changed);
     await checkCash(page, changed);
     await checkCashPair(page, changed);
     await checkCashReview(page, changed);

@@ -11,6 +11,19 @@ internal sealed partial class ClubStore
             reader.GetInt64(10), reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13), reader.GetInt64(14),
             reader.GetInt64(15), reader.GetInt64(16));
 
+        public bool Matches(string? filter)
+        {
+            bool issues = Unknown > 0 || Declined > 0 || Flagged > 0;
+            return filter switch
+            {
+                null => true,
+                "issues" => issues,
+                "pending" => Pending > 0,
+                "complete" => Confirmed > 0 && !issues && Pending == 0,
+                _ => throw new ClubFailure("invalid")
+            };
+        }
+
         // Keep every total exact in the browser as well as in PostgreSQL.
         private static long Sum(long a, long b) =>
             b < 0 || b > 9007199254740991 - a ? throw new ClubFailure("invalid") : a + b;
@@ -36,6 +49,92 @@ internal sealed partial class ClubStore
                 throw new ClubFailure("invalid");
             return result;
         }
+    }
+
+    // The D2 admission, seven-day bounds and all 500-row windows share one
+    // repeatable-read transaction. Only the last *match* is a public cursor.
+    private static async Task<object> CashRows(NpgsqlConnection c, ReportFilter filter, string[] days,
+        FinanceCursor cursor, DateTimeOffset until,
+        CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (filter.CashFilter is not null) budget.CancelAfter(TimeSpan.FromSeconds(7));
+        try
+        {
+            return await ReadCashRows(c, filter, days, cursor, until, budget.Token);
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UndefinedFunction)
+        {
+            throw new ClubFailure("unsupported");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            // Never report an interrupted search as a successful empty or partial page.
+            throw new ClubFailure("unavailable");
+        }
+    }
+
+    private static async Task<object> ReadCashRows(NpgsqlConnection c, ReportFilter filter, string[] days,
+        FinanceCursor cursor, DateTimeOffset until,
+        CancellationToken ct)
+    {
+        var total = new CashTotals();
+        var rows = new List<object>();
+        string? last = null;
+        bool more = false;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            await using var cmd = new NpgsqlCommand(
+                "SELECT * FROM club.finance_cash_page(1,1,$1,$2,$3,$4) ORDER BY slot,ref,seat_no LIMIT 501", c);
+            cmd.Parameters.AddWithValue(cursor.Slot.UtcDateTime);
+            cmd.Parameters.AddWithValue(until.UtcDateTime);
+            cmd.Parameters.AddWithValue(cursor.Ref);
+            cmd.Parameters.AddWithValue(cursor.Seat);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            int scanned = 0;
+            FinanceCursor? boundary = null;
+            while (await reader.ReadAsync(ct))
+            {
+                if (++scanned == 501)
+                {
+                    if (filter.After is null) throw new ClubFailure("limit");
+                    more = filter.CashFilter is null;
+                    break;
+                }
+                bool seat = !reader.IsDBNull(7);
+                if (scanned == 500 && filter.CashFilter is not null)
+                    boundary = new(new DateTimeOffset(reader.GetDateTime(1)), reader.GetInt64(0), seat ? reader.GetInt64(7) : 0L);
+                var cash = CashTotals.Read(reader);
+                if (!cash.Matches(filter.CashFilter)) continue;
+                if (filter.CashFilter is not null && rows.Count == 50)
+                {
+                    more = true;
+                    break;
+                }
+
+                var number = ReportNumber(reader);
+                var slot = ClubRules.Local(new DateTimeOffset(reader.GetDateTime(1)));
+                string date = ClubRules.Date(slot), start = ClubRules.Time(slot);
+                var provider = reader.IsDBNull(6) ? null : reader.GetString(6);
+                if (provider is not (null or "local" or "yookassa" or "tbank")) throw new ClubFailure("invalid");
+                if (filter.After is not null) last = $"{date}T{start}/{number}";
+                total = total.Add(cash);
+                rows.Add(new { number, date, start, price = reader.GetInt64(2), status = reader.GetString(3),
+                    payment = reader.GetString(4), matched = reader.GetBoolean(5), seat, provider, cash });
+            }
+            if (more || scanned < 501) break;
+            // Row 501 belongs to the next window, even if it is the only match.
+            if (boundary is null || boundary.Slot >= until ||
+                (boundary.Slot, boundary.Ref, boundary.Seat).CompareTo((cursor.Slot, cursor.Ref, cursor.Seat)) <= 0)
+                throw new ClubFailure("invalid");
+            cursor = boundary;
+        }
+        if (filter.After is not null)
+            return new PagedReport(filter.Actor, filter.Date, filter.Start, days, new(filter.After, last, more),
+                total, rows, CashFilter: filter.CashFilter);
+        if (filter.Start is not null) return new { filter.Actor, filter.Date, filter.Start, days, total, rows };
+        return new { filter.Actor, filter.Date, days, total, rows };
     }
 
     private sealed record CashDocument(string Kind, long Amount, string Status, string? Reason);

@@ -482,6 +482,20 @@ def seed_pages(folder, clean, *, bookings=502, seats=501):
     offline(folder, clean, "\n".join(line for line in seed.splitlines() if line.strip()).encode() + DIVERGENCE)
 
 
+def check_cash_results(post, users, query, expected):
+    after = ""
+    for index in range(0, max(1, len(expected)), 50):
+        rows = expected[index:index+50]
+        result = post("/report", dict(query, after=after), users[(index // 50) % 2])
+        last = rows[-1]["date"] + "T" + rows[-1]["start"] + "/" + rows[-1]["number"] if rows else None
+        total = {key: sum(row["cash"][key] for row in rows) for key in
+                 ("sale", "refunds", "verifiedSale", "verifiedRefunds", "confirmed", "pending", "unknown", "declined", "flagged")}
+        fields = {"date": None, **{k: v for k, v in query.items() if k != "cashReview"}}
+        require(len(result["days"]) == 7 and result == dict(fields, days=result["days"], rows=rows, total=total,
+                page=dict(after=after, last=last, more=index+50 < len(expected))), "Search rows, scope or totals differ")
+        after = last
+
+
 def read_pages(folder, clean, codes, *, cash=False):
     before = evidence(folder, clean, EXTRA)
 
@@ -510,6 +524,7 @@ def read_pages(folder, clean, codes, *, cash=False):
                 post("/report", dict(query, cashReview=True), finance, 413)
             causes = Counter()
             receipts = Counter()
+            matches = {"issues": [], "pending": [], "complete": []}
             after = ""
             numbers = []
             discrepancies = 0
@@ -519,6 +534,15 @@ def read_pages(folder, clean, codes, *, cash=False):
                 detail = post("/report", dict(body, discrepanciesOnly=True), peer)
                 if cash:
                     audit = post("/report", dict(body, cashReview=True), peer)
+                    for row in audit["rows"]:
+                        counts = row["cash"]
+                        issues = counts["flagged"] + counts["unknown"] + counts["declined"]
+                        if issues:
+                            matches["issues"].append(row)
+                        if counts["pending"]:
+                            matches["pending"].append(row)
+                        elif not issues and counts["confirmed"]:
+                            matches["complete"].append(row)
                     receipts.update({key: audit["total"][key]
                                      for key in ("confirmed", "pending", "unknown", "declined", "flagged")})
                     require(audit["page"] == data["page"] and "csv" not in audit
@@ -561,6 +585,9 @@ def read_pages(folder, clean, codes, *, cash=False):
                     require(with_cash == dict(result, cash=dict(receipts, documents=sum(receipts.values()))),
                             "Owner cash counts differ from the combined finance pages")
                     print("Owner cash pages: 2005 records, 5 parts OK. Documents:", sum(receipts.values()))
+                    for mode, expected in matches.items():
+                        check_cash_results(post, (finance, peer), dict(query, cashReview=True, cashFilter=mode), expected)
+                    print("Cash search: 2005 records, all 3 filters match the 5 finance pages.")
                 for denied in (finance, peer, login(4), None):
                     post("/report", whole, denied, 403)
                 for bad in (dict(after=""), dict(start="11:00"), dict(tenant=2), dict(venue=2),

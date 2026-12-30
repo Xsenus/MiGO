@@ -8,12 +8,15 @@ import { CashDetails, CashStatus, CashSummary } from "./cash";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { cashProblems, type CashReview, type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
+import { cashProblems, matchesCash, type CashFilter, type CashReview, type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonReport } from "./consistency";
 import { downloadReport, hasCsv, loadCashReview, loadIssuePage, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
 
-type Query = { actor: Role; date: string | null; start?: string; details?: boolean; cash?: boolean; pages?: string[] };
+type Query = {
+  actor: Role; date: string | null; start?: string; details?: boolean; cash?: boolean; pages?: string[];
+  search?: { filter: CashFilter; back?: string[] };
+};
 type View = {
   query: Query;
   days: string[];
@@ -140,32 +143,45 @@ function FinanceTable({ rows, onDenied, cash }: { rows: CashRow[]; onDenied: () 
   );
 }
 
-function ReceiptList({ report, onDenied, filter, setFilter }: {
-  report: CashReview; onDenied: () => void; filter: string; setFilter: (value: string) => void;
+function ReceiptOptions() {
+  return (
+    <>
+      <option value="issues">Есть чеки к разбору</option>
+      <option value="pending">Ждут ответа</option>
+      <option value="complete">Все чеки подтверждены</option>
+    </>
+  );
+}
+
+type ReceiptFilter = "all" | CashFilter;
+
+function ReceiptList({ report, onDenied, filter, setFilter, search }: {
+  report: CashReview; onDenied: () => void; filter: ReceiptFilter;
+  setFilter: (value: ReceiptFilter) => void; search: (value: CashFilter) => void;
 }) {
-  const rows = report.rows.filter(({ cash }) => {
-    if (filter === "issues") return cashProblems(cash) > 0;
-    if (filter === "pending") return cash.pending > 0;
-    if (filter === "complete") return cash.confirmed > 0 && cashProblems(cash) + cash.pending === 0;
-    return true;
-  });
+  const results = report.cashFilter !== undefined;
+  const rows = results || filter === "all" ? report.rows : report.rows.filter(row => matchesCash(row.cash, filter));
   return (
     <div data-club-report="cash">
-      <CashSummary report={report}/>
-      <div className={s.filters + " " + s.receiptFilter}>
-        <label>Записи
-          <select name="receipts" value={filter} onChange={event => setFilter(event.target.value)} autoComplete="off">
+      {(!results || rows.length > 0) && <CashSummary report={report}/>}
+      {!results && <div className={s.filters + " " + s.receiptFilter}>
+        <label>{report.page ? "В этой части" : "Записи"}
+          <select name="receipts" value={filter} onChange={event => setFilter(event.target.value as ReceiptFilter)} autoComplete="off">
             <option value="all">Все записи</option>
-            <option value="issues">Есть чеки к разбору</option>
-            <option value="pending">Ждут ответа</option>
-            <option value="complete">Все чеки подтверждены</option>
+            <ReceiptOptions/>
           </select>
         </label>
+        {report.page && filter !== "all" && <button type="button" className={s.export}
+          onClick={() => search(filter)}>Найти за весь период</button>}
         <span role="status">Показано записей — {rows.length} из {report.rows.length}. Фильтр не меняет итоги.</span>
-      </div>
+      </div>}
       {rows.length > 0 ? <FinanceTable rows={rows} onDenied={onDenied} cash/> :
-        <p className={s.empty}>{!report.rows.length ? report.page ? "В этой части больше нет записей." :
-          "За этот период записей нет." : "Подходящих записей нет. Измените фильтр."}</p>}
+        <p className={s.empty}>{results ? report.page?.after
+          ? "В этой части больше нет совпадений. Вернитесь к предыдущей части."
+          : "За выбранный период совпадений нет. Измените условие поиска или дату."
+          : !report.rows.length ? report.page ? "В этой части больше нет записей." :
+          "За этот период записей нет." : report.page ? "В этой части совпадений нет. Попробуйте поиск за весь период."
+          : "Подходящих записей нет. Измените фильтр."}</p>}
     </div>
   );
 }
@@ -408,7 +424,7 @@ export default function Report() {
   const [{ query, days, report, details, summary, review, error }, setView] = useState<View>({
     query: { actor: staff?.actor === "finance" ? "finance" : "owner", date: null }, days: [],
   });
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<ReceiptFilter>("all");
   const [file, setFile] = useState<"idle" | "checking" | "changed" | "failed">("idle");
   const pending = useRef<AbortController | null>(null);
   const refresh = useRef<HTMLButtonElement>(null);
@@ -424,6 +440,7 @@ export default function Report() {
   const pages = query.pages;
   const after = pages?.at(-1);
   const page = review?.page ?? details?.page ?? (report?.actor === "finance" ? report.page : undefined);
+  const singleResultPage = query.search && pages?.length === 1 && page && !page.more;
   const downloadLabel = pages ? "Скачать часть" : "Скачать CSV";
   const downloadable = !!report && hasCsv(report) && (!pages || report.rows.length > 0);
   const offerPages = error === "limit" && query.actor === "finance" && !pages;
@@ -463,15 +480,23 @@ export default function Report() {
     select({ ...query, pages: next });
   }
 
-  function selectDate(date: string) {
-    select({ ...query, date: date || null, start: undefined, pages: undefined });
+  function search(value: CashFilter) {
+    refresh.current?.focus();
+    select({ ...query, pages: [""], search: { filter: value, back: pages } });
+  }
+
+  function changePeriod(date: string | null, start?: string) {
+    // A previous page belongs to its original club day and hour only.
+    if (query.search) setFilter("all");
+    const search = query.search ? { filter: query.search.filter } : undefined;
+    select({ ...query, date, start, search, pages: search ? [""] : undefined });
   }
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const request = query.cash
-      ? loadCashReview(query.date, signal, query.start, after).then(review => ({ query, days: review.days, review }))
+      ? loadCashReview(query.date, signal, query.start, after, query.search?.filter).then(review => ({ query, days: review.days, review }))
       : !query.details
       ? loadReport(query.actor, query.date, signal, query.start, after).then(report => ({ query, days: report.days, report }))
       : query.actor === "owner"
@@ -555,22 +580,22 @@ export default function Report() {
             {query.actor === "finance" && !query.details && <button type="button" className={s.switchReport}
               onClick={() => {
                 setFilter("all");
-                select({ ...query, cash: !query.cash });
+                select({ ...query, cash: !query.cash, search: undefined, pages: query.search ? query.search.back : pages });
               }}>
               {query.cash ? "К платежам" : "Сверка чеков"}
             </button>}
             <label>Дата игры
               {days.length === 0 && (error === "limit" || query.date || pages) ?
                 <input ref={dateControl} type="date" name="date" value={query.date ?? ""}
-                  autoComplete="off" onChange={event => selectDate(event.target.value)}/> :
-                <select ref={dateControl} name="date" value={query.date ?? ""} autoComplete="off" onChange={event => selectDate(event.target.value)}>
+                  autoComplete="off" onChange={event => changePeriod(event.target.value || null)}/> :
+                <select ref={dateControl} name="date" value={query.date ?? ""} autoComplete="off" onChange={event => changePeriod(event.target.value || null)}>
                   <option value="">Все 7 дней</option>
                   {days.map(date => <option key={date} value={date}>{dayOption.format(new Date(date))}</option>)}
                 </select>}
             </label>
             {query.actor === "finance" && query.date && <label>Начало игры
               <select name="start" autoComplete="off" value={query.start ?? ""}
-                onChange={event => select({ ...query, start: event.target.value || undefined, pages: undefined })}>
+                onChange={event => changePeriod(query.date, event.target.value || undefined)}>
                 <option value="">Весь день</option>
                 {reportStarts.map(start => <option key={start} value={start}>{start}</option>)}
               </select>
@@ -590,15 +615,27 @@ export default function Report() {
         </div>
         {pages && <nav aria-label="Части отчёта" className={s.parts}>
           <div>
-            <h2>Часть {pages.length}{page && !page.more && " · последняя"}</h2>
-            <p>{query.cash ? "Итоги и фильтр чеков относятся только к этой части." :
-              "Суммы, расхождения и CSV относятся только к этой части."} Между запросами записи могут измениться.</p>
+            <h2>{singleResultPage ? "Результаты поиска" :
+              <>{query.search ? "Результаты поиска · часть" : "Часть"} {pages.length}{page && !page.more && " · последняя"}</>}</h2>
+            {query.search && <div className={s.filters + " " + s.searchFilter}>
+              <label>За весь период
+                <select name="cashFilter" autoComplete="off" value={query.search.filter}
+                  onChange={event => select({ ...query, pages: [""],
+                    search: { filter: event.target.value as CashFilter, back: query.search?.back } })}>
+                  <ReceiptOptions/>
+                </select>
+              </label>
+            </div>}
+            {singleResultPage ? <p>В итогах учтены все чеки найденных записей.</p> :
+              <p>{query.search ? "В итогах учтены все чеки показанных записей. В каждой части до 50 совпадений." :
+              query.cash ? "Итоги и фильтр чеков относятся только к этой части." :
+              "Суммы, расхождения и CSV относятся только к этой части."} Между запросами записи могут измениться.</p>}
           </div>
-          <PartButtons index={pages.length} more={!!page?.more} onTurn={turn}/>
+          {!singleResultPage && <PartButtons index={pages.length} more={!!page?.more} onTurn={turn}/>}
           <button type="button" onClick={() => {
             refresh.current?.focus();
-            select({ ...query, pages: undefined });
-          }}>Весь период</button>
+            select({ ...query, search: undefined, pages: query.search?.back });
+          }}>{query.search ? query.search.back ? "К исходной части" : "Ко всем записям" : "Весь период"}</button>
         </nav>}
         {query.actor === "finance" && (query.details || (report?.actor === "finance" && report.total.discrepancies > 0)) &&
           <div className={s.review + (query.details ? "" : " " + club.warning)}>
@@ -616,10 +653,11 @@ export default function Report() {
             <p>{query.cash ? "Можно сверять до 500 записей за раз." :
               "Можно открыть до 500 записей за раз и скачать каждую часть отдельно."}</p>
           </div>
+          {query.cash && <button type="button" onClick={() => search("issues")}>Найти чеки к разбору</button>}
           <button type="button" className={s.export} onClick={() => turn(0)}>Открыть по частям</button>
         </div>}
         <div role={offerPages ? undefined : "status"} aria-atomic="true">
-          {pages && <span className={s.sr}>Часть {pages.length}. </span>}
+          {pages && !singleResultPage && <span className={s.sr}>Часть {pages.length}. </span>}
           {summary && <span className={s.sr}>
             Проверено записей — {count(summary.total.checkedBookings + summary.total.checkedSeats)}.
             Расхождений по платежам — {count(summary.total.bookingDiscrepancies + summary.total.seatDiscrepancies)}.{" "}
@@ -629,7 +667,10 @@ export default function Report() {
           {details && <p className={s.checked}>
             Проверено записей — {count(details.total.checkedRows)}. Расхождений — {count(details.total.discrepancies)}.
           </p>}
-          {loading && <p className={club.progress}>Загружаем отчёт…</p>}
+          {loading && <p className={club.progress}>{query.search ? "Ищем чеки за выбранный период…" : "Загружаем отчёт…"}</p>}
+          {review?.cashFilter && <p className={s.checked}>
+            {singleResultPage ? "Найдено записей" : "Совпадений в этой части"} — {review.rows.length}.
+            {review.page?.more && " Есть следующая часть."}</p>}
           {error && !offerPages && <p className={club.warning}>{error === "denied"
             ? "Доступ к отчёту закрыт. Войдите в кабинет и проверьте роль."
             : error === "unsupported"
@@ -649,7 +690,7 @@ export default function Report() {
             {report.rows.length ? "Отчёт обновлён." : "За этот период нет записей."}
           </span>}
         </div>
-        {review && <ReceiptList report={review} filter={filter} setFilter={setFilter} onDenied={denied}/>}
+        {review && <ReceiptList report={review} filter={filter} setFilter={setFilter} search={search} onDenied={denied}/>}
         {summary && <OwnerReview data={summary}/>}
         {details && <div data-club-report="discrepancies"><Reasons data={details} onDenied={denied}/></div>}
         {report && <div data-club-report={report.actor}>

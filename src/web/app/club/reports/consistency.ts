@@ -8,7 +8,18 @@ const emptyCash = { sale:0, refunds:0, verifiedSale:0, verifiedRefunds:0,
 const cashFields = Object.keys(emptyCash) as (keyof typeof emptyCash)[];
 export type CashTotals = typeof emptyCash;
 export type CashRow = Finance["rows"][number] & { cash?: CashTotals };
+export type CashFilter = "issues" | "pending" | "complete";
+
+export function matchesCash(cash: CashTotals, filter: CashFilter) {
+  switch (filter) {
+    case "issues": return cashProblems(cash) > 0;
+    case "pending": return cash.pending > 0;
+    case "complete": return cash.confirmed > 0 && cashProblems(cash) + cash.pending === 0;
+  }
+}
+
 export type CashReview = Pick<Finance, "actor" | "days" | "date" | "start" | "page"> & {
+  cashFilter?: CashFilter;
   total: CashTotals;
   rows: (CashRow & { cash: CashTotals })[];
 };
@@ -93,10 +104,12 @@ function checkCashTotals(c: CashTotals) {
     (parts === verifiedParts) === (c.refunds === c.verifiedRefunds));
 }
 
-export function checkedCashReview(report: CashReview, date: string | null, start?: string, after?: string) {
+export function checkedCashReview(report: CashReview, date: string | null, start?: string, after?: string, filter?: CashFilter) {
   const dates = reportDates(report, "finance", date, start);
-  requireComplete(Object.keys(report).length === 5 + Number(start !== undefined) + Number(after !== undefined)
-    && report.rows.length <= 500 && Object.keys(report.total).length === cashFields.length);
+  const limit = filter ? 50 : 500;
+  requireComplete(filter ? after !== undefined && report.cashFilter === filter : !Object.hasOwn(report, "cashFilter"));
+  requireComplete(Object.keys(report).length === 5 + Number(start !== undefined) + Number(after !== undefined) + Number(!!filter)
+    && report.rows.length <= limit && Object.keys(report.total).length === cashFields.length);
   const sum = { ...emptyCash };
   const seen = new Set<string>();
   let previous = "";
@@ -108,10 +121,11 @@ export function checkedCashReview(report: CashReview, date: string | null, start
         (typeof row.provider === "string" && Object.hasOwn(providers, row.provider))));
     previous = key;
     checkCashTotals(row.cash);
+    if (filter) requireComplete(matchesCash(row.cash, filter));
     checkExpected(row, row.cash.sale, row.cash.refunds);
     for (const field of cashFields) sum[field] += row.cash[field];
   }
-  checkPage(report.page, after, dates, start, report.rows, report.rows.length);
+  checkPage(report.page, after, dates, start, report.rows, report.rows.length, limit);
   if (report.page) requireComplete(Object.keys(report.page).length === 3);
   totals(report.total, sum);
   return report;
@@ -204,13 +218,13 @@ function position(value: string, dates: string[], start?: string) {
 }
 
 function checkPage(page: PageInfo | undefined, after: string | undefined, dates: string[], start: string | undefined,
-  rows: PageRow[], checked: number) {
+  rows: PageRow[], checked: number, limit = 500) {
   if (after === undefined) {
     requireComplete(page === undefined);
     return;
   }
   requireComplete(page && page.after === after && typeof page.more === "boolean" &&
-    (!page.more || checked === 500) && (page.last === null) === (checked === 0));
+    (!page.more || checked === limit) && (page.last === null) === (checked === 0));
   let previous = after === "" ? "" : position(after, dates, start);
   const last = page.last === null ? "" : position(page.last, dates, start);
   requireComplete(!checked || last > previous);

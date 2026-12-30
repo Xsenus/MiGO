@@ -68,3 +68,50 @@ test("reject impossible cash totals even if rows and total agree", () => {
   }
   assert.throws(() => checkedCashReview({...review,rows:[{...record,matched:true,payment:"unpaid"}]},null),/inconsistent/);
 });
+
+test("period searches require their own filter, matching rows and an exact public boundary", () => {
+  const page = {after:"",last:row.date+"T10:00/"+row.number,more:false};
+  const found = {...review,page,cashFilter:"issues"};
+  const read = (d,filter="issues") => checkedCashReview(d,null,undefined,"",filter);
+  assert.equal(read(found),found);
+  assert.throws(() => checkedCashReview(found,null,undefined,""),/inconsistent/);
+  assert.throws(() => read({...review,page}),/inconsistent/);
+  assert.throws(() => read({...found,cashFilter:"pending"}),/inconsistent/);
+  assert.throws(() => read({...found,cashFilter:"complete"},"complete"),/inconsistent/);
+  assert.throws(() => read({...found,page:{...page,more:true}}),/inconsistent/);
+  for (const [mode,patch] of [
+    ["issues",{flagged:1,unknown:0}], ["issues",{declined:1,unknown:0}],
+    ["pending",{pending:1,unknown:0}], ["complete",{confirmed:3,unknown:0,verifiedRefunds:50001}],
+  ]) {
+    const totals = {...cash,...patch};
+    const data = {...found,cashFilter:mode,rows:[{...record,cash:totals}],total:totals};
+    assert.equal(read(data,mode),data);
+    for (const other of ["complete","issues","pending"].filter(v=>v!==mode))
+      assert.throws(() => read({...data,cashFilter:other},other),/inconsistent/);
+  }
+  const both = {...cash,refunds:50002,pending:1};
+  for (const mode of ["issues","pending"]) {
+    const data = {...found,cashFilter:mode,rows:[{...record,cash:both}],total:both};
+    assert.equal(read(data,mode),data);
+  }
+  const zero = Object.fromEntries(Object.keys(cash).map(k=>[k,0]));
+  const empty = {...found,total:zero,rows:[],page:{...page,last:null}};
+  assert.equal(read(empty),empty);
+  assert.throws(() => read({...found,rows:[{...record,cash:zero}],total:zero,cashFilter:"complete"},"complete"),/inconsistent/);
+});
+
+test("period results page by 50 matches, including seat numbers with the same time and game", () => {
+  const result = size => ({
+    ...review,cashFilter:"issues",
+    rows:Array.from({length:size},(_,i)=>({...record,seat:true,number:"OP-0001-"+(i+1)})),
+    total:Object.fromEntries(Object.entries(cash).map(([k,v])=>[k,v*size])),
+    page:{after:"",last:row.date+"T10:00/OP-0001-"+size,more:true},
+  });
+  const page = result(50);
+  const read = d => checkedCashReview(d,null,undefined,"","issues");
+  assert.equal(read(page),page);
+  assert.throws(() => read(result(49)),/inconsistent/);
+  assert.throws(() => read(result(51)),/inconsistent/);
+  assert.throws(() => read({...page,page:{...page.page,last:row.date+"T10:00/OP-0001-51"}}),/inconsistent/);
+  assert.throws(() => checkedCashReview(page,null,undefined,page.page.last,"issues"),/inconsistent/);
+});
