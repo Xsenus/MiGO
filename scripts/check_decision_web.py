@@ -11,6 +11,7 @@ from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
 from check_local_club import Club, require
+from inspect_court_usage import Usage, inspect_usage
 from run_local_club import HOST, ROOT, clean_environment, port, web_server
 
 
@@ -74,6 +75,10 @@ def check():
 
         run(folder, clean, restart)
         require(before == evidence(folder, clean, financial), "Browser review changed financial history")
+        require(inspect_usage(folder, day) == Usage(3, 3, 0, 0, 0, 0, 1, 0, 0, 0)
+                and inspect_usage(folder, quiet) == Usage(1, 1, 0, 0, 0, 0, 0, 0, 0, 0),
+                "Payment issues or decisions changed court hours on format 5")
+        print("Court audit: format 5, paid bookings, game with a seat and adjacent day OK.", flush=True)
         print("D2 browser decisions: two actors, lost response, stale permission denied, "
               "two decisions after restart, 20 tables unchanged, three scopes OK.", flush=True)
 

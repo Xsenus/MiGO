@@ -57,6 +57,8 @@ on:
       - 'scripts/check_staff_history.py'
       - 'scripts/check_play_coach.py'
       - 'scripts/check_play_queues.py'
+      - 'scripts/inspect_court_usage.py'
+      - 'scripts/test_inspect_court_usage.py'
       - 'scripts/inspect_notice_history.py'
       - 'scripts/inspect_stopped_club.py'
       - 'scripts/inspect_disputes.py'

@@ -36,7 +36,7 @@
 | Задание | Команды |
 |---|---|
 | `local-club` | `python scripts/run_local_club.py --check` |
-| `club-reports-and-queues` | `python scripts/check_club_discrepancies.py`, `python scripts/check_cash_receipts.py`, `python scripts/check_staff_history.py`, `python scripts/check_coach_statement.py`, `python scripts/check_notice_history.py`, `python scripts/check_play_queues.py`, [сквозная проверка в Chrome](LOCAL_CLUB.md#проверка-решений-в-браузере) через `python -B scripts/check_decision_web.py`, [проверка восстановления уведомлений](LOCAL_CLUB.md#проверка-восстановления-в-браузере) через `python -B scripts/check_notice_web.py` |
+| `club-reports-and-queues` | `python scripts/check_club_discrepancies.py`, `python scripts/check_cash_receipts.py`, `python scripts/check_staff_history.py`, `python scripts/check_notice_history.py`, `python scripts/check_play_queues.py`, [сквозная проверка в Chrome](LOCAL_CLUB.md#проверка-решений-в-браузере) через `python -B scripts/check_decision_web.py`, [загрузка кортов на остановленной копии](LOCAL_CLUB.md#проверка-загрузки-на-остановленной-копии) в двух предыдущих сценариях, [начисления тренерам](COACH_PAY.md#если-день-не-открылся) через `python -B scripts/check_coach_statement.py --browser`, [проверка восстановления уведомлений](LOCAL_CLUB.md#проверка-восстановления-в-браузере) через `python -B scripts/check_notice_web.py` |
 
 При сверке результатов смотрите журнал обеих групп. Первая содержит проверку последней доставки в ящик. Вторая проверяет [сверку старых уведомлений](LOCAL_CLUB.md#сверка-старых-уведомлений), очереди на корт и место, отмены и возвраты. Изменения в проверках поиска причин и переноса сводки владельца теперь тоже запускают Stand.
 

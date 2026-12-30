@@ -147,6 +147,83 @@ def check_underfilled_queue(api, play, at, board, pending):
     print("D2 seats: decline, private handoff, rejoin, cutoff with a pending offer and court release OK.")
 
 
+def check_usage_audit(folder, clean, day, days, expected):
+    """Run the same command as an operator, including the refusal path."""
+    import subprocess
+    import sys
+    from check_club_upgrade import snapshot
+    from inspect_court_usage import report
+
+    before = snapshot(folder)
+    args = [sys.executable, "-B", "-X", "utf8", launcher.ROOT / "scripts/inspect_court_usage.py",
+            "--state-dir", folder, "--date", day]
+    if days == 7:
+        args.append("--week")
+    result = subprocess.run(args, env=clean, capture_output=True, timeout=60)
+    require(snapshot(folder) == before and not list(folder.parent.glob(".migo-court-usage-*")),
+            "Court inspection changed the source or retained a copy")
+    if expected is None:
+        require(result.returncode == 1 and not result.stdout
+                and result.stderr.decode().startswith("Сверка не завершена."), "Expected refusal without totals")
+    else:
+        require(result.returncode == (0 if expected.consistent else 3) and not result.stderr
+                and result.stdout.decode().splitlines() == report(expected, day, days).splitlines(),
+                f"Wrong court inspection for {folder.name}, {days} days, status {result.returncode}")
+
+
+def check_stopped_hours(club, clean, saved):
+    from check_coach_statement import offline
+    import inspect_court_usage as audit
+    from inspect_court_usage import Usage
+    from unittest.mock import patch
+
+    day = saved["day"]
+    first = saved["week"]["days"][0]
+    game_hours = Usage(6, 4, 0, 0, 2, 0, 5, 0, 0, 0)
+    with installation(club, None, launcher.ROOT):
+        check_usage_audit(club, clean, day, 1, None)
+    check_usage_audit(club, clean, first, 7, game_hours)
+    check_usage_audit(club, clean, first, 1, Usage(*([0] * 10)))
+    check_usage_audit(club.with_name("second"), clean, day, 1, Usage(6, 3, 0, 1, 1, 1, 0, 0, 0, 0))
+
+    # Omit only the occupied court in the read-only test query. Exercise the
+    # real comparison on PG18 without changing the report function or grants.
+    read = audit.read_report
+
+    def omit_court(db, state, env, sql):
+        source = "club.court_hours(1,1,b.lo,b.hi) h"
+        require(sql.count(source) == 1, "Missing owner projection")
+        return read(db, state, env, sql.replace(source, source + " WHERE h.court_no<>2"))
+
+    with patch.object(audit, "read_report", omit_court):
+        require(audit.inspect_usage(club, day) == game_hours._replace(cell_conflicts=1),
+                "A missing court was presented as an empty day")
+
+    # Only the disposable cluster after its last restart. Duplicate the same
+    # guest UUID in another venue and tenant, without any receipts there.
+    foreign = offline(club, clean, b"""BEGIN;
+        WITH added AS (
+            INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)
+            SELECT t,v,e.id,'guest',e.court,false,e.starts,e.ends,e.price,'cancelled','unpaid',1
+            FROM club.entry e CROSS JOIN (VALUES(1,2),(2,1)) sites(t,v)
+            WHERE e.tenant=1 AND e.venue=1 AND e.customer='guest'
+            RETURNING id
+        ) SELECT count(*) AS foreign_entries FROM added;
+        COMMIT;""")
+    require(b'foreign_entries = "2"' in foreign, "Missing neighboring scope")
+    check_usage_audit(club, clean, day, 1, game_hours)
+
+    # Hour totals still agree with the rows in club.entry. Neither the missing
+    # receipt nor the contradictory game phase is visible in those totals.
+    offline(club, clean, b"""BEGIN;
+        DELETE FROM club.receipt WHERE tenant=1 AND venue=1 AND action='book';
+        UPDATE club.game SET roster=jsonb_set(roster,'{Phase}','"running"')
+        WHERE tenant=1 AND venue=1 AND roster->>'Phase'='cancelled';
+        COMMIT;""")
+    check_usage_audit(club, clean, first, 7, game_hours._replace(missing_evidence=1, game_conflicts=2))
+    print("Court audit: D2 day/week, two clubs, foreign scopes, repairs, move, missing court, receipt and two games OK.")
+
+
 def check():
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("PG", "CLUB_", "ASPNETCORE_", "KESTREL__", "CONNECTIONSTRINGS__", "DOTNET_ENVIRONMENT"))}
@@ -361,6 +438,19 @@ def check():
                     not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
                     "Foreign request changed new club")
             saved["other_bundle"] = check_court_ownership(api, post, admin, saved["day"])
+            day = saved["day"]
+            original = api.write("guest", command("book", **choice(before, day, "15:00", 3)))
+            api.write("guest", command("move", original, **choice(before, day, "16:00", 3)))
+
+            def manage(cmd):
+                return post("", dict(actor="admin", run=api.run, command=cmd), admin)["result"]
+
+            released = manage(command("repair", date=day, start="17:00", court=3))
+            manage(command("cancel", released))
+            manage(command("repair", date=day, start="18:00", court=3))
+            summary = post("/report", dict(actor="owner", date=day), login(0))
+            require(summary["total"] == dict(booked=3, attended=0, maintenance=1, cancelled=1, capacity=35),
+                    "Move, repair or released repair changed the owner totals")
 
         other_file = file.with_name("second.txt")
         for folder, codes, callback in ((club, file, exercise), (club.with_name("second"), other_file, independent),
@@ -369,6 +459,7 @@ def check():
                                    database_only=False, port=launcher.port())
             with installation(folder, codes, launcher.ROOT) as state:
                 launcher.run(args, clean, folder, state=state, verify=callback)
+        check_stopped_hours(club, clean, saved)
         print("D2 queues: N-1/N/N+1, hold, cancel, seat vs court, competing claims, refund, second club and restart OK.")
 
 
