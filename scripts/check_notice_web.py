@@ -46,6 +46,42 @@ def verify_tariffs(post, owner, admin, calendar, days):
                 "Player prices crossed courts or effective dates")
 
 
+def check_booking_conflict(folder, clean, codes, day):
+    """Run after the protected comparisons, on the same disposable club."""
+    def conflict(api_port, key):
+        api = Club(api_port, key)
+        require(not api.read("player")["bookings"], "Player calendar must start empty")
+        web = port()
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
+            subprocess.run(["node", "tests/club-web/stand/calendar-conflict.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2], day=day)),
+                           text=True, encoding="utf-8", check=True)
+        calendar = api.read("player")
+        require(len(calendar["bookings"]) == 1, "Expected one confirmed replacement")
+        row = calendar["bookings"][0]
+        require((row["date"], row["start"], row["court"], row["coachId"], row["price"],
+                 row["status"], row["payment"]) == (day, "15:00", 2, 5, 220050, "confirmed", "unpaid")
+                and not slot(calendar, day, "14:00", 2)["available"]
+                and not slot(calendar, day, "15:00", 2)["available"],
+                "Calendar disagrees with maintenance or the replacement booking")
+
+    run(folder, clean, conflict)
+    result = offline(folder, clean, b"""BEGIN READ ONLY;
+        SELECT count(*) AS total_entries FROM club.entry;
+        SELECT count(*) AS total_receipts FROM club.receipt;
+        SELECT count(*) AS expected_pairs FROM club.entry e
+            JOIN club.receipt r ON (r.tenant,r.venue,r.entry_id,r.version)=(e.tenant,e.venue,e.id,e.version)
+            WHERE (e.tenant,e.venue,e.court)=(1,1,2) AND
+                  ((r.action='repair' AND e.status='maintenance') OR
+                   (r.action='book' AND e.status='confirmed' AND e.price=220050 AND r.tariff_revision=9));
+        SELECT count(*) AS foreign_rates FROM club.tariff_log WHERE revision>1 AND (tenant,venue)<>(1,1);
+        COMMIT;""")
+    require(all(row in result for row in (b'total_entries = "2"', b'total_receipts = "2"',
+                                          b'expected_pairs = "2"', b'foreign_rates = "0"')),
+            "A refused booking left effects or the final price came from a different revision")
+    print("D2 booking receipts: one maintenance, one replacement at revision nine, no other entries.", flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -136,6 +172,7 @@ def check():
               "no changes at other sites OK.", flush=True)
         print("D2 browser notices after restart: player and admin calendars, two recoveries, "
               "original queue unchanged, two clubs and a branch OK.", flush=True)
+        check_booking_conflict(folder, clean, codes, days[2])
 
 
 if __name__ == "__main__":

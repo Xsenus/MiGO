@@ -1,0 +1,117 @@
+// Last phase of scripts/check_notice_web.py, after the read-only comparisons.
+// Each browser has a separate profile. No intercepts, synthetic actors only.
+import assert from "node:assert/strict";
+import { button, exercise, focused, press } from "./club.mjs";
+
+await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => {
+  const rates = await signIn(owner, 1440, "Тарифы кортов", "/club/tariffs", "main#rates [data-rates-ready]");
+  const calendar = "main#club [data-club-calendar]";
+  const desk = await signIn(admin, 768, "Расписание", "/club", calendar);
+  const player = await openPage(390);
+  const commandLog = [];
+  player.on("request", r => {
+    if (r.url() === origin + "/club/gateway" && r.method() === "POST") {
+      const { command } = r.postDataJSON();
+      if (command) commandLog.push(command);
+    }
+  });
+  const date = page => page.locator('input[name=date][value="' + day + '"]');
+  const hour = (page, time) => page.locator('input[name=slot][value="' + time + '-2"]');
+  const coach = player.locator("select[name=coach]");
+  const status = (page, hasText) => page.getByRole("status").filter({ hasText });
+  const next = "Проверить новую цену";
+  const dialog = player.getByRole("dialog");
+  const check = "К проверке";
+  async function review(label, amounts) {
+    await press(player, label);
+    const cost = dialog.locator('dl[aria-label="Стоимость занятия"]');
+    await cost.waitFor();
+    assert.deepEqual((await cost.locator("dd").allInnerTexts()).map(s => s.replace(/[\s₽]/g, "")), amounts);
+  }
+  async function submit(index, time, court, total, error) {
+    const reply = player.waitForResponse(r => r.url() === origin + "/club/gateway" &&
+      r.request().postDataJSON().command?.action === "book");
+    await press(dialog, "Забронировать корт");
+    const response = await reply;
+    assert.equal(response.status(), error ? 409 : 200);
+    const data = await response.json();
+    assert.equal(commandLog.length, index + 1);
+    const { key, ...command } = commandLog[index];
+    assert.deepEqual(command, { action: "book", date: day, start: time, court: 2, coach: true,
+      coachId: 5, expectedCourtPrice: court, price: total });
+    assert.equal(data.key, key);
+    assert.equal(new Set(commandLog.map(c => c.key)).size, commandLog.length);
+    if (error) {
+      assert.equal(data.error, error);
+      assert.ok(!data.result && !data.receiptPrice && !data.calendar.bookings.length);
+    } else {
+      assert.deepEqual(data.receiptPrice, { currency: "RUB", court, coach: total - court, total });
+      assert.equal(data.calendar.bookings.length, 1);
+      assert.equal(data.calendar.bookings[0].id, data.result.id);
+    }
+  }
+
+  step("player reviews the base price");
+  await player.goto(origin + "/club");
+  await player.locator(calendar).waitFor();
+  assert.equal(player.url(), origin + "/club");
+  await date(player).press("Space");
+  await coach.selectOption("5");
+  await hour(player, "14:00").press("Space");
+  await review(check, ["1200", "800", "2000"]);
+
+  step("first refusal with the same total");
+  const add = rates.locator("form").filter({ has: rates.getByRole("heading", { name: "Новый тариф" }) });
+  await add.locator("[name=court]").selectOption("2");
+  await add.locator("[name=from]").fill(day);
+  await add.locator("[name=through]").fill(day);
+  await add.locator("[name=amount]").fill("1400");
+  await add.locator("[name=coach]").fill("600");
+  await press(add, "Добавить тариф");
+  await focused(status(rates, "Тариф добавлен · версия 8"));
+  await submit(0, "14:00", 120000, 200000, "stale");
+  await focused(status(player, "Изменилась доплата за тренера. Бронь не создана."));
+  await review(next, ["1400", "600", "2000"]);
+
+  step("second refusal while the revised dialog is open");
+  await press(rates.getByRole("listitem").filter({ hasText: "Корт 2 ·" }), "Изменить цену");
+  const edit = rates.getByRole("form", { name: "Изменить цену" });
+  await edit.locator("[name=amount]").fill("1575,50");
+  await edit.locator("[name=coach]").fill("625");
+  await press(edit, "Сохранить цену");
+  await focused(status(rates, "Цена изменена · версия 9"));
+  await submit(1, "14:00", 140000, 200000, "stale");
+  await focused(status(player, "Цена изменилась. Бронь не создана."));
+  await review(next, ["1575,5", "625", "2200,5"]);
+
+  step("administrator closes the court during the last review");
+  await date(desk).press("Space");
+  await press(desk, "Ремонт");
+  await hour(desk, "14:00").press("Space");
+  await press(desk, check);
+  await press(desk.getByRole("dialog"), "Закрыть на ремонт");
+  await focused(status(desk, "Корт закрыт на ремонт"));
+  await submit(2, "14:00", 157550, 220050, "busy");
+  const conflict = status(player, "Это время уже заняли.");
+  await focused(conflict);
+  assert.ok(await button(player, check).isDisabled());
+  assert.equal(await button(player, next).count(), 0);
+  assert.equal(await hour(player, "14:00").count(), 0);
+  assert.ok(await date(player).isChecked());
+  assert.equal(await coach.inputValue(), "5");
+
+  step("replacement hour and exact price receipt");
+  const replacement = hour(player, "15:00");
+  await replacement.press("Space");
+  await focused(replacement);
+  assert.equal(await conflict.count(), 0);
+  await review(check, ["1575,5", "625", "2200,5"]);
+  await submit(3, "15:00", 157550, 220050);
+  await focused(status(player, "Бронь подтверждена"));
+  await player.reload();
+  const booking = player.getByRole("article").filter({ hasText: "15:00–16:00" });
+  await booking.waitFor();
+  assert.match(await booking.innerText(), /2\s?200,5\s?₽/);
+  assert.equal(commandLog.length, 4);
+  console.log("D2 booking conflict: two stale prices, busy court, replacement hour, one priced booking after reload.");
+});
