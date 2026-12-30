@@ -21,7 +21,7 @@ internal enum StandRole
     Unknown, Viewer, Client, Coach, VenueAdmin, Finance, ClubOwner
 }
 
-internal enum StandPermit { None, MoveVenueBooking }
+internal enum StandPermit { None, MoveVenueBooking, ChangeTariff }
 
 internal enum StandAction
 {

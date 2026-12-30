@@ -40,6 +40,33 @@ public sealed class StandRolePolicyTests
     }
 
     [Fact]
+    public void SeparateTariffPermitOnlyCoversTheSelectedVenueAndAction()
+    {
+        foreach (var role in Enum.GetValues<StandRole>())
+        foreach (var scope in new[] { A, A1, A2, B1 })
+        {
+            var ordinary = Grant(role, scope);
+            Assert.False(StandRolePolicy.Allows(Person, ordinary, StandAction.ChangeTariff, new(A1)));
+            var limited = ordinary with { Permit = StandPermit.ChangeTariff };
+            foreach (var action in Enum.GetValues<StandAction>())
+            {
+                var expected = action == StandAction.ChangeTariff &&
+                    (role == StandRole.ClubOwner && scope == A || role == StandRole.VenueAdmin && scope == A1);
+                Assert.Equal(expected, StandRolePolicy.Allows(Person, limited, action, TargetFor(action)));
+            }
+        }
+
+        var editor = Grant(StandRole.ClubOwner, A, StandPermit.ChangeTariff);
+        foreach (var target in new RoleTarget[] { new(A), new(A2), new(B1), new(A1, Other),
+                     new(A1, Evidence: TargetEvidence.Published), new(A1, Destination: A1) })
+            Assert.False(StandRolePolicy.Allows(Person, editor, StandAction.ChangeTariff, target));
+        Assert.False(StandRolePolicy.Allows(Person with { Scope = A }, editor, StandAction.ChangeTariff, new(A1)));
+        Assert.False(StandRolePolicy.Allows(Person with { TenantActive = false }, editor, StandAction.ChangeTariff, new(A1)));
+        Assert.False(StandRolePolicy.Allows(Person, editor with { Active = false }, StandAction.ChangeTariff, new(A1)));
+        Assert.False(StandRolePolicy.Allows(Person, editor with { SubjectId = Other }, StandAction.ChangeTariff, new(A1)));
+    }
+
+    [Fact]
     public void CrossTenantBlocksAllPositiveRolesEvenWithSameLocalVenueAndSubject()
     {
         var cases = new (RoleContext Context, RoleAssignment Assignment, StandAction ValidAction)[]
