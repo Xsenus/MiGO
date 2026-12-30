@@ -551,6 +551,9 @@ def decision_pages(folder, clean, codes, issues):
         head = request(booking, "history")
         require([entry["sequence"] for entry in head["entries"]] == list(range(sequence, sequence - 10, -1))
                 and head["hasEarlier"] == (sequence > 10), "Wrong decision boundary at ten")
+        require(written["resolution"] == head["entries"][0] and request(booking, "inspect") == written
+                and request(booking, "close", stamp=opened["stamp"], decision="corrected") == written,
+                "The card or repeated close no longer shows the newest decision")
         if sequence == 11:
             checkpoint.extend(head["entries"])
         if sequence == 12:
@@ -575,7 +578,7 @@ def decision_pages(folder, clean, codes, issues):
             FROM club.payment_order WHERE tenant=1 AND venue=1 AND customer='guest' AND state='confirmed';
             COMMIT;""")
         run(folder, clean, next_issue)
-    print("Decision history: 10, 11 and 12 real closes, stable continuation, independent seat OK.", flush=True)
+    print("Decision history: 10, 11 and 12 real closes, latest card, replay, stable continuation and seat OK.", flush=True)
 
 
 def dispute_copy(clean, version):

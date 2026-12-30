@@ -106,22 +106,21 @@ internal sealed partial class ClubStore
 
             var slot = ClubRules.SlotTime(cmd.Date, cmd.Start);
             var target = FinanceCursor.Parse($"{cmd.Date}T{cmd.Start}/{cmd.Number}", slot, slot.AddHours(1));
-            if (close)
-            {
-                var label = FormattableString.Invariant($"club:dispute:{site.Tenant}:{site.Venue}:{target.Ref}:{target.Seat}");
-                await using var guard = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", label);
-                await guard.ExecuteNonQueryAsync(ct);
-                await RequireWebAccess(tx, access, ct, edit);
-            }
             if (cmd.Action == "history")
             {
-                var page = await DecisionHistory(c, site, target, cmd.Before, ct);
+                var page = await DecisionHistory(c, site, target, cmd.Before, 11, ct);
                 await CommitWeb(tx, access, ct);
                 return Results.Json(new { run, rights.Revision, entries = page.Take(10), hasEarlier = page.Count > 10 });
             }
 
-            var facts = await ReadDispute(c, site, target, ct);
-            var latest = (await DecisionHistory(c, site, target, null, ct)).FirstOrDefault();
+            // Both SQL functions are VOLATILE. A close must not commit between
+            // reading the current evidence and the decision for that same seat.
+            var label = FormattableString.Invariant($"club:dispute:{site.Tenant}:{site.Venue}:{target.Ref}:{target.Seat}");
+            var recordGate = close ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
+            await using (var guard = Query(c, $"SELECT {recordGate}(hashtextextended($1,0))", label))
+                await guard.ExecuteNonQueryAsync(ct);
+            if (close) await RequireWebAccess(tx, access, ct, edit);
+            var (facts, latest) = await ReadDispute(c, site, target, ct);
             var closed = latest?.Stamp == facts.Stamp;
             if (close)
             {
@@ -141,7 +140,7 @@ internal sealed partial class ClubStore
                         facts.Reason, facts.Flagged, cmd.Decision!, rights.Revision, cmd.Actor,
                         access.Scope.SubjectId, access.Session);
                     await insert.ExecuteNonQueryAsync(ct);
-                    latest = (await DecisionHistory(c, site, target, null, ct)).FirstOrDefault();
+                    latest = (await DecisionHistory(c, site, target, null, 1, ct)).SingleOrDefault();
                     if (latest?.Stamp != facts.Stamp || !latest.Own || latest.Decision != cmd.Decision)
                         throw new ClubFailure("changed");
                     closed = true;
@@ -217,29 +216,38 @@ internal sealed partial class ClubStore
         }
     }
 
-    private static async Task<ResolutionFacts> ReadDispute(NpgsqlConnection c, ClubSite site, FinanceCursor target,
-        CancellationToken ct)
+    private static async Task<(ResolutionFacts Facts, ResolutionEntry? Latest)> ReadDispute(
+        NpgsqlConnection c, ClubSite site, FinanceCursor target, CancellationToken ct)
     {
-        await using var q = Query(c, "SELECT * FROM club.dispute_snapshot($1,$2,$3,$4,$5)",
-            site.Tenant, site.Venue, target.Slot.UtcDateTime, target.Ref, target.Seat);
+        await using var q = Query(c, """
+            SELECT s.reason,s.flagged,s.stamp,h.*
+            FROM club.dispute_snapshot($1,$2,$3,$4,$5) s
+            LEFT JOIN (
+                SELECT * FROM club.dispute_log($1,$2,$4,$5,$6) ORDER BY sequence DESC LIMIT 1
+            ) h ON true
+            """, site.Tenant, site.Venue, target.Slot.UtcDateTime, target.Ref, target.Seat, long.MaxValue);
         await using var r = await q.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw new ClubFailure("changed");
         var facts = new ResolutionFacts(r.GetString(0), r.GetInt64(1), Convert.ToHexStringLower(r.GetFieldValue<byte[]>(2)));
+        var latest = r.IsDBNull(3) ? null : ReadResolution(r, 3);
         if (await r.ReadAsync(ct)) throw new ClubFailure("changed");
-        return facts;
+        return (facts, latest);
     }
 
+    private static ResolutionEntry ReadResolution(NpgsqlDataReader r, int offset) =>
+        new(r.GetInt32(offset), ClubRules.Local(new DateTimeOffset(r.GetDateTime(offset + 1))),
+            Convert.ToHexStringLower(r.GetFieldValue<byte[]>(offset + 2)), r.GetString(offset + 3),
+            r.GetInt64(offset + 4), r.GetString(offset + 5), r.GetInt32(offset + 6), r.GetString(offset + 7),
+            r.GetBoolean(offset + 8), ClubRules.Local(new DateTimeOffset(r.GetDateTime(offset + 9))));
+
     private static async Task<List<ResolutionEntry>> DecisionHistory(NpgsqlConnection c, ClubSite site,
-        FinanceCursor target, int? before, CancellationToken ct)
+        FinanceCursor target, int? before, int limit, CancellationToken ct)
     {
-        var entries = new List<ResolutionEntry>(11);
-        await using var q = Query(c, "SELECT * FROM club.dispute_log($1,$2,$3,$4,$5) ORDER BY sequence DESC",
-            site.Tenant, site.Venue, target.Ref, target.Seat, (long?)before ?? long.MaxValue);
+        var entries = new List<ResolutionEntry>(limit);
+        await using var q = Query(c, "SELECT * FROM club.dispute_log($1,$2,$3,$4,$5) ORDER BY sequence DESC LIMIT $6",
+            site.Tenant, site.Venue, target.Ref, target.Seat, (long?)before ?? long.MaxValue, limit);
         await using var r = await q.ExecuteReaderAsync(ct);
-        while (await r.ReadAsync(ct))
-            entries.Add(new(r.GetInt32(0), ClubRules.Local(new DateTimeOffset(r.GetDateTime(1))),
-                Convert.ToHexStringLower(r.GetFieldValue<byte[]>(2)), r.GetString(3), r.GetInt64(4), r.GetString(5),
-                r.GetInt32(6), r.GetString(7), r.GetBoolean(8), ClubRules.Local(new DateTimeOffset(r.GetDateTime(9)))));
+        while (await r.ReadAsync(ct)) entries.Add(ReadResolution(r, 0));
         return entries;
     }
 }
