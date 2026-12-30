@@ -182,6 +182,24 @@ def check(folder, clean):
                 "Cash review double counted a disputed document")
         require([r["start"] for r in page["rows"] if r["matched"] and r["cash"]["flagged"]] == ["11:00", "14:00"],
                 "Matched payments hid cash disputes")
+        options = post("/staff/dispute", dict(action="options", actor="owner"), owner)
+        post("/staff/dispute", dict(action="inspect", actor="owner", run=options["run"],
+                                     revision=options["revision"], date=other, start=unpaid["start"],
+                                     number=unpaid["number"]), owner, 409)
+        for row in page["rows"]:
+            lookup = dict(action="inspect", actor="owner", run=options["run"], revision=options["revision"],
+                          date=row["date"], start=row["start"], number=row["number"])
+            if row["start"] == "10:00":
+                require(not row["matched"] and post("/staff/dispute", lookup, owner)["flagged"] == 0,
+                        "Partial refund must stay separate from cash disputes")
+                continue
+            case = post("/staff/dispute", lookup, owner)
+            require(case["reason"] == "receipt" and case["flagged"] == 1 and not case["closed"],
+                    "Cash issue without payment discrepancy inaccessible")
+            closed = post("/staff/dispute", dict(lookup, action="close", decision="reconciled",
+                                                 stamp=case["stamp"]), owner)
+            require(closed["closed"] and closed["resolution"]["sequence"] == 1, "Cash decision missing")
+        require(post("/report", batch, finance) == page, "Decisions modified the receipt report")
         week = post("/report", dict(batch, date=None), peer)
         require(len(week["rows"]) == 4 and len(page["rows"]) == 3 and week["total"] == page["total"],
                 "Unpaid record changed totals")

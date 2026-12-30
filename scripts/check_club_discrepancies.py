@@ -2,6 +2,7 @@
 import argparse
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -254,6 +255,7 @@ def issue_pages(folder, clean):
     issue_page_scope(folder, clean)
     codes = credentials(folder.with_suffix(".txt"))
     queries = {}
+    sealed = {}
 
     def first(port, key):
         post, login = staff_client(Club(port, key), codes)
@@ -271,6 +273,7 @@ def issue_pages(folder, clean):
             queries[row["start"]] = query
         require(len(queries) == 4, "Missing journal fixture")
         booking = queries["11:00"]
+        sealed.update(check_decisions(post, login, queries, finance))
         for denied in (None, login(0), login(2), (finance[0], login(7)[1])):
             post("/report", booking, denied, 403)
         post("/report", dict(booking, actor="owner", discrepanciesOnly=False), login(0), 403)
@@ -284,12 +287,31 @@ def issue_pages(folder, clean):
     before = evidence(folder, clean, EXTRA)
     run(folder, clean, first)
     require(before == evidence(folder, clean, EXTRA), "First issue page changed evidence")
+    decision_scope(folder, clean)
     offline(folder, clean, HISTORY)
     markers = {}
 
     def read_more(port, key):
         post, login = staff_client(Club(port, key), codes)
         finance, peer = login(6), login(7)
+        owner = login(0)
+        options = post("/staff/dispute", dict(actor="owner", action="options"), owner)
+        require(options["revision"] == 2 and not options["finance"], "Permission changed on restart")
+        for previous in sealed.values():
+            inspect = dict(previous, action="inspect", run=options["run"], revision=2, actor="owner")
+            del inspect["decision"], inspect["stamp"]
+            updated = post("/staff/dispute", inspect, owner)
+            require(not updated["closed"] and updated["stamp"] != previous["stamp"], "New evidence stayed closed")
+            post("/staff/dispute", dict(inspect, action="close", decision="reconciled", stamp=previous["stamp"]),
+                 owner, 409)
+            closed = post("/staff/dispute", dict(inspect, action="close", decision="corrected",
+                                                  stamp=updated["stamp"]), owner)
+            require(closed["resolution"]["sequence"] == 2, "Earlier decision overwritten")
+            log = post("/staff/dispute", dict(inspect, action="history"), owner)
+            require([e["sequence"] for e in log["entries"]] == [2, 1] and not log["hasEarlier"],
+                    "Lost an earlier decision")
+            earlier = post("/staff/dispute", dict(inspect, action="history", before=2), owner)
+            require(earlier["entries"] == log["entries"][1:], "Decision history cursor")
         for hour in ("11:00", "14:00"):
             query = queries[hour]
             head = post("/report", query, finance)
@@ -345,6 +367,91 @@ def issue_pages(folder, clean):
     DROP FUNCTION club.order_issue_page(int,int,text,uuid,uuid,timestamptz,bytea);""")
     verify_issue_copy(folder, clean, 5, codes, newer=True)
     print("Issue pages: booking and seat, 11th event, tied boundaries, restart, new event and D2 revocation OK.")
+
+
+def decision_scope(folder, clean):
+    # The web role can only append through the current authorization and
+    # checked evidence. A bare role or a neighboring context must see no log.
+    sql = """BEGIN;
+        SELECT count(*) AS seals FROM club.dispute_decision;
+        SELECT count(*) AS settings FROM club.dispute_policy;
+        SELECT set_config('probe.ref', entry_ref::text,true),set_config('probe.slot', slot::text,true)
+        FROM club.dispute_decision WHERE tenant=1 AND venue=1 AND seat=0;
+        SET LOCAL ROLE club_runtime;
+        SELECT bool_and(NOT has_any_column_privilege(current_user,t,'SELECT,UPDATE')
+            AND NOT has_table_privilege(current_user,t,'DELETE,TRUNCATE')) AS immutable
+        FROM (VALUES ('club.dispute_policy'),('club.dispute_decision')) tab(t);
+        SELECT has_function_privilege(current_user,
+            'club.dispute_evidence(int,int,text,uuid,uuid)','EXECUTE') AS raw_evidence;
+    """
+    for actor, tenant, venue in (("owner",1,1), ("finance",1,1), ("admin",1,1), ("owner",1,2), ("owner",2,1)):
+        sql += f"""SET LOCAL club.tenant='{tenant}'; SET LOCAL club.venue='{venue}'; SET LOCAL club.actor='{actor}';
+        SELECT (SELECT count(*) FROM club.dispute_rights(1,1)) +
+               (SELECT count(*) FROM club.dispute_snapshot(1,1,current_setting('probe.slot')::timestamptz,
+                   current_setting('probe.ref')::bigint,0)) +
+               (SELECT count(*) FROM club.dispute_log(1,1,current_setting('probe.ref')::bigint,0,3)) AS disclosed;
+        """
+    result = offline(folder, clean, (sql + "ROLLBACK;").encode())
+    require(b'seals = "2"' in result and b'settings = "2"' in result and b'immutable = "t"' in result
+            and b'raw_evidence = "f"' in result and result.count(b'disclosed = "0"') == 5,
+            "Decision records or private data exposed")
+
+
+def check_decisions(post, login, queries, finance):
+    path = "/staff/dispute"
+    owner, peer = login(0), login(7)
+    options = dict(actor="owner", action="options")
+    initial = post(path, options, owner)
+    require(initial == dict(run=initial["run"], revision=0, finance=False, permitted=True), "Unsafe default")
+    disabled = post(path, dict(options, actor="finance"), finance)
+    require(disabled == dict(initial, permitted=False), "Finance may close by default")
+    post(path, dict(options, actor="admin"), login(2), 403)
+    post(path, options, finance, 403)
+    post(path, options, None, 403)
+    post(path, dict(options, tenant=2), owner, 400)
+    save = dict(actor="owner", action="save", run=initial["run"], revision=0, finance=True)
+    post(path, dict(save, actor="finance"), finance, 403)
+
+    def target(hour, actor, rev):
+        row = queries[hour]
+        return dict(actor=actor, action="inspect", run=initial["run"], revision=rev,
+                    number=row["issueNumber"], date=row["date"], start=hour)
+
+    post(path, target("14:00", "finance", 0), finance, 403)
+    booking = target("11:00", "owner", 0)
+    review = post(path, booking, owner)
+    require(not review["closed"] and review["reason"] == "payment_evidence" and
+            re.fullmatch("[0-9a-f]{64}", review["stamp"]), "Expected open booking")
+    close = dict(booking, action="close", stamp=review["stamp"], decision="reconciled")
+    post(path, dict(close, decision="other"), owner, 400)
+    post(path, dict(close, stamp="0"*64), owner, 409)
+    first = post(path, close, owner)
+    require(first["closed"] and first["resolution"]["own"] and first == post(path, close, owner),
+            "Lost response duplicated decision")
+    post(path, dict(close, decision="duplicate"), owner, 409)
+    require(post(path, save, owner) == dict(initial, revision=1, finance=True), "Enable finance failed")
+    post(path, save, owner, 409)
+    post(path, target("14:00", "finance", 0), finance, 409)
+    entry = target("14:00", "finance", 1)
+    seat = post(path, entry, finance)
+    require(not seat["closed"] and seat["stamp"] != review["stamp"], "Seat confused with booking")
+    commit = dict(entry, action="close", stamp=seat["stamp"], decision="duplicate")
+    post(path, dict(commit, stamp=review["stamp"]), finance, 409)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda user: post(path, commit, user, (200, 409)), (peer, finance)))
+    require(sum(bool(x.get("closed")) for x in outcomes) == 1 and {"error": "stale"} in outcomes,
+            "Concurrent close did not select exactly one reviewer")
+    require(post(path, dict(save, finance=False, revision=1), owner) == dict(initial, revision=2),
+            "Finance revocation failed")
+    for identity in (peer, finance):
+        post(path, commit, identity, 403)
+        post(path, dict(entry, action="history", revision=2), identity, 403)
+    current = post(path, target("14:00", "owner", 2), owner)
+    event = current["resolution"]
+    require(event["actor"] == "finance" and not event["own"] and event["sequence"] == 1 and
+            set(event) == {"sequence", "slot", "reason", "flagged", "decision", "rule", "actor", "own", "recorded"},
+            "Wrong author or private evidence")
+    return {"11:00": close, "14:00": commit}
 
 
 def verify_issue_copy(source, clean, version, codes, *, newer=False):
