@@ -228,6 +228,28 @@ function GamePages({ data, move, bottom = false }: { data: Board; move: (from: s
   </nav>;
 }
 
+function usePlayFocus(busy: boolean, notice: string, error: string) {
+  const focus = useRef<HTMLDivElement>(null);
+  const refresh = useRef<HTMLButtonElement>(null);
+  const restore = useRef<HTMLElement | null>(null);
+
+  // Focus the restored notice before the first keyboard action can target a link.
+  useLayoutEffect(() => {
+    if (busy) return;
+    if (notice || error) {
+      // WebKit can leave the viewport at the old card or dialog opener.
+      focus.current?.focus({ preventScroll: true });
+      focus.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    } else if (document.activeElement === document.body && restore.current) {
+      // The retry button disappears on success. Keep the next action reachable.
+      if (restore.current.isConnected) restore.current.focus();
+      else refresh.current?.focus();
+    }
+    restore.current = null;
+  }, [busy, notice, error]);
+  return { focus, refresh, restore };
+}
+
 export default function Play({ courts = false }: { courts?: boolean }) {
   const staff = useStaff();
   const pendingName = (courts ? "migo.wait.pending" : "migo.play.pending") + (staff?.view ?? "");
@@ -241,10 +263,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const [notice, setNotice] = useState("");
   const [volatile, setVolatile] = useState(false);
   const seq = useRef(0);
-  const focus = useRef<HTMLDivElement>(null);
-  const refresh = useRef<HTMLButtonElement>(null);
+  const { focus, refresh, restore } = usePlayFocus(busy, notice, error);
   const writing = useRef(false);
-  const restore = useRef<HTMLElement | null>(null);
   const [missing, setMissing] = useState(false);
   const [failedMove, setFailedMove] = useState<string>();
   const keepPage = volatile && !!pending;
@@ -442,21 +462,6 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     openProfile(recipient);
     return () => { seq.current++; };
   }, []);
-
-  // Focus the restored notice before the first keyboard action can target a link.
-  useLayoutEffect(() => {
-    if (busy) return;
-    if (notice || error) {
-      // WebKit can leave the viewport at the old card or dialog opener.
-      focus.current?.focus({ preventScroll: true });
-      focus.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
-    } else if (document.activeElement === document.body && restore.current) {
-      // The retry button disappears on success. Keep the next action reachable.
-      if (restore.current.isConnected) restore.current.focus();
-      else refresh.current?.focus();
-    }
-    restore.current = null;
-  }, [busy, notice, error]);
 
   function apply(choice: Choice) {
     if (busy || !data || pending) return;
