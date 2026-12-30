@@ -39,6 +39,7 @@ type Notice = {
   error?: boolean;
   id?: string;
   shifted?: boolean;
+  slotConflict?: boolean;
   previousPrice?: number;
   previousCourtPrice?: number;
   receiptVersion?: number;
@@ -62,17 +63,17 @@ export function selected(calendar: Calendar, draft: Draft) {
 }
 
 // A stale command can refer to a different choice after a receipt lookup.
-// Compare only the same lesson, using the amounts reviewed for this exact command.
+function matchesChoice(command: Command, draft: Draft) {
+  return !draft.repair && command.action === (draft.move ? "move" : "book") &&
+    command.id === draft.move?.id && command.version === draft.move?.version &&
+    command.date === draft.date && command.start === draft.start && command.court === draft.court &&
+    command.coach === draft.coach && command.coachId === draft.coachId &&
+    (command.customer == null || command.customer === draft.customer);
+}
+
 function changedPrice(updated: Calendar, draft: Draft, previous?: Calendar, command?: Command) {
   const slot = selected(updated, draft);
-  if (!slot || slot.elapsed || draft.repair) return;
-  if (command) {
-    if (command.action !== (draft.move ? "move" : "book") ||
-        command.id !== draft.move?.id || command.version !== draft.move?.version ||
-        command.date !== slot.date || command.start !== slot.start || command.court !== slot.court ||
-        command.coach !== draft.coach || command.coachId !== draft.coachId ||
-        (command.customer != null && command.customer !== draft.customer)) return;
-  }
+  if (!slot || slot.elapsed || draft.repair || (command && !matchesChoice(command, draft))) return;
   const old = previous && selected(previous, draft);
   const before = command ? command.price : old && amount(old, draft);
   if (before == null || !Number.isSafeInteger(before) || before < 0) return;
@@ -165,7 +166,7 @@ function reconcile(calendar: Calendar, draft: Draft) {
       warning: "Тренер больше недоступен. Выберите время заново." };
   }
   if (draft.start && !selected(calendar, draft)) {
-    return { draft: { ...draft, date, start: undefined }, warning: problems.busy };
+    return { draft: { ...draft, date, start: undefined }, warning: problems.busy, slotConflict: true };
   }
   return { draft: { ...draft, date } };
 }
@@ -204,12 +205,16 @@ export function useCalendar() {
     restoreFocus.current = null;
   }, [busy, notice, pending, actor]);
 
-  function change(next: Draft, role = actor) {
+  function saveDraft(next: Draft, role: Actor) {
     setDraft(next);
-    if (notice?.shifted || notice?.previousPrice != null) {
-      setNotice(current => current?.shifted || current?.previousPrice != null ? undefined : current);
-    }
     if (!save(role, role === "coach" ? { date: next.date } : next)) setVolatile(true);
+  }
+
+  function change(next: Draft) {
+    saveDraft(next, actor);
+    // Only the user's new choice resolves a slot conflict. Keep receipts and other warnings.
+    setNotice(current => current?.shifted || current?.previousPrice != null ||
+      (current?.slotConflict && next.start) ? undefined : current);
   }
 
   async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false) {
@@ -247,7 +252,7 @@ export function useCalendar() {
       }
       if (lookup && !error && !result) {
         setMissing(true);
-        change(reconcile(updated!, choice).draft, role);
+        saveDraft(reconcile(updated!, choice).draft, role);
         return;
       }
       if (command) {
@@ -275,7 +280,7 @@ export function useCalendar() {
           command?.action === "attend" ? "Посещение не отмечено." : undefined
         );
         setNotice(row && conflict ? { text: "Данные изменились. " + conflict, error: true, id: row.id }
-          : { text: problems[error], error: true });
+          : { text: problems[error], error: true, slotConflict: error === "busy" });
         if (error === "busy") next = { ...choice, start: undefined };
         if (error === "reset") next = initial;
       }
@@ -284,11 +289,14 @@ export function useCalendar() {
         if (shifted || (!next.date && (role === "admin" || role === "coach"))) {
           next = { ...next, date: updated.days[0] };
         }
-        const { draft: checked, warning } = reconcile(updated, next);
-        change(checked, role);
-        if (warning && !result && !error) {
+        const { draft: checked, warning, slotConflict } = reconcile(updated, next);
+        saveDraft(checked, role);
+        // The server can reject a price before checking occupancy. If the refreshed
+        // calendar also lost this exact slot, the next action is to choose a new one.
+        const lostSlot = error === "stale" && slotConflict && command && matchesChoice(command, next);
+        if (warning && !result && (!error || lostSlot)) {
           const id = !checked.move ? changedBooking(role, updated, next.move)?.id : undefined;
-          setNotice({ text: warning, error: true, id });
+          setNotice({ text: warning, error: true, id, slotConflict });
         } else if (shifted && !result && !error) {
           setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
         } else if (!warning && role !== "coach" &&

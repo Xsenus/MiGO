@@ -1,7 +1,7 @@
 // Local browser fixture. Calendar reads and booking attempts stay on this page.
 import assert from "node:assert/strict";
 
-export const requiredStates = ["same-total", "repriced", "occupied", "reselected", "confirmed", "retry"];
+export const requiredStates = ["same-total", "repriced", "occupied", "reselected", "lost", "confirmed", "retry"];
 const scenarios = new WeakMap();
 const days = ["2028-02-28", "2028-02-29", "2028-03-01"];
 const run = "58b70e95-7c09-486e-b8bb-5f24bec78b2f";
@@ -11,8 +11,9 @@ const prices = [[160000, 210000], [170000, 210000], [187654, 230864]];
 function calendar(state) {
   const [price, coachedPrice] = prices[Math.min(state.writes.length, 2)];
   const slots = days.flatMap(date => ["14:00", "15:00"].flatMap(start => [1, 2, 3].map(court => {
-    const available = date !== days[1] || court !== 1 ||
-      (start === "14:00" ? state.writes.length < 3 : !state.booking);
+    const available = date !== days[1] || (court === 1
+      ? state.writes.length < (start === "14:00" ? 3 : 4)
+      : !(court === 2 && start === "15:00" && state.booking));
     return { date, start, court, price, coachedPrice, available, withCoach: available, elapsed: false,
       availableCoaches: available ? [5] : [] };
   })));
@@ -36,14 +37,14 @@ export async function prepare(page) {
       }
     } else {
       state.writes.push(command);
-      if (state.writes.length <= 3) {
-        const error = state.writes.length < 3 ? "stale" : "busy";
+      if (state.writes.length <= 4) {
+        const error = state.writes.length === 3 ? "busy" : "stale";
         return route.fulfill({ status: 409, json: { ...reply, calendar: calendar(state), error } });
       }
-      if (state.writes.length !== 4) return route.abort();
+      if (state.writes.length !== 5) return route.abort();
       reply.result = { id: "c35aaa82-5d78-4d15-b866-822d68d02e46", number: "MG-0071", version: 1 };
       reply.receiptPrice = { currency: "RUB", court: 187654, coach: 43210, total: 230864 };
-      state.booking = { ...reply.result, date: days[1], court: 1, start: "15:00", player: "Саша",
+      state.booking = { ...reply.result, date: days[1], court: 2, start: "15:00", player: "Саша",
         coach: true, coachId: 5, price: 230864, status: "confirmed", payment: "unpaid", game: false,
         canAttend: false, canChange: true, fullRefund: true };
     }
@@ -65,7 +66,7 @@ export async function inspectStates(page, capture) {
     await node.waitFor();
     await page.waitForFunction(element => document.activeElement === element, await node.elementHandle());
   }
-  async function submit(label, index, time) {
+  async function submit(label, index, time, courtId = 1) {
     await button(label).press("Enter");
     const dialog = page.getByRole("dialog");
     await dialog.waitFor();
@@ -77,10 +78,10 @@ export async function inspectStates(page, capture) {
     ][Math.min(index, 2)]);
     const response = page.waitForResponse(r => r.url() === new URL("/club/gateway", page.url()).href);
     await button("Забронировать корт").press("Enter");
-    assert.equal((await response).status(), index < 3 ? 409 : 200);
+    assert.equal((await response).status(), index < 4 ? 409 : 200);
     const { key, ...sent } = state.writes[index];
     assert.ok(key && state.writes.every((w, i) => i === index || w.key !== key));
-    assert.deepEqual(sent, { action: "book", date: days[1], start: time, court: 1, coach: true, coachId: 5,
+    assert.deepEqual(sent, { action: "book", date: days[1], start: time, court: courtId, coach: true, coachId: 5,
       expectedCourtPrice: court, price: total });
   }
 
@@ -113,6 +114,15 @@ export async function inspectStates(page, capture) {
   assert.equal(await busy.count(), 0, "The old conflict still labels the newly selected free hour as occupied");
   await capture("reselected");
   await submit(check, 3, "15:00");
+  // The tariff check can return stale before the availability check for the same slot.
+  await focused(busy);
+  assert.ok(await button(check).isDisabled());
+  assert.equal(await button(review).count(), 0);
+  assert.equal(await at("15:00").count(), 0);
+  await capture("lost");
+  await page.locator('input[name=slot][value="15:00-2"]').press("Space");
+  assert.equal(await busy.count(), 0);
+  await submit(check, 4, "15:00", 2);
   await focused(status("Бронь подтверждена"));
   const record = page.getByRole("article").filter({ hasText: "MG-0071" });
   await record.waitFor();
@@ -128,5 +138,5 @@ export async function inspectStates(page, capture) {
   await focused(date);
   assert.equal(state.reads, reads + 1);
   assert.equal(await record.count(), 1);
-  assert.equal(state.writes.length, 4);
+  assert.equal(state.writes.length, 5);
 }
