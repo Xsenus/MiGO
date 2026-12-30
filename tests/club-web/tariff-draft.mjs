@@ -1,8 +1,8 @@
-// Isolated LocalClub browser test. All requests are intercepted, including the final save.
+// Isolated LocalClub browser test. All data requests and both writes are intercepted.
 import assert from "node:assert/strict";
 
 export const requiredStates = ["draft","waiting","refreshed","failed","conflict","reviewed","saved",
-  "read-only","restored","restart"];
+  "added","read-only","restored","restart"];
 const sessions = new WeakMap();
 const runA = "10000000-0000-0000-0000-000000000001";
 const runB = "10000000-0000-0000-0000-000000000002";
@@ -105,7 +105,8 @@ export async function inspectStates(page,capture) {
   const newer={...rate,band:{...rate.band,from:"2044-02-02",price:170000,coach:40000}};
   Object.assign(state.plan,{revision:4,rules:[neighbor,newer]});
   await retry.press("Enter");
-  await row.getByText(/1\s?700\s?₽\/ч/).waitFor();
+  await row.locator("strong").filter({hasText:/1\s?700\s?₽\/ч/}).waitFor();
+  assert.match(await edit.innerText(),/Тариф с 2\s+фев.*2044.*1\s?700\s?₽\/ч.*400\s?₽/);
   await checkDraft();
   assert.ok(await field(edit,"amount").isDisabled());
   assert.equal(await button("Сохранить цену").count(),0);
@@ -136,6 +137,22 @@ export async function inspectStates(page,capture) {
 
   await open();
   await field(edit,"amount").fill("8888");
+  const addedBand={...rate.band,court:2,from:draft.from,through:draft.through,days:[1,2,4,5,6,7],
+    price:123456,coach:78900};
+  const added={id:"20000000-0000-0000-0000-000000000003",band:addedBand};
+  state.accept=true;
+  Object.assign(state.plan,{revision:6,rules:[...state.plan.rules,added]});
+  await button("Добавить тариф").press("Enter");
+  await status.getByText("Тариф добавлен · версия 6").waitFor();
+  state.accept=false;
+  assert.equal(state.writes.length,2);
+  const {key:addKey,...addCommand}=state.writes[1];
+  assert.ok(addKey && addKey!==key);
+  assert.deepEqual(addCommand,{action:"add",actor:"admin",run:runA,revision:5,band:addedBand});
+  await check(edit,{since:change.since,amount:"8888",coach:"432.1"});
+  await check(add,{court:"0",amount:"1300",coach:"600"});
+  await capture("added");
+
   await load({canEdit:false});
   await main.getByText(/Доступен только просмотр/).waitFor();
   assert.match(await status.innerText(),/Право на изменение тарифов отозвано/);
@@ -156,6 +173,6 @@ export async function inspectStates(page,capture) {
   assert.equal(await button("Подтвердить завершение").count(),0);
   assert.equal(await field(add,"amount").inputValue(),"1400");
   assert.deepEqual(state.reads,Array(7).fill(read));
-  assert.equal(state.writes.length,1);
+  assert.equal(state.writes.length,2);
   await capture("restart");
 }

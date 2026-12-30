@@ -3,7 +3,7 @@
 import { StaffHeader, useStaff } from "../staff/access";
 import { clubFetch } from "../contract";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Wordmark } from "../club-art";
 import { price } from "../club-schedule";
 import c from "../club.module.css";
@@ -147,6 +147,17 @@ function afterRefresh(previous: Plan | undefined, next: Plan, panel?: Panel): {p
   return {panel,note:normal};
 }
 
+function afterSave(previous: Plan | undefined, next: Plan, panel: Panel | undefined, action: Write["action"], saved: number) {
+  const text = { policy:"Настройки сохранены",add:"Тариф добавлен",reprice:"Цена изменена",stop:"Тариф завершён" }[action]
+    + " · версия " + saved;
+  // Only the form that submitted its draft can consume it.
+  if (panel?.kind==="edit" && (action==="add" || action==="policy")) {
+    const fresh = afterRefresh(previous,next,panel);
+    return {panel:fresh.panel,note:fresh.note.error ? {...fresh.note,text:text+". "+fresh.note.text} : {text}};
+  }
+  return {panel:undefined,note:{text}};
+}
+
 function Rates({ plan, busy, save, panel, show }: {
   plan: Plan; busy: boolean; save: (write: Write) => void;
   panel?: Panel; show: (panel?: Panel) => void;
@@ -194,7 +205,8 @@ function Rates({ plan, busy, save, panel, show }: {
           </fieldset>
           {edit.review ? <div className={c.warning}>
             <strong>Черновик не сохранён</strong>
-            <p>Сравните свои значения с текущим тарифом выше. Проверьте дату начала и обе суммы.</p>
+            <p>Тариф с {when(b.from)} — {price(b.price)}/ч. Доплата за тренера — {price(b.coach)}.
+              Проверьте дату начала и обе суммы.</p>
             <button id="review-rate" type="button" disabled={busy} onClick={()=>{
               show({...edit,review:false});
               requestAnimationFrame(()=>since.current?.focus());
@@ -213,6 +225,22 @@ function Rates({ plan, busy, save, panel, show }: {
         </div>}
       </li>)}</ul>}
   </section>;
+}
+
+function Feedback({busy,loaded,note,repeat}:{
+  busy:boolean; loaded:boolean; note?:Note; repeat:(request?:Request)=>void;
+}) {
+  if (busy) return <p>{loaded ? "Проверяем тарифы…" : "Загружаем тарифы…"}</p>;
+  if (!note) return null;
+  return <div className={note.error ? c.warning : s.success}>
+    {note.text}
+    {note.review && <button type="button" onClick={()=>document.getElementById("review-rate")?.focus()}>
+      К черновику
+    </button>}
+    {(note.retry || note.refresh) && <button type="button" onClick={()=>repeat(note.retry)}>
+      {note.retry ? "Повторить" : "Обновить тарифы"}
+    </button>}
+  </div>;
 }
 
 export default function Tariffs() {
@@ -267,10 +295,10 @@ export default function Tariffs() {
       }
       setPlan(value);
       if (request.action!=="read") {
-        setPanel(undefined);
+        const fresh = afterSave(plan,value,panel,request.action,value.saved);
+        setPanel(fresh.panel);
         if (request.action==="add") setAdded(n=>n+1);
-        const text = { policy:"Настройки сохранены",add:"Тариф добавлен",reprice:"Цена изменена",stop:"Тариф завершён" }[request.action];
-        notify({ text:text+" · версия "+value.saved });
+        notify(fresh.note);
       }
     } catch {
       if (sequence.current===id && !signal?.aborted) notify({ error:true,retry:request,
@@ -281,9 +309,12 @@ export default function Tariffs() {
     }
   }
 
+  const initialRead = useEffectEvent((role:Actor, signal:AbortSignal)=>{
+    void send({ action:"read",actor:role },signal);
+  });
   useEffect(()=>{
     const controller = new AbortController();
-    void send({ action:"read",actor },controller.signal);
+    initialRead(actor,controller.signal);
     return ()=>controller.abort();
   },[actor]);
 
@@ -317,16 +348,8 @@ export default function Tariffs() {
         </button>
       </div>
       <div className={s.feedback} ref={message} tabIndex={-1} role="status" aria-atomic="true">
-        {busy && <p>{plan ? "Проверяем тарифы…" : "Загружаем тарифы…"}</p>}
-        {note && <div className={note.error ? c.warning : s.success}>
-          {note.text}
-          {note.review && <button type="button" onClick={()=>document.getElementById("review-rate")?.focus()}>
-            К черновику
-          </button>}
-          {(note.retry || note.refresh) && <button type="button" onClick={()=>void send(note.retry ?? {action:"read",actor})}>
-            {note.retry ? "Повторить" : "Обновить тарифы"}
-          </button>}
-        </div>}
+        <Feedback loaded={!!plan} busy={busy} note={note}
+          repeat={request=>void send(request ?? {action:"read",actor})}/>
       </div>
       {plan && <div key={plan.run} className={s.grid} data-rates-ready="">
         <section className={s.base} aria-labelledby="base">
