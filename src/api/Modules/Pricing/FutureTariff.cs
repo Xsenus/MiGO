@@ -13,17 +13,13 @@ internal sealed class FutureTariff
     internal TariffPublication After { get; }
     internal HourlyRate Replacement { get; }
     internal DateTimeOffset PreparedAt { get; }
-    private readonly TimeProvider clock;
+    internal TimeProvider Clock { get; }
 
     private FutureTariff(TariffPublication before, TariffPublication after, HourlyRate replacement,
         DateTimeOffset preparedAt, TimeProvider clock) =>
-        (Before, After, Replacement, PreparedAt, this.clock) = (before, after, replacement, preparedAt, clock);
+        (Before, After, Replacement, PreparedAt, Clock) = (before, after, replacement, preparedAt, clock);
 
-    internal bool StillFuture()
-    {
-        var now = clock.GetUtcNow();
-        return now >= PreparedAt && now < Replacement.Window.Start;
-    }
+    internal bool StillFuture(DateTimeOffset now) => now >= PreparedAt && now < Replacement.Window.Start;
 
     internal static FutureTariff? Prepare(TariffPublication before, RateChange request, TimeProvider clock)
     {

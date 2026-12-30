@@ -1,0 +1,113 @@
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Operations;
+using MiGO.Api.Modules.Schedule;
+
+namespace MiGO.Api.Modules.Pricing;
+
+// Trusted server inputs for one plan, never the body of a staff request.
+internal sealed record VenueTariffAccess(TariffScope Scope, long Revision, TimeZoneInfo Zone,
+    bool TenantActive, RoleAssignment[] Editors, bool AdminEdit = false, bool SameDay = false);
+
+internal readonly record struct TariffOperator(StandSessionSelection Session, StandRole Role);
+
+// One shared editor for the plan. A new roster, policy or zone invalidates every pending draft.
+internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, StandIdentityBoundary sessions,
+    StandAuditJournal audit)
+{
+    private readonly Lock gate = new();
+    private VenueTariffAccess? current;
+
+    internal bool TryRefresh(VenueTariffAccess access)
+    {
+        if (!scope.Valid || access.Scope != scope || access.Revision < 1 ||
+            access.Zone is null || access.Editors is null)
+            return false;
+        var snapshot = access with { Editors = [.. access.Editors] };
+        lock (gate)
+        {
+            if (current is not null && snapshot.Revision <= current.Revision)
+                return false;
+            current = snapshot;
+            return true;
+        }
+    }
+
+    private bool Allows(VenueTariffAccess policy, TariffOperator staff)
+    {
+        var subject = staff.Session.Scope;
+        if (subject.TenantId != scope.TenantId || !policy.TenantActive ||
+            staff.Role == StandRole.VenueAdmin && !policy.AdminEdit)
+            return false;
+        var selected = new RoleScope(scope.TenantId, RoleScopeKind.Venue, scope.VenueId);
+        var context = new RoleContext(selected, subject.AccountId, policy.TenantActive);
+        return policy.Editors.Any(grant => grant.Role == staff.Role &&
+            StandRolePolicy.Allows(context, grant, StandAction.ChangeTariff, new(selected)));
+    }
+
+    // Validate both wall readings, including the occurrence of a repeated hour.
+    // The local date test is separate from the strict future-instant test in FutureTariff.
+    private static bool ValidDates(VenueTariffAccess policy, ScheduleWindow selected, DateTimeOffset now)
+    {
+        var zone = policy.Zone;
+        if (zone.GetUtcOffset(selected.Start) != selected.Start.Offset ||
+            zone.GetUtcOffset(selected.End) != selected.End.Offset)
+            return false;
+        try
+        {
+            var today = now.ToOffset(zone.GetUtcOffset(now)).Date;
+            return selected.Start.Date > today || policy.SameDay && selected.Start.Date == today;
+        }
+        catch (ArgumentOutOfRangeException) { return false; }
+    }
+
+    internal Draft? Preview(TariffOperator staff, RateChange request)
+    {
+        VenueTariffAccess? policy;
+        lock (gate) policy = current;
+        if (policy is null || request.Scope != scope || !Allows(policy, staff) ||
+            !sessions.IsSessionCurrent(staff.Session) ||
+            source.PreviewRate(scope, request, sessions.Clock) is not { } edit)
+            return null;
+
+        var local = request.Replacement.Window;
+        lock (gate)
+        {
+            return sessions.TryUseCurrent(staff.Session, now =>
+                ReferenceEquals(current, policy) && edit.StillFuture(now) && ValidDates(policy, local, now))
+                ? new Draft(policy, staff, local, edit) : null;
+        }
+    }
+
+    // Replaying the same in-process draft returns its original publication. No new audit row.
+    internal TariffPublication? Publish(TariffOperator staff, Draft draft)
+    {
+        lock (gate)
+        {
+            if (current is not { } policy || !draft.Matches(policy, staff) || !Allows(policy, staff))
+                return null;
+            return sessions.TryUseCurrent(staff.Session, now =>
+                ReferenceEquals(current, policy) && draft.TryPublish(policy, source, audit, now))
+                ? draft.After : null;
+        }
+    }
+
+    internal sealed class Draft(VenueTariffAccess access, TariffOperator author, ScheduleWindow local, FutureTariff edit)
+    {
+        private bool published;
+        internal TariffPublication Before => edit.Before;
+        internal TariffPublication After => edit.After;
+        internal HourlyRate Replacement => edit.Replacement;
+
+        internal bool Matches(VenueTariffAccess policy, TariffOperator staff) =>
+            ReferenceEquals(access, policy) && staff == author;
+
+        internal bool TryPublish(VenueTariffAccess policy, TariffSource source, StandAuditJournal audit, DateTimeOffset now)
+        {
+            if (!ReferenceEquals(access, policy)) return false;
+            if (published) return true;
+            if (!ValidDates(access, local, now) || !edit.StillFuture(now)) return false;
+            return published = audit.TryRecordTariffChange(access.Scope.TenantId, now,
+                () => source.TryApplyRateAt(access.Scope, edit, now));
+        }
+    }
+}

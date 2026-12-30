@@ -79,10 +79,14 @@ internal sealed class TariffSource
 
     // Sample the trusted clock outside the gate. Do not queue behind another change
     // after that sample. The caller can retry while the original plan is current.
-    internal bool TryApplyRate(TariffScope? authorized, FutureTariff edit)
+    internal bool TryApplyRate(TariffScope? authorized, FutureTariff edit) =>
+        TryApplyRateAt(authorized, edit, edit.Clock.GetUtcNow());
+
+    // The staff path samples once under the session lock, then takes only nonblocking locks.
+    internal bool TryApplyRateAt(TariffScope? authorized, FutureTariff edit, DateTimeOffset now)
     {
         if (mode != Mode.Local || authorized is not { Valid: true } scope || edit.Before.Scope != scope ||
-            !edit.StillFuture() || !gate.TryEnter())
+            !edit.StillFuture(now) || !gate.TryEnter())
             return false;
         try
         {
