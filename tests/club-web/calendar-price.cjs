@@ -148,6 +148,9 @@ async function scenario(engine, width, day) {
     await reprice("1500", "0");
     await conflict("Подтвердить перенос");
     await expect(notice).toContainText("Перенос не выполнен");
+    await expect(notice).toContainText("Текущая бронь · " + dateLabel + " · 12:00–13:00 · Корт 2");
+    await expect(notice).toContainText("Новое время · " + dateLabel + " · 13:00–14:00 · Корт 2");
+    await expect(notice).toContainText("Сумма должна совпадать с оплатой");
     await expect(notice).toContainText(/Корт · было 1\s?400,99\s?₽, теперь 1\s?500\s?₽/);
     await expect(notice).toContainText("Тренер · по-прежнему без доплаты");
     await expect(notice).toContainText(/Для переноса выберите время за 1\s?400,99\s?₽/);

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 export const requiredStates = ["same-total", "repriced", "occupied", "reselected", "lost", "confirmed", "retry",
-  "move-split", "move-blocked"];
+  "move-split", "move-blocked", "move-refresh"];
 const scenarios = new WeakMap();
 const days = ["2028-02-28", "2028-02-29", "2028-03-01"];
 const run = "58b70e95-7c09-486e-b8bb-5f24bec78b2f";
@@ -11,7 +11,7 @@ const prices = [[160000, 210000], [170000, 210000], [187654, 230864]];
 
 function calendar(state) {
   const [price, coachedPrice] = state.writes.length === 6 ? [190000, 230864] :
-    state.writes.length === 7 ? [190000, 190000] : prices[Math.min(state.writes.length, 2)];
+    state.writes.length === 7 ? [190000, state.repriced ? 260000 : 190000] : prices[Math.min(state.writes.length, 2)];
   const slots = days.flatMap(date => ["14:00", "15:00"].flatMap(start => [1, 2, 3].map(court => {
     const available = date !== days[1] || (court === 1
       ? state.writes.length < (start === "14:00" ? 3 : 4)
@@ -96,6 +96,7 @@ export async function inspectStates(page, capture) {
   const split = status("Итого без изменений");
   await focused(split);
   assert.equal(await split.locator("strong").innerText(), sameTotal + " Бронь не создана.");
+  assert.doesNotMatch(await split.innerText(), /Текущая бронь|Новое время/);
   assert.match(await split.innerText(), /Корт · было 1\s?600\s?₽, теперь 1\s?700\s?₽/);
   assert.match(await split.innerText(), /Тренер · было 500\s?₽, теперь 400\s?₽/);
   assert.match(await split.innerText(), /Итого без изменений · 2\s?100\s?₽/);
@@ -178,8 +179,14 @@ export async function inspectStates(page, capture) {
       start: "14:00", court: 2, coach: true, coachId: 5, expectedCourtPrice: courtPrice, price: 230864 });
   }
   await move(check, 187654);
+  function compareMove(message, proposed) {
+    assert.match(message, /Текущая бронь · 29 февраля · 15:00–16:00 · Корт 2/);
+    assert.ok(message.includes("Новое время · " + proposed), message);
+  }
   const revised = status(sameTotal + " Перенос не выполнен.");
   await focused(revised);
+  compareMove(await revised.innerText(), "29 февраля · 14:00–15:00 · Корт 2");
+  assert.doesNotMatch(await revised.innerText(), /Сумма должна совпадать/);
   assert.match(await revised.innerText(), /Тренер · было 432,1\s?₽, теперь 408,64\s?₽/);
   assert.match(await revised.innerText(), /Итого без изменений · 2\s?308,64\s?₽/);
   assert.ok(await candidate.isChecked());
@@ -195,6 +202,8 @@ export async function inspectStates(page, capture) {
   const blocked = status("Цена изменилась. Перенос не выполнен.");
   await focused(blocked);
   const message = await blocked.innerText();
+  compareMove(message, "29 февраля · 14:00–15:00 · Корт 2");
+  assert.match(message, /Сумма должна совпадать с оплатой/);
   assert.match(message, /Корт без изменений · 1\s?900\s?₽/);
   assert.match(message, /Тренер · было 408,64\s?₽, теперь без доплаты/);
   assert.match(message, /Итого · было 2\s?308,64\s?₽, теперь 1\s?900\s?₽/);
@@ -205,6 +214,33 @@ export async function inspectStates(page, capture) {
   await button("Оставить как есть").press("Enter");
   await focused(date);
   assert.equal(await transfer.count() + await blocked.count(), 0);
+  assert.equal(state.writes.length, 7);
+
+  // A refresh on another day is not a rejected command. Keep the actual booking in view.
+  await record.getByRole("button", { name: "Перенести", exact: true }).press("Enter");
+  await transfer.waitFor();
+  const tomorrow = page.locator('input[name=date][value="' + days[2] + '"]');
+  await tomorrow.press("Space");
+  assert.equal(await blocked.count(), 0);
+  const anotherCourt = page.locator('input[name=slot][value="15:00-3"]');
+  await anotherCourt.press("Space");
+  assert.ok(await anotherCourt.isChecked());
+  state.repriced = true;
+  await button("Обновить").press("Enter");
+  const refreshed = status("Цена изменилась.");
+  await focused(refreshed);
+  const newTerms = await refreshed.innerText();
+  compareMove(newTerms, "1 марта · 15:00–16:00 · Корт 3");
+  assert.doesNotMatch(newTerms, /Перенос не выполнен|Бронь не создана/);
+  assert.match(newTerms, /Итого · было 1\s?900\s?₽, теперь 2\s?600\s?₽/);
+  assert.match(newTerms, /Сумма должна совпадать с оплатой/);
+  assert.match(newTerms, /Для переноса выберите время за 2\s?308,64\s?₽/);
+  assert.ok(await anotherCourt.isChecked() && await button(check).isDisabled());
+  assert.equal(state.writes.length, 7);
+  await capture("move-refresh");
+  await button("Оставить как есть").press("Enter");
+  await focused(tomorrow);
+  assert.equal(await transfer.count() + await refreshed.count(), 0);
   assert.match(await record.innerText(), /15:00–16:00/);
   assert.match(await record.innerText(), /2\s?308,64\s?₽/);
   assert.equal(await record.count(), 1);
