@@ -20,6 +20,46 @@ await exercise(async ({ owner, finance, day, quiet, targets, origin, step, signI
     assert.equal(await button(desk, "Скачать CSV").count(), 0);
   }
 
+  step("incomplete court week");
+  const usage = desk.locator('[data-club-report="owner"]');
+  const save = button(desk, "Скачать CSV");
+  assert.equal(await usage.locator("tbody tr").count(), 21);
+  // Drop one occupied court from a single authorized reply, keeping the
+  // original totals and file. Subsequent requests go to D2 unmodified.
+  let dropped = false;
+  await desk.route(origin + "/club/reports/data", async route => {
+    const response = await route.fetch({ maxRedirects:0, maxRetries:0 });
+    try {
+      if (response.status() !== 200) return await route.fulfill({ response });
+      const report = await response.json();
+      const index = report.rows.findIndex(row => row.date === day && row.booked > 0);
+      if (report.actor === "owner" && report.date === null && report.rows.length === 21 && index >= 0) {
+        report.rows.splice(index, 1);
+        dropped = true;
+      }
+      await route.fulfill({ status:200, json:report });
+    } finally { await response.dispose(); }
+  }, { times:1 });
+  await desk.reload();
+  await desk.getByRole("status").getByText(/Выберите один день/).waitFor();
+  assert.equal(dropped, true);
+  assert.equal(await usage.count(), 0);
+  assert.ok(await save.isDisabled());
+  assert.equal(await period.locator("option").count(), 8);
+  step("fresh owner day after missing court");
+  await period.focus();
+  await period.selectOption(day);
+  await usage.waitFor();
+  await focused(period);
+  assert.equal(await usage.locator("tbody tr").count(), 3);
+  assert.deepEqual(await usage.locator("time").evaluateAll(items=>items.map(item=>item.dateTime)), [day,day,day]);
+  assert.deepEqual(await usage.locator("dl dd").allTextContents(), ["3 из 36","0","0 ч","0"]);
+  assert.ok(await save.isEnabled());
+  await period.selectOption("");
+  await usage.locator("tbody tr").nth(20).waitFor();
+  assert.ok(await save.isEnabled());
+  console.log("D2 court week: missing occupied court, CSV blocked, fresh day and 21 rows restored.");
+
   step("day selection");
   await press(desk, "Сводка расхождений");
   await summary.waitFor();
