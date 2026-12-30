@@ -9,7 +9,7 @@ import { DisputeButton } from "./dispute";
 import { providers } from "../payment";
 import { Wordmark } from "../club-art";
 import { day, price } from "../club-schedule";
-import { cashProblems, matchesCash, type CashFilter, type CashReview, type CashRow, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonFilter, type ReasonReport } from "./consistency";
+import { cashProblems, matchesCash, type CashFilter, type CashReview, type CashRow, IncompleteUsageWeek, issueReasons, reasons, reportStarts, type IssueLog, type JournalRow, type OwnerSummary, type ReasonFilter, type ReasonReport } from "./consistency";
 import { downloadReport, hasCsv, loadCashReview, loadIssuePage, loadReasons, loadReport, loadSummary, type ReportData, type Role } from "./contract";
 import club from "../club.module.css";
 import s from "./report.module.css";
@@ -47,6 +47,10 @@ function failure(reason: unknown): View["error"] {
   return "unavailable";
 }
 
+function failedView(query: Query, days: string[], reason: unknown): View {
+  return { query, days: reason instanceof IncompleteUsageWeek ? reason.days : days, error: failure(reason) };
+}
+
 const status = { confirmed: "Подтверждена", attended: "Посещение отмечено", cancelled: "Отменена" };
 const payment = { paid: "Оплачено", unpaid: "Без оплаты", refunded: "Возвращено",
   review: "Возврат на проверке", requested: "Запрошен возврат" };
@@ -60,13 +64,18 @@ function Usage({ report }: { report: Extract<ReportData, { actor: "owner" }> }) 
   return (
     <>
       <dl className={s.summary + " " + s.usage}>
-        <div><dt>Занято часов</dt><dd>{count(total.booked)} из {count(total.capacity)}</dd></div>
+        <div>{total.capacity === 0
+          ? <><dt>Доступность</dt><dd>Все корты на ремонте</dd></>
+          : <><dt>Занято часов</dt><dd>{count(total.booked)} из {count(total.capacity)}</dd></>}</div>
         <div><dt>Посещения</dt><dd>{count(total.attended)}</dd></div>
         <div><dt>Ремонт</dt><dd>{count(total.maintenance)} ч</dd></div>
         <div><dt>Отмены броней</dt><dd>{count(total.cancelled)}</dd></div>
       </dl>
       <p className={s.help}>
-        В занятые часы входят подтверждённые брони и посещения. Время ремонта исключено из доступных часов.
+        {total.capacity === 0
+          ? "Ремонт занимает все часы выбранного периода. Отмены броней и игр остаются в отчёте."
+          : "Занятые часы включают подтверждённые брони и посещения. Открытая игра занимает один час независимо от числа участников. Часы ремонта исключены из доступных."}
+        {total.capacity > 0 && total.cancelled > 0 && " При повторной продаже часа прежняя отмена остаётся в отчёте."}
       </p>
       {rows.length === 0 ? <p className={s.empty}>За этот период данных по кортам нет. Выберите другую дату.</p> :
         <table className={s.table} aria-label="Загрузка по дням и кортам">
@@ -84,8 +93,10 @@ function Usage({ report }: { report: Extract<ReportData, { actor: "owner" }> }) 
               <td>
                 <span className={s.label} aria-hidden="true">Занято часов</span>
                 <div className={s.load}>
-                  {row.capacity > 0 && <meter aria-hidden="true" min={0} max={row.capacity} value={row.booked}/>}
-                  <span>{count(row.booked)} из {count(row.capacity)}</span>
+                  {row.capacity === 0 ? <span>На ремонте весь день</span> : <>
+                    <meter aria-hidden="true" min={0} max={row.capacity} value={row.booked}/>
+                    <span>{count(row.booked)} из {count(row.capacity)}</span>
+                  </>}
                 </div>
               </td>
               <td className={s.num}><span className={s.label} aria-hidden="true">Посещения</span>{count(row.attended)}</td>
@@ -561,7 +572,7 @@ export default function Report() {
       setView(current => current.query === query ? next : current);
     }).catch(reason => {
       if (signal.aborted) return;
-      setView(current => current.query === query ? { ...current, error: failure(reason) } : current);
+      setView(current => current.query === query ? failedView(query, current.days, reason) : current);
     });
     return () => {
       controller.abort();
@@ -596,7 +607,7 @@ export default function Report() {
     } catch (reason) {
       if (controller.signal.aborted) return;
       if (document.activeElement === exportButton.current) refresh.current?.focus();
-      setView({query, days, error:failure(reason)});
+      setView(failedView(query, days, reason));
       setFile("idle");
     } finally {
       if (pending.current === controller) pending.current = null;
@@ -760,7 +771,9 @@ export default function Report() {
               : pages ? "Эта версия клуба не поддерживает просмотр по частям. Выберите более короткий период."
               : "В этой версии клуба сводка ещё недоступна. Можно вернуться к загрузке кортов."
             : error === "inconsistent"
-            ? "Данные отчёта неполны или итоги не сходятся. Нажмите «Повторить», чтобы запросить их заново."
+            ? query.actor === "owner" && !ownerSummary && !query.date && days.length > 0
+              ? "Данные отчёта неполны или итоги не сходятся. Выберите один день или нажмите «Повторить», чтобы проверить неделю заново."
+              : "Данные отчёта неполны или итоги не сходятся. Нажмите «Повторить», чтобы запросить их заново."
             : error === "limit"
             ? limitMessage(query)
             : "Не удалось получить отчёт. Проверьте соединение и нажмите «Повторить»."}</p>}

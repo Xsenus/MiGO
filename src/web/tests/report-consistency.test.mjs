@@ -68,6 +68,27 @@ for (const report of [usage, finance]) {
   });
 }
 
+test("a broken owner week can retain only the independently checked club dates", () => {
+  const week = { ...usage, date:null, rows:usage.rows.slice(1) };
+  const failure = (data,actor="owner",date=null,after=undefined) => {
+    let problem;
+    try { checkedReport(data,actor,date,undefined,after); } catch (error) { problem = error; }
+    assert.equal(problem?.message,"inconsistent");
+    return problem;
+  };
+  const error = failure(week);
+  assert.deepEqual(error.days,days);
+  assert.notEqual(error.days,days);
+  assert.deepEqual(Object.keys(error),["days"]);
+  for (const change of [{days:days.slice(1)}, {days:days.with(2,"2028-02-30")},
+      {days:days.with(0,days[1])}, {actor:"finance"}, {date}, {start:"11:00"}, {page:null}]) {
+    assert.equal(failure({...week,...change}).days,undefined);
+  }
+  assert.equal(failure(week,"owner",null,"").days,undefined);
+  assert.equal(failure({...week,date},"owner",date).days,undefined);
+  assert.equal(failure({...finance,date:null,rows:[null]},"finance").days,undefined);
+});
+
 test("finance binds starts to the requested day, rows and verified export", () => {
   const csv = finance.csv.split("\r\n").slice(0,2).join("\r\n")+"\r\n";
   const first = { ...finance, start:"09:00", rows:[finance.rows[0]], csv,

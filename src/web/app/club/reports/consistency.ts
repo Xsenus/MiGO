@@ -322,6 +322,16 @@ function totals<T extends object>(actual: T, expected: T) {
   }
 }
 
+// The calendar is independent of the court rows. Never carry the rejected
+// totals, export or any other response fields to the day picker.
+export class IncompleteUsageWeek extends Error {
+  readonly days: string[];
+  constructor(days: string[]) {
+    super("inconsistent");
+    this.days = days.slice();
+  }
+}
+
 // LocalClub returns all three courts for every day, including unused courts.
 // A missing row is not a free court. Maintenance reduces the twelve available hours.
 function usageLines({ rows, total }: Usage, dates: string[]) {
@@ -486,9 +496,20 @@ export function checkedReasons(report: ReasonReport, date: string | null, start?
 export function checkedReport(report: ReportData, actor: Role, date: string | null, start?: string, after?: string): ReportData {
   const dates = reportDates(report, actor, date, start);
   const { csv } = report;
-  const lines = report.actor === "owner" ? usageLines(report, dates) : financeLines(report, dates);
-  if (report.actor === "finance") checkPage(report.page, after, dates, start, report.rows, report.rows.length);
-  else requireComplete(after === undefined && !Object.hasOwn(report, "page"));
+  let lines: string[];
+  if (report.actor === "owner") {
+    requireComplete(after === undefined && !Object.hasOwn(report, "page"));
+    try {
+      lines = usageLines(report, dates);
+    } catch (error) {
+      if (date === null && error instanceof Error && error.message === "inconsistent")
+        throw new IncompleteUsageWeek(dates);
+      throw error;
+    }
+  } else {
+    lines = financeLines(report, dates);
+    checkPage(report.page, after, dates, start, report.rows, report.rows.length);
+  }
   return csv === lines.join("\r\n") + "\r\n" ? report : { ...report, csv: null };
 }
 
