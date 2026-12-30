@@ -23,11 +23,13 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
     private readonly ServicePriceOffer.Reader verifier = new(calendar, availability, clock);
 
     // Server configuration only. A scope is provisioned at startup, never by a search.
-    // Versions are immutable and may not be recycled even after a plan was suspended.
-    private sealed class Plan(TariffVersion? initial, long revision = 1)
+    // The source enforces unique version IDs across history. A replica can check IDs it has seen.
+    private sealed class Plan(TariffVersion? initial, long? sourceRevision = null)
     {
+        // A replica may have missed earlier versions. Only the source can allocate its next revision.
+        internal readonly bool Replicated = sourceRevision.HasValue;
         internal TariffVersion? Active = initial;
-        internal long Revision = revision;
+        internal long Revision = sourceRevision ?? 1;
         internal int Committing;
         internal readonly HashSet<Guid> Seen = initial is null ? [] : [initial.Id];
     }
@@ -49,8 +51,8 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
     {
         lock (gate)
         {
-            if (!tariffs.TryGetValue(scope, out var plan) || expectedRevision != plan.Revision ||
-                plan.Revision == long.MaxValue || next is null && plan.Active is null ||
+            if (!tariffs.TryGetValue(scope, out var plan) || plan.Replicated ||
+                expectedRevision != plan.Revision || plan.Revision == long.MaxValue ||
                 TariffPublication.Create(scope, expectedRevision + 1, next) is not { } publication)
                 return false;
             return Apply(plan, publication);
@@ -63,7 +65,8 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
     {
         lock (gate)
         {
-            if (!tariffs.TryGetValue(publication.Scope, out var plan) || publication.Revision < plan.Revision)
+            if (!tariffs.TryGetValue(publication.Scope, out var plan) || !plan.Replicated ||
+                publication.Revision < plan.Revision)
                 return false;
             if (publication.Revision == plan.Revision)
                 return plan.Active is null ? publication.Active is null : plan.Active.SameDefinition(publication.Active);
@@ -73,7 +76,10 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
 
     private bool Apply(Plan plan, TariffPublication publication)
     {
-        if (plan.Committing != 0 || publication.Active is { } next && !plan.Seen.Add(next.Id))
+        // Two consecutive pauses are invalid. A gap can contain a resume followed by another pause.
+        if (plan.Committing != 0 ||
+            (plan.Active is null && publication.Active is null && publication.Revision - plan.Revision == 1) ||
+            (publication.Active is { } next && !plan.Seen.Add(next.Id)))
             return false;
         plan.Active = publication.Active;
         plan.Revision = publication.Revision;

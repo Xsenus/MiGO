@@ -49,8 +49,13 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 .CheckAsync(a, selected, Terms(a, true), submitted, ct) is not null)
             throw new ProofFailure("Stored selection survived occupation, a club switch or process state loss.");
 
-        if (occupied && !book.TryPublishTariff(Terms(a, true).Scope.Tariff, 1, null))
-            throw new ProofFailure("Failed to suspend the original tariff after occupancy checks.");
+        if (occupied)
+        {
+            var scope = Terms(a, true).Scope.Tariff;
+            if (book.TryPublishTariff(scope, 1, null) ||
+                !book.TrySynchronize(TariffPublication.Create(scope, 2, null)!))
+                throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
+        }
 
         var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
         var planA = Extended(a, true);
