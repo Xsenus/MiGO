@@ -584,6 +584,42 @@ class UpgradeTests(unittest.TestCase):
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, dispute_format=5)
         self.assertNotIn("private", str(error.exception))
 
+    def test_dispute_moves_copy_preserves_history_and_limits_access(self):
+        from check_club_discrepancies import previous_dispute_evidence
+
+        prior = previous_dispute_evidence()
+        self.assertIn(b"CREATE OR REPLACE FUNCTION club.dispute_evidence(", prior)
+        self.assertNotIn(b"dispute_move_version", prior)
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, dispute_moves_format=invalid)
+        for option in ("accounts", "channels", "dispute_format", "owner_decisions_format", "owner_cases_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "dispute_moves_format": 5}, **{option: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, dispute_moves_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, dispute_moves_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertLess(block.index(b"Expected earlier dispute evidence"),
+                                block.index(b"CREATE FUNCTION club.dispute_move_version("))
+                self.assertLess(block.index(b"Unexpected dispute evidence privileges"), block.index(b"COMMIT;"))
+                self.assertIn(copy.PRIOR_DISPUTE_EVIDENCE.encode(), block)
+                self.assertIn(b"CREATE OR REPLACE FUNCTION club.dispute_evidence(", block)
+                self.assertEqual(block.count(b"UPDATE club."), 1)
+                self.assertIn(b"UPDATE club.installation SET format=", block)
+                self.assertEqual([line for line in block.splitlines() if b"GRANT " in line], [
+                    b"GRANT EXECUTE ON FUNCTION club.dispute_move_version(int,int,uuid) TO club_payments;"])
+                for token in (b"@", b"-- include", b"INSERT INTO", b"DELETE FROM", b"DROP ", b"CREATE ROLE",
+                              b"CREATE TABLE", b"ALTER TABLE"):
+                    self.assertNotIn(token, block)
+        failed = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier dispute evidence private")
+        with patch.object(subprocess, "run", return_value=failed), self.assertRaises(copy.DisputeMovesRefused) as err:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, dispute_moves_format=3)
+        self.assertNotIn("private", str(err.exception))
+
     def test_owner_orders_replaces_only_the_prior_summary_on_an_exclusive_copy(self):
         for version in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

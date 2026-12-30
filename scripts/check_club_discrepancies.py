@@ -652,6 +652,145 @@ def check_decision_audit(folder, clean, version):
           "inconsistent history detected, source unchanged.", flush=True)
 
 
+def previous_dispute_evidence():
+    """Reconstruct only the recognized prior order digest in a disposable fixture."""
+    from hashlib import sha256
+    from upgrade_local_club import PRIOR_DISPUTE_EVIDENCE, SQL, report_definition
+
+    definitions = (SQL / "dispute-decisions.sql").read_text(encoding="utf-8")
+    signature, body, end = report_definition(definitions, "dispute_evidence", paged=True).split("$$")
+    previous = body.split("    WITH charge(digest) AS (")[1].split("    ), transfer AS MATERIALIZED (")[0]
+    require(sha256(previous.encode()).hexdigest() == PRIOR_DISPUTE_EVIDENCE, "Unexpected prior evidence")
+    return ("CREATE OR REPLACE FUNCTION club.dispute_evidence(" + signature + "$$" + previous + "$$" + end).encode()
+
+
+def check_move_scope(folder, clean):
+    # The payment role can only ask for the last move revision. Reuse the
+    # same real booking key under the other synthetic site and club.
+    result = offline(folder, clean, b"""BEGIN READ ONLY;
+        SELECT set_config('probe.booking',entry_id::text,true) FROM club.receipt
+        WHERE tenant=1 AND venue=1 AND action='move' LIMIT 1;
+        SELECT NOT has_function_privilege('club_runtime','club.dispute_move_version(int,int,uuid)','EXECUTE')
+            AND NOT has_any_column_privilege('club_payments','club.receipt','SELECT') AS isolated;
+        SET LOCAL ROLE club_payments;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='owner';
+        SELECT club.dispute_move_version(1,1,current_setting('probe.booking')::uuid) AS latest;
+        SET LOCAL club.actor='admin';
+        SELECT club.dispute_move_version(1,1,current_setting('probe.booking')::uuid) IS NULL AS hidden;
+        SET LOCAL club.actor='finance'; SET LOCAL club.venue='2';
+        SELECT club.dispute_move_version(1,1,current_setting('probe.booking')::uuid) IS NULL
+           AND club.dispute_move_version(1,2,current_setting('probe.booking')::uuid) IS NULL AS hidden;
+        SET LOCAL club.tenant='2'; SET LOCAL club.venue='1';
+        SELECT club.dispute_move_version(1,1,current_setting('probe.booking')::uuid) IS NULL
+           AND club.dispute_move_version(2,1,current_setting('probe.booking')::uuid) IS NULL AS hidden;
+        ROLLBACK;""")
+    require(b'isolated = "t"' in result and b'latest = "3"' in result and result.count(b'hidden = "t"') == 3,
+            "Unscoped booking movement or expanded receipt access")
+
+
+def dispute_moves(clean, version):
+    """A same-price, same-hour court change must invalidate the previous review."""
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from inspect_disputes import Totals, inspect_disputes
+    from upgrade_local_club import DisputeMovesRefused
+
+    path = "/staff/dispute"
+    with TemporaryDirectory(prefix="migo-dispute-moves-") as temp:
+        source, target = (Path(temp).resolve() / name for name in ("previous", "updated"))
+        day, _ = prepare_issue_orders(source, clean, version)
+        codes = credentials(source.with_suffix(".txt"))
+        require(b'stored_issues = "14"' in offline(source, clean, ISSUES), "Wrong dispute fixture")
+        offline(source, clean, b"BEGIN;\n" + previous_dispute_evidence() + b"""
+            DROP FUNCTION club.dispute_move_version(int,int,uuid);
+            COMMIT;""")
+        saved = {}
+
+        def move(api, court):
+            calendar = api.read("player")
+            row, = [b for b in calendar["bookings"] if b["number"] == saved["10:00"]["number"]]
+            command_body = command("move", row, **choice(calendar, day, "10:00", court))
+            changed = api.write("player", command_body)
+            require(changed == api.write("player", command_body) and changed["price"] == row["price"]
+                    and changed["court"] == court and changed["payment"] == "paid"
+                    and changed["version"] == row["version"] + 1, "Transfer replay or payment changed")
+
+        def previous(port, key):
+            api = Club(port, key)
+            post, login = staff_client(api, codes)
+            owner = login(0)
+            options = post(path, dict(actor="owner", action="options"), owner)
+            for entry in owner_cases(post, owner, day, [day], "new"):
+                query = dict(actor="owner", action="inspect", date=day, start=entry["start"],
+                             number=entry["number"], run=options["run"], revision=0)
+                facts = post(path, query, owner)
+                saved[entry["start"]] = post(path, dict(query, action="close", stamp=facts["stamp"],
+                                                       decision="reconciled"), owner)
+            require(set(saved) == {"10:00", "11:00", "14:00"}, "Expected two bookings and one seat")
+            move(api, 2)
+            old = post(path, dict(actor="owner", action="inspect", date=day, start="10:00",
+                       number=saved["10:00"]["number"], run=options["run"], revision=0), owner)
+            require(old["closed"] and old["stamp"] == saved["10:00"]["stamp"], "Missing prior stale decision")
+            check_summary(post, owner, day, unreviewed=0, reopened=0, closed=3)
+
+        run(source, clean, previous)
+        flags = dict(dispute_moves_format=version)
+        offline(source, clean, b"REVOKE SELECT(version) ON club.receipt FROM club_reports;")
+        refuse(source, flags, failure=DisputeMovesRefused)
+        offline(source, clean, b"GRANT SELECT(version) ON club.receipt TO club_reports;")
+        tables = EXTRA + ("cash_event", "dispute_policy", "dispute_decision")
+        before, frozen = evidence(source, clean, tables), snapshot(source)
+        require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
+                "Changed installation identity or format")
+        require(snapshot(source) == frozen and evidence(target, clean, tables) == before,
+                "Decision transfer upgrade changed the source or ledger")
+        refuse(target, flags, failure=DisputeMovesRefused)
+        check_move_scope(target, clean)
+
+        def updated(port, key):
+            api = Club(port, key)
+            post, login = staff_client(api, codes)
+            owner = login(0)
+            options = post(path, dict(actor="owner", action="options"), owner)
+            base = dict(actor="owner", action="inspect", date=day, run=options["run"], revision=0)
+            for hour in ("11:00", "14:00"):
+                prior = saved[hour]
+                other = post(path, dict(base, start=hour, number=prior["number"]), owner)
+                require(other == dict(prior, run=options["run"]), "Unmoved booking or seat reopened")
+            booking = dict(base, start="10:00", number=saved["10:00"]["number"])
+            stamps = [saved["10:00"]["stamp"]]
+            for sequence in (2, 3):
+                if sequence == 3:
+                    move(api, 1)
+                check_summary(post, owner, day, unreviewed=0, reopened=1, closed=2)
+                pending, = owner_cases(post, owner, day, [day], "reopened")
+                require(pending["number"] == booking["number"], "Wrong booking reopened")
+                facts = post(path, booking, owner)
+                require(not facts["closed"] and facts["resolution"] is None and facts["stamp"] not in stamps,
+                        "A transfer reused an earlier booking decision")
+                for stale in stamps:
+                    denied = post(path, dict(booking, action="close", stamp=stale, decision="reconciled"), owner, 409)
+                    require(denied == {"error": "changed"}, "Outdated review was accepted")
+                close = dict(booking, action="close", stamp=facts["stamp"], decision="reconciled")
+                done = post(path, close, owner)
+                require(done["resolution"]["sequence"] == sequence and done == post(path, close, owner),
+                        "Wrong sequence or duplicate decision")
+                stamps.append(facts["stamp"])
+            check_summary(post, owner, None, unreviewed=0, reopened=0, closed=3)
+            journal = post(path, dict(booking, action="history"), owner)
+            require([r["sequence"] for r in journal["entries"]] == [3, 2, 1] and not journal["hasEarlier"],
+                    "Decision history was overwritten or duplicated")
+
+        run(target, clean, updated)
+        after = evidence(target, clean, tables)
+        require(all(after[k] == v for k, v in before.items() if k not in ("entry", "receipt", "dispute_decision")),
+                "Moves changed orders, financial events or unrelated data")
+        require(inspect_disputes(target) == Totals(0, 0, 2, 1, 5, 5, 0, 0, 0, 0, 0), "Broken decision audit")
+        print(f"Dispute moves {version}: prior stale closure reproduced, same-hour move and return, "
+              f"old stamps refused, 5 decisions, seat and peer unchanged, {len(before)} tables and three scopes OK.",
+              flush=True)
+
+
 def dispute_copy(clean, version):
     """Simulate the previous schema only in a fixture created inside this call."""
     from check_owner_summary_copy import refuse
@@ -679,6 +818,7 @@ def dispute_copy(clean, version):
             DROP FUNCTION club.dispute_log(int,int,bigint,bigint,bigint);
             DROP FUNCTION club.dispute_snapshot(int,int,timestamptz,bigint,bigint);
             DROP FUNCTION club.dispute_evidence(int,int,text,uuid,uuid);
+            DROP FUNCTION club.dispute_move_version(int,int,uuid);
             DROP FUNCTION club.dispute_rights(int,int);
             COMMIT;""")
         saved = {}
@@ -1318,6 +1458,7 @@ def check(legacy_root=None):
             late_issue(folder.parent / "shared", clean)
             issue_pages(folder.parent / "shared", clean)
             for version in (3, 5):
+                dispute_moves(clean, version)
                 dispute_copy(clean, version)
             hourly(folder.parent / "hours", clean)
             page_checks(folder.parent / "pages", clean)

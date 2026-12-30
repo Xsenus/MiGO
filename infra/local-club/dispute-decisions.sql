@@ -42,10 +42,25 @@ CREATE POLICY dispute_policy_write ON club.dispute_policy FOR INSERT TO club_run
             WHERE (d.tenant_id,d.account_id,d.session_id)=
                   (dispute_policy.tenant_id,dispute_policy.account_id,dispute_policy.session_id)));
 
+-- Moving a paid booking can leave its hour, price and payment order intact.
+-- Only expose the last move revision to the evidence function. Keep raw
+-- command receipts behind the reporting role and its existing site policy.
+CREATE FUNCTION club.dispute_move_version(t int,v int,entry_key uuid)
+RETURNS int LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
+    SELECT r.version FROM club.receipt r
+    WHERE (r.tenant,r.venue,r.entry_id)=(t,v,entry_key) AND r.action='move'
+      AND club.scoped(t,v) AND club.actor() IN ('owner','finance')
+    ORDER BY r.version DESC LIMIT 1
+$$;
+ALTER FUNCTION club.dispute_move_version(int,int,uuid) OWNER TO club_reports;
+REVOKE ALL ON FUNCTION club.dispute_move_version(int,int,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION club.dispute_move_version(int,int,uuid) TO club_payments;
+
 -- The event tables are append-only. Even another issue of the same kind at
 -- the same instant invalidates an earlier review. No event IDs leave this role.
 CREATE FUNCTION club.dispute_evidence(t int,v int,k text,entry_key uuid,item_key uuid)
 RETURNS bytea LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
+    WITH charge(digest) AS (
     SELECT sha256(convert_to(jsonb_build_array(o.id,o.revision,o.state,o.closed,o.disputed,o.held,o.returned,
         (SELECT count(*) FROM club.payment_issue p WHERE (p.tenant,p.venue,p.order_id)=(t,v,o.id)),
         (SELECT count(*) FROM club.payment_event p WHERE (p.tenant,p.venue,p.order_id)=(t,v,o.id)),
@@ -54,6 +69,14 @@ RETURNS bytea LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,
     )::text,'UTF8'))
     FROM club.payment_order o
     WHERE club.scoped(t,v) AND (o.tenant,o.venue,o.kind,o.entry_id,o.item_id)=(t,v,k,entry_key,item_key)
+    ), transfer AS MATERIALIZED (
+        SELECT CASE WHEN k='booking' THEN club.dispute_move_version(t,v,entry_key) END AS revision
+    )
+    -- Unmoved bookings and individual seats keep their original decision.
+    -- A missing payment order must not suppress a move of a disputed booking.
+    SELECT CASE WHEN m.revision IS NULL THEN c.digest
+                ELSE sha256(convert_to(jsonb_build_array('move',m.revision,c.digest)::text,'UTF8')) END
+    FROM transfer m LEFT JOIN charge c ON true
 $$;
 ALTER FUNCTION club.dispute_evidence(int,int,text,uuid,uuid) OWNER TO club_payments;
 REVOKE ALL ON FUNCTION club.dispute_evidence(int,int,text,uuid,uuid) FROM PUBLIC;
