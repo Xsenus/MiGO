@@ -71,7 +71,7 @@ internal readonly record struct ObservedConfirm(ConfirmBookingResult Result, Con
 internal readonly record struct ConfirmPendingAttempt(int BackendPid, string Xid);
 
 // Доверенный изолированный D4. Не регистрируется в DI, не принимает cookie/HTTP и не выдаёт реальных прав.
-internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDataSource writer,
+internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDataSource writer,
     ConfirmAvailabilityMode availabilityMode = ConfirmAvailabilityMode.Persisted)
     : IBookingConfirmationLookup
 {
@@ -97,10 +97,11 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
 
     private async ValueTask<ObservedConfirm> RunAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,
         bool reconcile, CancellationToken cancellation, Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending,
-        ServiceOfferBook.PriceConfirmation? selection = null)
+        ServiceOfferBook.PriceConfirmation? selection = null, Action<HistoricalServicePrice>? readPrice = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (ReferenceEquals(resolver, writer) || !command.Valid || !PostgresVenueAuthority.ValidContext(context) ||
+            readPrice is not null && (!reconcile || command.Service is null) ||
             ConfirmationProfile.Resolve(availabilityMode) is not { } profile ||
             command.Service is not null && !profile.RequirePlacement)
             return Denied(ConfirmBookingPhase.NoAccess);
@@ -141,11 +142,20 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
                     : Denied(ConfirmBookingPhase.EffectsUnavailable);
             if (previous is { } known)
             {
-                if (!CryptographicOperations.FixedTimeEquals(known.Fingerprint, fingerprint))
+                if (readPrice is null && !CryptographicOperations.FixedTimeEquals(known.Fingerprint, fingerprint))
                     return reconcile ? Unknown(ConfirmBookingPhase.ReceiptMismatch) : Denied(ConfirmBookingPhase.ReceiptMismatch);
+                HistoricalServicePrice? history = null;
+                if (command.PriceChecksum is not null || readPrice is not null)
+                {
+                    history = await FindPriceAsync(c, tx, context, scope, command, known, ct);
+                    if (history is null)
+                        return Unknown(ConfirmBookingPhase.ReceiptMismatch);
+                }
                 if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                     return Denied(ConfirmBookingPhase.PostWriteAccessDenied);
                 await tx.CommitAsync(ct);
+                if (history is not null)
+                    readPrice?.Invoke(history);
                 return new(new(ConfirmBookingStatus.Confirmed, known.Receipt),
                     reconcile ? ConfirmBookingPhase.Reconciled : ConfirmBookingPhase.Replayed);
             }
@@ -201,6 +211,9 @@ internal sealed class PostgresBookingConfirm(NpgsqlDataSource resolver, NpgsqlDa
             insertedCourt = true;
             if (command.Coach is { } promised)
                 await PostgresLedgerInsert.InsertAllocationAsync(c, tx, header, Allocation(promised), true, ct);
+            if (selection is not null &&
+                !await InsertPriceAsync(c, tx, scope, selection, receipt, ct))
+                return Denied(ConfirmBookingPhase.StoreUnavailable);
 
             // Resolve the deferred receipt -> audit -> outbox obligations while rollback
             // is still unambiguous. Recheck the schedule and the session after this wait.

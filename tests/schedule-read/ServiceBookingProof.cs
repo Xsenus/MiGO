@@ -242,11 +242,18 @@ internal sealed class ServiceBookingProof
             await recovery.LookupAsync(a,current,Key,ct) is not { Status:ConfirmationLookupStatus.Indeterminate, Receipt:null } ||
             await recovery.LookupAsync(revoked,choice,Key,ct) is not { Status:ConfirmationLookupStatus.Unavailable, Receipt:null })
             throw new ProofFailure("Wrong service receipt after a rule change.");
-        // Synthetic order link only. D4 stores the receipt, never the price in this fixture.
+        // Check the independently staged document as well as a fresh lookup using just the intent.
         var price = Original;
         var second = alternative ?? throw new ProofFailure("Missing alternative selection.");
         var reference = new ServicePriceReference(oldA, price.Checksum);
         var history = await recovery.ReadPriceAsync(a, choice, Key, reference, price.Payload, ct);
+        var stored = await recovery.ReadStoredPriceAsync(a, choice, Key, ct);
+        if (history is null || stored is null || !stored.Slices.SequenceEqual(history.Slices) ||
+            stored with { Slices = history.Slices } != history ||
+            await recovery.ReadStoredPriceAsync(b, choice, Key, ct) is not null ||
+            await recovery.ReadStoredPriceAsync(a, current, Key, ct) is not null ||
+            await recovery.ReadStoredPriceAsync(revoked, choice, Key, ct) is not null)
+            throw new ProofFailure("Stored price did not match the exact authorized service receipt.");
         if (history is not { MinorUnits: 1100, BaseMinorUnits: 1100, DiscountMinorUnits: null,
                 Currency: "XXX", Publication: 1, Zone: "Europe/Berlin",
                 Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } ||
@@ -257,6 +264,7 @@ internal sealed class ServiceBookingProof
             await recovery.ReadPriceAsync(revoked, choice, Key, reference, price.Payload, ct) is not null)
             throw new ProofFailure("Historical price lost its receipt, account, original rates or local time.");
         Console.WriteLine("D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload.");
+        Console.WriteLine("D5 stored price: full original document matched, wrong edition, club and revoked session denied.");
         Console.WriteLine("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, " +
             "new edition denied old key, original receipts recovered with writes blocked.");
     }

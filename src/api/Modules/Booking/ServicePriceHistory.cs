@@ -91,7 +91,26 @@ internal sealed class PreparedServicePrice
         ct.ThrowIfCancellationRequested();
         if (result.Status != ConfirmationLookupStatus.Confirmed || result.Receipt != expected.Receipt)
             return null;
+        return Decode(context, original, payload);
+    }
 
+    // The fingerprint comes from the independently claimed D4 receipt, never from the price row.
+    internal static HistoricalServicePrice? FromReceipt(VerifiedVenueCalendarContext context,
+        ConfirmBookingCommand original, byte[] fingerprint, string checksum, string payload)
+    {
+        if (original.PriceChecksum is { } requested && requested != checksum)
+            return null;
+        var priced = original with { PriceChecksum = checksum };
+        if (!priced.Valid || priced.Service is null || payload.Length is 0 or > MaxLength ||
+            !CryptographicOperations.FixedTimeEquals(priced.Fingerprint(), fingerprint) ||
+            Digest(payload, original.Key) != checksum)
+            return null;
+        return Decode(context, priced, payload);
+    }
+
+    private static HistoricalServicePrice? Decode(VerifiedVenueCalendarContext context,
+        ConfirmBookingCommand original, string payload)
+    {
         Document? data;
         try { data = JsonSerializer.Deserialize<Document>(payload, Settings); }
         catch (JsonException) { return null; }

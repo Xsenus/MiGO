@@ -289,7 +289,8 @@ internal static class EffectiveAvailabilityD5Proof
                 await using var fence=new NpgsqlCommand("""
                     LOCK TABLE migo_booking.booking,migo_booking.booking_snapshot,
                         migo_booking.snapshot_requirement,migo_booking.allocation,migo_d4_confirm.receipt,
-                        migo_d4_effect.audit_transition,migo_d4_effect.outbox_event IN SHARE MODE
+                        migo_d4_effect.audit_transition,migo_d4_effect.outbox_event,
+                        migo_d5_availability.service_price IN SHARE MODE
                     """,publisher,locked);
                 await fence.ExecuteNonQueryAsync(ct);
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
@@ -454,6 +455,11 @@ internal static class EffectiveAvailabilityD5Proof
         await using var q = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM migo_d4_effect.audit_transition)=@n
                AND (SELECT count(*) FROM migo_d4_effect.outbox_event)=@n
+               AND (SELECT count(*) FROM migo_d5_availability.service_price)=CASE WHEN @n=0 THEN 0 ELSE 1 END
+               AND (SELECT count(*) FROM migo_d5_availability.service_price p
+                    JOIN migo_d4_confirm.receipt receipt USING (tenant_id,venue_id,principal_id,booking_id,snapshot_id)
+                    WHERE p.xmin=receipt.xmin AND p.tenant_id=@a AND receipt.command_key='fixture-d5-confirmed')
+                    =CASE WHEN @n=0 THEN 0 ELSE 1 END
                AND count(*)=@n AND count(DISTINCT r.xmin::text)=@n
                AND coalesce(bool_and(r.xmin=a.xmin AND a.xmin=o.xmin AND a.recorded_at=o.recorded_at
                                      AND a.event_kind='booking.confirmed' AND a.event_version=1),true)
@@ -462,6 +468,7 @@ internal static class EffectiveAvailabilityD5Proof
             JOIN migo_d4_effect.outbox_event o USING (tenant_id,venue_id,booking_id,snapshot_id,event_kind,event_version)
             """, observer);
         q.Parameters.AddWithValue("n",counts.Receipts);
+        q.Parameters.AddWithValue("a",A);
         Require(await q.ExecuteScalarAsync(ct) is true,
             "Не совпали подтверждения D5, аудит и события либо они записаны в разных транзакциях.");
         return counts;

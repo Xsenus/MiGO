@@ -90,6 +90,32 @@ internal static class BookingAvailabilityReadProof
         Console.WriteLine($"D5 advisory: {cases.Length} exact decisions on one clean backend.");
     }
 
+    // New process. No live book, price bytes, checksum, generated receipt IDs or publisher connection.
+    private static async Task ReadOriginalPriceAsync(IServicePriceLookup prices, CancellationToken ct)
+    {
+        var original = new ConfirmBookingCommand(Venue, new(Court,300,600), new(Coach.Id,120,180),
+            Day.AddHours(8).AddMinutes(5),Day.AddHours(8).AddMinutes(50),"fixture-d5-confirmed")
+        {
+            Service = new BookingServiceVersion(Id(4,21), Id(4,22)), ExpectedPublication = 1
+        };
+        var revoked = A with { Session = A.Session with { SessionId = RevokedLookup } };
+        var price = await prices.ReadStoredPriceAsync(A, original, ct);
+        if (price is not { MinorUnits: 1100, BaseMinorUnits: 1100, DiscountMinorUnits: null,
+                Currency: "XXX", Publication: 1, Zone: "Europe/Berlin",
+                Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } ||
+            !price.Start.EqualsExact(original.Start.ToOffset(TimeSpan.FromHours(1))) ||
+            !price.End.EqualsExact(original.End.ToOffset(TimeSpan.FromHours(1))) ||
+            await prices.ReadStoredPriceAsync(B, original, ct) is not null ||
+            await prices.ReadStoredPriceAsync(revoked, original, ct) is not null ||
+            await prices.ReadStoredPriceAsync(A, original with { Venue = OtherVenue }, ct) is not null ||
+            await prices.ReadStoredPriceAsync(A, original with { End = original.End.AddTicks(10) }, ct) is not null ||
+            await prices.ReadStoredPriceAsync(A, original with { Key = "fixture-d5-pause" }, ct) is not null ||
+            await prices.ReadStoredPriceAsync(A, original, ct) is not { } again ||
+            again.QuoteId != price.QuoteId || again.TariffVersionId != price.TariffVersionId)
+            throw new ProofFailure("D5 restored service price mismatch.");
+        Console.WriteLine("D5 restored price: original 1100, two rates, exact scope and intent, read only.");
+    }
+
     internal static async Task<int> RestoredAsync(string path)
     {
         var socket = StandSocket.Find(path);
@@ -109,6 +135,10 @@ internal static class BookingAvailabilityReadProof
             await VerifyAsync(resolver, "migo_probe_resolver");
             await VerifyAsync(reader, "migo_d4_writer");
             await CompareAsync(resolver, reader, socket.Run, ct);
+            var pid = await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct);
+            await ReadOriginalPriceAsync(new PostgresBookingConfirm(resolver, reader), ct);
+            if (await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct) != pid)
+                throw new ProofFailure("D5 reader backend changed after price lookup.");
             await VerifyAsync(resolver, "migo_probe_resolver");
             await VerifyAsync(reader, "migo_d4_writer");
             return 0;

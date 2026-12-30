@@ -87,6 +87,15 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
 // Rebuild the original intent from server history. Never use a new version or a write as a fallback.
 internal sealed class ServiceConfirmationLookup(BookingServiceTimes calendar, IBookingConfirmationLookup reader)
 {
+    internal ValueTask<HistoricalServicePrice?> ReadStoredPriceAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest original, string key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return reader is IServicePriceLookup prices && calendar.Historical(context, original) is { } window
+            ? prices.ReadStoredPriceAsync(context, ServiceBooking.Command(window, original.Service, key), ct)
+            : ValueTask.FromResult<HistoricalServicePrice?>(null);
+    }
+
     internal ValueTask<HistoricalServicePrice?> ReadPriceAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest original, string key, ServicePriceReference reference, string? payload, CancellationToken ct)
     {

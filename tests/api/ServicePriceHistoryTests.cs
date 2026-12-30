@@ -83,6 +83,31 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task StoredPriceRequiresBothTheOriginalReceiptAndTheExactDocument()
+    {
+        var (stored, _) = await PrepareAsync(Terms());
+        var command = ServiceBooking.Command(stored.Source.Offer.Window, First.Service, PriceKey);
+        var priced = command with { PriceChecksum = stored.Checksum };
+        var receipt = priced.Fingerprint();
+        var history = PreparedServicePrice.FromReceipt(Context, command, receipt, stored.Checksum, stored.Payload);
+        Assert.NotNull(history);
+        Assert.Equal(stored.Source.Offer.Price.Id, history.QuoteId);
+        Assert.Equal(history.QuoteId,
+            PreparedServicePrice.FromReceipt(Context, priced, receipt, stored.Checksum, stored.Payload)?.QuoteId);
+        Assert.Null(PreparedServicePrice.FromReceipt(Context, command, command.Fingerprint(), stored.Checksum, stored.Payload));
+        Assert.Null(PreparedServicePrice.FromReceipt(Context, command, receipt, stored.Checksum, stored.Payload + " "));
+        Assert.Null(PreparedServicePrice.FromReceipt(Context, command, receipt, new string('A', 64), stored.Payload));
+        Assert.Null(PreparedServicePrice.FromReceipt(Context, command with { PriceChecksum = new string('A', 64) },
+            receipt, stored.Checksum, stored.Payload));
+        Assert.Null(PreparedServicePrice.FromReceipt(Context, command with { End = command.End.AddTicks(10) },
+            receipt, stored.Checksum, stored.Payload));
+        var foreign = Context with { Session = Context.Session with { Scope = new(Guid.NewGuid(), Context.Session.Scope.AccountId) } };
+        Assert.Null(PreparedServicePrice.FromReceipt(foreign, command, receipt, stored.Checksum, stored.Payload));
+        Assert.Null(PreparedServicePrice.FromReceipt(Context, command with { Key = "another" },
+            receipt, stored.Checksum, stored.Payload));
+    }
+
+    [Fact]
     public async Task HistorySurvivesExpiryNewSessionAndPublicationWithoutReopeningAnOffer()
     {
         var terms = Terms();

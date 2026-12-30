@@ -30,6 +30,7 @@ internal sealed partial class ServiceOfferBook
 
         internal VerifiedVenueCalendarContext Context { get; }
         internal ConfirmBookingCommand Command { get; }
+        internal string Payload => price.Payload;
 
         private PriceConfirmation(ServiceOfferBook book, PreparedServicePrice price,
             BookingServiceTimes.Confirmation edition, VerifiedVenueCalendarContext context,
