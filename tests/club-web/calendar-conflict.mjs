@@ -1,0 +1,132 @@
+// Local browser fixture. Calendar reads and booking attempts stay on this page.
+import assert from "node:assert/strict";
+
+export const requiredStates = ["same-total", "repriced", "occupied", "reselected", "confirmed", "retry"];
+const scenarios = new WeakMap();
+const days = ["2028-02-28", "2028-02-29", "2028-03-01"];
+const run = "58b70e95-7c09-486e-b8bb-5f24bec78b2f";
+const trainer = "Александра Константинова-Разумовская";
+const prices = [[160000, 210000], [170000, 210000], [187654, 230864]];
+
+function calendar(state) {
+  const [price, coachedPrice] = prices[Math.min(state.writes.length, 2)];
+  const slots = days.flatMap(date => ["14:00", "15:00"].flatMap(start => [1, 2, 3].map(court => {
+    const available = date !== days[1] || court !== 1 ||
+      (start === "14:00" ? state.writes.length < 3 : !state.booking);
+    return { date, start, court, price, coachedPrice, available, withCoach: available, elapsed: false,
+      availableCoaches: available ? [5] : [] };
+  })));
+  return { days, slots, providers: ["local"], zone: "Asia/Novosibirsk", coachName: trainer,
+    coaches: [{ id: 5, name: trainer, enabled: true, hours: Array(7).fill([9, 21]).flat() }],
+    bookings: state.booking ? [state.booking] : [] };
+}
+
+export async function prepare(page) {
+  const state = { writes: [], reads: 0, failRead: false };
+  scenarios.set(page, state);
+  await page.route("**/club/gateway", async route => {
+    const { actor, command, lookup } = route.request().postDataJSON();
+    if (actor !== "player" || lookup) return route.abort();
+    const reply = { run, key: command?.key ?? null, lookup: false, result: null };
+    if (!command) {
+      state.reads++;
+      if (state.failRead) {
+        state.failRead = false;
+        return route.fulfill({ status: 503, json: {} });
+      }
+    } else {
+      state.writes.push(command);
+      if (state.writes.length <= 3) {
+        const error = state.writes.length < 3 ? "stale" : "busy";
+        return route.fulfill({ status: 409, json: { ...reply, calendar: calendar(state), error } });
+      }
+      if (state.writes.length !== 4) return route.abort();
+      reply.result = { id: "c35aaa82-5d78-4d15-b866-822d68d02e46", number: "MG-0071", version: 1 };
+      reply.receiptPrice = { currency: "RUB", court: 187654, coach: 43210, total: 230864 };
+      state.booking = { ...reply.result, date: days[1], court: 1, start: "15:00", player: "Саша",
+        coach: true, coachId: 5, price: 230864, status: "confirmed", payment: "unpaid", game: false,
+        canAttend: false, canChange: true, fullRefund: true };
+    }
+    await route.fulfill({ json: { ...reply, calendar: calendar(state) } });
+  });
+}
+
+export async function inspectStates(page, capture) {
+  const state = scenarios.get(page);
+  assert.equal(page.url(), new URL("/club", page.url()).href);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const status = hasText => page.getByRole("status").filter({ hasText });
+  const at = time => page.locator('input[name=slot][value="' + time + '-1"]');
+  const date = page.locator('input[name=date][value="' + days[1] + '"]');
+  const coach = page.locator("select[name=coach]");
+  const review = "Проверить новую цену";
+  const check = "К проверке";
+  async function focused(node) {
+    await node.waitFor();
+    await page.waitForFunction(element => document.activeElement === element, await node.elementHandle());
+  }
+  async function submit(label, index, time) {
+    await button(label).press("Enter");
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.equal(state.writes.length, index);
+    const [court, total] = prices[Math.min(index, 2)];
+    const cost = await dialog.locator('dl[aria-label="Стоимость занятия"] dd').allInnerTexts();
+    assert.deepEqual(cost.map(text => text.replace(/[\s₽]/g, "")), [
+      ["1600", "500", "2100"], ["1700", "400", "2100"], ["1876,54", "432,1", "2308,64"],
+    ][Math.min(index, 2)]);
+    const response = page.waitForResponse(r => r.url() === new URL("/club/gateway", page.url()).href);
+    await button("Забронировать корт").press("Enter");
+    assert.equal((await response).status(), index < 3 ? 409 : 200);
+    const { key, ...sent } = state.writes[index];
+    assert.ok(key && state.writes.every((w, i) => i === index || w.key !== key));
+    assert.deepEqual(sent, { action: "book", date: days[1], start: time, court: 1, coach: true, coachId: 5,
+      expectedCourtPrice: court, price: total });
+  }
+
+  await date.press("Space");
+  await coach.selectOption("5");
+  await at("14:00").press("Space");
+  await submit(check, 0, "14:00");
+  const split = status("Изменилась доплата за тренера. Бронь не создана.");
+  await focused(split);
+  assert.match(await split.innerText(), /Корт · было 1\s?600\s?₽, теперь 1\s?700\s?₽/);
+  assert.match(await split.innerText(), /Тренер · было 500\s?₽, теперь 400\s?₽/);
+  await capture("same-total");
+  await submit(review, 1, "14:00");
+  const changed = status("Цена изменилась. Бронь не создана.");
+  await focused(changed);
+  assert.match(await changed.innerText(), /Было 2\s?100\s?₽ · Теперь 2\s?308,64\s?₽/);
+  await capture("repriced");
+  await submit(review, 2, "14:00");
+  const busy = status("Это время уже заняли.");
+  await focused(busy);
+  assert.ok(await button(check).isDisabled());
+  assert.equal(await button(review).count(), 0);
+  assert.equal(await page.locator('input[name=slot]:checked').count(), 0);
+  assert.ok(await date.isChecked());
+  assert.equal(await coach.inputValue(), "5");
+  await capture("occupied");
+  await at("15:00").press("Space");
+  await focused(at("15:00"));
+  assert.ok(await at("15:00").isChecked() && await button(check).isEnabled());
+  assert.equal(await busy.count(), 0, "The old conflict still labels the newly selected free hour as occupied");
+  await capture("reselected");
+  await submit(check, 3, "15:00");
+  await focused(status("Бронь подтверждена"));
+  const record = page.getByRole("article").filter({ hasText: "MG-0071" });
+  await record.waitFor();
+  assert.match(await record.innerText(), /15:00–16:00/);
+  await capture("confirmed");
+
+  state.failRead = true;
+  await button("Обновить").press("Enter");
+  await focused(status("Не удалось обновить расписание."));
+  await capture("retry");
+  const reads = state.reads;
+  await button("Обновить расписание").press("Enter");
+  await focused(date);
+  assert.equal(state.reads, reads + 1);
+  assert.equal(await record.count(), 1);
+  assert.equal(state.writes.length, 4);
+}
