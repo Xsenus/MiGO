@@ -1,5 +1,7 @@
 """Exercise 500 and 501 lessons across dates in a new temporary staff club only."""
+import argparse
 from datetime import date, timedelta
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -43,7 +45,7 @@ def ledger(folder, clean, count=2, *, policies=1):
     return dict(rows)
 
 
-def check_original(folder, clean, codes, first):
+def check_original(folder, clean, codes, first, *, browser):
     # Only the 500-lesson fixture created below. Change one original on the
     # first day by one kopeck without touching its later, valid correction.
     before = ledger(folder, clean, 1000)
@@ -80,6 +82,14 @@ def check_original(folder, clean, codes, first):
         require(post(route, history, owner) == journal, "Rejected command changed the journal")
         valid = post(route, dict(statement, day=other, **{"from": other}), owner)["report"]
         require(valid["total"]["recorded"] == 3125000, "Intact statement lost")
+        if browser:
+            web = launcher.port()
+            url = f"http://{launcher.HOST}:{web}/club/staff"
+            with launcher.web_server(clean, "staff", False, key, port, web, url):
+                # Only one disposable owner's code via stdin, no API or database credentials.
+                subprocess.run(["node", "tests/club-web/stand/coach-day.mjs"], cwd=launcher.ROOT, env=clean,
+                               input=json.dumps(dict(web=web, owner=codes[0], bad=day, good=other)),
+                               text=True, encoding="utf-8", check=True)
 
     run(folder, clean, reject)
     require(ledger(folder, clean, 1000) == altered, "Rejected operation wrote to the ledger")
@@ -90,8 +100,11 @@ def check_original(folder, clean, codes, first):
           "journal, intact day and 1000 postings checked.")
 
 
-def check(old_root=None):
+def check(old_root=None, *, browser=False):
     clean = launcher.clean_environment()
+    if browser:
+        for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
+            clean.pop(name, None)
     with TemporaryDirectory(prefix="migo-statement-") as temp:
         folder = Path(temp).resolve() / "club"
         with patch.object(launcher, "ROOT", old_root or launcher.ROOT):
@@ -176,7 +189,7 @@ def check(old_root=None):
             print(f"Coach statement: 500 in {elapsed:.3f}s locally, 501 refused before filtering, single day OK.")
 
         run(folder, clean, verify)
-        check_original(folder, clean, codes, first)
+        check_original(folder, clean, codes, first, browser=browser)
 
         # A broken original quote on an excluded coach must not disappear behind
         # the filter. Corrupt only the stopped throwaway fixture, never a saved club.
@@ -222,4 +235,6 @@ def check(old_root=None):
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--browser", action="store_true", help="Also exercise the built staff web app in Chrome")
+    check(browser=parser.parse_args().browser)

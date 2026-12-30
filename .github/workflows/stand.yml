@@ -326,9 +326,6 @@ jobs:
       - name: Check D2 staff history, role changes and revocation across clubs and restarts
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_staff_history.py
 
-      - name: Check coach statement limits and incomplete historical prices
-        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_coach_statement.py
-
       - name: Inspect final leases and inbox records on disposable copies of both LocalClub formats
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_notice_history.py
 
@@ -342,6 +339,9 @@ jobs:
           npm --prefix src/web run build
           npm --prefix tests/club-web/stand ci --ignore-scripts --no-audit --no-fund
           PATH="/usr/lib/postgresql/18/bin:$PATH" python3 -B scripts/check_decision_web.py
+
+      - name: Check coach statements, historical rates and day recovery through Chrome and D2
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 -B scripts/check_coach_statement.py --browser
 
       - name: Recover notices through Chrome and verify recipient calendars after a restart
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 -B scripts/check_notice_web.py
