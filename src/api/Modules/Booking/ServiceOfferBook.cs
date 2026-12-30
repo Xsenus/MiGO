@@ -62,9 +62,7 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
     // Called under gate. An independently loaded copy must describe the entire published plan.
     private bool CurrentTariff(ServicePriceTerms? terms) =>
         terms?.Version is { } version && tariffs.TryGetValue(terms.Scope.Tariff, out var plan) &&
-        plan.Active is { } active && (ReferenceEquals(active, version) ||
-            active.Id == version.Id && active.Scope == version.Scope && active.Currency == version.Currency &&
-            active.Rates.SequenceEqual(version.Rates));
+        plan.Active is { } active && active.SameDefinition(version);
 
     internal async ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,

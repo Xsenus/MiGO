@@ -156,6 +156,27 @@ public sealed class ServicePriceOfferTests
     }
 
     [Fact]
+    public async Task ReusingAVersionForDifferentRatesOutsideTheGameRequiresANewSelection()
+    {
+        var terms = Terms();
+        var extra = new HourlyRate(new(Start.AddHours(1), Start.AddHours(2)), 2400);
+        ServicePriceTerms WithExtra(HourlyRate rate) => terms with
+        {
+            Version = TariffVersion.Create(terms.Scope.Tariff, Revision, "XXX", [.. terms.Version.Rates, rate])!
+        };
+        var saved = await Reader().IssueAsync(Context, Choice, WithExtra(extra), Deadline, default);
+        Assert.NotNull(saved);
+        Assert.Equal(2, saved.Price.BasePrice.Slices.Count);
+        Assert.Null(await Reader().CheckAsync(Context, Choice, terms, saved, Claim(saved), default));
+        Assert.Null(await Reader().CheckAsync(Context, Choice, WithExtra(extra with { MinorUnitsPerHour = 2401 }),
+            saved, Claim(saved), default));
+        Assert.Single(gate.Seen);
+        var same = WithExtra(extra);
+        Assert.NotSame(same.Version, saved.Tariff);
+        Assert.Same(saved, await Reader().CheckAsync(Context, Choice, same, saved, Claim(saved), default));
+    }
+
+    [Fact]
     public async Task IssueAndClaimExpireAtTheBoundaryAfterWaiting()
     {
         var reader = Reader();

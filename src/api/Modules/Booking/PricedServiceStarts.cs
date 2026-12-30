@@ -68,7 +68,7 @@ internal sealed partial class ServicePriceOffer
                     new(game.Start, game.End), issued, expiresAt, terms.Discount);
                 if (issue.Snapshot is not { } price)
                     return null;
-                result[i] = new(slot, new(price, first.Service, game));
+                result[i] = new(slot, new(price, terms.Version, first.Service, game));
             }
 
             ct.ThrowIfCancellationRequested();

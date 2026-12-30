@@ -21,6 +21,12 @@ internal sealed class TariffVersion
     private TariffVersion(TariffScope scope, Guid id, string currency, HourlyRate[] rates) =>
         (Scope, Id, Currency, Rates) = (scope, id, currency, Array.AsReadOnly(rates));
 
+    // Two servers can load independent objects. A version identifies the complete plan,
+    // including the rates outside the particular interval that the customer selected.
+    internal bool SameDefinition(TariffVersion? other) =>
+        ReferenceEquals(this, other) || other is not null && Scope == other.Scope && Id == other.Id &&
+        Currency == other.Currency && Rates.SequenceEqual(other.Rates);
+
     internal static TariffVersion? Create(
         TariffScope scope, Guid id, string? currency, IReadOnlyList<HourlyRate>? rates)
     {

@@ -20,11 +20,13 @@ internal sealed record ServicePriceTerms(QuoteScope Scope, BookingServiceVersion
 internal sealed partial class ServicePriceOffer
 {
     internal QuoteSnapshot Price { get; }
+    internal TariffVersion Tariff { get; }
     internal BookingServiceVersion Service { get; }
     internal BookingWindow Window { get; }
 
-    private ServicePriceOffer(QuoteSnapshot price, BookingServiceVersion service, BookingWindow window) =>
-        (Price, Service, Window) = (price, service, window);
+    private ServicePriceOffer(QuoteSnapshot price, TariffVersion tariff, BookingServiceVersion service,
+        BookingWindow window) =>
+        (Price, Tariff, Service, Window) = (price, tariff, service, window);
 
     internal sealed class Reader(BookingServiceTimes calendar, IBookingAvailability availability, TimeProvider clock)
     {
@@ -42,7 +44,7 @@ internal sealed partial class ServicePriceOffer
                 new(window.Start, window.End), clock.GetUtcNow(), expiresAt, terms.Discount);
             // The service edition may have changed during the availability read, even at the same price.
             return result.Snapshot is { } price && calendar.Current(context, choice) == window
-                ? new(price, choice.Service, window) : null;
+                ? new(price, terms.Version, choice.Service, window) : null;
         }
 
         internal async ValueTask<ServicePriceOffer?> CheckAsync(VerifiedVenueCalendarContext context,
@@ -52,6 +54,7 @@ internal sealed partial class ServicePriceOffer
             ct.ThrowIfCancellationRequested();
             if (stored is null || current is null || calendar.Current(context, choice) is not { } window ||
                 stored.Service != choice.Service || stored.Window != window || !current.Matches(context, choice) ||
+                !stored.Tariff.SameDefinition(current.Version) ||
                 !MatchesClaim(current, stored, claim) || !SameTerms(current, stored.Price) ||
                 !await EligibleAsync(context, window, ct))
                 return null;
