@@ -5,8 +5,13 @@ using MiGO.Api.Modules.Pricing;
 namespace MiGO.Schedule.ReadProbe;
 
 internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBookingAvailability gate,
-    BookingSelectionRequest choice)
+    BookingSelectionRequest choice, Guid planId)
 {
+    internal static readonly Guid Morning = Guid.Parse("40000000-0000-0000-0000-000000000024");
+    internal static readonly Guid Afternoon = Guid.Parse("40000000-0000-0000-0000-000000000026");
+    private static readonly Guid Page = Guid.Parse("40000000-0000-0000-0000-000000000027");
+    private static readonly Guid Initial = Guid.Parse("40000000-0000-0000-0000-000000000025");
+
     private sealed class Clock(DateTimeOffset now) : TimeProvider
     {
         internal DateTimeOffset Now { get; set; } = now;
@@ -78,9 +83,10 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             var rates = terms.Version.Rates.ToArray();
             var last = rates[^1];
             rates[^1] = last with { Window = last.Window with { End = choice.Start.AddMinutes(165) } };
-            var tariff = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX", rates)
+            var scope = terms.Scope.Tariff with { PlanId = Page };
+            var tariff = TariffVersion.Create(scope, Initial, "XXX", rates)
                 ?? throw new ProofFailure("Invalid page tariff.");
-            return terms with { Version = tariff };
+            return terms with { Scope = new(scope, terms.Scope.SubjectId), Version = tariff };
         }
     }
 
@@ -156,14 +162,24 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal sealed record Selection(ServiceOfferBook Book, VerifiedVenueCalendarContext Context,
         BookingSelectionRequest Request, ServicePriceTerms Terms, ServiceStartView View)
     {
-        internal ServicePriceTerms ReplaceRates()
+        internal TariffPublication RevisedTariff()
         {
             var rates = Terms.Version.Rates;
             var revised = TariffVersion.Create(Terms.Scope.Tariff, Guid.NewGuid(), "XXX",
                 [new(rates[0].Window, 1600), new(rates[1].Window, 1300)]);
-            if (revised is null || !Book.TryPublishTariff(Terms.Scope.Tariff, 1, revised))
-                throw new ProofFailure("Failed to publish the next tariff.");
-            return Terms with { Version = revised };
+            if (revised is null || TariffPublication.Create(Terms.Scope.Tariff, 2, revised) is not { } publication)
+                throw new ProofFailure("Invalid replacement rates.");
+            return publication;
+        }
+
+        internal ServicePriceTerms Receive(TariffPublication publication)
+        {
+            var scope = Terms.Scope.Tariff;
+            var update = TariffPublication.Decode(scope, 2, publication.Active?.Id, publication.Encode());
+            if (update is not { Active: { } active } || !Book.TrySynchronize(update) ||
+                Book.TrySynchronize(TariffPublication.Create(scope, 1, Terms.Version)!))
+                throw new ProofFailure("Failed to load a newer tariff or allowed a rollback.");
+            return Terms with { Version = active };
         }
 
         internal async Task CheckNewPriceAsync(ServicePriceTerms revised, Selection other, CancellationToken ct)
@@ -190,8 +206,14 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     }
 
     internal ServiceOfferBook CreateBook(ServiceBooking booking, VerifiedVenueCalendarContext a,
-        VerifiedVenueCalendarContext b) =>
-        booking.CreateOfferBook(new Clock(choice.Start.AddHours(-2)), [Terms(a, true).Version, Terms(b, false).Version]);
+        VerifiedVenueCalendarContext b)
+    {
+        var left = Terms(a, true).Version;
+        var right = Terms(b, false).Version;
+        return booking.LoadOfferBook(new Clock(choice.Start.AddHours(-2)),
+            [TariffPublication.Create(left.Scope, 1, left)!, TariffPublication.Create(right.Scope, 1, right)!])
+            ?? throw new ProofFailure("Mixed initial tariff scopes.");
+    }
 
     internal async Task<Selection> SelectAsync(ServiceOfferBook shared, VerifiedVenueCalendarContext context,
         bool split, CancellationToken ct)
@@ -209,7 +231,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     private ServicePriceTerms Terms(VerifiedVenueCalendarContext context, bool split)
     {
         var session = context.Session.Scope;
-        var scope = new TariffScope(session.TenantId, choice.Venue, Guid.Parse("40000000-0000-0000-0000-000000000024"));
+        var scope = new TariffScope(session.TenantId, choice.Venue, planId);
         var start = choice.Start;
         var edge = start.AddMinutes(25);
         var end = start.AddMinutes(45);
@@ -217,7 +239,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         HourlyRate[] rates = split
             ? [new(new(start, edge), 1200), new(new(edge, end), 1800)]
             : [new(new(start, end), 2400)];
-        var tariff = TariffVersion.Create(scope, Guid.Parse("40000000-0000-0000-0000-000000000025"), "XXX", rates)
+        var tariff = TariffVersion.Create(scope, Initial, "XXX", rates)
             ?? throw new ProofFailure("Invalid fixture tariff.");
         return new(new(scope, session.AccountId), choice.Service, choice.Court, choice.Coach, tariff);
     }

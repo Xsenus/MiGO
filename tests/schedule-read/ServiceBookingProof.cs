@@ -42,9 +42,11 @@ internal sealed class ServiceBookingProof
         var previous = BookingServiceTimes.Parse($"[{a},{b}]") ?? throw new ProofFailure("Invalid previous service.");
         lagging = new(previous, resolver, writer);
         afternoon = choice with { Start = choice.Start.AddHours(6) };
-        laggingOffers = new(previous, new PostgresBookingAvailability(resolver, writer), afternoon);
-        currentOffers = new(calendar, new PostgresBookingAvailability(resolver, writer), CurrentAfternoon);
-        Offers = new(calendar, new PostgresBookingAvailability(resolver, writer), choice);
+        laggingOffers = new(previous, new PostgresBookingAvailability(resolver, writer), afternoon,
+            ServicePriceOfferProof.Afternoon);
+        currentOffers = new(calendar, new PostgresBookingAvailability(resolver, writer), CurrentAfternoon,
+            ServicePriceOfferProof.Afternoon);
+        Offers = new(calendar, new PostgresBookingAvailability(resolver, writer), choice, ServicePriceOfferProof.Morning);
         booking = new(calendar,resolver,writer);
         recovery = new(calendar,lookup);
 

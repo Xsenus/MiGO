@@ -276,7 +276,7 @@ SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
 
 class PriceSelectionEvidenceTest(TestCase):
     selection = "D5 selection: same time and price, new ID required for A, original B still valid."
-    tariff = "D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged."
+    tariff = "D5 tariff: two independent books accepted one publication, waiting confirmation and selection declined, equal total in A, B unchanged."
 
     history = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 
@@ -345,6 +345,7 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def test_tariff_wait_proof_is_mandatory_and_unique(self):
         for case in ((), (self.tariff + " changed",), (self.tariff, self.tariff),
+                     ("D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged.",),
                      (self.tariff, "D5 tariff: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, tariff=case)

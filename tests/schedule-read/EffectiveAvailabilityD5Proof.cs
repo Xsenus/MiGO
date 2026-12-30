@@ -154,12 +154,14 @@ internal static class EffectiveAvailabilityD5Proof
             var waiting = await services.SelectForConfirmationAsync(a, b, ct);
             const string waitingKey = "fixture-d5-priced-wait";
             var waitingPrice = await waiting.PrepareAsync(waitingKey, ct);
+            var rates = waiting.RevisedTariff();
+            ServicePriceTerms firstUpdate;
             await using (var barrier = await publisher.BeginTransactionAsync(ct))
             {
                 await OwnerGateAsync(publisher, barrier, A, ct);
                 var writing = services.ConfirmAfternoonAsync(waiting, waitingKey, waitingPrice, ct).AsTask();
                 await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, writing, ct);
-                waiting.ReplaceRates();
+                firstUpdate = waiting.Receive(rates);
                 await barrier.RollbackAsync(ct);
                 Require(await writing is { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null },
                     "A new price must invalidate even an equal-total confirmation waiting for the tenant.");
@@ -174,13 +176,18 @@ internal static class EffectiveAvailabilityD5Proof
                 await OwnerGateAsync(publisher, barrier, A, ct);
                 var checking = fresh.CheckAsync(ct).AsTask();
                 await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, checking, ct);
-                var revised = fresh.ReplaceRates();
+                var revised = fresh.Receive(rates);
                 await barrier.RollbackAsync(ct);
                 Require(await checking is null, "A waiting selection survived a change in tariff.");
+                Require(!ReferenceEquals(waiting.Book, fresh.Book) &&
+                        !ReferenceEquals(firstUpdate.Version, revised.Version) &&
+                        firstUpdate.Version.SameDefinition(revised.Version),
+                    "Expected the same publication in two independent books.");
+                await waiting.CheckNewPriceAsync(firstUpdate, selected.B, ct);
                 await fresh.CheckNewPriceAsync(revised, selected.B, ct);
             }
             Require(await AuditedSnapshotAsync(observe, ct) == onlyPair, "A tariff update affected the ledger.");
-            Console.WriteLine("D5 tariff: pending selection rejected after a real tenant wait, new rates with equal total in A, B unchanged.");
+            Console.WriteLine("D5 tariff: two independent books accepted one publication, waiting confirmation and selection declined, equal total in A, B unchanged.");
 
             stage="перерыв/исключение/сутки/целая пара";
             var pauseEdge=At(Venue1,Resource1,siteA1.Start.AddHours(10),siteA1.Start.AddHours(10.5),"fixture-d5-pause",false);
