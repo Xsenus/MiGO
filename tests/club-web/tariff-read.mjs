@@ -1,0 +1,98 @@
+// Synthetic Playwright scenario for /club/tariffs. No LocalClub writes or real accounts.
+import assert from "node:assert/strict";
+
+export const requiredStates = ["waiting", "recovered", "large-text", "no-fee", "base-only"];
+const sessions = new WeakMap();
+const request = {action:"read",actor:"owner"};
+const band = {court:2, start:16, end:18, from:"2044-02-01", through:"2044-02-04",
+  days:[1,2,3,4,5,6,7], price:157550, coach:62500};
+
+export async function prepare(page, failureStatus = 200) {
+  const state = {reads:[], release:Promise.withResolvers()};
+  sessions.set(page,state);
+  await page.route("**/club/staff/data",route=>route.fulfill({json:{
+    actor:"owner",name:"Александра Константинова-Разумовская",view:"a".repeat(32)
+  }}));
+  await page.route("**/club/tariffs/data",async route=>{
+    const incoming = route.request();
+    state.reads.push([incoming.method(),incoming.postDataJSON()]);
+    const revision = state.reads.length;
+    // The audit uses an unusable response with HTTP 200. A standalone run also exercises HTTP 503.
+    if (revision===1) return route.fulfill({status:failureStatus,json:{error:"unavailable"}});
+    if (revision===2) await state.release.promise;
+    const plan = {run:"10000000-0000-0000-0000-000000000001",actor:"owner",revision,canEdit:true,
+      today:"2044-01-31",last:"2044-02-06",policy:{sameDay:false,adminEdit:false},
+      defaults:{day:120000,evening:180000,coach:60000},history:[],
+      rules:revision>=4 ? [] : [{id:"20000000-0000-0000-0000-000000000002",
+        band:revision===3 ? {...band,coach:0} : band}]};
+    await route.fulfill({json:plan});
+  });
+}
+
+export async function inspectStates(page,capture) {
+  const state = sessions.get(page);
+  assert.equal(page.url(),new URL("/club/tariffs",page.url()).href);
+  const main = page.locator("main#rates");
+  await main.getByRole("heading",{name:"Тарифы кортов",exact:true}).waitFor();
+  const status = main.getByRole("status");
+  const button = name=>main.getByRole("button",{name,exact:true});
+  const retry = button("Повторить");
+  const refresh = button("Обновить");
+  const rows = main.getByRole("region",{name:"Особые тарифы"}).getByRole("listitem");
+  const reads = n=>assert.deepEqual(state.reads,Array(n).fill(["POST",request]));
+  const focus = async (target,label)=>{
+    assert.ok(await target.evaluate(node=>{
+      const rect = node.getBoundingClientRect();
+      return document.activeElement===node && getComputedStyle(node).outlineStyle!=="none" &&
+        rect.width>0 && rect.height>0 && rect.y>=0 && rect.bottom<=innerHeight;
+    }),label);
+  };
+  await retry.waitFor();
+  assert.match(await status.innerText(),/^Не удалось загрузить тарифы\.\s*Повторить$/);
+  await focus(status,"read error focus");
+  assert.equal(await main.locator("[data-rates-ready]").count(),0);
+  reads(1);
+  await page.keyboard.press("Tab");
+  await focus(retry,"retry button focus");
+  try {
+    await page.keyboard.press("Enter");
+    await status.getByText("Загружаем тарифы…",{exact:true}).waitFor();
+    assert.ok(await refresh.isDisabled());
+    assert.equal(await retry.count(),0);
+    await page.keyboard.press("Enter");
+    await capture("waiting");
+    reads(2);
+  } finally { state.release.resolve(); }
+
+  await rows.waitFor();
+  assert.equal(await rows.count(),1);
+  const row = rows.first();
+  await row.getByText("Корт 2 · 16:00–18:00",{exact:true}).waitFor();
+  await row.getByText(/1\s?575,50?\s?₽\/ч$/).waitFor();
+  await row.getByText(/^Тренер \+625\s?₽$/).waitFor();
+  await row.getByText("Каждый день",{exact:true}).waitFor();
+  const dates = await page.evaluate(({from,through})=>{
+    const show = new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
+    return [from,through].map(d=>show.format(new Date(d))).join(" — ");
+  },band);
+  await row.getByText(dates,{exact:true}).waitFor();
+  assert.equal(await retry.count(),0);
+  assert.doesNotMatch(await status.innerText(),/Не удалось/);
+  reads(2);
+  await capture("recovered");
+  await focus(status,"focus after successful retry");
+  const scale = await page.addStyleTag({content:"html {font-size:200% !important}"});
+  await capture("large-text");
+  await scale.evaluate(node=>node.remove());
+
+  await refresh.press("Enter");
+  await rows.getByText(/^Тренер \+0\s?₽$/).waitFor();
+  await capture("no-fee");
+  reads(3);
+  await refresh.press("Enter");
+  await main.getByText(/^Пока действуют только базовые цены/).waitFor();
+  assert.equal(await rows.count(),0);
+  await capture("base-only");
+  await focus(status,"focus after empty result");
+  reads(4);
+}
