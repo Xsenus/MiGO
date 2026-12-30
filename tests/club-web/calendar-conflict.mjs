@@ -179,13 +179,23 @@ export async function inspectStates(page, capture) {
       start: "14:00", court: 2, coach: true, coachId: 5, expectedCourtPrice: courtPrice, price: 230864 });
   }
   await move(check, 187654);
-  function compareMove(message, proposed) {
-    assert.match(message, /Текущая бронь · 29 февраля · 15:00–16:00 · Корт 2/);
-    assert.ok(message.includes("Новое время · " + proposed), message);
+  async function compareMove(notice, proposedDay, proposedHour) {
+    // A soft line break before the inline time can change innerText on narrow screens.
+    // Require two complete, visible rows and check their individual time ranges as well.
+    for (const [label, date, timeAndCourt, suffix] of [
+      ["Текущая бронь", "29 февраля", "15:00–16:00 · Корт 2", ""],
+      ["Новое время", proposedDay, proposedHour, " · " + trainer],
+    ]) {
+      const expected = [label, date, timeAndCourt].join(" · ") + suffix;
+      const row = notice.getByText(expected, { exact: true });
+      assert.ok(await row.isVisible(), expected);
+      assert.ok(await row.getByText(label, { exact: true }).isVisible());
+      assert.ok(await row.getByText(timeAndCourt, { exact: true }).isVisible());
+    }
   }
   const revised = status(sameTotal + " Перенос не выполнен.");
   await focused(revised);
-  compareMove(await revised.innerText(), "29 февраля · 14:00–15:00 · Корт 2");
+  await compareMove(revised, "29 февраля", "14:00–15:00 · Корт 2");
   assert.doesNotMatch(await revised.innerText(), /Сумма должна совпадать/);
   assert.match(await revised.innerText(), /Тренер · было 432,1\s?₽, теперь 408,64\s?₽/);
   assert.match(await revised.innerText(), /Итого без изменений · 2\s?308,64\s?₽/);
@@ -202,7 +212,7 @@ export async function inspectStates(page, capture) {
   const blocked = status("Цена изменилась. Перенос не выполнен.");
   await focused(blocked);
   const message = await blocked.innerText();
-  compareMove(message, "29 февраля · 14:00–15:00 · Корт 2");
+  await compareMove(blocked, "29 февраля", "14:00–15:00 · Корт 2");
   assert.match(message, /Сумма должна совпадать с оплатой/);
   assert.match(message, /Корт без изменений · 1\s?900\s?₽/);
   assert.match(message, /Тренер · было 408,64\s?₽, теперь без доплаты/);
@@ -230,7 +240,7 @@ export async function inspectStates(page, capture) {
   const refreshed = status("Цена изменилась.");
   await focused(refreshed);
   const newTerms = await refreshed.innerText();
-  compareMove(newTerms, "1 марта · 15:00–16:00 · Корт 3");
+  await compareMove(refreshed, "1 марта", "15:00–16:00 · Корт 3");
   assert.doesNotMatch(newTerms, /Перенос не выполнен|Бронь не создана/);
   assert.match(newTerms, /Итого · было 1\s?900\s?₽, теперь 2\s?600\s?₽/);
   assert.match(newTerms, /Сумма должна совпадать с оплатой/);
