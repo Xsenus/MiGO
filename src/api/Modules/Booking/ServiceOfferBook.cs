@@ -24,39 +24,64 @@ internal sealed partial class ServiceOfferBook(BookingServiceTimes calendar, ISe
 
     // Server configuration only. A scope is provisioned at startup, never by a search.
     // Versions are immutable and may not be recycled even after a plan was suspended.
-    private sealed class Plan(TariffVersion initial)
+    private sealed class Plan(TariffVersion? initial, long revision = 1)
     {
         internal TariffVersion? Active = initial;
-        internal long Revision = 1;
+        internal long Revision = revision;
         internal int Committing;
-        internal readonly HashSet<Guid> Seen = [initial.Id];
+        internal readonly HashSet<Guid> Seen = initial is null ? [] : [initial.Id];
     }
 
     private readonly Dictionary<TariffScope, Plan> tariffs = initialTariffs.ToDictionary(v => v.Scope, v => new Plan(v));
+
+    internal static ServiceOfferBook? FromPublications(BookingServiceTimes calendar, IServiceStartReader starts,
+        IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffPublication> publications)
+    {
+        var book = new ServiceOfferBook(calendar, starts, availability, clock, []);
+        foreach (var publication in publications)
+            if (publication is null ||
+                !book.tariffs.TryAdd(publication.Scope, new Plan(publication.Active, publication.Revision)))
+                return null;
+        return book;
+    }
 
     internal bool TryPublishTariff(TariffScope scope, long expectedRevision, TariffVersion? next)
     {
         lock (gate)
         {
             if (!tariffs.TryGetValue(scope, out var plan) || expectedRevision != plan.Revision ||
-                plan.Revision == long.MaxValue || plan.Committing != 0)
+                plan.Revision == long.MaxValue || next is null && plan.Active is null ||
+                TariffPublication.Create(scope, expectedRevision + 1, next) is not { } publication)
                 return false;
-            if (next is null)
-            {
-                if (plan.Active is null)
-                    return false;
-            }
-            else if (next.Scope != scope || !plan.Seen.Add(next.Id))
-                return false;
-
-            plan.Active = next;
-            plan.Revision++;
-            // All operators share this plan. No other plan in the venue loses capacity.
-            foreach (var (key, stored) in offers)
-                if (stored.Offer.Price.Scope.Tariff == scope)
-                    offers.Remove(key);
-            return true;
+            return Apply(plan, publication);
         }
+    }
+
+    // Only the trusted source supplies a publication. An instance may have missed intermediate
+    // revisions, including a suspension. An older response cannot replace a newer one.
+    internal bool TrySynchronize(TariffPublication publication)
+    {
+        lock (gate)
+        {
+            if (!tariffs.TryGetValue(publication.Scope, out var plan) || publication.Revision < plan.Revision)
+                return false;
+            if (publication.Revision == plan.Revision)
+                return plan.Active is null ? publication.Active is null : plan.Active.SameDefinition(publication.Active);
+            return Apply(plan, publication);
+        }
+    }
+
+    private bool Apply(Plan plan, TariffPublication publication)
+    {
+        if (plan.Committing != 0 || publication.Active is { } next && !plan.Seen.Add(next.Id))
+            return false;
+        plan.Active = publication.Active;
+        plan.Revision = publication.Revision;
+        // All operators share this plan. No other plan in the venue loses capacity.
+        foreach (var (key, stored) in offers)
+            if (stored.Offer.Price.Scope.Tariff == publication.Scope)
+                offers.Remove(key);
+        return true;
     }
 
     // Called under gate. An independently loaded copy must describe the entire published plan.
