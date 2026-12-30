@@ -414,8 +414,13 @@ class UpgradeTests(unittest.TestCase):
                 self.assertIn(b"SELECT * INTO pref FROM club.channel_plan", block)
                 self.assertEqual(block.count(b"INSERT INTO"), 1)
                 self.assertIn(b"INSERT INTO club.delivery", block)
+                self.assertIn(b"AS RESTRICTIVE FOR SELECT TO club_runtime", block)
+                self.assertIn(b"USING (club.inbox_visible(tenant,venue,id))", block)
+                self.assertEqual([line for line in block.splitlines() if b"GRANT " in line], [
+                    b"GRANT EXECUTE ON FUNCTION club.inbox_recipient(int,int) TO club_channels;",
+                    b"GRANT EXECUTE ON FUNCTION club.inbox_visible(int,int,uuid) TO club_runtime;"])
                 for token in (b"-- include", b"UPDATE club.outbox", b"UPDATE club.inbox", b"DELETE FROM",
-                              b"DROP ", b"CREATE ROLE", b"CREATE TABLE", b"GRANT "):
+                              b"DROP ", b"CREATE ROLE", b"CREATE TABLE"):
                     self.assertNotIn(token, block)
         result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier inbox delivery private")
         with patch.object(subprocess, "run", return_value=result), self.assertRaises(copy.InboxMatchCopyRefused) as error:

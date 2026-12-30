@@ -963,7 +963,7 @@ if __name__ == "__main__":
     parser.add_argument("--notice-review", type=int, choices=(3, 5),
                         help="Add owner-only inbox recovery on a stopped D2 copy. Use alone.")
     parser.add_argument("--inbox-match", type=int, choices=(3, 5),
-                        help="Check inbox content before acknowledgement and simulation on a stopped copy. Use alone.")
+                        help="Verify inbox messages before acknowledgement, simulation and calendar display on a stopped copy. Use alone.")
     parser.add_argument("--notice-filters", type=int, choices=(3, 5),
                         help="Add inbox filters on a stopped D2 copy with manual recovery. Use alone.")
     parser.add_argument("--refund-balance", type=int, choices=(3, 5),

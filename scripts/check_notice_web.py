@@ -30,9 +30,10 @@ def check():
         def browser(api_port, key):
             api = Club(api_port, key)
             post, login = staff_client(api, codes)
-            require(len(api.read("player")["notices"]) == 8 and
+            notices = api.read("player")["notices"]
+            require(len(notices) == 7 and all(n["court"] == 1 for n in notices) and
                     not post("", dict(actor="admin"), login(3))["calendar"]["notices"],
-                    "Unexpected starting inbox")
+                    "Mismatched or missing starting notice")
             web = port()
             with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
                 subprocess.run(["node", "tests/club-web/stand/notice-recovery.mjs"], cwd=ROOT, env=clean,
@@ -56,7 +57,8 @@ def check():
             # Losing review access must not remove access to the ordinary admin inbox.
             inboxes = {"player": api.read("player")["notices"],
                        "admin": post("", dict(actor="admin"), recipient)["calendar"]["notices"]}
-            require(len(inboxes["player"]) == 9 and len(inboxes["admin"]) == 1, "Wrong calendar counts")
+            require(len(inboxes["player"]) == 8 and len(inboxes["admin"]) == 1 and
+                    all(n["court"] == 1 for rows in inboxes.values() for n in rows), "Wrong calendar contents")
             for item in restored:
                 hits = [n for n in inboxes[item["recipient"]] if n["date"] == item["starts"][:10]
                         and n["start"] == item["starts"][11:16] and n["kind"] == item["kind"]

@@ -446,9 +446,50 @@ def check_pages(folder, clean, codes, version):
     print(f"Notice pages {version}: 23 missing across three pages, restored cursor, changed inbox OK.", flush=True)
 
 
+def check_calendar_visibility(folder, clean, codes):
+    """Newer, inconsistent messages must not displace the twelve latest valid ones."""
+    from check_club_staff import staff_client
+    from check_local_club import Club
+
+    offline(folder, clean, b"""BEGIN;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+        INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created,state,attempts)
+        SELECT 1,1,('40000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,
+               CASE n WHEN 29 THEN 'guest' WHEN 30 THEN 'admin' ELSE 'player' END,
+               CASE WHEN n>28 THEN 'pay' WHEN n BETWEEN 2 AND 13 THEN 'book' ELSE 'cancel' END,
+               now()+make_interval(hours=>n),1,now()-make_interval(mins=>40-n),'done',1
+        FROM generate_series(1,30) n;
+        INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
+        SELECT tenant,venue,id,CASE n WHEN 27 THEN 'guest' WHEN 28 THEN 'admin' ELSE recipient END,
+               CASE WHEN n=14 THEN 'pay' ELSE kind END,
+               CASE WHEN n=15 THEN starts+interval '1 hour' ELSE starts END,
+               CASE WHEN n BETWEEN 18 AND 26 THEN 2 ELSE court END,
+               CASE WHEN n=16 THEN created+interval '1 second' ELSE created END,
+               CASE WHEN n=17 THEN now()+interval '1 day' END
+        FROM (SELECT *,right(id::text,2)::int n FROM club.outbox WHERE id::text LIKE '40000000-%') s;
+        INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome)
+        SELECT tenant,venue,id,1,'max','delivered' FROM club.inbox WHERE id::text LIKE '40000000-%';
+        COMMIT;""")
+
+    def calendar(port, key):
+        api = Club(port, key)
+        post, login = staff_client(api, codes)
+        messages = api.read("player")["notices"]
+        require(len(messages) == 12 and len({(n["date"], n["start"]) for n in messages}) == 12 and
+                all(n["kind"] == "book" and n["court"] == 1 and
+                    n["deliveries"] == [dict(channel="max", outcome="delivered")] for n in messages),
+                "Calendar applied its limit before message verification")
+        for rows in (api.read("guest")["notices"], post("", dict(actor="admin"), login(2))["calendar"]["notices"]):
+            require(len(rows) == 1 and rows[0]["kind"] == "pay" and rows[0]["court"] == 1,
+                    "Calendar disclosed another recipient's notification")
+
+    run(folder, clean, calendar)
+
+
 def check_inbox_match(version):
     """Compare the previous and current dispatch rules on throwaway installations."""
     from check_club_finance_copy import evidence
+    from check_club_upgrade import credentials
     from check_owner_summary_copy import refuse
     from club_state import reopen
     from upgrade_local_club import InboxMatchCopyRefused, SQL, report_definition, upgrade
@@ -460,7 +501,12 @@ def check_inbox_match(version):
         current = report_definition((SQL / "channels.sql").read_text(encoding="utf-8"), "simulate_channels", paged=True)
         old = current.replace("INTO pref FROM", "INTO STRICT pref FROM")
         require(current != old, "Unknown simulator format")
-        offline(source, clean, b"""BEGIN;
+        remove_reader = b"""
+            DROP POLICY verified_inbox ON club.inbox;
+            DROP FUNCTION club.inbox_visible(int,int,uuid);
+            DROP FUNCTION club.inbox_recipient(int,int);
+            """
+        offline(source, clean, b"BEGIN;" + remove_reader + b"""
             DROP TRIGGER inbox_delivery_match ON club.outbox;
             DROP FUNCTION club.check_inbox_delivery();
             DROP POLICY matching_channel_input ON club.outbox;
@@ -492,6 +538,21 @@ def check_inbox_match(version):
         before = offline(source, clean, start + acknowledge + finish)
         require(all(item in before for item in (b'current_state = "done"', b'chosen = "telegram"', b'result = "delivered"')),
                 "Expected a false acknowledgement and a simulated delivery on the prior schema")
+        reader = b"""
+            SET LOCAL ROLE club_runtime;
+            SET LOCAL club.actor='player'; SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+            SELECT count(*) AS wrong_court FROM club.inbox WHERE court=2;
+            SELECT count(*) AS wrong_history FROM club.delivery;
+            SET LOCAL club.venue='2';
+            SELECT count(*) AS other_venue FROM club.inbox WHERE court=1;
+            SELECT count(*) AS other_history FROM club.delivery;
+            SET LOCAL club.venue='1'; SET LOCAL club.tenant='2';
+            SELECT count(*) AS other_club FROM club.inbox WHERE court=1;
+            SET LOCAL club.actor='guest';
+            SELECT count(*) AS foreign_actor FROM club.inbox;
+            """
+        require(b'wrong_court = "1"' in offline(source, clean, b"BEGIN READ ONLY;" + reader + b"ROLLBACK;"),
+                "Missing previous calendar behaviour")
         flags = dict(inbox_match_format=version)
         offline(source, clean, b"REVOKE EXECUTE ON FUNCTION club.simulate_channels(int,int) FROM club_dispatch;")
         refuse(source, flags, failure=InboxMatchCopyRefused)
@@ -522,8 +583,53 @@ def check_inbox_match(version):
                 "Mismatched copy acknowledged, simulated or expanded access")
         require(original == evidence(target, clean, tables) and snapshot(source) == files,
                 "Inbox upgrade changed evidence or original files")
-        print(f"Inbox match copy {version}: reproduced false acknowledgement, corrected skip, three scopes, "
-              f"{len(original)} tables, missing grant and repeat refused.", flush=True)
+
+        def verify_reader(folder, *, history):
+            result = offline(folder, clean, b"BEGIN READ ONLY;" + reader + b"""
+                SELECT NOT club.inbox_visible(2,1,'30000000-0000-0000-0000-000000000001')
+                   AND NOT has_any_column_privilege(current_user,'club.outbox','SELECT')
+                   AND NOT has_function_privilege(current_user,'club.inbox_recipient(int,int)','EXECUTE') AS isolated;
+                SET LOCAL club.actor='player';
+                SELECT club.inbox_visible(2,1,'30000000-0000-0000-0000-000000000001')
+                   AND NOT club.inbox_visible(1,2,'30000000-0000-0000-0000-000000000001') AS scoped;
+                ROLLBACK;""")
+            require(all(item in result for item in (b'wrong_court = "0"', b'wrong_history = "0"',
+                        f'other_history = "{history}"'.encode(),
+                        b'other_venue = "1"', b'other_club = "1"', b'foreign_actor = "0"',
+                        b'isolated = "t"', b'scoped = "t"')), "Incorrect calendar visibility or scope")
+            archived = offline(folder, clean, b"""BEGIN;
+                UPDATE club.access SET archived=true WHERE tenant=2 AND venue=1 AND actor='player';
+                SET LOCAL ROLE club_runtime;
+                SET LOCAL club.actor='player'; SET LOCAL club.tenant='2'; SET LOCAL club.venue='1';
+                SELECT NOT club.inbox_visible(2,1,'30000000-0000-0000-0000-000000000001')
+                   AND NOT EXISTS (SELECT FROM club.inbox) AND NOT EXISTS (SELECT FROM club.delivery) AS hidden;
+                ROLLBACK;""")
+            require(b'hidden = "t"' in archived, "Archived account retained calendar access")
+
+        verify_reader(target, history=0)
+        # Reconstruct the dispatch-only release with one existing delivery in
+        # each scope. Even an earlier 'delivered' result cannot vouch for a row.
+        offline(target, clean, b"BEGIN;" + remove_reader + b"""
+            INSERT INTO club.delivery(tenant,venue,event_id,attempt,channel,outcome)
+            SELECT tenant,venue,id,1,'telegram','delivered' FROM club.inbox;
+            ALTER TABLE club.outbox DISABLE TRIGGER inbox_delivery_match;
+            COMMIT;""")
+        refuse(target, flags, failure=InboxMatchCopyRefused)
+        offline(target, clean, b"ALTER TABLE club.outbox ENABLE TRIGGER inbox_delivery_match;")
+        old_reader = offline(target, clean, b"BEGIN READ ONLY;" + reader + b"ROLLBACK;")
+        require(b'wrong_court = "1"' in old_reader and b'wrong_history = "1"' in old_reader,
+                "Missing historical calendar mismatch")
+        prior = evidence(target, clean, tables)
+        frozen = snapshot(target)
+        updated = target.parent / "verified"
+        require(upgrade(target, updated, **flags) == version and reopen(updated) == reopen(target),
+                "Dispatch-only upgrade changed the club")
+        verify_reader(updated, history=1)
+        require(prior == evidence(updated, clean, tables) and snapshot(target) == frozen,
+                "Calendar upgrade changed evidence or original files")
+        check_calendar_visibility(updated, clean, credentials(source.with_suffix(".txt")))
+        print(f"Inbox match copy {version}: both schemas, corrected skip, calendar limit, three recipients, "
+              f"three scopes, {len(original)} tables, missing grant, disabled trigger and repeat refused.", flush=True)
 
 
 if __name__ == "__main__":
