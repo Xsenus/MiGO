@@ -1,4 +1,4 @@
-"""Count last attempts and dead letters on a private scratch copy of a stopped synthetic LocalClub."""
+"""Count waiting notices, last attempts and errors on a private copy of a stopped synthetic LocalClub."""
 import argparse
 import os
 from pathlib import Path
@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 from uuid import UUID
 
 from club_state import installation, reopen
@@ -51,8 +52,35 @@ def parse_counts(output):
     return counts
 
 
-def inspect_copy(db, state, clean):
+class Snapshot(NamedTuple):
+    counts: dict[tuple[str, str], int]
+    waiting: tuple[int, int, int]
+    minutes: int = 0
+
+
+def parse_snapshot(output, minutes):
+    counts = parse_counts(output)
+    match = re.search(rb'migo_notice_waiting = "(\d+)\|(\d+)\|(\d+),(\d+),(\d+)"', output)
+    if (not match or output.count(b'migo_notice_waiting = ') != 1
+            or match.start() < output.index(b'migo_notice_counts = ')
+            or match.end() > output.index(b'migo_notice_complete = "ok"')):
+        raise ValueError("Missing or repeated waiting totals")
+    threshold, total, first, retry, expired = map(int, match.groups())
+    if threshold != minutes or total != first + retry + expired:
+        raise ValueError("Inconsistent waiting totals")
+    return Snapshot(counts, (first, retry, expired), minutes)
+
+
+def waiting_minutes(value):
+    minutes = int(value)
+    if not 0 <= minutes <= 2_147_483_647:
+        raise ValueError("Expected non-negative PostgreSQL integer minutes")
+    return minutes
+
+
+def inspect_copy(db, state, clean, minutes=0):
     sql = (SQL / "notice-history.sql").read_text(encoding="utf-8")
+    sql = sql.replace("@waiting_minutes@", str(waiting_minutes(minutes)))
     sql = sql.replace("@installation@", str(UUID(state["CLUB_INSTALLATION"])))
     sql = sql.replace("@format@", str({"local-club/3": 3, "local-club/5": 5}[state["format"]]))
     # --single -j ends a command on a blank line after a semicolon. Keep the
@@ -62,10 +90,10 @@ def inspect_copy(db, state, clean):
         ["postgres", "--single", "-D", db, "-j", "-c", "default_transaction_read_only=on",
          "-c", "exit_on_error=on", "-c", "log_statement=none", "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
-    return parse_counts(process.stdout)
+    return parse_snapshot(process.stdout, minutes)
 
 
-def inspect_history(source):
+def inspect_history(source, minutes=0):
     check_private_path(source)
     plain(source)
     if os.path.lexists(source / ".git"):
@@ -88,13 +116,14 @@ def inspect_history(source):
             shutil.copytree(source / "data", db, symlinks=True)
             check_cluster(db)
             check_settings(db)
-            counts = inspect_copy(db, state, clean)
+            snapshot = inspect_copy(db, state, clean, minutes)
             if reopen(source) != state:
                 raise ValueError("Installation changed during inspection")
-        return counts
+        return snapshot
 
 
-def report(counts):
+def report(snapshot):
+    counts, waiting, minutes = snapshot
     lines = ["Уведомления учебного клуба · основная площадка",
              f"Заданий с ошибкой или на последней попытке — {sum(counts.values())}"]
     for phase, label in PHASES.items():
@@ -103,6 +132,13 @@ def report(counts):
         for result, description in RESULTS.items():
             if (phase, result) in counts:
                 lines.append(f"  {description} — {counts[phase, result]}")
+    label = f"Ожидают обработки не менее {minutes} мин" if minutes else "Ожидают обработки сейчас"
+    first, retry, expired = waiting
+    lines.extend([f"{label} — {sum(waiting)}",
+                  f"  Первая попытка — {first}",
+                  f"  Повтор после отказа — {retry}",
+                  f"  Истекла аренда до последней попытки — {expired}",
+                  "Ожидание учитывает время остановки клуба."])
     lines.append("Повторная отправка не выполнялась. Одного статуса ошибки для повтора недостаточно.")
     return "\n".join(lines)
 
@@ -110,14 +146,16 @@ def report(counts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--state-dir", required=True, type=Path, help="Trusted, stopped LocalClub 3 or 5")
+    parser.add_argument("--waiting-minutes", type=waiting_minutes, default=0,
+                        help="Minimum minutes since a job became due (default: all due jobs)")
     args = parser.parse_args()
     try:
-        counts = inspect_history(args.state_dir)
+        snapshot = inspect_history(args.state_dir, args.waiting_minutes)
     except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
         print("Сверка не завершена. Проверьте остановку клуба, каталог, формат 3 или 5, "
               "PostgreSQL 18 и место для копии.", file=sys.stderr)
         return 1
-    print(report(counts))
+    print(report(snapshot))
     return 0
 
 

@@ -10,12 +10,12 @@ from check_club_upgrade import snapshot
 from check_coach_statement import offline
 from check_coach_upgrade import run
 from check_local_club import require
-from inspect_notice_history import inspect_history, report
+from inspect_notice_history import Snapshot, inspect_history, report
 from run_local_club import ROOT, clean_environment
 
 # 1 shares its ID with two other sites. 3 and 18 disagree on recipient or expiry.
 # 10 and 11 have impossible route histories. 13/19 are expired/live fourth leases.
-# 14/15 must be ignored, 16/20 have inconsistent attempt counts.
+# 14 is done, 15 awaits a first claim, 16/20 have inconsistent attempt counts.
 FIXTURE = b"""BEGIN;
 SET LOCAL club.tenant='1';
 SET LOCAL club.venue='1';
@@ -49,6 +49,26 @@ FROM club.inbox i JOIN (VALUES
  (11,1,'max','delivered',NULL),(11,2,'telegram','delivered',NULL),
  (12,1,'max','failed',NULL)
 ) v(n,a,channel,outcome,resolution) ON right(i.id::text,2)::int=v.n;
+
+-- One old job of each kind. Job 15 and the lease on 24 are only an hour
+-- overdue. Old creation times must not turn a future retry into a late job.
+INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created,
+                        state,attempts,lease,available_at)
+SELECT t,v,('10000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,
+       recipient,'book',now()+interval '1 hour',1,now()-interval '7 days',
+       state,attempts,CASE WHEN state='leased' THEN gen_random_uuid() END,
+       now()+make_interval(hours=>offset_hours)
+FROM (VALUES
+    (1,1,21,'player','ready',0,-48),
+    (1,1,22,'player','ready',3,-48),
+    (1,1,23,'player','leased',2,-48),
+    (1,1,24,'player','leased',1,-1),
+    (1,1,25,'player','ready',1,24),
+    (1,1,26,'player','leased',3,24),
+    (1,1,27,'player','leased',0,-48),
+    (1,2,21,'player','ready',0,-48),
+    (2,1,21,'guest','leased',1,-48)
+) AS x(t,v,n,recipient,state,attempts,offset_hours);
 COMMIT;"""
 
 EXPECTED = {
@@ -64,16 +84,19 @@ EXPECTED = {
     ("elapsed", "unrouted"): 1,
     ("active", "unrouted"): 1,
     ("inconsistent", "unrouted"): 2,
+    ("inconsistent", "absent"): 1,
 }
 
 
-def command(folder, clean, *, success):
+def command(folder, clean, *, success, minutes=0):
+    option = ["--waiting-minutes", str(minutes)] if minutes else []
     result = subprocess.run(
-        [sys.executable, "-X", "utf8", ROOT / "scripts/inspect_notice_history.py", "--state-dir", folder],
+        [sys.executable, "-X", "utf8", ROOT / "scripts/inspect_notice_history.py", "--state-dir", folder, *option],
         capture_output=True, env=clean, timeout=60)
     if success:
         require(result.returncode == 0 and not result.stderr, "Maintenance command failed")
-        require(result.stdout.decode().splitlines() == report(EXPECTED).splitlines(), "Unexpected CLI result")
+        expected = Snapshot(EXPECTED, (1, 1, 1) if minutes else (2, 1, 2), minutes)
+        require(result.stdout.decode().splitlines() == report(expected).splitlines(), "Unexpected CLI result")
     else:
         require(result.returncode == 1 and not result.stdout and
                 result.stderr.decode().startswith("Сверка не завершена."), "Expected refusal without counts")
@@ -84,11 +107,12 @@ def check(version):
     with TemporaryDirectory(prefix="migo-notice-check-") as tmp:
         folder = Path(tmp).resolve() / "source"
         run(folder, clean, lambda port, key: command(folder, clean, success=False), version=version)
-        require(inspect_history(folder) == {}, "New club must have an empty history")
+        require(inspect_history(folder) == Snapshot({}, (0, 0, 0)), "New club must have an empty history")
         offline(folder, clean, FIXTURE)
         before = snapshot(folder)
-        require(inspect_history(folder) == EXPECTED, "Unexpected counts or sibling data")
+        require(inspect_history(folder) == Snapshot(EXPECTED, (2, 1, 2)), "Unexpected counts or sibling data")
         command(folder, clean, success=True)
+        command(folder, clean, success=True, minutes=1440)
         marker = folder / "state.json"
         original = marker.read_bytes()
         try:
@@ -99,7 +123,7 @@ def check(version):
             marker.write_bytes(original)
         require(snapshot(folder) == before, "Source files changed")
         require(not list(folder.parent.glob(".migo-notices-*")), "Unexpected remaining copy")
-        print(f"Notice history: format {version}, empty then 18 jobs, two clubs and a branch, late result, "
+        print(f"Notice history: format {version}, 19 final or abnormal, 5 due, 3 due for a day, two clubs and a branch, "
               "invalid sequences, leases, busy and wrong source denied, original files unchanged.", flush=True)
 
 

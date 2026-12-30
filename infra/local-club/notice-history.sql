@@ -22,7 +22,8 @@ WITH candidates AS MATERIALIZED (
                 WHEN available_at<=transaction_timestamp() THEN 'elapsed'
                 ELSE 'active' END AS phase
     FROM club.outbox
-    WHERE tenant=1 AND venue=1 AND (state='dead' OR (attempts=4 AND state IN ('leased','ready')))
+    WHERE tenant=1 AND venue=1 AND (state='dead' OR (attempts=4 AND state IN ('leased','ready'))
+                                    OR (attempts=0 AND state='leased'))
 ), evidence AS (
     SELECT q.phase,
            CASE WHEN i.id IS NULL THEN 'absent'
@@ -46,5 +47,16 @@ WITH candidates AS MATERIALIZED (
 SELECT (SELECT count(*) FROM candidates)::text || '|' ||
        coalesce(string_agg(phase||':'||result||':'||n,',' ORDER BY phase,result),'') AS migo_notice_counts
 FROM groups;
+
+-- Match NoticeQueue.Claim's due window, measured from the end of backoff
+-- or lease, not from enqueue time. The fourth claim is covered above.
+SELECT @waiting_minutes@::text || '|' || count(*) || '|' ||
+       count(*) FILTER (WHERE state='ready' AND attempts=0) || ',' ||
+       count(*) FILTER (WHERE state='ready' AND attempts>0) || ',' ||
+       count(*) FILTER (WHERE state='leased') AS migo_notice_waiting
+FROM club.outbox
+WHERE tenant=1 AND venue=1 AND state IN ('ready','leased')
+  AND attempts<4 AND (state<>'leased' OR attempts>0)
+  AND available_at<=transaction_timestamp()-make_interval(mins=>@waiting_minutes@);
 COMMIT;
 SELECT 'ok' AS migo_notice_complete;

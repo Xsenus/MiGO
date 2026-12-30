@@ -10,11 +10,40 @@ import inspect_notice_history as history
 
 
 class NoticeHistoryTests(unittest.TestCase):
+    def test_waiting_jobs_are_separate_from_last_attempts(self):
+        response = (b'migo_notice_counts = "0|"\n'
+                    b'migo_notice_waiting = "30|6|1,2,3"\n'
+                    b'migo_notice_complete = "ok"')
+        snapshot = history.parse_snapshot(response, 30)
+        self.assertEqual(snapshot.counts, {})
+        self.assertEqual(snapshot.waiting, (1, 2, 3))
+        lines = history.report(snapshot).splitlines()
+        self.assertIn("Ожидают обработки не менее 30 мин — 6", lines)
+        self.assertIn("  Первая попытка — 1", lines)
+        self.assertIn("  Повтор после отказа — 2", lines)
+        self.assertIn("  Истекла аренда до последней попытки — 3", lines)
+        parts = response.splitlines()
+        for bad in (response.replace(b"30|", b"31|"), response.replace(b"|6|", b"|5|"),
+                    response.replace(b"1,2,3", b"1,5"), response.replace(b"1,2,3", b"-1,4,3"),
+                    response.replace(b"1,2,3", b"1,2,3,0"), b"\n".join(parts[::2]),
+                    b"\n".join((parts[0], parts[2], parts[1])), response + parts[1]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                history.parse_snapshot(bad, 30)
+
+    def test_invalid_waiting_period_stops_before_reading_any_data(self):
+        for value in ("-1", "1.5", "2147483648", "one"):
+            with self.subTest(value=value), patch.object(sys, "stderr", new_callable=io.StringIO), \
+                    patch.object(sys, "argv", ["report", "--state-dir", "saved", "--waiting-minutes", value]), \
+                    patch.object(history, "inspect_history") as inspect, self.assertRaises(SystemExit) as exit_code:
+                history.main()
+            self.assertEqual(exit_code.exception.code, 2)
+            inspect.assert_not_called()
+
     def test_only_complete_bounded_groups(self):
         output = b'migo_notice_counts = "3|dead:unrouted:1,elapsed:unknown:2"\nmigo_notice_complete = "ok"'
         counts = history.parse_counts(output)
         self.assertEqual(counts, {("dead", "unrouted"): 1, ("elapsed", "unknown"): 2})
-        summary = history.report(counts)
+        summary = history.report(history.Snapshot(counts, (0, 0, 0)))
         self.assertIn("Исчерпаны попытки — 1", summary)
         self.assertIn("Истекла последняя аренда — 2", summary)
         self.assertIn("результат канала неизвестен — 2", summary)
@@ -33,8 +62,9 @@ class NoticeHistoryTests(unittest.TestCase):
         state = dict(format="local-club/5", CLUB_INSTALLATION=uuid4().hex)
         db = Path("example/data")
         with patch.object(subprocess, "run") as process:
-            process.return_value.stdout = b'migo_notice_counts = "0|"\nmigo_notice_complete = "ok"'
-            self.assertEqual(history.inspect_copy(db, state, {}), {})
+            process.return_value.stdout = (b'migo_notice_counts = "0|"\n'
+                                           b'migo_notice_waiting = "10|0|0,0,0"\nmigo_notice_complete = "ok"')
+            self.assertEqual(history.inspect_copy(db, state, {}, 10), history.Snapshot({}, (0, 0, 0), 10))
         args, kwargs = process.call_args
         self.assertEqual(args[0][:4], ["postgres", "--single", "-D", db])
         self.assertIn("default_transaction_read_only=on", args[0])
@@ -42,6 +72,8 @@ class NoticeHistoryTests(unittest.TestCase):
         sql = kwargs["input"]
         self.assertIn(b"REPEATABLE READ READ ONLY", sql)
         self.assertIn(b"format=5", sql)
+        self.assertIn(b"make_interval(mins=>10)", sql)
+        self.assertLess(sql.index(b"migo_notice_waiting"), sql.index(b"COMMIT;"))
         self.assertNotIn(b"@", sql)
         self.assertEqual(sql.count(b"\n\n"), 1)
         self.assertLess(sql.index(b"COMMIT;"), sql.index(b"migo_notice_complete"))
