@@ -3,6 +3,7 @@ using Npgsql;
 namespace MiGO.Api.Modules.LocalClub;
 
 internal sealed record NoticeLease(Guid Id, Guid Token);
+internal readonly record struct NoticeDelays(bool Delivery, bool FinalLease);
 
 // One configured pair per worker in the fixture. No HTTP request supplies a scope.
 // Claim is a separate transaction. The internal inbox shares a database with the queue.
@@ -33,19 +34,25 @@ internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue)
         return result;
     }
 
-    // Same scope and eligibility as the offline waiting report. A locked
-    // overdue row still matters here, even when Claim must skip it.
-    internal Task<bool> IsWaiting(int minutes, CancellationToken ct) => Run("""
+    // Both checks see the same scope, snapshot and cutoff, including locked
+    // rows. An expired fourth lease awaits retirement, never another delivery.
+    internal Task<NoticeDelays> ReadDelays(int minutes, CancellationToken ct) => Run<NoticeDelays>("""
         SELECT EXISTS (
             SELECT FROM club.outbox
             WHERE tenant=$1 AND venue=$2 AND state IN ('ready','leased')
               AND attempts<4 AND (state<>'leased' OR attempts>0)
               AND available_at<=statement_timestamp()-make_interval(mins=>$3)
+        ), EXISTS (
+            SELECT FROM club.outbox
+            WHERE tenant=$1 AND venue=$2 AND state='leased' AND attempts=4
+              AND available_at<=statement_timestamp()-make_interval(mins=>$3)
         )
         """,null,async command =>
         {
             command.Parameters.AddWithValue(minutes);
-            return (bool)(await command.ExecuteScalarAsync(ct))!;
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            return new(reader.GetBoolean(0),reader.GetBoolean(1));
         },ct);
 
     internal Task<List<NoticeLease>> Claim(CancellationToken ct) => Run("""
