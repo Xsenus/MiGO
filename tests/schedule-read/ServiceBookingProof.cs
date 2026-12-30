@@ -124,7 +124,7 @@ internal sealed class ServiceBookingProof
     internal async Task<ConfirmBookingCommand> ExpirePendingAsync(VerifiedVenueCalendarContext context, CancellationToken ct)
     {
         alternative = await Offers.ExpirePendingAsync(booking, context, Key, ct);
-        if (await recovery.LookupPricedAsync(context, choice, Key, Offers.DisplayedClaim, ct) is not
+        if (await RecoverAsync(context, ct) is not
             { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })
             throw new ProofFailure("An expired attempt left a recoverable price or receipt.");
         if (alternative.Checksum == Original.Checksum ||
@@ -231,6 +231,9 @@ internal sealed class ServiceBookingProof
             "input offset ignored, occupied, stale and revoked denied.");
     }
 
+    internal ValueTask<PricedConfirmationResult> RecoverAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
+        recovery.LookupPricedAsync(context, choice, Key, Offers.DisplayedClaim, ct);
+
     internal async Task CheckReceiptsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, ConfirmBookingReceipt oldA, ConfirmBookingReceipt oldB,
         CancellationToken ct)
@@ -252,7 +255,7 @@ internal sealed class ServiceBookingProof
         var claim = Offers.DisplayedClaim;
         var replaced = claim with { QuoteId = second.Source.Offer.Price.Id };
         var shifted = claim with { Window = new(claim.Window.Start.ToUniversalTime(), claim.Window.End) };
-        var recovered = await recovery.LookupPricedAsync(a, choice, Key, claim, ct);
+        var recovered = await RecoverAsync(a, ct);
         if (recovered is not { Status: ConfirmationLookupStatus.Confirmed, Price: { } recoveredPrice } ||
             recovered.Receipt != oldA ||
             await recovery.LookupPricedAsync(a, choice, Key, replaced, ct) is not
@@ -287,7 +290,7 @@ internal sealed class ServiceBookingProof
             await recovery.ReadPriceAsync(revoked, choice, Key, reference, price.Payload, ct) is not null)
             throw new ProofFailure("Historical price lost its receipt, account, original rates or local time.");
         Console.WriteLine("D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload.");
-        Console.WriteLine("D5 stored price: lost response recovered with exact receipt and document, wrong offer, edition, club and revoked session denied.");
+        Console.WriteLine("D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied.");
         Console.WriteLine("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, " +
             "new edition denied old key, original receipts recovered with writes blocked.");
     }

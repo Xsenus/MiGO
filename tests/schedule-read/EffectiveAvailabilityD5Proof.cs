@@ -277,7 +277,23 @@ internal static class EffectiveAvailabilityD5Proof
             var active=await lookup.LookupAsync(another,priced,ct);
             Require(active is {Status:ConfirmationLookupStatus.Confirmed} && active.Receipt==existing,
                 "Новый действующий сеанс того же сотрудника должен увидеть исходное подтверждение.");
-            await BridgeSessionAsync(publisher,A,anotherSession,true,ct);
+            stage="D5 priced recovery during D2 revocation";
+            var beforeRevocation = await services.RecoverAsync(another, ct);
+            Require(beforeRevocation is { Status: ConfirmationLookupStatus.Confirmed, Price.MinorUnits: 1100 } &&
+                    beforeRevocation.Receipt == existing, "Expected the original priced receipt before revocation.");
+            await using (var revocation = await publisher.BeginTransactionAsync(ct))
+            {
+                await WriteBridgeSessionAsync(publisher, revocation, A, anotherSession, true, ct);
+                var awaitingReceipt = services.RecoverAsync(another, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, awaitingReceipt, ct);
+                await revocation.CommitAsync(ct);
+                Require(await awaitingReceipt is { Status: ConfirmationLookupStatus.Unavailable, Price: null, Receipt: null },
+                    "A lookup waiting behind revocation returned a partial or stale confirmation.");
+            }
+            Require(await CleanAsync(writer, socket.Run, ct) == writerPid &&
+                    await AuditedSnapshotAsync(observe, ct) == baseline,
+                "Revoked lookup changed the backend, context, ledger or effects.");
+            stage="D5 recovery with writes blocked";
             await using (var locked=await publisher.BeginTransactionAsync(ct))
             {
                 // Даже SELECT D5 блокируется. Replay успешной квитанции не перечитывает политику и не делает новую запись.
@@ -743,6 +759,13 @@ internal static class EffectiveAvailabilityD5Proof
     private static async Task BridgeSessionAsync(NpgsqlConnection c,Guid tenant,Guid session,bool revoke,CancellationToken ct)
     {
         await using var tx=await c.BeginTransactionAsync(ct);
+        await WriteBridgeSessionAsync(c, tx, tenant, session, revoke, ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task WriteBridgeSessionAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid tenant,
+        Guid session, bool revoke, CancellationToken ct)
+    {
         await OwnerGateAsync(c,tx,tenant,ct);
         await using var q=new NpgsqlCommand(revoke ? """
             UPDATE migo_session_store.verified_session SET revoked_at=pg_catalog.clock_timestamp()
@@ -757,7 +780,6 @@ internal static class EffectiveAvailabilityD5Proof
         q.Parameters.AddWithValue("admission",Original);
         q.Parameters.AddWithValue("session",session);
         Require(await q.ExecuteNonQueryAsync(ct)==1,"Не записан точный синтетический факт сессии bridge.");
-        await tx.CommitAsync(ct);
     }
 
     private static async Task<DateTime> FreshUntilAsync(NpgsqlConnection c,LocalDay day,long revision,CancellationToken ct)
@@ -860,6 +882,7 @@ internal static class EffectiveAvailabilityD5Proof
                AND NULLIF(current_setting('migo.session_subject_id',true),'') IS NULL
                AND NOT EXISTS (SELECT FROM migo_d5_availability.publication)
                AND NOT EXISTS (SELECT FROM migo_d4_confirm.receipt)
+               AND NOT EXISTS (SELECT booking_id FROM migo_d5_availability.service_price)
             """,c);
         Require(await q.ExecuteScalarAsync(ct) is true,"Нет чистого raw LOCAL scope на том же writer PID.");
         return c.ProcessID;
