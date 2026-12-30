@@ -10,6 +10,20 @@ public sealed class ClubTariffTests
     private static readonly RateBand Work = new(Monday,Monday.AddDays(6),[1,2,3,4,5],9,17,1,123456,20000);
     private static readonly TariffPlan Initial = new(new(1,[]),new(false,false));
 
+    [Fact]
+    public void SeparateAddsCannotPublishTwoRatesFromOneRevision()
+    {
+        var day = new TariffRequest("owner","add",null,1,Guid.NewGuid(),null,Work,null);
+        Assert.Equal(JsonSerializer.Serialize(new { day.Actor,day.Action,day.Run,day.Revision,day.Key,
+            day.Policy,day.Band,day.Id }),JsonSerializer.Serialize(day));
+        var evening = day with { Key=Guid.NewGuid(), Band=Work with { Start=17,End=21,Price=228000,Coach=0 } };
+        var saved = Initial.Change(day,Monday.AddDays(-1));
+        Assert.Equal("stale",Assert.Throws<ClubFailure>(()=>saved.Change(evening,Monday.AddDays(-1))).Code);
+        var slot = new DateTimeOffset(2027,1,4,16,0,0,TimeSpan.FromHours(7));
+        Assert.Equal(123456,saved.Sheet.Total(slot,1,false));
+        Assert.Equal(180000,saved.Sheet.Total(slot.AddHours(1),1,false));
+    }
+
     [Theory]
     [InlineData(0,16,19,1,true)]
     [InlineData(1,17,20,1,false)]
