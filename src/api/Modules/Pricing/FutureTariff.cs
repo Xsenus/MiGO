@@ -12,12 +12,18 @@ internal sealed class FutureTariff
     internal TariffPublication Before { get; }
     internal TariffPublication After { get; }
     internal HourlyRate Replacement { get; }
+    internal DateTimeOffset PreparedAt { get; }
     private readonly TimeProvider clock;
 
-    private FutureTariff(TariffPublication before, TariffPublication after, HourlyRate replacement, TimeProvider clock) =>
-        (Before, After, Replacement, this.clock) = (before, after, replacement, clock);
+    private FutureTariff(TariffPublication before, TariffPublication after, HourlyRate replacement,
+        DateTimeOffset preparedAt, TimeProvider clock) =>
+        (Before, After, Replacement, PreparedAt, this.clock) = (before, after, replacement, preparedAt, clock);
 
-    internal bool StillFuture() => clock.GetUtcNow() < Replacement.Window.Start;
+    internal bool StillFuture()
+    {
+        var now = clock.GetUtcNow();
+        return now >= PreparedAt && now < Replacement.Window.Start;
+    }
 
     internal static FutureTariff? Prepare(TariffPublication before, RateChange request, TimeProvider clock)
     {
@@ -60,7 +66,7 @@ internal sealed class FutureTariff
         // Null means invalid here. Never turn a failed split into a suspension.
         if (version is null || TariffPublication.Create(before.Scope, before.Revision + 1, version) is not { } after)
             return null;
-        var edit = new FutureTariff(before, after, replacement, clock);
-        return edit.StillFuture() ? edit : null;
+        var now = clock.GetUtcNow();
+        return now != default && now < start ? new(before, after, replacement, now, clock) : null;
     }
 }
