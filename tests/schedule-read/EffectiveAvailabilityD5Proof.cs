@@ -189,6 +189,13 @@ internal static class EffectiveAvailabilityD5Proof
             Require(await AuditedSnapshotAsync(observe, ct) == onlyPair, "A tariff update affected the ledger.");
             Console.WriteLine("D5 tariff: two independent books accepted one publication, waiting confirmation and selection declined, equal total in A, B unchanged.");
 
+            stage="D5 shared tariff before commit";
+            await services.CheckLiveTariffAsync(a, b, rates, ct);
+            Require(await AuditedSnapshotAsync(observe, ct) == onlyPair &&
+                    await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible,
+                "A provisional booking survived a shared tariff change.");
+            Console.WriteLine("D5 shared tariff: repriced after inserts, all effects rolled back, both books require a new selection, B unchanged.");
+
             stage="перерыв/исключение/сутки/целая пара";
             var pauseEdge=At(Venue1,Resource1,siteA1.Start.AddHours(10),siteA1.Start.AddHours(10.5),"fixture-d5-pause",false);
             await DenyAsync(a,pauseEdge with { Court=pauseEdge.Court with { After=1 } },AvailabilityDecision.Break);

@@ -177,6 +177,42 @@ internal sealed class ServiceBookingProof
         VerifiedVenueCalendarContext b, CancellationToken ct) =>
         currentOffers.SelectAsync(currentOffers.CreateBook(booking, a, b), a, true, ct);
 
+    internal async Task CheckLiveTariffAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        TariffPublication update, CancellationToken ct)
+    {
+        const string firstKey = "fixture-d5-live-rate";
+        const string secondKey = "fixture-d5-live-other";
+        var rates = currentOffers.CreateSource(a, b);
+        var left = currentOffers.Open(booking, rates);
+        var right = currentOffers.Open(booking, rates);
+        var first = await currentOffers.SelectAsync(left, a, true, ct);
+        var second = await currentOffers.SelectAsync(right, a, true, ct);
+        var other = await laggingOffers.SelectAsync(right, b, false, ct);
+        var firstPrice = await first.PrepareAsync(firstKey, ct);
+        var secondPrice = await second.PrepareAsync(secondKey, ct);
+        var observed = false;
+        var result = await booking.ConfirmSelectionAsync(a, first.Request, firstKey, left, firstPrice, ct,
+            (attempt, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                // The price and all effects already exist in the open transaction.
+                // Only the shared source changes. Neither book receives a notification.
+                if (observed || attempt.Xid.Length == 0 || !rates.TryPublish(update.Scope, 1, update.Active))
+                    throw new ProofFailure("Expected one rate change before commit.");
+                observed = true;
+                return ValueTask.CompletedTask;
+            });
+        if (!observed || ReferenceEquals(left, right) || first.View.QuoteId == second.View.QuoteId ||
+            result is not { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null } ||
+            rates.Read(update.Scope) is not { Revision: 2, Active: { } revised } ||
+            !revised.SameDefinition(update.Active) ||
+            await ConfirmAfternoonAsync(second, secondKey, secondPrice, ct) is not
+                { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null })
+            throw new ProofFailure("A shared rate change must invalidate both prepared selections.");
+        await first.CheckNewPriceAsync(first.Terms with { Version = revised }, other, ct);
+        await second.CheckNewPriceAsync(second.Terms with { Version = revised }, other, ct);
+    }
+
     internal ValueTask<ObservedConfirm> ConfirmAfternoonAsync(ServicePriceOfferProof.Selection selected,
         string key, PreparedServicePrice price, CancellationToken ct) =>
         booking.ConfirmSelectionAsync(selected.Context, selected.Request, key, selected.Book, price, ct,

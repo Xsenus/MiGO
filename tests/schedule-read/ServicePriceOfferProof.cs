@@ -210,6 +210,12 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 new(View.QuoteId, new(View.Start, View.End), View.Currency, View.MinorUnits), ct);
     }
 
+    internal TariffSource CreateSource(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b) =>
+        new([Terms(a, true).Version, Terms(b, false).Version]);
+
+    internal ServiceOfferBook Open(ServiceBooking booking, TariffSource source) =>
+        booking.OpenOfferBook(new Clock(choice.Start.AddHours(-2)), source);
+
     internal ServiceOfferBook CreateBook(ServiceBooking booking, VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b)
     {

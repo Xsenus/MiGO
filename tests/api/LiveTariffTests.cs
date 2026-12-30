@@ -156,6 +156,22 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task ExpiryWhilePinningSharedRateReleasesItImmediately()
+    {
+        var terms = Terms();
+        var rates = new TariffSource([terms.Version]);
+        var (book, request, prepared) = await ReadyAsync(terms,
+            ServiceOfferBook.FromSource(calendar, source, source, clock, rates));
+        using var attempt = ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source,
+            Context, request, PriceKey, prepared);
+        Assert.NotNull(attempt);
+        clock.Now = Deadline.AddTicks(-2);
+        clock.Step = TimeSpan.FromTicks(1);
+        Assert.False(attempt.Seal());
+        Assert.True(rates.TryPublish(terms.Scope.Tariff, 1, null));
+    }
+
+    [Fact]
     public async Task SourcePublicationAndCommitCannotBothWinWithoutNotifyingTheBook()
     {
         for (var i = 0; i < 32; ++i)
