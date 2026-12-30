@@ -6,7 +6,7 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record NoticeReviewRequest(string Actor, string Action, Guid? Run, int? Revision, bool? Admin,
-    string? Handle, string? Before)
+    string? Handle, string? Before, string? Filter = null)
 {
     internal void Validate()
     {
@@ -17,6 +17,7 @@ internal sealed record NoticeReviewRequest(string Actor, string Action, Guid? Ru
             (Action == "options" ? Run != null || Revision != null : Run == null || Revision is not >= 0) ||
             (Action == "save") != (Admin != null) ||
             (Before != null && (Action != "list" || !Key(Before))) ||
+            (Filter != null && (Action != "list" || Filter is not ("missing" or "different" or "repeated"))) ||
             (Action is "inspect" or "retry" ? !Key(Handle) : Handle != null))
             throw new ClubFailure("invalid");
     }
@@ -59,6 +60,11 @@ internal sealed partial class ClubStore
             }
             if (!policy.Permitted && cmd.Action != "options") throw new ClubFailure("denied");
             if (cmd.Action != "options" && policy.Revision != cmd.Revision) throw new ClubFailure("stale");
+            if (cmd.Filter != null)
+            {
+                await using var probe = Query(c,"SELECT to_regprocedure('club.notice_page(int,int,int,text,text)') IS NOT NULL");
+                if (await probe.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("upgrade_required");
+            }
             if (cmd.Action is "options" or "save")
             {
                 if (save && policy.Admin != cmd.Admin)
@@ -80,20 +86,31 @@ internal sealed partial class ClubStore
                 await q.ExecuteScalarAsync(ct);
             }
             var cases = new List<NoticeCase>(11);
-            await using (var q = Query(c,"SELECT * FROM club.notice_cases($1,$2,$3,nullif($4,''),nullif($5,''))",
-                site.Tenant,site.Venue,policy.Revision,cmd.Before ?? "",cmd.Handle ?? ""))
+            var statement = cmd.Filter == null
+                ? "SELECT * FROM club.notice_cases($1,$2,$3,nullif($4,''),nullif($5,''))"
+                : "SELECT * FROM club.notice_page($1,$2,$3,nullif($4,''),$5)";
+            await using (var q = Query(c,statement,
+                site.Tenant,site.Venue,policy.Revision,cmd.Before ?? "",cmd.Filter ?? cmd.Handle ?? ""))
             await using (var r = await q.ExecuteReaderAsync(ct))
             {
                 DateTimeOffset Time(int i) => ClubRules.Local(new DateTimeOffset(r.GetDateTime(i)));
                 while (await r.ReadAsync(ct))
+                {
+                    // A changed inbox row is a discrepancy even when a historical repeat exists.
+                    var status = r.GetString(7);
+                    var restored = status == "repeated";
                     cases.Add(new(r.GetString(0),r.GetString(1),r.GetString(2),Time(3),r.GetInt32(4),Time(5),
-                        r.IsDBNull(6) ? null : Time(6),r.GetString(7),r.IsDBNull(8) ? null : r.GetString(8),
-                        r.GetBoolean(9),r.IsDBNull(10) ? null : Time(10)));
+                        r.IsDBNull(6) ? null : Time(6),status,restored ? r.GetString(8) : null,
+                        restored && r.GetBoolean(9),restored ? Time(10) : null));
+                }
             }
             if (cmd.Handle != null && (cases.Count != 1 || cases[0].Handle != cmd.Handle))
                 throw new ClubFailure("changed");
             await CommitWeb(tx,access,ct,edit);
-            return Results.Json(new { run, policy.Revision, items = cases.Take(10), more = cases.Count > 10 });
+            var items = cases.Take(10);
+            var more = cases.Count > 10;
+            return cmd.Filter == null ? Results.Json(new { run, policy.Revision, items, more })
+                : Results.Json(new { run, policy.Revision, cmd.Filter, items, more });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
         catch (ClubFailure e)

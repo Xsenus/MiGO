@@ -20,6 +20,22 @@ public sealed class NoticeReviewTests
     }
 
     [Fact]
+    public void OnlyPageReadsAcceptKnownInboxFilters()
+    {
+        var retry = Retry;
+        var list = retry with { Action = "list", Handle = null };
+        foreach (var filter in new[] { "missing", "different", "repeated" })
+        {
+            (list with { Filter = filter, Before = retry.Handle }).Validate();
+            foreach (var other in new[] { retry, retry with { Action = "inspect" },
+                list with { Action = "save", Admin = true }, list with { Action = "options", Revision = null, Run = null } })
+                Assert.Throws<ClubFailure>(() => (other with { Filter = filter }).Validate());
+        }
+        foreach (var invalid in new[] { "", "all", "present", "missing ", "Repeated" })
+            Assert.Throws<ClubFailure>(() => (list with { Filter = invalid }).Validate());
+    }
+
+    [Fact]
     public void ARepeatNeverAcceptsAMessageOrRecipient()
     {
         var retry = Retry;

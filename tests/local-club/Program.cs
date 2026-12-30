@@ -307,6 +307,8 @@ async Task ConfigureDispatch()
     {
         using var review = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("notice-review.sql")!);
         await Run(init,await review.ReadToEndAsync());
+        using var page = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("notice-page.sql")!);
+        await Run(init,await page.ReadToEndAsync());
     }
     await using (var setDispatch = new NpgsqlCommand("SELECT set_config('club.worker_pass',$1,false)",init))
     {

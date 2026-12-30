@@ -380,7 +380,7 @@ class UpgradeTests(unittest.TestCase):
                 block = process.call_args.kwargs["input"]
                 for token in (b"CREATE ROLE club_notice_review NOLOGIN", b"CREATE TABLE club.notice_policy",
                               b"CREATE TABLE club.notice_repeat", b"CREATE FUNCTION club.notice_retry(",
-                              b"Unexpected D2 notice installation", b"COMMIT;"):
+                              b"CREATE FUNCTION club.notice_page(", b"Unexpected D2 notice installation", b"COMMIT;"):
                     self.assertEqual(block.count(token), 1, token)
                 self.assertLess(block.rindex(b"Expected earlier D2 inbox"), block.index(b"CREATE ROLE"))
                 self.assertLess(block.index(b"Unexpected D2 notice installation"), block.index(b"COMMIT;"))
@@ -390,6 +390,31 @@ class UpgradeTests(unittest.TestCase):
         result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier D2 inbox private")
         with patch.object(subprocess, "run", return_value=result), self.assertRaises(copy.NoticeCopyRefused) as error:
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, notice_format=3)
+        self.assertNotIn("private", str(error.exception))
+
+    def test_notice_filters_only_add_a_reader_to_an_existing_journal(self):
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, notice_filter_format=invalid)
+        for option in ("accounts", "channels", "notice_format", "owner_decisions_format", "refund_format"):
+            with self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "notice_filter_format": 5}, **{option: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, notice_filter_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, notice_filter_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertEqual(block.count(b"CREATE FUNCTION"), 1)
+                self.assertLess(block.rindex(b"Expected earlier D2 review"), block.index(b"CREATE FUNCTION club.notice_page("))
+                self.assertLess(block.index(b"Unexpected D2 notice reader"), block.index(b"COMMIT;"))
+                for token in (b"-- include", b"INSERT INTO", b"UPDATE club.outbox", b"UPDATE club.inbox",
+                              b"DELETE FROM", b"DROP ", b"CREATE ROLE", b"CREATE TABLE", b"CREATE OR REPLACE"):
+                    self.assertNotIn(token, block)
+        result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier D2 review private")
+        with patch.object(subprocess, "run", return_value=result), self.assertRaises(copy.NoticeFilterCopyRefused) as error:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, notice_filter_format=3)
         self.assertNotIn("private", str(error.exception))
 
     def test_refund_report_needs_a_checked_ledger_and_a_standalone_copy(self):

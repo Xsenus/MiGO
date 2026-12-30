@@ -169,7 +169,7 @@ def check_review(version, *, previous=False):
     from check_club_finance_copy import evidence
     from check_owner_summary_copy import refuse
     from club_state import reopen
-    from upgrade_local_club import NoticeCopyRefused, upgrade
+    from upgrade_local_club import NoticeCopyRefused, NoticeFilterCopyRefused, upgrade
 
     path = "/staff/notice"
     clean = clean_environment()
@@ -187,7 +187,8 @@ def check_review(version, *, previous=False):
                     IF EXISTS (SELECT FROM club.notice_repeat) OR EXISTS (SELECT FROM club.notice_policy)
                     THEN RAISE EXCEPTION 'Non-empty fixture'; END IF;
                 END $empty$;
-                DROP FUNCTION club.notice_retry(int,int,int,text),club.notice_cases(int,int,int,text,text),
+                DROP FUNCTION club.notice_page(int,int,int,text,text),club.notice_retry(int,int,int,text),
+                    club.notice_cases(int,int,int,text,text),
                     club.notice_recipient(int,int,text),club.notice_allow(int,int,int,boolean),club.notice_rights(int,int);
                 DROP TABLE club.notice_repeat,club.notice_policy;
                 DROP INDEX club.notice_exhausted,club.notice_lookup;
@@ -212,6 +213,7 @@ def check_review(version, *, previous=False):
             run(source, clean, legacy)
             require(inspect_history(source).recovery is None, "Missing journal labelled as empty")
             flags = dict(notice_format=version)
+            refuse(source, dict(notice_filter_format=version), failure=NoticeFilterCopyRefused)
             # A missing simulator prerequisite must refuse publication, even if D2 is current.
             offline(source, clean, b"REVOKE EXECUTE ON FUNCTION club.delivery_version(int,int,text) FROM club_channels;")
             refuse(source, flags, failure=NoticeCopyRefused)
@@ -281,6 +283,15 @@ def check_review(version, *, previous=False):
                     ["absent", "present", "different", "expired", "blocked", "absent"] + ["present"]*6,
                     "Wrong notice evidence")
             post(path, dict(start, before="f"*64), owner, 409)
+            post(path, dict(start, filter="missing", actor="admin"), admin, 403)
+            post(path, dict(start, filter="missing", before="f"*64), owner, 409)
+            post(path, dict(start, filter="missing", venue=2), owner, 400)
+            post(path, dict(start, filter="all"), owner, 400)
+            for subset, indexes in (("missing", (5, 4, 3, 0)), ("different", (2,)), ("repeated", ())):
+                reply = post(path, dict(start, filter=subset), owner)
+                require(reply == dict(run=start["run"], revision=0, filter=subset,
+                                      items=[items[i] for i in indexes], more=False),
+                        "Inbox filter applied after paging or across sites")
             save = dict(start, action="save", admin=True)
             post(path, dict(save, actor="admin"), admin, 403)
             for item in items[1:5]:
@@ -290,12 +301,19 @@ def check_review(version, *, previous=False):
             post(path, save, owner, 409)
             post(path, dict(start, actor="admin"), admin, 409)
             retry = dict(start, revision=1, action="retry", handle=items[0]["handle"], actor="admin")
+            post(path, dict(start, actor="admin", filter="different"), admin, 409)
+            delegated = dict(start, actor="admin", filter="missing", revision=1)
+            require(post(path, delegated, admin)["items"][-1] == items[0], "Delegated page lost last job")
+            post(path, dict(retry, filter="missing"), admin, 400)
             post(path, dict(retry, recipient="guest"), admin, 400)
             post(path, dict(retry, handle="f"*64), admin, 409)
             first = post(path, retry, admin)
             require(first["items"][0]["status"] == "repeated" and first["items"][0]["own"]
                     and first == post(path, retry, admin), "Lost reply duplicated a repeat")
             saved.update(retry)
+            require(len(post(path, delegated, admin)["items"]) == 3, "Restored job still missing")
+            require(post(path, dict(delegated, filter="repeated"), admin)["items"] == first["items"],
+                    "Repeat author differs from selected message")
             other = dict(retry, handle=items[5]["handle"])
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = list(pool.map(lambda p: post(path, dict(other, actor=p[0]), p[1]),
@@ -306,6 +324,7 @@ def check_review(version, *, previous=False):
             require(post(path, dict(save, revision=1, admin=False), owner)["revision"] == 2, "Revoke failed")
             post(path, retry, admin, 403)
             post(path, dict(start, actor="admin", revision=2), admin, 403)
+            post(path, dict(delegated, revision=2), admin, 403)
 
         def resume(port, key):
             post, login = staff_client(Club(port, key), codes)
@@ -315,8 +334,41 @@ def check_review(version, *, previous=False):
             post(path, dict(saved, actor="owner", revision=2), owner, 409)
             row, = post(path, dict(saved, actor="owner", action="inspect", revision=2, run=policy["run"]), owner)["items"]
             require(row["byRole"] == "admin" and row["status"] == "repeated" and not row["own"], "Repeat lost")
+            query = dict(actor="owner", action="list", revision=2, run=policy["run"], filter="repeated")
+            restored = post(path, query, owner)["items"]
+            require(len(restored) == 2 and restored[-1] == row, "Filtered history lost on restart")
 
         run(folder, clean, exercise)
+        if previous:
+            # Reconstruct a review-capable club before the filter reader was shipped.
+            journal = folder
+            offline(journal, clean, b"DROP FUNCTION club.notice_page(int,int,int,text,text);")
+
+            def unfiltered(port, key):
+                post, login = staff_client(Club(port, key), codes)
+                owner = login(0)
+                rule = post(path, dict(actor="owner", action="options"), owner)
+                query = dict(actor="owner", action="list", revision=2, run=rule["run"])
+                require(post(path, query, owner)["more"], "Earlier review unavailable")
+                require(post(path, dict(query, filter="missing"), owner, 409) == {"error": "upgrade_required"},
+                        "A legacy reader returned a partial page")
+
+            run(journal, clean, unfiltered)
+            flags = dict(notice_filter_format=version)
+            offline(journal, clean, b"REVOKE EXECUTE ON FUNCTION club.notice_cases(int,int,int,text,text) FROM club_runtime;")
+            refuse(journal, flags, failure=NoticeFilterCopyRefused)
+            offline(journal, clean, b"GRANT EXECUTE ON FUNCTION club.notice_cases(int,int,int,text,text) TO club_runtime;")
+            protected = (*tables, "notice_policy", "notice_repeat")
+            recorded = evidence(journal, clean, protected)
+            original = snapshot(journal)
+            folder = journal.parent / "filtered"
+            require(upgrade(journal, folder, **flags) == version and reopen(folder) == reopen(journal),
+                    "Filter upgrade changed installation identity")
+            require(evidence(folder, clean, protected) == recorded, "Filter upgrade changed history")
+            refuse(folder, flags, failure=NoticeFilterCopyRefused)
+            require(snapshot(journal) == original, "Filter upgrade changed the source journal")
+            print(f"Notice filters {version}: {len(recorded)} tables intact, missing grant and repeat refused.", flush=True)
+
         run(folder, clean, resume)
         result = offline(folder, clean, b"""BEGIN READ ONLY;
             SELECT count(*) AS injected FROM club.notice_repeat;
@@ -347,6 +399,8 @@ def check_review(version, *, previous=False):
             UPDATE club.inbox SET court=2 WHERE tenant=1 AND venue=1 AND right(id::text,2)='06';
             COMMIT;""")
         require(inspect_history(folder).recovery == Recovery(0, 0, 2), "Unproven recovery counted as matching")
+        if not previous:
+            check_pages(folder, clean, codes, version)
         print(f"Notice audit {version}: two recoveries counted once, wrong policy and inbox drift separated.",
               flush=True)
         if previous:
@@ -355,6 +409,41 @@ def check_review(version, *, previous=False):
                   flush=True)
         print(f"Manual inbox recovery {version}: 12 notices, two exact inserts, restart, race and revoked admin OK.",
               flush=True)
+
+
+def check_pages(folder, clean, codes, version):
+    from check_club_staff import staff_client
+    from check_local_club import Club
+
+    offline(folder, clean, b"""INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,created,state,attempts)
+        SELECT t,v,('30000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,
+            'player','book',now()+make_interval(hours=>n),1,now(),'dead',4
+        FROM generate_series(1,21) n CROSS JOIN (VALUES(1,1),(1,2),(2,1)) sites(t,v);""")
+
+    def pages(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        owner = login(0)
+        path = "/staff/notice"
+        rule = post(path, dict(actor="owner", action="options"), owner)
+        base = dict(actor="owner", action="list", run=rule["run"], revision=2)
+        changed = post(path, dict(base, filter="different"), owner)["items"]
+        require(len(changed) == 2 and all(r["byRole"] is None and r["repeatedAt"] is None and not r["own"]
+                                         for r in changed), "Inbox drift looked like a confirmed repeat")
+        query = dict(base, filter="missing")
+        first = post(path, query, owner)
+        cursor = first["items"][-1]["handle"]
+        require(post(path, dict(base, action="retry", handle=cursor), owner)["items"][0]["status"] == "repeated",
+                "Cursor recovery failed")
+        second = post(path, dict(query, before=cursor), owner)
+        last = post(path, dict(query, before=second["items"][-1]["handle"]), owner)
+        require([(len(p["items"]), p["more"]) for p in (first, second, last)] == [(10, True), (10, True), (3, False)],
+                "Filtered page boundary changed")
+        rows = first["items"] + second["items"] + last["items"]
+        require(len({i["handle"] for i in rows}) == 23 and
+                [i["status"] for i in rows] == ["absent"] * 21 + ["blocked", "expired"], "Mixed sites or lost ties")
+
+    run(folder, clean, pages)
+    print(f"Notice pages {version}: 23 missing across three pages, restored cursor, changed inbox OK.", flush=True)
 
 
 if __name__ == "__main__":
