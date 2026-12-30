@@ -132,6 +132,24 @@ test("finance issues keep repeated times, a separate clock and no provider field
   }
 });
 
+test("owner decisions count cases once and require the complete receipt and payment totals", () => {
+  const total = { checkedBookings:3, checkedSeats:2, bookingDiscrepancies:1, seatDiscrepancies:1 };
+  const cash = { documents:5, confirmed:2, pending:0, unknown:1, declined:0, flagged:2 };
+  const data = {actor:"owner", date, days, total, cash, rows:[{reason:"payment_evidence",bookings:1,seats:1}]};
+  const decisions = {records:3,unreviewed:1,reopened:1,closed:1};
+  const check = patch => checkedSummary({...data,decisions,...patch},date);
+  assert.deepEqual(check({}).decisions,decisions);
+  assert.equal(check({decisions:{...decisions,records:2,reopened:0}}).decisions.records,2);
+  assert.equal(check({decisions:{...decisions,records:4,closed:2}}).decisions.closed,2);
+  for (const patch of [{records:2},{records:5,unreviewed:3},{records:1,unreviewed:0,reopened:0},
+    {unreviewed:0.5,reopened:1.5},{closed:-1,reopened:3},{reopened:"1"},{number:"MG-0001"}])
+    assert.throws(() => check({decisions:{...decisions,...patch}}), /inconsistent/);
+  for (const patch of [{decisions:null},{cash:undefined},{cash:{...cash,confirmed:4,flagged:0}},
+    {rows:[],total:{...total,bookingDiscrepancies:0,seatDiscrepancies:0},
+      decisions:{records:0,unreviewed:0,reopened:0,closed:0}}])
+    assert.throws(() => check(patch), /inconsistent/);
+});
+
 test("owner receipt counts are independent from payments and cannot carry transaction data", () => {
   const total = { checkedBookings: 2, checkedSeats: 1, bookingDiscrepancies: 0, seatDiscrepancies: 0 };
   const cash = { documents: 5, confirmed: 2, pending: 0, unknown: 1, declined: 0, flagged: 2 };

@@ -1546,7 +1546,9 @@ async function scenario(engine, width) {
     await expect(button(owner,"Скачать CSV")).toHaveCount(0);
     const fresh = waitForRead();
     await button(owner,"Повторить").press("Enter");
-    const snapshot = await (await fresh).json();
+    const { decisions, ...snapshot } = await (await fresh).json();
+    assert.deepEqual(decisions,{records:0,unreviewed:0,reopened:0,closed:0});
+    await expect(overview).toContainText("За этот период нет расхождений для разбора.");
     assert.deepEqual(snapshot,{actor:"owner",date:day,days:original.days,rows:[],
       cash:{documents:0,confirmed:0,pending:0,unknown:0,declined:0,flagged:0},
       total:{checkedBookings:0,checkedSeats:0,bookingDiscrepancies:0,seatDiscrepancies:0}});
@@ -1603,7 +1605,7 @@ async function scenario(engine, width) {
     await button(owner,"Повторить").press("Enter");
     await expect(overview.locator("dd")).toHaveText(["1 из 4","0 из 2","1 из 2"]);
     await expect(overview.getByRole("rowheader")).toHaveText("В журнале нет записи о вступлении в игру.");
-    assert.deepEqual(retried,{actor:"owner",date:day,discrepancySummary:true,completeSummary:true,includeCash:true});
+    assert.deepEqual(retried,{actor:"owner",date:day,discrepancySummary:true,completeSummary:true,includeCash:true,includeDecisions:true});
     await expect(summaryDate).toHaveValue(day);
     await expect(main).not.toContainText(previous);
     await expect(main).not.toContainText("В этой версии клуба сводка ещё недоступна");

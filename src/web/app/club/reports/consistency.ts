@@ -274,6 +274,7 @@ export type ReasonReport = {
 export type OwnerSummary = {
   actor: "owner";
   cash?: ReceiptCounts & { documents: number };
+  decisions?: { records: number; unreviewed: number; reopened: number; closed: number };
   complete?: true;
   days: string[];
   date: string | null;
@@ -419,10 +420,21 @@ export function checkedSummary(report: OwnerSummary, date: string | null): Owner
       c.documents === c.confirmed + c.pending + cashProblems(c) &&
       (c.documents === 0 || checkedBookings + checkedSeats > 0));
   }
-  requireComplete(Object.keys(report).length === (large ? 6 : 5) + Number(hasCash) && Object.keys(report.total).length === 4 &&
+  const hasDecisions = Object.hasOwn(report, "decisions");
+  requireComplete(Object.keys(report).length === (large ? 6 : 5) + Number(hasCash) + Number(hasDecisions) &&
+    Object.keys(report.total).length === 4 &&
     (large ? report.complete === true : !Object.hasOwn(report, "complete")) &&
     count(bookingDiscrepancies) && bookingDiscrepancies <= checkedBookings &&
     count(seatDiscrepancies) && seatDiscrepancies <= checkedSeats);
+  if (hasDecisions) {
+    const d = report.decisions;
+    const payments = bookingDiscrepancies + seatDiscrepancies;
+    requireComplete(hasCash && report.cash && d && Object.keys(d).length === 4 &&
+      count(d.records) && count(d.unreviewed) && count(d.reopened) && count(d.closed) &&
+      d.records <= checkedBookings + checkedSeats && d.records >= payments &&
+      d.records - payments <= report.cash.flagged && (report.cash.flagged === 0 || d.records > 0) &&
+      d.records === d.unreviewed + d.reopened + d.closed);
+  }
   let bookings = 0, seats = 0;
   const seen = new Set<string>();
   for (const row of report.rows) {

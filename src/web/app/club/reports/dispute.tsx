@@ -13,7 +13,7 @@ import r from "./report.module.css";
 import s from "./dispute.module.css";
 
 type User = { actor: Role; view: string };
-type Inputs = { row?: DisputeTarget; dates?: string[]; date?: string | null };
+type Inputs = { row?: DisputeTarget; dates?: string[]; date?: string | null; refreshSummary?: () => void };
 type Read = "inspect" | "history";
 type Task = "options" | "save" | "close" | Read;
 const when = new Intl.DateTimeFormat("ru-RU", {
@@ -70,15 +70,17 @@ export function DisputeButton(props: Inputs) {
       onClick={() => setHost(trigger.current?.closest("main") ?? undefined)}>
       {props.row ? <>Решение<span className={r.sr}> по записи {props.row.number}</span></> : "Разбор расхождений"}
     </button>
-    {host && createPortal(<Desk {...props} user={{actor: staff.actor, view: staff.view}} dismiss={() => {
+    {host && createPortal(<Desk {...props} user={{actor: staff.actor, view: staff.view}} dismiss={submitted => {
       setHost(undefined);
-      trigger.current?.focus();
+      if (submitted && props.refreshSummary) props.refreshSummary();
+      else trigger.current?.focus();
     }}/>, host)}
   </>;
 }
 
-function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismiss: () => void }) {
+function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismiss: (submitted: boolean) => void }) {
   const modal = useRef<HTMLDialogElement>(null);
+  const submitted = useRef(false);
   const title = useRef<HTMLHeadingElement>(null);
   const notice = useRef<HTMLParagraphElement>(null);
   const task = useRef<AbortController | null>(null);
@@ -113,7 +115,7 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
     if (saving) return;
     task.current?.abort();
     modal.current?.close();
-    dismiss();
+    dismiss(submitted.current);
   }
 
   async function run(action: Task, before?: number) {
@@ -150,6 +152,8 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
       if (!validTarget(target, dates ?? [target.date])) throw new Error("invalid");
       const write = step === "close" && facts && decision ? { stamp: facts.stamp, decision } : undefined;
       if (step === "close" && !write) throw new Error("changed");
+      // A lost response can still mean the decision was recorded.
+      if (write) submitted.current = true;
       const reply = await request(user, step, {
         run: policy.run, revision: policy.revision, ...target, ...write, before,
       }, signal);

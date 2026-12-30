@@ -1,7 +1,8 @@
 // Local Playwright + axe fixture. Only synthetic API replies, no real login or payment changes.
 import assert from "node:assert/strict";
 
-export const requiredStates = ["permission", "open", "uncertain", "closed", "history", "denied", "finance"];
+export const requiredStates = ["summary","invalid","recovered","empty","legacy","permission","open",
+  "uncertain","closed","history","updated","denied","finance"];
 const cases = new WeakMap();
 const days = ["2028-02-27","2028-02-28","2028-02-29","2028-03-01","2028-03-02","2028-03-03","2028-03-04"];
 const booking = { number: "MG-0011", date: days[2], start: "11:00" };
@@ -37,8 +38,25 @@ export async function prepare(page) {
     release:Promise.withResolvers() };
   cases.set(page,state);
   await page.route("**/club/staff/data", route => route.fulfill({ json:staff(state.actor) }));
-  await page.route("**/club/reports/data", route =>
-    route.fulfill({ json:report(state.actor,route.request().postDataJSON().discrepancySummary) }));
+  await page.route("**/club/reports/data", route => {
+    const query = route.request().postDataJSON();
+    const data = report(state.actor,query.discrepancySummary);
+    if (query.discrepancySummary) {
+      assert.deepEqual(query,{actor:"owner",date:null,discrepancySummary:true,completeSummary:true,
+        includeCash:true,includeDecisions:true});
+      const closed = Number(state.entries.has(booking.number));
+      data.decisions = {records:3,unreviewed:2-closed,reopened:1,closed};
+      if (state.variant === "invalid") data.decisions.records = 2;
+      if (state.variant === "legacy") delete data.decisions;
+      if (state.variant === "empty") {
+        data.decisions = {records:0,unreviewed:0,reopened:0,closed:0};
+        data.total = {...data.total,bookingDiscrepancies:0,seatDiscrepancies:0};
+        data.rows = [];
+        data.cash = {...data.cash,confirmed:5,flagged:0};
+      }
+    }
+    return route.fulfill({json:data});
+  });
   await page.route("**/club/reports/dispute", async route => {
     const req = route.request(), body = req.postDataJSON(), {actor, action} = body;
     assert.equal(req.headers()["x-club-view"],staff(state.actor).view);
@@ -98,7 +116,37 @@ export async function inspectStates(page,capture) {
     }
     await capture(name,{ready:"dialog[open] #review-title"});
   };
-  await button("Сводка расхождений").click();
+  assert.equal(new URL(page.url()).pathname,"/club/reports");
+  await button("Сводка расхождений").press("Enter");
+  const summary = page.locator('[data-club-report="owner-summary"]');
+  const checkCounts = async (label,values) => {
+    const counts = summary.locator('dl[aria-label="Решения за период"] dd');
+    await counts.first().waitFor();
+    assert.deepEqual(await counts.allTextContents(),values);
+    assert.equal(await summary.getByText(booking.number).count(),0);
+    assert.equal(await button("Скачать CSV").count(),0);
+    await capture(label);
+  };
+  await checkCounts("summary",["3 из 3","1","0"]);
+  state.variant = "invalid";
+  await button("Обновить").press("Enter");
+  await page.getByText(/Данные отчёта неполны/).waitFor();
+  assert.equal(await summary.count(),0);
+  await focus(button("Повторить"));
+  await capture("invalid");
+  state.variant = "normal";
+  await button("Повторить").press("Enter");
+  await checkCounts("recovered",["3 из 3","1","0"]);
+  await focus(button("Обновить"));
+  for (const [variant,message] of [["empty","нет расхождений для разбора"],["legacy","Сводка решений недоступна"]]) {
+    state.variant = variant;
+    await button("Обновить").press("Enter");
+    await summary.getByText(message).waitFor();
+    await capture(variant);
+  }
+  state.variant = "normal";
+  await button("Обновить").press("Enter");
+  await summary.locator('dl[aria-label="Решения за период"]').waitFor();
   const trigger = button("Разбор расхождений");
   await trigger.waitFor();
   if (page.viewportSize().width <= 390) {
@@ -151,6 +199,12 @@ export async function inspectStates(page,capture) {
   await checkbox.uncheck();
   await button("Отозвать доступ").click();
   await focus(dialog.getByText("Доступ оставлен только владельцу."));
+  await page.keyboard.press("Escape");
+  await checkCounts("updated",["2 из 3","1","1"]);
+  await focus(button("Обновить"));
+  assert.equal(state.writes,1);
+  await trigger.press("Enter");
+  await dialog.getByRole("checkbox").waitFor();
   await page.keyboard.press("Escape");
   await focus(trigger);
   state.actor = "finance";

@@ -234,12 +234,30 @@ function OwnerReceipts({ cash }: Pick<OwnerSummary, "cash">) {
   );
 }
 
+function DecisionSummary({ decisions }: Pick<OwnerSummary, "decisions">) {
+  if (!decisions) return <p className={s.help}>Сводка решений недоступна для этого входа или версии клуба.</p>;
+  if (decisions.records === 0) return <p className={s.help}>За этот период нет расхождений для разбора.</p>;
+  return <>
+    <dl className={s.summary + " " + s.overview} aria-label="Решения за период">
+      <div><dt>Ждут решения</dt><dd>{count(decisions.unreviewed + decisions.reopened)} из {count(decisions.records)}</dd></div>
+      <div><dt>Из них повторно</dt><dd>{count(decisions.reopened)}</dd></div>
+      <div><dt>Закрыто</dt><dd>{count(decisions.closed)}</dd></div>
+    </dl>
+    <p className={s.help}>
+      Каждая бронь или место со спорным чеком или расхождением по платежу учитывается один раз.
+      {decisions.reopened > 0 && " Если после решения данные изменились, запись нужно проверить повторно."}
+    </p>
+  </>;
+}
+
 function OwnerReview({ data }: { data: OwnerSummary }) {
   const { checkedBookings, checkedSeats, bookingDiscrepancies, seatDiscrepancies } = data.total;
   const checked = checkedBookings + checkedSeats;
   const errors = bookingDiscrepancies + seatDiscrepancies;
   return (
     <div data-club-report="owner-summary">
+      <h2 className={s.reportTitle}>Решения по расхождениям</h2>
+      <DecisionSummary decisions={data.decisions}/>
       <h2 className={s.reportTitle}>Платежи</h2>
       <dl className={s.summary + " " + s.overview} aria-label="Платежи за период">
         <div><dt>Расхождения</dt><dd>{count(errors)} из {count(checked)}</dd></div>
@@ -610,7 +628,10 @@ export default function Report() {
           </div>
           <div className={s.filters}>
             {(summary || (query.actor === "finance" && (details || review || report))) &&
-              <DisputeButton dates={days} date={query.date}/>}
+              <DisputeButton dates={days} date={query.date} refreshSummary={summary?.decisions ? () => {
+                refresh.current?.focus();
+                select({ ...query });
+              } : undefined}/>}
             {query.actor === "owner" && <button type="button" className={s.switchReport}
               onClick={() => select({ ...query, details: !query.details })}>
               {ownerSummary ? "К загрузке кортов" : "Сводка расхождений"}
@@ -713,6 +734,8 @@ export default function Report() {
         <div role={offerPages ? undefined : "status"} aria-atomic="true">
           {pages && !singleResultPage && <span className={s.sr}>Часть {pages.length}. </span>}
           {summary && <span className={s.sr}>
+            {summary.decisions && <>Ждут решения — {count(summary.decisions.unreviewed + summary.decisions.reopened)}.
+              Из них повторно — {count(summary.decisions.reopened)}. Закрыто — {count(summary.decisions.closed)}.{" "}</>}
             Проверено записей — {count(summary.total.checkedBookings + summary.total.checkedSeats)}.
             Расхождений по платежам — {count(summary.total.bookingDiscrepancies + summary.total.seatDiscrepancies)}.{" "}
             {summary.cash ? <>Чеков к разбору — {count(cashProblems(summary.cash))} из {count(summary.cash.documents)}.
