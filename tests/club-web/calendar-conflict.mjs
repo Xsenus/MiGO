@@ -1,7 +1,8 @@
 // Local browser fixture. Calendar reads and booking attempts stay on this page.
 import assert from "node:assert/strict";
 
-export const requiredStates = ["same-total", "repriced", "occupied", "reselected", "lost", "confirmed", "retry"];
+export const requiredStates = ["same-total", "repriced", "occupied", "reselected", "lost", "confirmed", "retry",
+  "move-split", "move-blocked"];
 const scenarios = new WeakMap();
 const days = ["2028-02-28", "2028-02-29", "2028-03-01"];
 const run = "58b70e95-7c09-486e-b8bb-5f24bec78b2f";
@@ -9,7 +10,8 @@ const trainer = "Александра Константинова-Разумов�
 const prices = [[160000, 210000], [170000, 210000], [187654, 230864]];
 
 function calendar(state) {
-  const [price, coachedPrice] = prices[Math.min(state.writes.length, 2)];
+  const [price, coachedPrice] = state.writes.length === 6 ? [190000, 230864] :
+    state.writes.length === 7 ? [190000, 190000] : prices[Math.min(state.writes.length, 2)];
   const slots = days.flatMap(date => ["14:00", "15:00"].flatMap(start => [1, 2, 3].map(court => {
     const available = date !== days[1] || (court === 1
       ? state.writes.length < (start === "14:00" ? 3 : 4)
@@ -37,7 +39,7 @@ export async function prepare(page) {
       }
     } else {
       state.writes.push(command);
-      if (state.writes.length <= 4) {
+      if (state.writes.length <= 4 || (command.action === "move" && [6, 7].includes(state.writes.length))) {
         const error = state.writes.length === 3 ? "busy" : "stale";
         return route.fulfill({ status: 409, json: { ...reply, calendar: calendar(state), error } });
       }
@@ -61,6 +63,8 @@ export async function inspectStates(page, capture) {
   const date = page.locator('input[name=date][value="' + days[1] + '"]');
   const coach = page.locator("select[name=coach]");
   const review = "Проверить новую цену";
+  const terms = "Проверить новые условия";
+  const sameTotal = "Изменились цена корта и доплата за тренера.";
   const check = "К проверке";
   async function focused(node) {
     await node.waitFor();
@@ -89,15 +93,21 @@ export async function inspectStates(page, capture) {
   await coach.selectOption("5");
   await at("14:00").press("Space");
   await submit(check, 0, "14:00");
-  const split = status("Изменилась доплата за тренера. Бронь не создана.");
+  const split = status("Итого без изменений");
   await focused(split);
+  assert.equal(await split.locator("strong").innerText(), sameTotal + " Бронь не создана.");
   assert.match(await split.innerText(), /Корт · было 1\s?600\s?₽, теперь 1\s?700\s?₽/);
   assert.match(await split.innerText(), /Тренер · было 500\s?₽, теперь 400\s?₽/);
+  assert.match(await split.innerText(), /Итого без изменений · 2\s?100\s?₽/);
+  assert.equal(await button(review).count(), 0);
   await capture("same-total");
-  await submit(review, 1, "14:00");
+  await submit(terms, 1, "14:00");
   const changed = status("Цена изменилась. Бронь не создана.");
   await focused(changed);
-  assert.match(await changed.innerText(), /Было 2\s?100\s?₽ · Теперь 2\s?308,64\s?₽/);
+  assert.match(await changed.innerText(), /Корт · было 1\s?700\s?₽, теперь 1\s?876,54\s?₽/);
+  assert.match(await changed.innerText(), /Тренер · было 400\s?₽, теперь 432,1\s?₽/);
+  assert.match(await changed.innerText(), /Итого · было 2\s?100\s?₽, теперь 2\s?308,64\s?₽/);
+  assert.equal(await button(terms).count(), 0);
   await capture("repriced");
   await submit(review, 2, "14:00");
   const busy = status("Это время уже заняли.");
@@ -139,4 +149,64 @@ export async function inspectStates(page, capture) {
   assert.equal(state.reads, reads + 1);
   assert.equal(await record.count(), 1);
   assert.equal(state.writes.length, 5);
+
+  // The next calendar read returns a paid fixture. No payment is submitted.
+  state.booking = { ...state.booking, payment: "paid", version: 2 };
+  await button("Обновить").press("Enter");
+  await record.getByRole("button", { name: "Оплатить", exact: true }).waitFor({ state: "detached" });
+  await record.getByRole("button", { name: "Перенести", exact: true }).press("Enter");
+  const transfer = page.getByRole("group", { name: "Перенос № MG-0071", exact: true });
+  await transfer.waitFor();
+  assert.match(await transfer.innerText(), /15:00–16:00 · Корт 2/);
+  const candidate = page.locator('input[name=slot][value="14:00-2"]');
+  await candidate.press("Space");
+  async function move(label, courtPrice) {
+    const index = state.writes.length;
+    await button(label).press("Enter");
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /15:00–16:00, корт 2/);
+    const amounts = await dialog.locator('dl[aria-label="Стоимость занятия"] dd').allInnerTexts();
+    assert.deepEqual(amounts.map(t => t.replace(/[\s₽]/g, "")), index === 5 ?
+      ["1876,54", "432,1", "2308,64"] : ["1900", "408,64", "2308,64"]);
+    const response = page.waitForResponse(r => r.url() === new URL("/club/gateway", page.url()).href);
+    await button("Подтвердить перенос").press("Enter");
+    assert.equal((await response).status(), 409);
+    const { key, ...sent } = state.writes[index];
+    assert.ok(key && state.writes.every((w, i) => i === index || w.key !== key));
+    assert.deepEqual(sent, { action: "move", id: state.booking.id, version: 2, date: days[1],
+      start: "14:00", court: 2, coach: true, coachId: 5, expectedCourtPrice: courtPrice, price: 230864 });
+  }
+  await move(check, 187654);
+  const revised = status(sameTotal + " Перенос не выполнен.");
+  await focused(revised);
+  assert.match(await revised.innerText(), /Тренер · было 432,1\s?₽, теперь 408,64\s?₽/);
+  assert.match(await revised.innerText(), /Итого без изменений · 2\s?308,64\s?₽/);
+  assert.ok(await candidate.isChecked());
+  await capture("move-split");
+  await page.keyboard.press("Tab");
+  await focused(button(terms));
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  await focused(button(terms));
+  assert.equal(state.writes.length, 6);
+  await move(terms, 190000);
+  const blocked = status("Цена изменилась. Перенос не выполнен.");
+  await focused(blocked);
+  const message = await blocked.innerText();
+  assert.match(message, /Корт без изменений · 1\s?900\s?₽/);
+  assert.match(message, /Тренер · было 408,64\s?₽, теперь без доплаты/);
+  assert.match(message, /Итого · было 2\s?308,64\s?₽, теперь 1\s?900\s?₽/);
+  assert.match(message, /Для переноса выберите время за 2\s?308,64\s?₽/);
+  assert.equal(await button(terms).count() + await button(review).count(), 0);
+  assert.ok(await button(check).isDisabled());
+  await capture("move-blocked");
+  await button("Оставить как есть").press("Enter");
+  await focused(date);
+  assert.equal(await transfer.count() + await blocked.count(), 0);
+  assert.match(await record.innerText(), /15:00–16:00/);
+  assert.match(await record.innerText(), /2\s?308,64\s?₽/);
+  assert.equal(await record.count(), 1);
+  assert.equal(state.writes.length, 7);
 }
