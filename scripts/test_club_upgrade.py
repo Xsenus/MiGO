@@ -392,6 +392,35 @@ class UpgradeTests(unittest.TestCase):
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, notice_format=3)
         self.assertNotIn("private", str(error.exception))
 
+    def test_refund_report_needs_a_checked_ledger_and_a_standalone_copy(self):
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, refund_report_format=invalid)
+        for option in ("accounts", "channels", "cash_format", "refund_format", "dispute_format", "notice_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "refund_report_format": 5}, **{option: 5}))
+        for invalid in ({}, {"existing": True, "owner": True}, {"existing": True, "disputes": True}):
+            with self.assertRaises(ValueError):
+                copy.cash_upgrade(refund_report=True, **invalid)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, refund_report_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, refund_report_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE FUNCTION club.order_refunds(", b"CREATE FUNCTION club.finance_refunds(",
+                              b"club.refund_ledger_ok(", b"Expected earlier cash module", b"club.d2_binding()",
+                              b"Expected earlier refund report source", b"COMMIT;"):
+                    self.assertIn(token, block)
+                for token in (b"-- include", b"CREATE ROLE", b"DROP ", b"UPDATE club.payment",
+                              b"INSERT INTO club.", b"CREATE TABLE club.", b"CREATE OR REPLACE FUNCTION"):
+                    self.assertNotIn(token, block)
+        fail = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier refund report source private")
+        with patch.object(subprocess, "run", return_value=fail), self.assertRaises(copy.RefundReportCopyRefused) as err:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, refund_report_format=5)
+        self.assertNotIn("private", str(err.exception))
+
     def test_dispute_copy_preserves_format_and_refuses_unrecognized_inputs(self):
         for invalid in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

@@ -394,7 +394,33 @@ def previous_refund_functions():
         yield f"CREATE OR REPLACE FUNCTION club.{name}(" + body
 
 
-def check_refund_totals(target, clean, version):
+def check_refund_details(folder, clean, codes, day, *, disputed):
+    before = evidence(folder, clean, TABLES)
+
+    def verify(port, key):
+        post, login = staff_client(Club(port, key), codes)
+        principal = login(6)
+        report = post("/report", dict(actor="finance", date=day), principal)
+        expected = {
+            "10:00": dict(status="events") if disputed else dict(status="verified", reserved=0,
+                         returned=50001, remainder=69999, pending=0, unknown=0, confirmed=2, declined=0),
+            "11:00": dict(status="payment") if disputed else dict(status="verified", reserved=300,
+                         returned=0, remainder=119700, pending=1, unknown=1, confirmed=0, declined=1),
+            "14:00": dict(status="balance"),
+        }
+        require([r["start"] for r in report["rows"]] == list(expected), "Wrong report scope after refund copy")
+        for row in report["rows"]:
+            query = dict(actor="finance", date=day, start=row["start"], cashNumber=row["number"])
+            cash = post("/report", query, principal)
+            detail = post("/report", dict(query, includeRefunds=True), principal)
+            require(detail == dict(cash, refund=expected[row["start"]]),
+                    "Incorrect refund detail after copy at " + row["start"])
+
+    run(folder, clean, verify)
+    require(evidence(folder, clean, TABLES) == before, "Refund detail reads changed records")
+
+
+def check_refund_totals(target, clean, version, codes, day):
     """Exercise the reader on the updated temporary fixture, after validating the copier."""
     import subprocess
     import sys
@@ -444,6 +470,7 @@ def check_refund_totals(target, clean, version):
     require(not result.stderr and result.stdout.decode().splitlines() == report(mixed).splitlines(),
             "Refund command returned extra information")
     require(snapshot(target) == saved, "Read-only inspection changed the stopped club")
+    check_refund_details(target, clean, codes, day, disputed=False)
     offline(target, clean, b"""BEGIN;
         UPDATE club.refund_event SET amount=amount+1 WHERE (tenant,venue,outcome)=(1,1,'confirmed');
         UPDATE club.payment_order SET disputed=true WHERE (tenant,venue,customer,kind)=(1,1,'guest','booking');
@@ -451,6 +478,9 @@ def check_refund_totals(target, clean, version):
     require(inspect_refunds(target) == Totals(3, 0, 1, 1, 1, 5, 1, 1, 2, 1, 0, 0, 0, 0),
             "Included money from unverified orders")
     require(not list(target.parent.glob(".migo-refunds-*")), "Refund reader left a copy")
+    check_refund_details(target, clean, codes, day, disputed=True)
+    print(f"Refund detail {version}: verified payments, pending and unknown reserves, 3 reasons without amounts.",
+          flush=True)
     print(f"Refund reader {version}: 5 parts, 3 independent reasons, 2 sibling sites ignored, original intact.", flush=True)
 
 
@@ -460,18 +490,23 @@ def refund_copy(version):
     from check_owner_summary_copy import refuse
     from club_state import reopen
     from inspect_refunds import Totals, inspect_refunds
-    from upgrade_local_club import RefundCopyRefused, upgrade
+    from upgrade_local_club import RefundCopyRefused, RefundReportCopyRefused, upgrade
 
     clean = clean_environment()
     with TemporaryDirectory(prefix="migo-refund-balance-") as tmp:
         source = Path(tmp).resolve() / "previous"
         target = source.parent / "checked"
-        prepare_issue_orders(source, clean, version)
+        day, _ = prepare_issue_orders(source, clean, version)
+        codes = credentials(source.with_suffix(".txt"))
         require(inspect_refunds(source) == Totals(*([0] * 14)), "Purchases alone must not count as returns")
         prior = "\n".join(previous_refund_functions())
         offline(source, clean, ("BEGIN;\n" + prior +
+                "\nDROP FUNCTION club.finance_refunds(int,int,timestamptz,bigint,bigint);" +
+                "\nDROP FUNCTION club.order_refunds(int,int,text,uuid,uuid);" +
                 "\nDROP FUNCTION club.refund_ledger_ok(int,int,uuid,uuid);\nCOMMIT;").encode("utf-8"))
         offline(source, clean, RETURNS)
+        details = dict(refund_report_format=version)
+        refuse(source, details, failure=RefundReportCopyRefused)
         # Compare the same 700.00 request before and after the change. The two
         # recorded returns leave 699.99. All experiments roll back.
         compare = b"""BEGIN;
@@ -508,7 +543,14 @@ def refund_copy(version):
         require(attempts(target) == [b"exceeds", b"denied", b"pending"], "Incorrect available amount after copy")
         require(evidence(target, clean, TABLES) == before, "Refund copy changed existing rows")
         refuse(target, flags, failure=RefundCopyRefused)
-        check_refund_totals(target, clean, version)
+        final = source.parent / "details"
+        checked = snapshot(target)
+        require(upgrade(target, final, **details) == version and reopen(final) == reopen(source),
+                "Unexpected refund detail installation change")
+        require(snapshot(target) == checked, "Intermediate club changed")
+        require(evidence(final, clean, TABLES) == before, "Refund detail copy changed records")
+        refuse(final, details, failure=RefundReportCopyRefused)
+        check_refund_totals(final, clean, version, codes, day)
         require(snapshot(source) == frozen, "Original refund source changed")
         print(f"Refund copy {version}: reproduced drift, exact remainder allowed, {len(before)} tables and source intact.",
               flush=True)
