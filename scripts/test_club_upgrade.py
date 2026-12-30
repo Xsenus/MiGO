@@ -331,6 +331,34 @@ class UpgradeTests(unittest.TestCase):
                     self.assertNotIn(token, block)
                 self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
 
+    def test_notice_copy_only_on_its_own_and_without_replaying_messages(self):
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, notice_format=invalid)
+        for option in ("accounts", "channels", "history_format", "device_format", "dispute_format", "cash_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "notice_format": 5}, **{option: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, notice_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, notice_format=version), {})
+                block = process.call_args.kwargs["input"]
+                for token in (b"CREATE ROLE club_notice_review NOLOGIN", b"CREATE TABLE club.notice_policy",
+                              b"CREATE TABLE club.notice_repeat", b"CREATE FUNCTION club.notice_retry(",
+                              b"Unexpected D2 notice installation", b"COMMIT;"):
+                    self.assertEqual(block.count(token), 1, token)
+                self.assertLess(block.rindex(b"Expected earlier D2 inbox"), block.index(b"CREATE ROLE"))
+                self.assertLess(block.index(b"Unexpected D2 notice installation"), block.index(b"COMMIT;"))
+                for token in (b"-- include", b"UPDATE club.outbox", b"UPDATE club.inbox", b"DROP ", b"DELETE FROM",
+                              b"ALTER ROLE", b"CREATE OR REPLACE", b"CREATE TABLE club.dispute"):
+                    self.assertNotIn(token, block)
+        result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier D2 inbox private")
+        with patch.object(subprocess, "run", return_value=result), self.assertRaises(copy.NoticeCopyRefused) as error:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, notice_format=3)
+        self.assertNotIn("private", str(error.exception))
+
     def test_dispute_copy_preserves_format_and_refuses_unrecognized_inputs(self):
         for invalid in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

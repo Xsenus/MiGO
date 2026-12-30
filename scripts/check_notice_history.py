@@ -131,11 +131,15 @@ def check(version):
               "invalid sequences, leases, busy and wrong source denied, original files unchanged.", flush=True)
 
 
-def check_review(version):
+def check_review(version, *, previous=False):
     from concurrent.futures import ThreadPoolExecutor
     from check_club_staff import staff_client
     from check_club_upgrade import credentials
     from check_local_club import Club
+    from check_club_finance_copy import evidence
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import NoticeCopyRefused, upgrade
 
     path = "/staff/notice"
     clean = clean_environment()
@@ -158,6 +162,51 @@ def check_review(version):
                    created,expires FROM club.outbox WHERE tenant=1 AND venue=1
                    AND right(id::text,2) IN ('02','03','07','08','09','10','11','12');
             COMMIT;""")
+        if previous:
+            # Only the new, synthetic installation built inside this temporary directory
+            # can enter here. Reconstruct the prior schema before exercising the real copier.
+            source = folder
+            offline(source, clean, b"""BEGIN;
+                DO $empty$ BEGIN
+                    IF EXISTS (SELECT FROM club.notice_repeat) OR EXISTS (SELECT FROM club.notice_policy)
+                    THEN RAISE EXCEPTION 'Non-empty fixture'; END IF;
+                END $empty$;
+                DROP FUNCTION club.notice_retry(int,int,int,text),club.notice_cases(int,int,int,text,text),
+                    club.notice_recipient(int,int,text),club.notice_allow(int,int,int,boolean),club.notice_rights(int,int);
+                DROP TABLE club.notice_repeat,club.notice_policy;
+                DROP INDEX club.notice_exhausted,club.notice_lookup;
+                DROP POLICY notice_match ON club.inbox;
+                DROP POLICY notice_restore ON club.inbox;
+                DROP POLICY notice_admin_visible ON club.staff_assignment;
+                DROP POLICY notice_admin_lock ON club.staff_assignment;
+                DROP POLICY exhausted ON club.outbox;
+                REVOKE ALL ON club.access,club.staff_assignment,club.inbox,club.outbox FROM club_notice_review;
+                REVOKE ALL ON FUNCTION club.actor(),club.staff_id(),club.allowed(int,int),club.scoped(int,int),
+                    club.staff_session_ok(boolean),club.d2_binding(),club.delivery_version(int,int,text)
+                    FROM club_notice_review;
+                REVOKE USAGE ON SCHEMA club FROM club_notice_review;
+                DROP ROLE club_notice_review;
+                COMMIT;""")
+
+            def legacy(port, key):
+                post, login = staff_client(Club(port, key), codes)
+                require(post(path, dict(action="options", actor="owner"), login(0), 409)
+                        == {"error": "upgrade_required"}, "Unexpected legacy access")
+
+            run(source, clean, legacy)
+            flags = dict(notice_format=version)
+            # A missing simulator prerequisite must refuse publication, even if D2 is current.
+            offline(source, clean, b"REVOKE EXECUTE ON FUNCTION club.delivery_version(int,int,text) FROM club_channels;")
+            refuse(source, flags, failure=NoticeCopyRefused)
+            offline(source, clean, b"GRANT EXECUTE ON FUNCTION club.delivery_version(int,int,text) TO club_channels;")
+            tables = ("access", "inbox", "outbox", "channel_plan", "delivery")
+            before = evidence(source, clean, tables)
+            frozen = snapshot(source)
+            folder = source.parent / "updated"
+            require(upgrade(source, folder, **flags) == version and reopen(folder) == reopen(source),
+                    "Changed notice installation identity")
+            require(evidence(folder, clean, tables) == before, "Inbox, queue or history changed on copy")
+            refuse(folder, flags, failure=NoticeCopyRefused)
         saved = {}
 
         def exercise(port, key):
@@ -236,6 +285,10 @@ def check_review(version):
             COMMIT;""")
         require(all(token in result for token in (b'injected = "2"', b'messages = "10"', b'preserved = "36"',
                 b'copied = "2"', b'isolated = "t"')), "Notice log, payload, site or grants changed")
+        if previous:
+            require(snapshot(source) == frozen, "Original club changed during upgrade or recovery")
+            print(f"Notice copy {version}: {len(before)} tables unchanged, original intact, bad grant and repeat refused.",
+                  flush=True)
         print(f"Manual inbox recovery {version}: 12 notices, two exact inserts, restart, race and revoked admin OK.",
               flush=True)
 
@@ -244,3 +297,4 @@ if __name__ == "__main__":
     for version in (3, 5):
         check(version)
         check_review(version)
+        check_review(version, previous=True)
