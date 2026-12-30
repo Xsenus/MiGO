@@ -314,8 +314,13 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
     onCancel={event => { event.preventDefault(); exit(); }}>
     <div className={c.line}>
       <h2 ref={title} id="review-title" tabIndex={-1}>Разбор расхождений</h2>
-      <button type="button" className={c.close} aria-label="Закрыть окно" disabled={saving} onClick={exit}>×</button>
+      <button type="button" className={c.close} aria-label="Закрыть окно" disabled={saving} onClick={exit}>
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20">
+          <path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>
+        </svg>
+      </button>
     </div>
+    <div className={s.body}>
     {browsing && list && access?.permitted && user.actor === "owner" && dates && <CaseBrowser key={list.request}
       user={user} access={access} dates={dates} date={date} browse={list} load={showCases}
       select={picked => {
@@ -399,5 +404,6 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
       {list && <button type="button" onClick={() => showCases(list)}>К списку</button>}
     </div>}
     </>}
+    </div>
   </dialog>;
 }

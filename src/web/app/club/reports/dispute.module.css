@@ -1,8 +1,21 @@
 .dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
   width: min(34rem, calc(100% - 24px));
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+.dialog button svg { display: block; margin: auto; }
+/* Scroll the records independently and leave room for the keyboard focus ring. */
+.body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  margin: 0 -8px -8px;
+}
+.body > button { width: 100%; margin-top: 8px; }
 .dialog .meta { color: var(--muted); font-size: .9375rem; line-height: 1.5; }
 .policy { padding-block: 16px; border-bottom: 1px solid var(--line); }
 .policy label {

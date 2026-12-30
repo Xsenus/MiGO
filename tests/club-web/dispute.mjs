@@ -120,8 +120,18 @@ export async function inspectStates(page,capture) {
     await locator.waitFor();
     await page.waitForFunction(el => document.activeElement === el,await locator.elementHandle(),{timeout:4000});
   };
+  const checkHeader = async name => {
+    for (const locator of [dialog.getByRole("heading",{name:"Разбор расхождений"}),button("Закрыть окно",dialog)]) {
+      assert.ok(await locator.evaluate(el=>{
+        const rect=el.getBoundingClientRect(), panel=el.closest("dialog").getBoundingClientRect();
+        return rect.top >= Math.max(0,panel.top) && rect.bottom <= Math.min(innerHeight,panel.bottom) &&
+          el.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+      }),"Dialog controls must remain visible in "+name);
+    }
+  };
   const snapshot = async name => {
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+    await checkHeader(name);
     if (name === "open") {
       assert.ok(await dialog.locator("[name=resolution]").evaluate(el => {
         const bounds = el.getBoundingClientRect(), panel = el.closest("dialog").getBoundingClientRect();
@@ -137,7 +147,7 @@ export async function inspectStates(page,capture) {
     const counts = summary.locator('dl[aria-label="Решения за период"] dd');
     await counts.first().waitFor();
     assert.deepEqual(await counts.allTextContents(),values);
-    assert.equal(await summary.getByText(booking.number).count(),0);
+    assert.doesNotMatch(await summary.innerText(),/MG-|OP-/);
     assert.equal(await button("Скачать CSV").count(),0);
     await capture(label);
   };
@@ -187,6 +197,14 @@ export async function inspectStates(page,capture) {
   await focus(dialog.getByText(/Ждут решения · часть 1 · записей 3/));
   assert.equal(await dialog.getByRole("listitem").count(),3);
   await snapshot("cases");
+  const last = dialog.getByRole("listitem").last().getByRole("button");
+  await last.focus();
+  await focus(last);
+  assert.ok(await last.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }),"Last case must be accessible by keyboard");
+  await checkHeader("last case");
   const filter = dialog.locator("[name=decisionFilter]");
   await filter.selectOption("closed");
   await button("Показать").press("Enter");
@@ -252,7 +270,7 @@ export async function inspectStates(page,capture) {
   assert.equal(state.writes,1);
   await trigger.press("Enter");
   await dialog.getByRole("checkbox").waitFor();
-  await page.keyboard.press("Escape");
+  await button("Закрыть окно",dialog).press("Enter");
   await focus(trigger);
   state.actor = "finance";
   await page.reload();
