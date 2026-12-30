@@ -101,7 +101,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         var start = DisplayedClaim.Window.Start;
         var request = new RateChange(scope, 1, terms.Version.Id, "XXX",
             new(new(start.AddMinutes(10), start.AddMinutes(30)), 1950));
-        var edit = CheckStaffPublication(publisher, request, other.Terms.Scope.Tariff, saved![0].Zone);
+        var (edit, editor, owner, journal) = CheckStaffPublication(publisher, request, other.Terms.Scope.Tariff, saved![0].Zone);
         var revised = edit.After.Active!;
         // Ten minutes at 1200, twenty at 1950 and fifteen at 1800. The booked slot stays occupied.
         var amount = TariffCalculator.Calculate(scope, revised, DisplayedClaim.Window).Amount;
@@ -115,14 +115,39 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = next }, deadline, ct) is not [] ||
             (await other.CheckAsync(ct))?.Price.Id != other.View.QuoteId || other.View.MinorUnits != 1800)
             throw new ProofFailure("A future edit changed occupancy or another club's price.");
-        if (ActiveBook.TryPublishTariff(scope, 2, null) ||
-            !ActiveBook.TrySynchronize(TariffPublication.Create(scope, 3, null)!))
+        // The next two windows belong to the same plan revision. A stale or foreign row rejects both.
+        var free = new RateChange(scope, 2, revised.Id, "XXX", new(new(start.AddMinutes(5), start.AddMinutes(10)), 0));
+        var peak = free with { Replacement = new(new(start.AddMinutes(35), start.AddMinutes(45)), 3000) };
+        var foreign = other.Terms.Scope.Tariff;
+        if (editor.PreviewRates(owner, [free, peak with { Scope = foreign }]) is not null ||
+            editor.PreviewRates(owner, [peak, request]) is not null ||
+            editor.PreviewRates(owner, [peak, free]) is not { } batch ||
+            batch.Before != edit.After || publisher.Read(scope) != edit.After || Rows(journal, scope).Length != 1 ||
+            editor.Publish(owner, batch) != batch.After || editor.Publish(owner, batch) != batch.After ||
+            publisher.Read(scope) != batch.After || Rows(journal, scope) is not
+                [{ Sequence: 1 }, { Sequence: 2, Kind: StandAuditKind.TariffVersionChanged }] ||
+            Rows(journal, foreign) is not [])
+            throw new ProofFailure("A two-window edit split the revision, authorization or audit.");
+
+        // 5 minutes at 1200, 5 free, 20 at 1950, 5 at 1800, 10 at 3000.
+        if (TariffPublication.Decode(scope, 3, batch.After.Active!.Id, batch.After.Encode())
+                is not { Active: { } latest } combined ||
+            TariffCalculator.Calculate(scope, latest, DisplayedClaim.Window).Amount is not
+                { MinorUnits: 1400, Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 0 },
+                    { MinorUnitsPerHour: 1950 }, { MinorUnitsPerHour: 1800 }, { MinorUnitsPerHour: 3000 }] } ||
+            !ActiveBook.TrySynchronize(combined) || ActiveBook.TrySynchronize(update) ||
+            await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = next }, deadline, ct) is not null ||
+            await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = latest }, deadline, ct) is not [] ||
+            (await other.CheckAsync(ct))?.Price.MinorUnits != 1800)
+            throw new ProofFailure("A combined rate change exposed a partial tariff or freed the booked slot.");
+        if (ActiveBook.TryPublishTariff(scope, 3, null) ||
+            !ActiveBook.TrySynchronize(TariffPublication.Create(scope, 4, null)!))
             throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
     }
 
     // Staff identities are separate in-memory fixtures. Calendar access never implies editing a tariff.
-    private static VenueTariffEditor.Draft CheckStaffPublication(TariffSource publisher, RateChange request,
-        TariffScope other, string zone)
+    private static (VenueTariffEditor.Draft, VenueTariffEditor, TariffOperator, StandAuditJournal)
+        CheckStaffPublication(TariffSource publisher, RateChange request, TariffScope other, string zone)
     {
         var scope = request.Scope;
         var clock = new Clock(request.Replacement.Window.Start.ToUniversalTime().AddHours(-2));
@@ -153,14 +178,15 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         sessions.RevokeSession(admin.Session.SessionId);
         if (editor.Publish(admin, denied) is not null || editor.Publish(owner, denied) is not null ||
             editor.Publish(foreign, edit) is not null || publisher.Read(scope) != edit.Before ||
-            Rows(scope) is not [] || editor.Publish(owner, edit) != edit.After || editor.Publish(owner, edit) != edit.After ||
-            Rows(scope) is not [{ Kind: StandAuditKind.TariffVersionChanged, Sequence: 1 }] || Rows(other) is not [])
+            Rows(journal, scope) is not [] || editor.Publish(owner, edit) != edit.After || editor.Publish(owner, edit) != edit.After ||
+            Rows(journal, scope) is not [{ Kind: StandAuditKind.TariffVersionChanged, Sequence: 1 }] ||
+            Rows(journal, other) is not [])
             throw new ProofFailure("Unexpected staff publication or audit.");
-        return edit;
-
-        StandAuditRow[] Rows(TariffScope plan) =>
-            JsonSerializer.Deserialize<StandAuditSnapshot>(journal.Capture(plan.TenantId)!.Contents)!.Rows;
+        return (edit, editor, owner, journal);
     }
+
+    private static StandAuditRow[] Rows(StandAuditJournal journal, TariffScope plan) =>
+        JsonSerializer.Deserialize<StandAuditSnapshot>(journal.Capture(plan.TenantId)!.Contents)!.Rows;
 
     internal async Task<PreparedServicePrice> ExpirePendingAsync(ServiceBooking booking,
         VerifiedVenueCalendarContext context, string key, CancellationToken ct)

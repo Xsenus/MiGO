@@ -189,6 +189,26 @@ public sealed class VenueTariffEditorTests
     }
 
     [Fact]
+    public void BothOccurrencesOfAnAutumnHourCanHaveDifferentRatesInOneDraft()
+    {
+        Assert.True(editor.TryRefresh(access));
+        RateChange HalfHour(int offset, long rate)
+        {
+            var start = new DateTimeOffset(2024, 10, 27, 2, 10, 0, TimeSpan.FromHours(offset));
+            return change with { Replacement = new(new(start, start.AddMinutes(30)), rate) };
+        }
+        var first = HalfHour(2, 2000);
+        var second = HalfHour(1, 800);
+        var draft = editor.PreviewRates(owner, [second, first]);
+        Assert.NotNull(draft);
+        Assert.Same(draft.After, editor.Publish(owner, draft));
+        var active = source.Read(Target)!.Active;
+        Assert.Equal(1000L, TariffCalculator.Calculate(Target, active, first.Replacement.Window).Amount!.MinorUnits);
+        Assert.Equal(400L, TariffCalculator.Calculate(Target, active, second.Replacement.Window).Amount!.MinorUnits);
+        Assert.Single(Rows(A));
+    }
+
+    [Fact]
     public void ClubOwnerMustExplicitlySelectTheTargetVenueBeforePreview()
     {
         Assert.True(editor.TryRefresh(access));
