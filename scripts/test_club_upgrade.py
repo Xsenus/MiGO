@@ -331,6 +331,39 @@ class UpgradeTests(unittest.TestCase):
                     self.assertNotIn(token, block)
                 self.assertLess(block.rindex(b"Cash rows changed"), block.index(b"COMMIT;"))
 
+    def test_refund_balance_checks_known_functions_before_replacing_only_their_bodies(self):
+        from hashlib import sha256
+        from check_cash_receipts import previous_refund_functions
+
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, refund_format=invalid)
+        for option in ("accounts", "channels", "finance_format", "cash_format", "notice_format", "dispute_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "refund_format": 5}, **{option: 5}))
+        prior = list(previous_refund_functions())
+        self.assertEqual(len(prior), 3)
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, refund_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, refund_format=version), {})
+                block = process.call_args.kwargs["input"].decode("utf-8")
+                for definition in prior:
+                    old = sha256(definition.split("$$")[1].encode("utf-8")).hexdigest()
+                    self.assertIn(old, block)
+                    self.assertLess(block.index(old), block.index("EXECUTE $install$"))
+                self.assertEqual(block.count("CREATE OR REPLACE FUNCTION"), 3)
+                self.assertEqual(block.count("CREATE FUNCTION club.refund_ledger_ok("), 1)
+                self.assertLess(block.index("Unexpected refund metadata"), block.index("COMMIT;"))
+                for token in ("-- include", "DROP ", "CREATE TABLE", "CREATE ROLE", "GRANT ", "ALTER ROLE"):
+                    self.assertNotIn(token, block)
+        failed = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier refund ledger private")
+        with patch.object(subprocess, "run", return_value=failed), self.assertRaises(copy.RefundCopyRefused) as error:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, refund_format=5)
+        self.assertNotIn("private", str(error.exception))
+
     def test_notice_copy_only_on_its_own_and_without_replaying_messages(self):
         for invalid in (0, 2, 4, 6):
             with self.assertRaises(ValueError):

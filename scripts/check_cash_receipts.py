@@ -316,6 +316,88 @@ def check(folder, clean):
           "replay, isolation, rollback, conflicts and 19 unchanged tables OK.")
 
 
+def previous_refund_functions():
+    """Reconstruct only the three trusted bodies from 0ef8f37 for a new test installation."""
+    from upgrade_local_club import SQL, report_definition
+
+    source = (SQL / "refunds.sql").read_text(encoding="utf-8")
+    changes = {
+        "reserve_refund": [
+            ("    IF club.refund_ledger_ok(t,v,p_order,NULL) IS NOT TRUE THEN RETURN; END IF;\n", ""),
+        ],
+        "resolve_refund": [
+            ("        IF part.state IN ('pending','unknown') AND club.refund_ledger_ok(t,v,p_order,p_request) IS NOT TRUE\n"
+             "        THEN RETURN 'denied'; END IF;\n", ""),
+        ],
+        "lock_payment": [
+            ("DECLARE\n    locked_order uuid;\nBEGIN\n    SELECT id INTO locked_order", "BEGIN\n    PERFORM"),
+            (" AND club.refund_ledger_ok(t,v,locked_order,NULL)", ""),
+        ],
+    }
+    for name, edits in changes.items():
+        body = report_definition(source, name, paged=True)
+        for current, previous in edits:
+            require(body.count(current) == 1, "Unknown refund definition")
+            body = body.replace(current, previous)
+        yield f"CREATE OR REPLACE FUNCTION club.{name}(" + body
+
+
+def refund_copy(version):
+    from check_cash_copy import RETURNS
+    from check_club_upgrade import snapshot
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import RefundCopyRefused, upgrade
+
+    clean = clean_environment()
+    with TemporaryDirectory(prefix="migo-refund-balance-") as tmp:
+        source = Path(tmp).resolve() / "previous"
+        target = source.parent / "checked"
+        prepare_issue_orders(source, clean, version)
+        prior = "\n".join(previous_refund_functions())
+        offline(source, clean, ("BEGIN;\n" + prior +
+                "\nDROP FUNCTION club.refund_ledger_ok(int,int,uuid,uuid);\nCOMMIT;").encode("utf-8"))
+        offline(source, clean, RETURNS)
+        # Compare the same 700.00 request before and after the change. The two
+        # recorded returns leave 699.99. All experiments roll back.
+        compare = b"""BEGIN;
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+            SELECT set_config('probe.order',id::text,true) FROM club.payment_order
+                WHERE (tenant,venue,kind,customer,returned)=(1,1,'booking','player',50001);
+            SET LOCAL ROLE club_refund_probe;
+            SELECT decision AS verdict FROM club.reserve_refund(1,1,current_setting('probe.order')::uuid,gen_random_uuid(),70000);
+            RESET ROLE;
+            SAVEPOINT sample;
+            UPDATE club.payment_order SET returned=0 WHERE (tenant,venue,id)=(1,1,current_setting('probe.order')::uuid);
+            SET LOCAL ROLE club_refund_probe;
+            SELECT decision AS verdict FROM club.reserve_refund(1,1,current_setting('probe.order')::uuid,gen_random_uuid(),70000);
+            ROLLBACK TO sample;
+            SET LOCAL ROLE club_refund_probe;
+            SELECT decision AS verdict FROM club.reserve_refund(1,1,current_setting('probe.order')::uuid,gen_random_uuid(),69999);
+            ROLLBACK;"""
+
+        def attempts(folder):
+            return re.findall(rb'verdict = "(\w+)"', offline(folder, clean, compare))
+
+        require(attempts(source) == [b"exceeds", b"pending", b"pending"], "Earlier ledger did not reproduce")
+        flags = dict(refund_format=version)
+        offline(source, clean, b"REVOKE EXECUTE ON FUNCTION club.reserve_refund(int,int,uuid,uuid,bigint) FROM club_refund_probe;")
+        refuse(source, flags, failure=RefundCopyRefused)
+        offline(source, clean, b"GRANT EXECUTE ON FUNCTION club.reserve_refund(int,int,uuid,uuid,bigint) TO club_refund_probe;")
+        before = evidence(source, clean, TABLES)
+        frozen = snapshot(source)
+        require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
+                "Unexpected refund installation change")
+        require(attempts(target) == [b"exceeds", b"denied", b"pending"], "Incorrect available amount after copy")
+        require(evidence(target, clean, TABLES) == before, "Refund copy changed existing rows")
+        refuse(target, flags, failure=RefundCopyRefused)
+        require(snapshot(source) == frozen, "Original refund source changed")
+        print(f"Refund copy {version}: reproduced drift, exact remainder allowed, {len(before)} tables and source intact.",
+              flush=True)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="migo-cash-") as tmp:
         check(Path(tmp).resolve() / "club", clean_environment())
+    for version in (3, 5):
+        refund_copy(version)

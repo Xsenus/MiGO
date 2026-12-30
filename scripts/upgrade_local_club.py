@@ -23,6 +23,10 @@ class FinanceCopyRefused(ValueError):
     """The source must match one of the known report and refund pairs."""
 
 
+class RefundCopyRefused(ValueError):
+    """The copy must have the recognized partial-refund ledger with its original grants."""
+
+
 class NoticeCopyRefused(ValueError):
     """The copy requires the original D2 inbox without manual recovery."""
 
@@ -138,11 +142,11 @@ def route(accounts, channels, login_settings=False, device_format=None, reissue_
           staff_format=None, pay_format=None, statement_format=None, history_format=None,
           finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
           complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
-          owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None):
+          owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
                              finance_format, summary_format, legacy_format, journal_format, page_format,
                              complete_format, seat_format, issue_format, cash_format, review_format, owner_cash_format,
-                             owner_orders_format, dispute_format, notice_format,
+                             owner_orders_format, dispute_format, notice_format, refund_format,
                              5 if recovery else None,
                              5 if login_settings else None) if v is not None]
     if additions:
@@ -405,6 +409,25 @@ def binding_variants(extra):
     return ",\n".join(bindings)
 
 
+def refund_upgrade():
+    template = (SQL / "upgrade-refund-balance.sql").read_text(encoding="utf-8")
+    source = (SQL / "refunds.sql").read_text(encoding="utf-8")
+    if "$install$" in source or template.count("-- include checked-refunds.sql") != 1:
+        raise ValueError("Invalid refund balance input")
+    guard = "club.refund_ledger_ok(int,int,uuid,uuid)"
+    definitions = [
+        "CREATE FUNCTION club.refund_ledger_ok(" + report_definition(source, "refund_ledger_ok", paged=True),
+        f"ALTER FUNCTION {guard} OWNER TO club_payments;",
+        f"REVOKE ALL ON FUNCTION {guard} FROM PUBLIC,club_runtime;",
+    ]
+    for name in ("reserve_refund", "resolve_refund", "lock_payment"):
+        definition = report_definition(source, name, paged=True)
+        if definition.count("club.refund_ledger_ok(") != 1:
+            raise ValueError("Missing refund ledger check")
+        definitions.append(f"CREATE OR REPLACE FUNCTION club.{name}(" + definition)
+    return template.replace("-- include checked-refunds.sql", "\n".join(definitions))
+
+
 def notice_upgrade():
     template = (SQL / "upgrade-notice-review.sql").read_text(encoding="utf-8")
     if template.count("-- include binding-variants.sql") != 1 or template.count("-- include notice-review.sql") != 1:
@@ -559,11 +582,11 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
             complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
-            owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None):
+            owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                           staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
                           legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format,
-                          owner_cash_format, owner_orders_format, dispute_format, notice_format)
+                          owner_cash_format, owner_orders_format, dispute_format, notice_format, refund_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -573,7 +596,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if notice_format:
+    if refund_format:
+        sql = sql.replace("-- include channels.sql", refund_upgrade())
+    elif notice_format:
         sql = sql.replace("-- include channels.sql", notice_upgrade())
     elif dispute_format:
         sql = sql.replace("-- include channels.sql", cash_upgrade(existing=True, disputes=True))
@@ -651,6 +676,8 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if refund_format and b"Expected earlier refund ledger" in (result.stderr or b""):
+            raise RefundCopyRefused("Expected the earlier refund ledger and its original access. No copy created.")
         if notice_format and b"Expected earlier D2 inbox" in (result.stderr or b""):
             raise NoticeCopyRefused("Expected the original D2 inbox without manual review. No copy created.")
         if dispute_format and any(message in (result.stderr or b"") for message in
@@ -712,7 +739,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             reissue_format=None, recovery=False, staff_format=None, pay_format=None, statement_format=None, history_format=None,
             finance_format=None, summary_format=None, legacy_format=None, journal_format=None, page_format=None,
             complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
-            owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None):
+            owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
@@ -721,7 +748,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
         start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                               staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
                               legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format,
-                              owner_cash_format, owner_orders_format, dispute_format, notice_format)
+                              owner_cash_format, owner_orders_format, dispute_format, notice_format, refund_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -744,7 +771,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                             seat_format=seat_format, issue_format=issue_format, cash_format=cash_format,
                             review_format=review_format, owner_cash_format=owner_cash_format,
                             owner_orders_format=owner_orders_format, dispute_format=dispute_format,
-                            notice_format=notice_format)
+                            notice_format=notice_format, refund_format=refund_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -824,6 +851,8 @@ if __name__ == "__main__":
                         help="Add owner-only dispute decisions on a stopped D2 copy with receipts and staff history. Use alone.")
     parser.add_argument("--notice-review", type=int, choices=(3, 5),
                         help="Add owner-only inbox recovery on a stopped D2 copy. Use alone.")
+    parser.add_argument("--refund-balance", type=int, choices=(3, 5),
+                        help="Check refund parts and balances before new reservations on a stopped copy. Use alone.")
     options = parser.parse_args()
     flags = dict(channels=options.channel_links, accounts=options.upgrade_accounts,
                  login_settings=options.login_settings, device_format=options.staff_devices,
@@ -835,7 +864,8 @@ if __name__ == "__main__":
                  complete_format=options.complete_summary, seat_format=options.seat_reports, issue_format=options.issue_pages,
                  cash_format=options.cash_receipts, review_format=options.cash_review,
                  owner_cash_format=options.owner_cash, owner_orders_format=options.owner_orders,
-                 dispute_format=options.dispute_decisions, notice_format=options.notice_review)
+                 dispute_format=options.dispute_decisions, notice_format=options.notice_review,
+                 refund_format=options.refund_balance)
     try:
         version, _ = route(**flags)
     except ValueError as error:
@@ -844,7 +874,7 @@ if __name__ == "__main__":
         result = upgrade(options.source, options.destination, **flags)
     except (CoachCopyRefused, FinanceCopyRefused, OwnerSummaryRefused, JournalCopyRefused, PageCopyRefused,
             SeatCopyRefused, SeatRowsChanged, IssuePageRefused, IssueHistoryChanged,
-            CashCopyRefused, CashRowsChanged, DisputeCopyRefused, NoticeCopyRefused) as error:
+            CashCopyRefused, CashRowsChanged, DisputeCopyRefused, NoticeCopyRefused, RefundCopyRefused) as error:
         raise SystemExit(str(error)) from None
     except StaffAlreadyCurrent:
         raise SystemExit("Staff modules are up to date for this format. No copy created.") from None
