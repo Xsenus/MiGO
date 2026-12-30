@@ -35,6 +35,39 @@ CREATE POLICY scoped_refund_events ON club.refund_event TO club_payments
 GRANT SELECT, INSERT, UPDATE(state) ON club.refund_part TO club_payments;
 GRANT SELECT, INSERT ON club.refund_event TO club_payments;
 
+-- Call after locking the order. Rebuild the counters from the parts, never from
+-- event counts: confirmations may be repeated under different event IDs.
+-- New money needs proof for the whole order. An already reserved part can settle
+-- on its own evidence even when a different part has since become disputed.
+CREATE FUNCTION club.refund_ledger_ok(t int,v int,p_order uuid,p_settling uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog,pg_temp AS $$
+    SELECT o.held=parts.reserved AND o.returned=parts.paid_back AND parts.proven
+           AND (p_settling IS NULL OR parts.has_target IS TRUE)
+    FROM club.payment_order o
+    CROSS JOIN LATERAL (
+        SELECT coalesce(sum(r.amount) FILTER (WHERE r.state IN ('pending','unknown')),0) AS reserved,
+               coalesce(sum(r.amount) FILTER (WHERE r.state='confirmed'),0) AS paid_back,
+               bool_or(r.request_id=p_settling) AS has_target,
+               coalesce(bool_and(CASE WHEN p_settling IS NOT NULL AND r.request_id<>p_settling THEN true
+                   WHEN r.state='pending' THEN events.observations=0
+                   ELSE events.observations>0 AND events.consistent AND events.seen END),true) AS proven
+        FROM club.refund_part r
+        CROSS JOIN LATERAL (
+            SELECT count(*) AS observations,
+                   bool_and(f.amount=r.amount AND f.provider=o.provider
+                            AND f.outcome IN ('unknown',r.state)) AS consistent,
+                   bool_or(f.outcome=r.state) AS seen
+            FROM club.refund_event f
+            WHERE (f.tenant,f.venue,f.order_id,f.request_id)=(t,v,p_order,r.request_id)
+              AND (p_settling IS NULL OR r.request_id=p_settling)
+        ) events
+        WHERE (r.tenant,r.venue,r.order_id)=(t,v,p_order)
+    ) parts
+    WHERE (o.tenant,o.venue,o.id)=(t,v,p_order) AND club.scoped(t,v)
+$$;
+ALTER FUNCTION club.refund_ledger_ok(int,int,uuid,uuid) OWNER TO club_payments;
+REVOKE ALL ON FUNCTION club.refund_ledger_ok(int,int,uuid,uuid) FROM PUBLIC,club_runtime;
+
 -- Only a private probe can issue partial commands. Customers and staff cannot submit a refund amount.
 -- A historical decision is not authorization to send another refund. Report the order's
 -- current dispute flag under the same lock, only for a matching request.
@@ -71,6 +104,7 @@ BEGIN
             AND outcome='confirmed' AND payment_event.decision='applied')
        OR EXISTS (SELECT FROM club.payment_issue WHERE (tenant,venue,order_id)=(t,v,p_order))
     THEN RETURN; END IF;
+    IF club.refund_ledger_ok(t,v,p_order,NULL) IS NOT TRUE THEN RETURN; END IF;
     IF p_amount>ord.amount-ord.held-ord.returned THEN decision := 'exceeds'; RETURN; END IF;
     INSERT INTO club.refund_part(tenant,venue,order_id,request_id,amount) VALUES(t,v,p_order,p_request,p_amount);
     UPDATE club.payment_order SET held=held+p_amount WHERE (tenant,venue,id)=(t,v,p_order);
@@ -106,6 +140,8 @@ BEGIN
         IF (prior.order_id,prior.request_id,prior.amount,prior.outcome)=(p_order,p_request,p_amount,p_outcome)
         THEN RETURN 'duplicate'; END IF;
     ELSE
+        IF part.state IN ('pending','unknown') AND club.refund_ledger_ok(t,v,p_order,p_request) IS NOT TRUE
+        THEN RETURN 'denied'; END IF;
         INSERT INTO club.refund_event(tenant,venue,order_id,request_id,provider,event_id,amount,outcome)
         VALUES(t,v,p_order,p_request,p_provider,p_event,p_amount,p_outcome);
         terminal := part.state IN ('confirmed','declined');
@@ -188,13 +224,15 @@ ALTER VIEW club.payment_evidence OWNER TO club_payments;
 CREATE FUNCTION club.lock_payment(t int,v int,p_kind text,p_entry uuid,p_item uuid,
     p_customer text,p_request uuid,p_revision int,p_provider text,p_amount bigint)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+DECLARE
+    locked_order uuid;
 BEGIN
-    PERFORM FROM club.payment_order
+    SELECT id INTO locked_order FROM club.payment_order
       WHERE (tenant,venue,kind,entry_id,item_id)=(t,v,p_kind,p_entry,p_item) FOR UPDATE SKIP LOCKED;
     IF NOT FOUND THEN RETURN false; END IF;
     RETURN EXISTS (SELECT FROM club.payment_evidence
       WHERE (tenant,venue,kind,entry_id,item_id)=(t,v,p_kind,p_entry,p_item)
         AND (customer,request_id,revision,provider,amount)=(p_customer,p_request,p_revision,p_provider,p_amount)
-        AND verified AND returned=0);
+        AND verified AND returned=0 AND club.refund_ledger_ok(t,v,locked_order,NULL));
 END $$;
 ALTER FUNCTION club.lock_payment(int,int,text,uuid,uuid,text,uuid,int,text,bigint) OWNER TO club_payments;

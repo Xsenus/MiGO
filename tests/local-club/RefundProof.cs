@@ -97,6 +97,66 @@ internal static class RefundProof
             Expect(await q.ExecuteScalarAsync() is true,"order and reservations disagree");
         }
 
+        // Change just this synthetic order inside a rollback-only transaction. Both the
+        // reservation and the settlement exercise the ordinary callable functions.
+        async Task Drift(Guid request, string state, string change, bool checkSettlement)
+        {
+            await using var tx = await init.BeginTransactionAsync();
+            async Task<string> Snapshot()
+            {
+                await using var q = new NpgsqlCommand("""
+                    SELECT jsonb_build_array(
+                        (SELECT jsonb_agg(o ORDER BY tenant,venue,id) FROM club.payment_order o),
+                        (SELECT jsonb_agg(p ORDER BY tenant,venue,request_id) FROM club.refund_part p),
+                        (SELECT jsonb_agg(e ORDER BY tenant,venue,provider,event_id) FROM club.refund_event e),
+                        (SELECT jsonb_agg(i ORDER BY tenant,venue,order_id,event_id,reason) FROM club.payment_issue i)
+                    )::text
+                    """,init);
+                return (string)(await q.ExecuteScalarAsync())!;
+            }
+            await using (var setup = new NpgsqlCommand("""
+                SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+                """ + change,init))
+                await setup.ExecuteNonQueryAsync();
+            var before = await Snapshot();
+            await using (var role = new NpgsqlCommand("SET LOCAL ROLE club_refund_probe",init))
+                await role.ExecuteNonQueryAsync();
+            await using (var replay = new NpgsqlCommand("""
+                SELECT decision=$3 AND NOT created_now AND NOT disputed_now
+                FROM club.reserve_refund(1,1,$1,$2,35000)
+                """,init))
+            {
+                replay.Parameters.AddWithValue(order);
+                replay.Parameters.AddWithValue(request);
+                replay.Parameters.AddWithValue(state);
+                Expect(await replay.ExecuteScalarAsync() is true,"preserve the recorded response");
+            }
+            await using (var reserve = new NpgsqlCommand("""
+                SELECT decision='denied' AND NOT created_now AND disputed_now IS NULL
+                FROM club.reserve_refund(1,1,$1,$2,1)
+                """,init))
+            {
+                reserve.Parameters.AddWithValue(order);
+                reserve.Parameters.AddWithValue(Guid.NewGuid());
+                Expect(await reserve.ExecuteScalarAsync() is true,"new request accepted on inconsistent refund ledger");
+            }
+            if (checkSettlement)
+            {
+                await using var settle = new NpgsqlCommand("""
+                    SELECT club.resolve_refund(1,1,$1,$2,35000,'tbank','training','club-1-1',$3,'RUB',$4,'confirmed')
+                    """,init);
+                settle.Parameters.AddWithValue(order);
+                settle.Parameters.AddWithValue(request);
+                settle.Parameters.AddWithValue(payment);
+                settle.Parameters.AddWithValue(Guid.NewGuid());
+                Expect(await settle.ExecuteScalarAsync() is "denied","settlement on inconsistent refund ledger");
+            }
+            await using (var reset = new NpgsqlCommand("RESET ROLE",init))
+                await reset.ExecuteNonQueryAsync();
+            Expect(await Snapshot()==before,"denied refund changed an order, part, event or issue");
+            await tx.RollbackAsync();
+        }
+
         var first = Guid.NewGuid();
         Expect(await Call(first,35000,t:2)=="denied","unknown payment");
         Expect(await Call(first,35000,v:2)=="denied","declined payment");
@@ -112,6 +172,9 @@ internal static class RefundProof
         Expect(await Call(first,35000,"unknown",unknown)=="unknown","unknown");
         Expect(await Call(first,35000,"unknown",unknown)=="duplicate","repeat unknown");
         Expect(await Call(first,35000)=="unknown","unresolved retry");
+        await Drift(first,"unknown","UPDATE club.payment_order SET held=0 WHERE tenant=1 AND venue=1",true);
+        await Drift(first,"unknown","UPDATE club.refund_event SET amount=34999 WHERE outcome='unknown'",true);
+        await Drift(first,"unknown","DELETE FROM club.refund_event WHERE outcome='unknown'",true);
         Expect(await Call(Guid.NewGuid(),85001)=="exceeds","reserve held on unknown");
         Expect(await Call(first,35000,"confirmed",merchant:"club-2-1")=="denied","merchant");
         Expect(await Call(first,35000,"confirmed",transaction:Guid.NewGuid())=="denied","payment");
@@ -135,6 +198,13 @@ internal static class RefundProof
         Expect(answers.Count(x=>x=="confirmed")==1 && answers.Count(x=>x=="duplicate")==7,"confirmation race");
         Expect(await Call(first,35000,"unknown")=="ignored","late unknown");
         await Balance(0,35000,2);
+        await Drift(first,"confirmed","UPDATE club.payment_order SET returned=0 WHERE tenant=1 AND venue=1",false);
+        await Drift(first,"confirmed","UPDATE club.refund_event SET provider='local' WHERE outcome='confirmed'",false);
+        await Drift(first,"confirmed","DELETE FROM club.refund_event WHERE outcome='confirmed'",false);
+        await Drift(first,"confirmed","UPDATE club.refund_event SET outcome='declined' WHERE outcome='confirmed'",false);
+        await Drift(first,"confirmed","DELETE FROM club.refund_event WHERE outcome='declined'",false);
+        Expect(await Call(first,35000,"confirmed")=="ignored","repeat confirmation on a different event");
+        Console.WriteLine("Refund ledger: 8 drift cases denied, replay preserved, late and repeated evidence OK.");
         var second = Guid.NewGuid();
         Expect(await Call(second,85000)=="pending","second amount");
         Expect(await Call(second,85000,"confirmed")=="confirmed","final amount");

@@ -1137,6 +1137,7 @@ await Probe(1,1,"finance",0,"SELECT * FROM club.payment_issue","42501");
 await Probe(1,1,"admin",0,"SELECT club.record_payment(1,1,'local','training','club-1-1',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),100,'RUB','confirmed')","42501");
 await Probe(1,1,"owner",0,"SELECT * FROM club.refund_part","42501");
 await Probe(1,1,"finance",0,"SELECT club.reserve_refund(1,1,gen_random_uuid(),gen_random_uuid(),1)","42501");
+await Probe(1,1,"owner",0,"SELECT club.refund_ledger_ok(1,1,gen_random_uuid(),NULL)","42501");
 await Probe(1,1,"admin",0,"INSERT INTO club.refund_event DEFAULT VALUES","42501");
 await PaymentProof.Run(init,bootstrapSettings);
 
