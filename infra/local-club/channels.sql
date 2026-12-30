@@ -84,6 +84,8 @@ $$;
 ALTER FUNCTION club.delivery_version(int,int,text) OWNER TO club_directory;
 GRANT EXECUTE ON FUNCTION club.delivery_version(int,int,text) TO club_channels;
 
+-- A damaged legacy row may not even name a recipient with a plan.
+-- An absent preference yields a terminal skip for this row only.
 CREATE FUNCTION club.simulate_channels(t int,v int) RETURNS int
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
 DECLARE
@@ -112,7 +114,7 @@ BEGIN
              (SELECT FROM club.delivery r WHERE r.tenant=t AND r.venue=v AND r.event_id=i.id AND r.attempt=2)))
         ORDER BY i.created,i.id LIMIT 16
     LOOP
-        SELECT * INTO STRICT pref FROM club.channel_plan WHERE tenant=t AND venue=v AND actor=item.recipient
+        SELECT * INTO pref FROM club.channel_plan WHERE tenant=t AND venue=v AND actor=item.recipient
           ORDER BY revision DESC LIMIT 1;
         route := 'none';
         response := 'skipped';

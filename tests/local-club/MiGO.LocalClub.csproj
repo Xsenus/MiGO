@@ -47,6 +47,7 @@
     <EmbeddedResource Include="../../infra/local-club/notice-review.sql" LogicalName="notice-review.sql" />
     <EmbeddedResource Include="../../infra/local-club/notice-page.sql" LogicalName="notice-page.sql" />
     <EmbeddedResource Include="../../infra/local-club/channels.sql" LogicalName="channels.sql" />
+    <EmbeddedResource Include="../../infra/local-club/inbox-match.sql" LogicalName="inbox-match.sql" />
     <ProjectReference Include="../../src/api/MiGO.Api.csproj" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
   </ItemGroup>

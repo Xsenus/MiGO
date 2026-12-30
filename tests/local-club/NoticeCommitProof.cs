@@ -226,5 +226,72 @@ internal static class NoticeCommitProof
             ""","missing dead letter");
         await Sql("DELETE FROM club.inbox; DELETE FROM club.outbox");
         Console.WriteLine("Inbox commit: fourth delivery, restart, rollback, legacy retry, 8 workers, lock wait, expiry, delay watch, overdue final lease, dead letter and 3 scopes OK.");
+
+        // Legacy copies may already have the same key with the wrong body.
+        // Changes here are confined to this bootstrap-only disposable fixture.
+        await using (var seed = await init.BeginTransactionAsync(ct))
+        {
+            await Sql("""
+                SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+                INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred)
+                SELECT tenant,venue,actor,2,gen_random_uuid(),card_version,
+                       CASE WHEN actor='owner' THEN 'failed' ELSE 'allow' END,
+                       CASE WHEN actor='owner' THEN 'delivered' ELSE 'allow' END,'telegram'
+                FROM club.access WHERE tenant=1 AND venue=1 AND actor IN ('player','owner','guest');
+                INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court)
+                SELECT 1,1,('30000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,'player','book',now(),1
+                FROM generate_series(1,8) n;
+                INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created,expires)
+                SELECT tenant,venue,id,CASE right(id::text,1) WHEN '1' THEN 'guest' WHEN '2' THEN 'absent' ELSE recipient END,
+                       CASE WHEN right(id::text,1)='3' THEN 'move' ELSE kind END,
+                       CASE WHEN right(id::text,1)='4' THEN starts+interval '1 hour' ELSE starts END,
+                       CASE WHEN right(id::text,1)='5' THEN 2 ELSE court END,
+                       CASE WHEN right(id::text,1)='6' THEN created+interval '1 second' ELSE created END,
+                       CASE WHEN right(id::text,1)='7' THEN now()+interval '1 day' ELSE expires END
+                FROM club.outbox WHERE tenant=1 AND venue=1;
+                """);
+            await seed.CommitAsync(ct);
+        }
+        var exact = Guid.Parse("30000000-0000-0000-0000-000000000008");
+        for (int attempt=1; attempt<=4; attempt++)
+        {
+            var batch = await queue.Claim(ct);
+            Require(batch.Count==(attempt==1 ? 8 : 7),"unexpected mismatch batch");
+            foreach (var item in batch)
+            {
+                if (item.Id==exact)
+                {
+                    Require(attempt==1 && await queue.Deliver(item,ct)==0,"exact legacy replay");
+                    continue;
+                }
+                try
+                {
+                    await queue.Deliver(item,ct);
+                    throw new InvalidOperationException("Inconsistent legacy message acknowledged.");
+                }
+                catch (PostgresException ex) when (ex.SqlState=="23514" && ex.ConstraintName=="inbox_delivery_match") { }
+                Require(await queue.Fail(item,ct)==1,"delivery rollback lost the lease");
+            }
+            await Sql("UPDATE club.outbox SET available_at=now() WHERE tenant=1 AND venue=1 AND state='ready'");
+        }
+        Require((await queue.Claim(ct)).Count==0 && await queue.RouteMessages(ct)==8,"mismatch retry or blocked channel batch");
+        await Check("""
+            SELECT count(*)=8 AND count(*) FILTER (WHERE o.state='dead' AND o.attempts=4
+                AND d.channel='none' AND d.outcome='skipped')=7
+                AND count(*) FILTER (WHERE o.state='done' AND o.attempts=1 AND d.channel='telegram'
+                    AND d.outcome='failed' AND right(o.id::text,1)='8')=1
+            FROM club.outbox o JOIN club.delivery d ON (d.tenant,d.venue,d.event_id)=(o.tenant,o.venue,o.id)
+            ""","mismatches reached a channel or matching copy was lost");
+        await Sql("UPDATE club.inbox SET court=3 WHERE tenant=1 AND venue=1 AND right(id::text,1)='8'");
+        Require(await queue.RouteMessages(ct)==1 && await queue.RouteMessages(ct)==0,"fallback retry count");
+        await Check("""
+            SELECT count(*)=1 AND bool_and(channel='none' AND outcome='skipped')
+            FROM club.delivery WHERE attempt=2
+            ""","changed content reached the fallback channel");
+        await Sql("""
+            DELETE FROM club.delivery; DELETE FROM club.inbox; DELETE FROM club.outbox;
+            DELETE FROM club.channel_plan WHERE tenant=1 AND venue=1 AND revision=2
+            """);
+        Console.WriteLine("Inbox match: 7 mismatches retired, exact replay, no primary or fallback simulation for drift OK.");
     }
 }

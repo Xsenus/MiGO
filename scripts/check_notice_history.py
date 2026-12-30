@@ -446,8 +446,89 @@ def check_pages(folder, clean, codes, version):
     print(f"Notice pages {version}: 23 missing across three pages, restored cursor, changed inbox OK.", flush=True)
 
 
+def check_inbox_match(version):
+    """Compare the previous and current dispatch rules on throwaway installations."""
+    from check_club_finance_copy import evidence
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import InboxMatchCopyRefused, SQL, report_definition, upgrade
+
+    clean = clean_environment()
+    with TemporaryDirectory(prefix="migo-inbox-match-") as tmp:
+        source, target = (Path(tmp).resolve() / name for name in ("old", "new"))
+        run(source, clean, lambda *_: None, version=version)
+        current = report_definition((SQL / "channels.sql").read_text(encoding="utf-8"), "simulate_channels", paged=True)
+        old = current.replace("INTO pref FROM", "INTO STRICT pref FROM")
+        require(current != old, "Unknown simulator format")
+        offline(source, clean, b"""BEGIN;
+            DROP TRIGGER inbox_delivery_match ON club.outbox;
+            DROP FUNCTION club.check_inbox_delivery();
+            DROP POLICY matching_channel_input ON club.outbox;
+            CREATE OR REPLACE FUNCTION club.simulate_channels(""" + old.encode() + b"""
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1';
+            INSERT INTO club.channel_plan(tenant,venue,actor,revision,request_id,card_version,telegram,max_mode,preferred)
+            SELECT tenant,venue,actor,2,gen_random_uuid(),card_version,
+                   CASE WHEN actor='owner' THEN 'delivered' ELSE 'allow' END,'off','telegram'
+            FROM club.access WHERE tenant=1 AND venue=1 AND actor IN ('player','owner');
+            INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court,state,lease,attempts)
+            SELECT t,v,'30000000-0000-0000-0000-000000000001','player','book',now(),1,'leased',gen_random_uuid(),4
+            FROM (VALUES (1,1),(1,2),(2,1)) sites(t,v);
+            INSERT INTO club.inbox(tenant,venue,id,recipient,kind,starts,court,created)
+            SELECT tenant,venue,id,recipient,kind,starts,CASE WHEN tenant=1 AND venue=1 THEN 2 ELSE court END,created
+            FROM club.outbox WHERE id='30000000-0000-0000-0000-000000000001';
+            COMMIT;""")
+        start = b"""BEGIN;
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL ROLE club_dispatch;
+            """
+        finish = b"""
+            SELECT club.simulate_channels(1,1) AS processed;
+            RESET ROLE;
+            SELECT state AS current_state,channel AS chosen,outcome AS result
+            FROM club.outbox q JOIN club.delivery d ON (d.tenant,d.venue,d.event_id)=(q.tenant,q.venue,q.id)
+            WHERE q.tenant=1 AND q.venue=1 AND q.id='30000000-0000-0000-0000-000000000001';
+            ROLLBACK;"""
+        acknowledge = b"""UPDATE club.outbox SET state='done',lease=NULL
+            WHERE tenant=1 AND venue=1 AND id='30000000-0000-0000-0000-000000000001';"""
+        before = offline(source, clean, start + acknowledge + finish)
+        require(all(item in before for item in (b'current_state = "done"', b'chosen = "telegram"', b'result = "delivered"')),
+                "Expected a false acknowledgement and a simulated delivery on the prior schema")
+        flags = dict(inbox_match_format=version)
+        offline(source, clean, b"REVOKE EXECUTE ON FUNCTION club.simulate_channels(int,int) FROM club_dispatch;")
+        refuse(source, flags, failure=InboxMatchCopyRefused)
+        offline(source, clean, b"GRANT EXECUTE ON FUNCTION club.simulate_channels(int,int) TO club_dispatch;")
+        tables = ("outbox", "inbox", "channel_plan", "delivery", "notice_repeat", "notice_policy")
+        original = evidence(source, clean, tables)
+        files = snapshot(source)
+        require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
+                "Inbox match upgrade changed the club")
+        refuse(target, flags, failure=InboxMatchCopyRefused)
+        result = offline(target, clean, start + b"""
+            DO $test$
+            DECLARE failed_name text;
+            BEGIN
+                BEGIN
+                    """ + acknowledge + b"""
+                    RAISE EXCEPTION 'Acknowledged wrong message';
+                EXCEPTION WHEN check_violation THEN
+                    GET STACKED DIAGNOSTICS failed_name = CONSTRAINT_NAME;
+                    IF failed_name IS DISTINCT FROM 'inbox_delivery_match' THEN RAISE; END IF;
+                END;
+            END $test$;
+            SELECT NOT has_any_column_privilege(current_user,'club.inbox','SELECT,UPDATE')
+               AND NOT has_column_privilege('club_channels','club.outbox','court','SELECT') AS isolated;
+            """ + finish)
+        require(all(item in result for item in (b'isolated = "t"', b'current_state = "leased"',
+                                                 b'chosen = "none"', b'result = "skipped"')),
+                "Mismatched copy acknowledged, simulated or expanded access")
+        require(original == evidence(target, clean, tables) and snapshot(source) == files,
+                "Inbox upgrade changed evidence or original files")
+        print(f"Inbox match copy {version}: reproduced false acknowledgement, corrected skip, three scopes, "
+              f"{len(original)} tables, missing grant and repeat refused.", flush=True)
+
+
 if __name__ == "__main__":
     for version in (3, 5):
+        check_inbox_match(version)
         check(version)
         check_review(version)
         check_review(version, previous=True)

@@ -1352,7 +1352,7 @@ if (args is ["--report-limit"])
 
 static async Task InstallInbox(NpgsqlConnection connection)
 {
-    foreach (var name in new[] { "notices.sql", "channels.sql" })
+    foreach (var name in new[] { "notices.sql", "channels.sql", "inbox-match.sql" })
     {
         using var resource = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!);
         await Run(connection,await resource.ReadToEndAsync());

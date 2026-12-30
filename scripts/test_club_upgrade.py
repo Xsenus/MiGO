@@ -392,6 +392,36 @@ class UpgradeTests(unittest.TestCase):
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, notice_format=3)
         self.assertNotIn("private", str(error.exception))
 
+    def test_inbox_match_copy_keeps_worker_blind_and_existing_history(self):
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, inbox_match_format=invalid)
+        for option in ("accounts", "channels", "notice_format", "notice_filter_format", "owner_cases_format"):
+            with self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "inbox_match_format": 5}, **{option: 5}))
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, inbox_match_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, inbox_match_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertLess(block.rindex(b"Expected earlier inbox delivery"),
+                                block.index(b"CREATE OR REPLACE FUNCTION club.simulate_channels"))
+                self.assertLess(block.index(b"Unexpected inbox delivery privileges"), block.index(b"COMMIT;"))
+                self.assertIn(b"AFTER UPDATE OF state ON club.outbox", block)
+                self.assertIn(b"AS RESTRICTIVE FOR SELECT TO club_channels", block)
+                self.assertIn(b"SELECT * INTO pref FROM club.channel_plan", block)
+                self.assertEqual(block.count(b"INSERT INTO"), 1)
+                self.assertIn(b"INSERT INTO club.delivery", block)
+                for token in (b"-- include", b"UPDATE club.outbox", b"UPDATE club.inbox", b"DELETE FROM",
+                              b"DROP ", b"CREATE ROLE", b"CREATE TABLE", b"GRANT "):
+                    self.assertNotIn(token, block)
+        result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier inbox delivery private")
+        with patch.object(subprocess, "run", return_value=result), self.assertRaises(copy.InboxMatchCopyRefused) as error:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, inbox_match_format=3)
+        self.assertNotIn("private", str(error.exception))
+
     def test_notice_filters_only_add_a_reader_to_an_existing_journal(self):
         for invalid in (0, 2, 4, 6):
             with self.assertRaises(ValueError):
