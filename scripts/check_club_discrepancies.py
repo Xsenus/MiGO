@@ -581,10 +581,82 @@ def decision_pages(folder, clean, codes, issues):
     print("Decision history: 10, 11 and 12 real closes, latest card, replay, stable continuation and seat OK.", flush=True)
 
 
+def decision_audit_command(folder, clean, expected=None):
+    """The maintenance report must not leak diagnostics or alter any file."""
+    import subprocess
+    import sys
+    from inspect_disputes import report
+
+    before = snapshot(folder)
+    result = subprocess.run([sys.executable, "-X", "utf8", ROOT / "scripts/inspect_disputes.py",
+                             "--state-dir", folder], env=clean, capture_output=True, timeout=60)
+    if expected is None:
+        require(result.returncode == 1 and not result.stdout
+                and result.stderr.decode().startswith("Сверка не завершена."), "Expected refusal without totals")
+    else:
+        status = 3 if expected.unresolved or expected.invalid_policies else 0
+        require(result.returncode == status and not result.stderr
+                and result.stdout.decode().splitlines() == report(expected).splitlines(),
+                "Wrong decision audit status, totals or output")
+    require(snapshot(folder) == before and not list(folder.parent.glob(".migo-disputes-*")),
+            "Decision audit changed source files or left a copy")
+
+
+def check_decision_audit(folder, clean, version):
+    """Use only the last scratch fixture after the real D2 decisions and upgrades."""
+    from club_state import installation
+    from inspect_disputes import Totals, inspect_disputes
+
+    n = 12 if version == 3 else 1
+    with installation(folder, None, ROOT):
+        decision_audit_command(folder, clean)
+    decision_audit_command(folder, clean, Totals(2, 0, 1, 1, n + 1, n, 1, 0, 0, 0, 0))
+
+    if version == 3:
+        # Keep the finance rule and the author intact, but move the decision
+        # before the owner granted permission. Both staff were already signed in.
+        offline(folder, clean, b"""BEGIN;
+            UPDATE club.dispute_decision d SET recorded_at=p.changed_at-interval '1 microsecond'
+            FROM club.dispute_policy p WHERE d.tenant=1 AND d.venue=1 AND d.seat>0
+                AND p.tenant=d.tenant AND p.revision=d.rule AND p.finance;
+            COMMIT;""")
+        require(inspect_disputes(folder) == Totals(2, 0, 1, 1, 13, 12, 0, 0, 0, 0, 1),
+                "A later finance grant covered an earlier decision")
+        offline(folder, clean, b"""BEGIN;
+            UPDATE club.dispute_decision SET sequence=13 WHERE tenant=1 AND venue=1 AND seat=0 AND sequence=12;
+            UPDATE club.dispute_decision SET rule=0 WHERE tenant=1 AND venue=1 AND seat>0;
+            COMMIT;""")
+        decision_audit_command(folder, clean, Totals(2, 0, 1, 1, 13, 0, 0, 12, 0, 0, 1))
+    else:
+        offline(folder, clean, b"UPDATE club.dispute_decision SET seat=2 WHERE tenant=1 AND venue=1 AND seat=1;")
+        require(inspect_disputes(folder) == Totals(2, 0, 1, 1, 2, 1, 0, 0, 1, 0, 0),
+                "The game's capacity was mistaken for a historical seat")
+        # The same public booking number exists only in both neighboring scopes.
+        # Neither the second venue nor the second club can supply the missing target.
+        result = offline(folder, clean, b"""BEGIN;
+            INSERT INTO club.entry(tenant,venue,id,number,customer,court,coach,starts,ends,price,status,payment,version)
+            OVERRIDING SYSTEM VALUE
+            SELECT a.tenant,a.venue,gen_random_uuid(),99999,'guest',1,false,d.slot,d.slot+interval '1 hour',
+                   100,'cancelled','unpaid',1
+            FROM club.access a CROSS JOIN club.dispute_decision d
+            WHERE (a.tenant,a.venue) IN ((1,2),(2,1)) AND a.actor='guest'
+              AND d.tenant=1 AND d.venue=1 AND d.seat=0;
+            UPDATE club.dispute_decision SET entry_ref=99999 WHERE tenant=1 AND venue=1 AND seat=0;
+            UPDATE club.dispute_decision SET seat=1,staff_id=0 WHERE tenant=1 AND venue=1 AND seat=2;
+            UPDATE club.dispute_policy SET revision=3 WHERE tenant=1 AND revision=2;
+            SELECT count(*) AS neighbors FROM club.entry WHERE number=99999 AND (tenant,venue) IN ((1,2),(2,1));
+            COMMIT;""")
+        require(b'neighbors = "2"' in result, "Expected two neighboring bookings")
+        decision_audit_command(folder, clean, Totals(2, 1, 1, 1, 2, 0, 0, 0, 1, 1, 0))
+    print(f"Decision audit {version}: {n+1} decisions, revoked grant, missing and busy refused, "
+          "inconsistent history detected, source unchanged.", flush=True)
+
+
 def dispute_copy(clean, version):
     """Simulate the previous schema only in a fixture created inside this call."""
     from check_owner_summary_copy import refuse
     from club_state import reopen
+    from inspect_disputes import Totals, inspect_disputes
     from upgrade_local_club import DisputeCopyRefused, OwnerDecisionsCopyRefused
 
     with TemporaryDirectory(prefix="migo-dispute-upgrade-") as temp:
@@ -641,6 +713,7 @@ def dispute_copy(clean, version):
                 require(result["closed"] and result["resolution"]["sequence"] == 1, "Decision lost on restart")
 
         run(source, clean, lambda port, key: verify(port, key, legacy=True))
+        decision_audit_command(source, clean)
         tables = EXTRA + ("cash_event", "history_policy")
         before = evidence(source, clean, tables)
         frozen = snapshot(source)
@@ -649,6 +722,7 @@ def dispute_copy(clean, version):
         refuse(source, summary_flags, failure=OwnerDecisionsCopyRefused)
         require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
                 "Changed installation identity or format")
+        require(inspect_disputes(target) == Totals(*([0] * 11)), "Fresh decision journal should be empty")
         run(target, clean, verify)
         decision_scope(target, clean)
         run(target, clean, lambda port, key: verify(port, key, restart=True))
@@ -711,6 +785,7 @@ def dispute_copy(clean, version):
         require(evidence(updated, clean, history) == expected, "Reading the owner summary changed evidence")
         if version == 3:
             decision_pages(updated, clean, codes, saved["rows"])
+        check_decision_audit(updated, clean, version)
         require(snapshot(target) == baseline, "Decision history source changed on upgrade")
         print(f"Owner decision copy {version}: {len(expected)} tables, two owners, two decisions, three refusals OK.",
               flush=True)

@@ -16,6 +16,7 @@ from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
 from check_local_club import Club, require
+from inspect_disputes import Totals, inspect_disputes
 from run_local_club import clean_environment
 
 
@@ -228,6 +229,8 @@ def dense(folder, clean, *, profile=False):
         AND sequence=1 AND actor='owner') AS expected FROM club.dispute_decision;
     COMMIT;""")
     require(b'decisions = "1"' in result and b'expected = "1"' in result, "Decision outside the target club")
+    require(inspect_disputes(folder) == Totals(0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0),
+            "Decision audit lost the historical seat or the implicit owner permission")
     print("Owner case restart: previous run refused, same seat and next page, two clubs, 20 unchanged tables.")
     print("Payment search pages: 50, 51, 102 matches, seats 500/501 of the same game.")
 

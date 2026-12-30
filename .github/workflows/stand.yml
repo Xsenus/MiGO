@@ -59,6 +59,8 @@ on:
       - 'scripts/check_play_queues.py'
       - 'scripts/inspect_notice_history.py'
       - 'scripts/inspect_stopped_club.py'
+      - 'scripts/inspect_disputes.py'
+      - 'scripts/test_inspect_disputes.py'
       - 'scripts/inspect_refunds.py'
       - 'scripts/test_inspect_refunds.py'
       - 'scripts/check_notice_history.py'
