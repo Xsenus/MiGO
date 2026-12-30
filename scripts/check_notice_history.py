@@ -207,6 +207,36 @@ def check_review(version, *, previous=False):
                     "Changed notice installation identity")
             require(evidence(folder, clean, tables) == before, "Inbox, queue or history changed on copy")
             refuse(folder, flags, failure=NoticeCopyRefused)
+
+            def interrupted(port, key):
+                post, login = staff_client(Club(port, key), codes)
+                owner = login(0)
+                rule = post(path, dict(actor="owner", action="options"), owner)
+                request = dict(actor="owner", run=rule["run"], revision=rule["revision"])
+                rows = post(path, dict(request, action="list"), owner)["items"]
+                shared, = [item for item in rows if item["recipient"] == "admin"]
+                item = dict(request, action="inspect", handle=shared["handle"])
+                retry = dict(item, action="retry")
+                require(post(path, item, owner)["items"][0]["status"] == "absent", "Shared preview unavailable")
+                for person in (3, 4):
+                    post("/staff", dict(action="access", person=person, role="admin", revision=1, enabled=False), owner)
+                    if person == 3:
+                        require(post(path, item, owner)["items"][0]["status"] == "absent",
+                                "The second administrator still has access")
+                require(post(path, retry, owner)["items"][0]["status"] == "blocked",
+                        "A preview cannot authorize recovery after the last administrator leaves")
+                for person in (3, 4):
+                    post("/staff", dict(action="access", person=person, role="admin", revision=2, enabled=True), owner)
+                require(post(path, item, owner)["items"] == [shared], "Shared inbox access did not return")
+                require(post(path, retry, owner, 503) == {"error": "unavailable"}, "Expected a failed audit write")
+                require(post(path, item, owner)["items"] == [shared], "Partial inbox write survived an audit failure")
+
+            # Only on this throwaway updated fixture. Reject the audit insert after the
+            # inbox insert, then exercise a successful retry after a normal restart.
+            offline(folder, clean, b"ALTER TABLE club.notice_repeat ADD CONSTRAINT fixture_failure CHECK(false);")
+            run(folder, clean, interrupted)
+            offline(folder, clean, b"ALTER TABLE club.notice_repeat DROP CONSTRAINT fixture_failure;")
+            print(f"Notice recovery {version}: lost recipient after preview, audit rollback OK.", flush=True)
         saved = {}
 
         def exercise(port, key):
