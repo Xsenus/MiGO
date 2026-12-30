@@ -33,7 +33,8 @@ function report(actor, summary) {
 }
 
 export async function prepare(page) {
-  const state = { actor:"owner", revision:0, finance:false, writes:0, entries:new Map() };
+  const state = { actor:"owner", revision:0, finance:false, writes:0, entries:new Map(),
+    release:Promise.withResolvers() };
   cases.set(page,state);
   await page.route("**/club/staff/data", route => route.fulfill({ json:staff(state.actor) }));
   await page.route("**/club/reports/data", route =>
@@ -67,7 +68,10 @@ export async function prepare(page) {
       state.entries.set(target.number,{ ...finding, decision:body.decision, rule:state.revision,
         actor, own:true, sequence:1, slot:target.date+"T"+target.start+":00+07:00", recorded:"2028-02-29T09:22:00+07:00" });
       // The first write succeeds but the reply is incomplete. Never retry a write automatically.
-      if (actor === "owner") return route.fulfill({ json:{...version} });
+      if (actor === "owner") {
+        await state.release.promise;
+        return route.fulfill({ json:{...version} });
+      }
     }
     const resolution = state.entries.get(target.number) ?? null;
     if (action === "history")
@@ -86,10 +90,22 @@ export async function inspectStates(page,capture) {
   };
   const snapshot = async name => {
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+    if (name === "open") {
+      assert.ok(await dialog.locator("[name=resolution]").evaluate(el => {
+        const bounds = el.getBoundingClientRect(), panel = el.closest("dialog").getBoundingClientRect();
+        return bounds.top >= panel.top && bounds.bottom <= panel.bottom;
+      }), "Decision field must be visible after inspection");
+    }
     await capture(name,{ready:"dialog[open] #review-title"});
   };
   await button("Сводка расхождений").click();
   const trigger = button("Разбор расхождений");
+  await trigger.waitFor();
+  if (page.viewportSize().width <= 390) {
+    const change = button("К загрузке кортов");
+    await change.waitFor();
+    assert.equal((await trigger.boundingBox()).width,(await change.boundingBox()).width);
+  }
   await trigger.focus();
   await page.keyboard.press("Enter");
   const checkbox = dialog.getByRole("checkbox");
@@ -105,9 +121,21 @@ export async function inspectStates(page,capture) {
   await button("Проверить запись").click();
   await focus(dialog.getByText("Расхождение открыто"));
   assert.equal(await button("Закрыть расхождение").isEnabled(),false);
-  await dialog.locator("[name=resolution]").selectOption("reconciled");
   await snapshot("open");
-  await button("Закрыть расхождение").press("Enter");
+  await dialog.locator("[name=resolution]").selectOption("reconciled");
+  try {
+    const sent = page.waitForRequest(req => req.url().endsWith("/reports/dispute") &&
+      req.postDataJSON().action === "close");
+    await button("Закрыть расхождение").press("Enter");
+    await sent;
+    await dialog.getByText("Сохраняем…").waitFor();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    assert.ok(await dialog.isVisible());
+    assert.equal(await button("Закрыть окно").isEnabled(),false);
+  } finally {
+    state.release.resolve();
+  }
   await focus(dialog.getByText(/Не удалось подтвердить/));
   assert.equal(state.writes,1);
   assert.equal(await button("Закрыть расхождение").count(),0);

@@ -47,7 +47,8 @@ function failure(code: string, task: Task) {
 }
 
 function Finding({ item }: { item: Inspection | Resolution }) {
-  return <p>{disputeReasons[item.reason]}{item.flagged > 0 && <> Оспорено чеков — {item.flagged}.</>}</p>;
+  return <p>{item.reason !== "receipt" && disputeReasons[item.reason]}
+    {item.flagged > 0 && <> Оспорено чеков — {item.flagged}.</>}</p>;
 }
 
 function Event({ entry, history }: { entry: Resolution; history?: boolean }) {
@@ -65,7 +66,7 @@ export function DisputeButton(props: Inputs) {
   const [host, setHost] = useState<HTMLElement>();
   if (staff?.actor !== "owner" && staff?.actor !== "finance") return null;
   return <>
-    <button type="button" className={props.row ? r.cashToggle : undefined} ref={trigger} aria-haspopup="dialog"
+    <button type="button" className={props.row ? r.cashToggle : r.switchReport} ref={trigger} aria-haspopup="dialog"
       onClick={() => setHost(trigger.current?.closest("main") ?? undefined)}>
       {props.row ? <>Решение<span className={r.sr}> по записи {props.row.number}</span></> : "Разбор расхождений"}
     </button>
@@ -195,7 +196,10 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
   }, []);
 
   useLayoutEffect(() => {
-    if (!busy && message) notice.current?.focus();
+    if (busy || !message || !notice.current) return;
+    notice.current.focus({ preventScroll: true });
+    // Keep the reason and the next step visible under the result in a short dialog.
+    notice.current.scrollIntoView({ block: "center", behavior: "instant" });
   }, [busy, message]);
 
   const canLook = access?.permitted && !busy;
