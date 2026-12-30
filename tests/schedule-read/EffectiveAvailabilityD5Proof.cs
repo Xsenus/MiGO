@@ -118,7 +118,7 @@ internal static class EffectiveAvailabilityD5Proof
                     originalPrice.Price.QuoteId == services.Offers.DisplayedClaim.QuoteId &&
                     await AuditedSnapshotAsync(observe, ct) == onlyPair,
                 "A future rate changed the stored price, original receipt or ledger.");
-            Console.WriteLine("D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800.");
+            Console.WriteLine("D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay.");
 
             stage="D5 service edition changed while reading";
             var selected = await services.SelectAfternoonsAsync(a, b, ct);

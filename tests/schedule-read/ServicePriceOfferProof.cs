@@ -1,5 +1,7 @@
+using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.Operations;
 using MiGO.Api.Modules.Pricing;
 
 namespace MiGO.Schedule.ReadProbe;
@@ -96,19 +98,16 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         var scope = terms.Scope.Tariff;
         var publisher = CreateSource(a, b);
         var other = await SelectAsync(ActiveBook, b, false, ct);
-        var start = choice.Start;
+        var start = DisplayedClaim.Window.Start;
         var request = new RateChange(scope, 1, terms.Version.Id, "XXX",
             new(new(start.AddMinutes(10), start.AddMinutes(30)), 1950));
-        var clock = new Clock(start.AddHours(-2));
-        var edit = publisher.PreviewRate(scope, request, clock)
-            ?? throw new ProofFailure("Could not preview the future rate.");
+        var edit = CheckStaffPublication(publisher, request, other.Terms.Scope.Tariff, saved![0].Zone);
         var revised = edit.After.Active!;
         // Ten minutes at 1200, twenty at 1950 and fifteen at 1800. The booked slot stays occupied.
         var amount = TariffCalculator.Calculate(scope, revised, DisplayedClaim.Window).Amount;
         if (amount is not { MinorUnits: 1300, Slices: [{ MinorUnitsPerHour: 1200 },
                 { MinorUnitsPerHour: 1950 }, { MinorUnitsPerHour: 1800 }] } ||
-            amount.Slices[1] != edit.Replacement || publisher.TryApplyRate(other.Terms.Scope.Tariff, edit) ||
-            !publisher.TryApplyRate(scope, edit) || publisher.TryApplyRate(scope, edit) ||
+            amount.Slices[1] != edit.Replacement ||
             publisher.Read(scope) != edit.After ||
             TariffPublication.Decode(scope, 2, revised.Id, edit.After.Encode()) is not { Active: { } next } update ||
             !ActiveBook.TrySynchronize(update) ||
@@ -119,6 +118,46 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         if (ActiveBook.TryPublishTariff(scope, 2, null) ||
             !ActiveBook.TrySynchronize(TariffPublication.Create(scope, 3, null)!))
             throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
+    }
+
+    // Staff identities are separate in-memory fixtures. Calendar access never implies editing a tariff.
+    private static VenueTariffEditor.Draft CheckStaffPublication(TariffSource publisher, RateChange request,
+        TariffScope other, string zone)
+    {
+        var scope = request.Scope;
+        var clock = new Clock(request.Replacement.Window.Start.ToUniversalTime().AddHours(-2));
+        TariffOperator Staff(Guid tenant, StandRole role) => new(new(Guid.NewGuid(), new(tenant, Guid.NewGuid())), role);
+        var owner = Staff(scope.TenantId, StandRole.ClubOwner);
+        var admin = Staff(scope.TenantId, StandRole.VenueAdmin);
+        var foreign = Staff(other.TenantId, StandRole.ClubOwner);
+        TariffOperator[] staff = [owner, admin, foreign];
+        var sessions = new StandIdentityBoundary(clock, staff.Select(s =>
+                new StandSessionFact(s.Session, clock.Now.AddHours(-1), clock.Now.AddHours(1))),
+            staff.Select(s => s.Session.Scope), []);
+        var journal = new StandAuditJournal([scope.TenantId, other.TenantId], clock, 4, 4096);
+        var editor = new VenueTariffEditor(scope, publisher, sessions, journal);
+        var policy = new VenueTariffAccess(scope, 1, TimeZoneInfo.FindSystemTimeZoneById(zone), true,
+            [new(new(scope.TenantId, RoleScopeKind.Tenant), owner.Session.Scope.AccountId, owner.Role, true,
+                StandPermit.ChangeTariff),
+             new(new(scope.TenantId, RoleScopeKind.Venue, scope.VenueId), admin.Session.Scope.AccountId, admin.Role, true,
+                StandPermit.ChangeTariff)]);
+        if (!editor.TryRefresh(policy) || editor.Preview(owner, request) is not null ||
+            !editor.TryRefresh(policy with { Revision = 2, SameDay = true }) ||
+            editor.Preview(admin, request) is not null ||
+            !editor.TryRefresh(policy with { Revision = 3, SameDay = true, AdminEdit = true }) ||
+            editor.Preview(foreign, request) is not null || editor.Preview(owner, request with { Scope = other }) is not null ||
+            editor.Preview(admin, request) is not { } denied || editor.Preview(owner, request) is not { } edit)
+            throw new ProofFailure("Wrong staff or day accepted for tariff editing.");
+        sessions.RevokeSession(admin.Session.SessionId);
+        if (editor.Publish(admin, denied) is not null || editor.Publish(owner, denied) is not null ||
+            editor.Publish(foreign, edit) is not null || publisher.Read(scope) != edit.Before ||
+            Rows(scope) is not [] || editor.Publish(owner, edit) != edit.After || editor.Publish(owner, edit) != edit.After ||
+            Rows(scope) is not [{ Kind: StandAuditKind.TariffVersionChanged, Sequence: 1 }] || Rows(other) is not [])
+            throw new ProofFailure("Unexpected staff publication or audit.");
+        return edit;
+
+        StandAuditRow[] Rows(TariffScope plan) =>
+            JsonSerializer.Deserialize<StandAuditSnapshot>(journal.Capture(plan.TenantId)!.Contents)!.Rows;
     }
 
     internal async Task<PreparedServicePrice> ExpirePendingAsync(ServiceBooking booking,

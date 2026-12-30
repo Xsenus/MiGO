@@ -279,7 +279,7 @@ class PriceSelectionEvidenceTest(TestCase):
     tariff = "D5 tariff: two independent books accepted one publication, waiting confirmation and selection declined, equal total in A, B unchanged."
     shared = "D5 shared tariff: repriced after inserts, all effects rolled back, both books require a new selection, B unchanged."
     revisions = "D5 tariff history: restart from pause and live catch-up agree, old version IDs rejected, B unchanged, no ledger writes."
-    future = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800."
+    future = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
 
     history = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 
@@ -314,6 +314,7 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def test_require_original_price_after_future_rate_change(self):
         for case in ((), (self.future, self.future), (self.future.replace("1100", "1300"),),
+                     (self.future.split(" Staff")[0],), (self.future.replace("one local", "two local"),),
                      (self.future, "D5 future rate: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, future=case)
