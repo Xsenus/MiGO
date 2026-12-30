@@ -1,4 +1,5 @@
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Pricing;
 using Npgsql;
 
 namespace MiGO.Api.Modules.Booking;
@@ -7,19 +8,33 @@ internal interface IServicePriceLookup
 {
     ValueTask<HistoricalServicePrice?> ReadStoredPriceAsync(VerifiedVenueCalendarContext context,
         ConfirmBookingCommand original, CancellationToken ct);
+
+    ValueTask<PricedConfirmationResult> LookupPricedAsync(VerifiedVenueCalendarContext context,
+        ConfirmBookingCommand original, QuoteClaim accepted, CancellationToken ct);
 }
 
 internal sealed partial class PostgresBookingConfirm : IServicePriceLookup
 {
-    // Only the read-only path can request a document without knowing its original checksum.
-    // RunAsync validates the receipt, rechecks authority after the last wait and commits before returning it.
     async ValueTask<HistoricalServicePrice?> IServicePriceLookup.ReadStoredPriceAsync(
+        VerifiedVenueCalendarContext context, ConfirmBookingCommand original, CancellationToken ct) =>
+        (await ReadStoredAsync(context, original, ct)).Price;
+
+    async ValueTask<PricedConfirmationResult> IServicePriceLookup.LookupPricedAsync(
+        VerifiedVenueCalendarContext context, ConfirmBookingCommand original, QuoteClaim accepted, CancellationToken ct)
+    {
+        var (lookup, price) = await ReadStoredAsync(context, original, ct);
+        return PricedConfirmationResult.Match(lookup, price, accepted);
+    }
+
+    // Both values must come from one read-only transaction, including the final authority check.
+    private async ValueTask<(ConfirmationLookupResult Lookup, HistoricalServicePrice? Price)> ReadStoredAsync(
         VerifiedVenueCalendarContext context, ConfirmBookingCommand original, CancellationToken ct)
     {
         HistoricalServicePrice? result = null;
         var observed = await RunAsync(context, original, true, ct, null, readPrice: value => result = value);
         ct.ThrowIfCancellationRequested();
-        return observed.Phase == ConfirmBookingPhase.Reconciled ? result : null;
+        var lookup = ConfirmationLookupResult.From(observed, original.Venue);
+        return (lookup, lookup.Status == ConfirmationLookupStatus.Confirmed ? result : null);
     }
 
     private static async Task<bool> InsertPriceAsync(NpgsqlConnection c, NpgsqlTransaction tx,

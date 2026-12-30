@@ -87,6 +87,21 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
 // Rebuild the original intent from server history. Never use a new version or a write as a fallback.
 internal sealed class ServiceConfirmationLookup(BookingServiceTimes calendar, IBookingConfirmationLookup reader)
 {
+    // Recover a lost response using what was accepted, without a live offer or a second write.
+    internal async ValueTask<PricedConfirmationResult> LookupPricedAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest original, string key, QuoteClaim accepted, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (reader is not IServicePriceLookup prices || calendar.Historical(context, original) is not { } window)
+            return default;
+        var command = ServiceBooking.Command(window, original.Service, key);
+        if (!command.Valid)
+            return default;
+        var result = await prices.LookupPricedAsync(context, command, accepted, ct);
+        ct.ThrowIfCancellationRequested();
+        return result;
+    }
+
     internal ValueTask<HistoricalServicePrice?> ReadStoredPriceAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest original, string key, CancellationToken ct)
     {

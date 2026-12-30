@@ -1,4 +1,5 @@
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Pricing;
 
 namespace MiGO.Api.Modules.Booking;
 
@@ -10,6 +11,30 @@ internal interface IBookingConfirmationLookup
 }
 
 internal enum ConfirmationLookupStatus { Unavailable, Indeterminate, Confirmed }
+
+// A history read alone does not establish which of two equally priced offers was accepted.
+// Only an exact match may expose the receipt and price. The offer need not still be live.
+internal readonly record struct PricedConfirmationResult
+{
+    internal ConfirmationLookupStatus Status { get; }
+    internal ConfirmBookingReceipt? Receipt { get; }
+    internal HistoricalServicePrice? Price { get; }
+
+    private PricedConfirmationResult(ConfirmationLookupStatus status, ConfirmBookingReceipt? receipt = null,
+        HistoricalServicePrice? price = null) => (Status, Receipt, Price) = (status, receipt, price);
+
+    internal static PricedConfirmationResult Match(ConfirmationLookupResult lookup, HistoricalServicePrice? price,
+        QuoteClaim accepted)
+    {
+        if (lookup.Status == ConfirmationLookupStatus.Unavailable)
+            return default;
+        if (lookup is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt } ||
+            price is null || accepted != new QuoteClaim(price.QuoteId, new(price.Start, price.End),
+                price.Currency, price.MinorUnits))
+            return new(ConfirmationLookupStatus.Indeterminate);
+        return new(ConfirmationLookupStatus.Confirmed, receipt, price);
+    }
+}
 
 internal readonly record struct ConfirmationLookupResult
 {
