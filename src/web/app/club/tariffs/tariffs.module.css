@@ -61,7 +61,7 @@
   background:var(--surface);
 }
 .wide, .days { grid-column:1/-1; }
-.editor .days div { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; margin-top:6px; }
+.editor .days div { display:grid; grid-template-columns:repeat(auto-fit,minmax(3rem,1fr)); gap:6px; margin-top:6px; }
 .days label { position:relative; }
 .days span {
   display:flex;
@@ -83,7 +83,8 @@
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .feedback:not(:empty) { margin-top:16px; border-radius:12px; }
 .feedback > div { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
-.success { background:var(--selected); padding:12px 16px; border-radius:12px; font-weight:600; }
+.feedback > p, .success { padding:12px 16px; border-radius:12px; font-weight:600; }
+.success { background:var(--selected); }
 @media (max-width:62rem) {
   .grid { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; gap:16px; }
   .column { gap:16px; }
@@ -93,7 +94,7 @@
   .base, .list, .editor, .policy, .history, .admin { padding:16px; border-radius:16px; }
   .history { padding-block:4px; }
   .base dl { grid-template-columns:1fr; gap:8px; margin-top:16px; }
-  .base dl div { display:flex; justify-content:space-between; align-items:center; gap:8px; padding-top:8px; }
+  .base dl div { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding-top:8px; }
   .base dd { margin:0; }
   .editor .days div { gap:4px; }
   :is(.editor, .edit) .inputs { gap:12px; }
@@ -101,7 +102,7 @@
 }
 @media (max-width:28rem) {
   :is(.editor, .edit) .inputs { grid-template-columns:minmax(0,1fr); }
-  .editor .days div { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .editor .days div { grid-template-columns:repeat(auto-fit,minmax(max(21%,3rem),1fr)); }
 }
 @media (prefers-reduced-motion:reduce) { .days span { transition:none; } }
 @media (forced-colors:active) { .days input:checked + span { outline:2px solid Highlight; } }

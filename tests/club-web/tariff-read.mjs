@@ -42,11 +42,20 @@ export async function inspectStates(page,capture) {
   const rows = main.getByRole("region",{name:"Особые тарифы"}).getByRole("listitem");
   const reads = n=>assert.deepEqual(state.reads,Array(n).fill(["POST",request]));
   const focus = async (target,label)=>{
-    assert.ok(await target.evaluate(node=>{
-      const rect = node.getBoundingClientRect();
-      return document.activeElement===node && getComputedStyle(node).outlineStyle!=="none" &&
-        rect.width>0 && rect.height>0 && rect.y>=0 && rect.bottom<=innerHeight;
-    }),label);
+    // Let native keyboard scrolling finish. Do not scroll the target into view from the test.
+    const result = await target.evaluate(async node=>{
+      const end = performance.now()+1500;
+      while (true) {
+        const {y,bottom,width,height} = node.getBoundingClientRect();
+        const focused = document.activeElement===node;
+        const outline = getComputedStyle(node).outlineStyle;
+        if (focused && outline!=="none" && width>0 && height>0 && y>=0 && bottom<=innerHeight)
+          return "visible";
+        if (performance.now()>=end) return JSON.stringify({focused,outline,y,bottom,innerHeight});
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+      }
+    });
+    assert.equal(result,"visible",label+" "+result);
   };
   await retry.waitFor();
   assert.match(await status.innerText(),/^Не удалось загрузить тарифы\.\s*Повторить$/);
@@ -85,6 +94,15 @@ export async function inspectStates(page,capture) {
   await focus(status,"focus after successful retry");
   const scale = await page.addStyleTag({content:"html {font-size:200% !important}"});
   await capture("large-text");
+  const weekdays = main.locator("input[name=day] + span");
+  assert.equal(await weekdays.count(),7);
+  assert.deepEqual(await weekdays.evaluateAll(nodes=>nodes.filter(node=>{
+    const text = document.createRange();
+    text.selectNodeContents(node.lastChild);
+    return text.getBoundingClientRect().height>parseFloat(getComputedStyle(node).lineHeight)+1;
+  }).map(node=>node.textContent)),[],"weekday labels should fit on one line");
+  assert.ok(await main.locator("dl dd").evaluateAll(nodes=>nodes.length===3 && nodes.every(node=>
+    node.clientHeight<=parseFloat(getComputedStyle(node).lineHeight)+1)),"base amounts should fit on one line");
   await scale.evaluate(node=>node.remove());
 
   const add = button("Добавить тариф");
