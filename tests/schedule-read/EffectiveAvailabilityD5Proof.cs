@@ -109,6 +109,17 @@ internal static class EffectiveAvailabilityD5Proof
             var onlyPair=new Counts(1,1,2,2,1);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
 
+            stage="D5 future tariff after booking";
+            await services.Offers.CheckFutureRateAsync(a, b, ct);
+            var originalPrice = await services.RecoverAsync(a, ct);
+            Require(originalPrice is { Status: ConfirmationLookupStatus.Confirmed, Price: { MinorUnits: 1100,
+                        Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } } &&
+                    originalPrice.Receipt == existing &&
+                    originalPrice.Price.QuoteId == services.Offers.DisplayedClaim.QuoteId &&
+                    await AuditedSnapshotAsync(observe, ct) == onlyPair,
+                "A future rate changed the stored price, original receipt or ledger.");
+            Console.WriteLine("D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800.");
+
             stage="D5 service edition changed while reading";
             var selected = await services.SelectAfternoonsAsync(a, b, ct);
             Require(await services.AfternoonAsync(a, false, ct) == AvailabilityDecision.Eligible,

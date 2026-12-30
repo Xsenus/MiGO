@@ -49,14 +49,6 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 .CheckAsync(a, selected, Terms(a, true), submitted, ct) is not null)
             throw new ProofFailure("Stored selection survived occupation, a club switch or process state loss.");
 
-        if (occupied)
-        {
-            var scope = Terms(a, true).Scope.Tariff;
-            if (book.TryPublishTariff(scope, 1, null) ||
-                !book.TrySynchronize(TariffPublication.Create(scope, 2, null)!))
-                throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
-        }
-
         var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
         var planA = Extended(a, true);
         var planB = Extended(b, false);
@@ -96,6 +88,38 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     }
 
     internal ServiceOfferBook ActiveBook => book ?? throw new ProofFailure("No operator book.");
+
+    internal async Task CheckFutureRateAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        CancellationToken ct)
+    {
+        var terms = Terms(a, true);
+        var scope = terms.Scope.Tariff;
+        var publisher = CreateSource(a, b);
+        var other = await SelectAsync(ActiveBook, b, false, ct);
+        var start = choice.Start;
+        var request = new RateChange(scope, 1, terms.Version.Id, "XXX",
+            new(new(start.AddMinutes(10), start.AddMinutes(30)), 1950));
+        var clock = new Clock(start.AddHours(-2));
+        var edit = publisher.PreviewRate(scope, request, clock)
+            ?? throw new ProofFailure("Could not preview the future rate.");
+        var revised = edit.After.Active!;
+        // Ten minutes at 1200, twenty at 1950 and fifteen at 1800. The booked slot stays occupied.
+        var amount = TariffCalculator.Calculate(scope, revised, DisplayedClaim.Window).Amount;
+        if (amount is not { MinorUnits: 1300, Slices: [{ MinorUnitsPerHour: 1200 },
+                { MinorUnitsPerHour: 1950 }, { MinorUnitsPerHour: 1800 }] } ||
+            amount.Slices[1] != edit.Replacement || publisher.TryApplyRate(other.Terms.Scope.Tariff, edit) ||
+            !publisher.TryApplyRate(scope, edit) || publisher.TryApplyRate(scope, edit) ||
+            publisher.Read(scope) != edit.After ||
+            TariffPublication.Decode(scope, 2, revised.Id, edit.After.Encode()) is not { Active: { } next } update ||
+            !ActiveBook.TrySynchronize(update) ||
+            await ActiveBook.SearchAsync(a, choice, 1, 1, terms, deadline, ct) is not null ||
+            await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = next }, deadline, ct) is not [] ||
+            (await other.CheckAsync(ct))?.Price.Id != other.View.QuoteId || other.View.MinorUnits != 1800)
+            throw new ProofFailure("A future edit changed occupancy or another club's price.");
+        if (ActiveBook.TryPublishTariff(scope, 2, null) ||
+            !ActiveBook.TrySynchronize(TariffPublication.Create(scope, 3, null)!))
+            throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
+    }
 
     internal async Task<PreparedServicePrice> ExpirePendingAsync(ServiceBooking booking,
         VerifiedVenueCalendarContext context, string key, CancellationToken ct)
