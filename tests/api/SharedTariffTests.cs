@@ -101,11 +101,61 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task SharedBookRejectsLocalOverrideWithoutLosingASelectionOrTakingTheNextRevision()
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var initial = TariffPublication.Create(scope, 1, terms.Version)!;
+        var other = scope with { TenantId = Guid.NewGuid() };
+        var otherVersion = TariffVersion.Create(other, terms.Version.Id, "XXX", terms.Version.Rates)!;
+        var book = ServiceOfferBook.FromPublications(calendar, source, source, clock,
+            [initial, TariffPublication.Create(other, 1, otherVersion)!])!;
+        var (_, request, price) = await ReadyAsync(terms, book);
+        var divergent = TariffVersion.Create(scope, Guid.NewGuid(), "XXX", terms.Version.Rates)!;
+        Assert.False(book.TryPublishTariff(scope, 1, divergent));
+        Assert.False(book.TryPublishTariff(scope, 1, null));
+        Assert.True(book.TrySynchronize(TariffPublication.Create(other, 2, null)!));
+        using (var pending = ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source,
+            Context, request, PriceKey, price))
+            Assert.NotNull(pending);
+        Assert.True(book.TrySynchronize(TariffPublication.Create(scope, 2, null)!));
+        Assert.Null(ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source, Context, request, PriceKey, price));
+    }
+
+    [Fact]
+    public void RestartFromSuspensionRequiresTheSourceToResumeAndAllowsMissedRevisions()
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var pause = TariffPublication.Create(scope, 2, null)!;
+        var shared = ServiceOfferBook.FromPublications(calendar, source, source, clock, [pause])!;
+        Assert.False(shared.TryPublishTariff(scope, 2, terms.Version));
+        Assert.True(shared.TrySynchronize(pause));
+        Assert.False(shared.TrySynchronize(TariffPublication.Create(scope, 3, null)!));
+        // A resume at 3 and a fresh suspension at 4 can arrive as one update.
+        Assert.True(shared.TrySynchronize(TariffPublication.Create(scope, 4, null)!));
+        var next = TariffVersion.Create(scope, Guid.NewGuid(), "XXX", terms.Version.Rates)!;
+        Assert.True(shared.TrySynchronize(TariffPublication.Create(scope, 5, next)!));
+    }
+
+    [Fact]
+    public void LocalBookRejectsAnUnrelatedPublicationStream()
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var local = Book(terms);
+        Assert.False(local.TrySynchronize(TariffPublication.Create(scope, 2, null)!));
+        Assert.True(local.TryPublishTariff(scope, 1, null));
+    }
+
+    [Fact]
     public async Task InFlightCommitRejectsRefreshUntilReleasedWithoutConsumingTheVersion()
     {
         var terms = Terms();
         var scope = terms.Scope.Tariff;
-        var (book, request, price) = await ReadyAsync(terms);
+        var shared = ServiceOfferBook.FromPublications(calendar, source, source, clock,
+            [TariffPublication.Create(scope, 1, terms.Version)!])!;
+        var (book, request, price) = await ReadyAsync(terms, shared);
         var next = TariffVersion.Create(scope, Guid.NewGuid(), "XXX", terms.Version.Rates)!;
         var published = TariffPublication.Create(scope, 5, next)!;
         using (var pending = ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source,
