@@ -1,9 +1,12 @@
-// The same two signed-in D2 profiles on the disposable LocalClub. No mocked responses.
+// Run only through scripts/check_notice_web.py on its disposable D2 LocalClub.
 import assert from "node:assert/strict";
-import { button, focused, press } from "./club.mjs";
+import { button, exercise, focused, press } from "./club.mjs";
 
-export async function tariffRevisions(desk, staff, origin, step, [first, change, next, last]) {
+await exercise(async ({ owner, admin, origin, step, signIn, days }) => {
+  const [first, change, next, last] = days;
   const ready = "main#rates [data-rates-ready]";
+  const desk = await signIn(owner, 1440, "Тарифы кортов", "/club/tariffs", ready);
+  const staff = await signIn(admin, 320, "Тарифы кортов", "/club/tariffs", ready);
   const edit = page => page.getByRole("form", { name: "Изменить цену" });
   const add = page => page.locator("form").filter({ has: page.getByRole("heading", { name: "Новый тариф" }) });
   const field = (root, name) => root.locator("[name=" + name + "]");
@@ -28,15 +31,9 @@ export async function tariffRevisions(desk, staff, origin, step, [first, change,
     await message(desk, "Тариф добавлен · версия " + revision);
   }
 
-  step("tariffs via the same two D2 profiles");
-  for (const page of [desk, staff]) {
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.goto(origin + "/club/staff");
-    await page.getByRole("link", { name: "Тарифы кортов", exact: true }).click();
-    await page.locator(ready).waitFor();
-    assert.equal(page.url(), origin + "/club/tariffs");
-    await version(page, 1);
-  }
+  step("tariffs via two D2 profiles");
+  await version(desk, 1);
+  await version(staff, 1);
   await staff.getByText(/Доступен только просмотр/).waitFor();
   await policy(true, 2);
   await publish("1", 3);
@@ -115,4 +112,4 @@ export async function tariffRevisions(desk, staff, origin, step, [first, change,
   assert.equal(await staff.locator("main#rates form").count(), 0);
   assert.deepEqual(writes, [["reprice", 4], ["reprice", 5]]);
   console.log("D2 browser tariffs: both drafts, 409, review, two cutovers, history and revocation OK.");
-}
+});

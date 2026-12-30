@@ -1,4 +1,4 @@
-"""Exercise inbox and tariff permissions with the same two D2 profiles and one restart."""
+"""Exercise tariff and inbox permissions in separate phases of one disposable D2 club."""
 import json
 from pathlib import Path
 import subprocess
@@ -55,24 +55,39 @@ def check():
         run(folder, clean, lambda *_: None, version=5)
         codes = credentials(folder.with_suffix(".txt"))
         require(len(codes) == 8, "Unexpected test roster")
+        days = []
+
+        def prices(api_port, key):
+            days.extend(Club(api_port, key).read("player")["days"][2:6])
+            require(len(days) == 4, "Four future club dates required")
+            web = port()
+            with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
+                subprocess.run(["node", "tests/club-web/stand/tariff-revisions.mjs"], cwd=ROOT, env=clean,
+                               input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2], days=days)),
+                               text=True, encoding="utf-8", check=True)
+
+        # The inbox proof protects the entire tariff log too. Finish all price
+        # writes before its baseline and compare every table across both restarts.
+        original = evidence(folder, clean, ("outbox",))
+        run(folder, clean, prices)
+        priced = evidence(folder, clean, ("outbox",))
+        require({name for name in original if original[name] != priced[name]} == {"tariff_log"},
+                "Tariff edits must change only the tariff log among protected tables")
         seed_review(folder, clean)
         before = evidence(folder, clean, ("outbox",))
-        days = []
+        require(before["tariff_log"] == priced["tariff_log"], "Seeding changed tariff history")
 
         def browser(api_port, key):
             api = Club(api_port, key)
             post, login = staff_client(api, codes)
-            calendar = api.read("player")
-            days.extend(calendar["days"][2:6])
-            require(len(days) == 4, "Four future club dates required")
-            notices = calendar["notices"]
+            notices = api.read("player")["notices"]
             require(len(notices) == 7 and all(n["court"] == 1 for n in notices) and
                     not post("", dict(actor="admin"), login(3))["calendar"]["notices"],
                     "Mismatched or missing starting notice")
             web = port()
             with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
                 subprocess.run(["node", "tests/club-web/stand/notice-recovery.mjs"], cwd=ROOT, env=clean,
-                               input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2], days=days)),
+                               input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2])),
                                text=True, encoding="utf-8", check=True)
 
         def restart(api_port, key):
@@ -104,7 +119,7 @@ def check():
 
         run(folder, clean, browser)
         run(folder, clean, restart)
-        require(before == evidence(folder, clean, ("outbox",)), "Recovery changed the original queue")
+        require(before == evidence(folder, clean, ("outbox",)), "Inbox recovery changed protected history")
         result = offline(folder, clean, b"""BEGIN READ ONLY;
             SELECT count(*) AS all_messages FROM club.inbox;
             SELECT count(*) AS all_repeats FROM club.notice_repeat;
