@@ -11,9 +11,11 @@ internal sealed class TariffSource
         internal readonly HashSet<Guid> Seen = initial.Active is { } version ? [version.Id] : [];
     }
 
+    private enum Mode { Local, Snapshot, History }
     private readonly Dictionary<TariffScope, Plan> plans = [];
-    private readonly bool replicated;
+    private readonly Mode mode;
     private readonly Lock gate = new();
+    internal bool HasCompleteHistory => mode != Mode.Snapshot;
 
     // Local control starts at publication 1. A replica loaded at an arbitrary
     // revision cannot allocate a version ID on behalf of its upstream source.
@@ -23,15 +25,45 @@ internal sealed class TariffSource
             plans.Add(version.Scope, new(TariffPublication.Create(version.Scope, 1, version)!));
     }
 
-    private TariffSource() => replicated = true;
+    private TariffSource(Mode mode) => this.mode = mode;
 
+    // A latest-only snapshot supports previews. It cannot certify older version IDs for D5.
     internal static TariffSource? FromPublications(IReadOnlyList<TariffPublication> publications)
     {
-        var source = new TariffSource();
+        var source = new TariffSource(Mode.Snapshot);
         foreach (var publication in publications)
             if (publication is null || !source.plans.TryAdd(publication.Scope, new(publication)))
                 return null;
         return source;
+    }
+
+    // The source supplies each latest publication separately from its predecessors.
+    // A truncated stream must not turn its last surviving price into the current one.
+    internal static TariffSource? FromHistory(IReadOnlyList<TariffPublication> heads,
+        IReadOnlyList<TariffPublication> previous)
+    {
+        var source = new TariffSource(Mode.History);
+        var expected = new Dictionary<TariffScope, TariffPublication>();
+        foreach (var head in heads)
+            if (head is null || !expected.TryAdd(head.Scope, head))
+                return null;
+        if (expected.Count == 0)
+            return null;
+        foreach (var publication in previous)
+            if (publication is null || !expected.ContainsKey(publication.Scope) || !Append(publication))
+                return null;
+        foreach (var head in expected.Values)
+            if (!Append(head))
+                return null;
+        return source;
+
+        // The new source is private until all plans pass. Retain the identifiers, not old rate arrays.
+        bool Append(TariffPublication publication)
+        {
+            if (source.plans.TryGetValue(publication.Scope, out var plan))
+                return publication.Revision - 1 == plan.Current.Revision && Apply(plan, publication);
+            return publication.Revision == 1 && source.plans.TryAdd(publication.Scope, new(publication));
+        }
     }
 
     // Only immutable server values leave the gate. No callback or I/O while locked.
@@ -45,7 +77,7 @@ internal sealed class TariffSource
     {
         lock (gate)
         {
-            if (replicated || !plans.TryGetValue(scope, out var plan) ||
+            if (mode != Mode.Local || !plans.TryGetValue(scope, out var plan) ||
                 plan.Current.Revision != expectedRevision || expectedRevision == long.MaxValue ||
                 TariffPublication.Create(scope, expectedRevision + 1, next) is not { } publication)
                 return false;
@@ -57,13 +89,53 @@ internal sealed class TariffSource
     {
         lock (gate)
         {
-            if (!replicated || !plans.TryGetValue(publication.Scope, out var plan) ||
+            if (mode == Mode.Local || !plans.TryGetValue(publication.Scope, out var plan) ||
                 publication.Revision < plan.Current.Revision)
                 return false;
             if (publication.Revision == plan.Current.Revision)
                 return plan.Current.Active is { } current
                     ? current.SameDefinition(publication.Active) : publication.Active is null;
-            return Apply(plan, publication);
+            return (mode == Mode.Snapshot || publication.Revision - 1 == plan.Current.Revision) &&
+                Apply(plan, publication);
+        }
+    }
+
+    // Validate missed publications without exposing intermediate prices or consuming
+    // any IDs on failure. Only the final compare and installation need the plan lock.
+    internal bool TryCatchUp(TariffPublication head, IReadOnlyList<TariffPublication> missed)
+    {
+        if (mode != Mode.History || head is null)
+            return false;
+        if (missed.Count == 0)
+            return TrySynchronize(head);
+        if (Read(head.Scope) is not { } before)
+            return false;
+        var ids = new HashSet<Guid>();
+        var last = before;
+        foreach (var publication in missed)
+            if (!Advance(publication))
+                return false;
+        if (!Advance(head))
+            return false;
+
+        lock (gate)
+        {
+            var plan = plans[head.Scope];
+            if (plan.Current != before || plan.Committing != 0 || plan.Seen.Overlaps(ids))
+                return false;
+            plan.Seen.UnionWith(ids);
+            plan.Current = head;
+            return true;
+        }
+
+        bool Advance(TariffPublication publication)
+        {
+            if (publication is null || publication.Scope != head.Scope ||
+                publication.Revision - 1 != last.Revision ||
+                (publication.Active is { } active ? !ids.Add(active.Id) : last.Active is null))
+                return false;
+            last = publication;
+            return true;
         }
     }
 

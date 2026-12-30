@@ -50,11 +50,13 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
     internal ServiceOfferBook CreateOfferBook(TimeProvider clock, IReadOnlyList<TariffVersion> initialTariffs) =>
         new(calendar, availability, availability, clock, initialTariffs);
 
-    internal ServiceOfferBook? LoadOfferBook(TimeProvider clock, IReadOnlyList<TariffPublication> publications) =>
-        ServiceOfferBook.FromPublications(calendar, availability, availability, clock, publications);
+    internal ServiceOfferBook? LoadOfferBook(TimeProvider clock, IReadOnlyList<TariffPublication> heads,
+        IReadOnlyList<TariffPublication>? previous = null) =>
+        ServiceOfferBook.FromHistory(calendar, availability, availability, clock, heads, previous ?? []);
 
-    internal ServiceOfferBook OpenOfferBook(TimeProvider clock, TariffSource tariffs) =>
-        ServiceOfferBook.FromSource(calendar, availability, availability, clock, tariffs);
+    internal ServiceOfferBook? OpenOfferBook(TimeProvider clock, TariffSource tariffs) =>
+        tariffs.HasCompleteHistory
+            ? ServiceOfferBook.FromSource(calendar, availability, availability, clock, tariffs) : null;
 
     internal async ValueTask<ConfirmBookingResult> ConfirmAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, string key, CancellationToken ct) =>

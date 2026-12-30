@@ -46,6 +46,12 @@ internal sealed partial class ServiceOfferBook
         TariffSource.FromPublications(publications) is { } history
             ? new(calendar, starts, availability, clock, history, true) : null;
 
+    internal static ServiceOfferBook? FromHistory(BookingServiceTimes calendar, IServiceStartReader starts,
+        IBookingAvailability availability, TimeProvider clock, IReadOnlyList<TariffPublication> heads,
+        IReadOnlyList<TariffPublication> previous) =>
+        TariffSource.FromHistory(heads, previous) is { } history
+            ? new(calendar, starts, availability, clock, history, true) : null;
+
     // A book connected to an existing source is only a reader. Its operator
     // selections are private even when the publication stream is shared.
     internal static ServiceOfferBook FromSource(BookingServiceTimes calendar, IServiceStartReader starts,
@@ -57,6 +63,9 @@ internal sealed partial class ServiceOfferBook
 
     internal bool TrySynchronize(TariffPublication publication) =>
         ownsTariffs && tariffs.TrySynchronize(publication);
+
+    internal bool TryCatchUp(TariffPublication head, IReadOnlyList<TariffPublication> missed) =>
+        ownsTariffs && tariffs.TryCatchUp(head, missed);
 
     private bool CurrentTariff(ServicePriceTerms? terms) =>
         terms?.Version is { } version && version.SameDefinition(tariffs.Read(terms.Scope.Tariff)?.Active);

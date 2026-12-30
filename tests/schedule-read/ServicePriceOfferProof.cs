@@ -214,7 +214,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         new([Terms(a, true).Version, Terms(b, false).Version]);
 
     internal ServiceOfferBook Open(ServiceBooking booking, TariffSource source) =>
-        booking.OpenOfferBook(new Clock(choice.Start.AddHours(-2)), source);
+        booking.OpenOfferBook(new Clock(choice.Start.AddHours(-2)), source)
+            ?? throw new ProofFailure("Incomplete tariff history.");
 
     internal ServiceOfferBook CreateBook(ServiceBooking booking, VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b)
