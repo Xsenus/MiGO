@@ -19,6 +19,40 @@ def action(name, row, **fields):
     return command(name, id=row["id"], revision=row["revision"], **fields)
 
 
+def enable_test_routes(post, owner, run):
+    """Local simulator only. Guest and admin use just the club inbox."""
+    for actor, who, telegram, maximum in (("owner", owner, "failed", "delivered"),
+                                         ("player", None, "allow", "allow")):
+        plan = post("/channels", dict(actor=actor, action="read"), who)["plan"]
+        request = dict(plan, actor=actor, action="save", key=str(uuid4()), run=run,
+                       preferred="telegram", telegram=telegram, max=maximum)
+        updated = post("/channels", request, who)["plan"]
+        require(updated == dict(plan, revision=plan["revision"] + 1, preferred="telegram",
+                                telegram=telegram, max=maximum), "Wrong simulated route or consent")
+
+
+def decision_inboxes(api, post, admin, day):
+    """After refund settlement seat invitations have expired. Court offers have their own deadline."""
+    inboxes = {actor: api.read(actor)["notices"] for actor in ("player", "guest")}
+    inboxes["admin"] = post("", dict(actor="admin"), admin)["calendar"]["notices"]
+    expected = {
+        "player": [("11:00", "game_cancelled"), ("11:00", "refund_requested"), ("12:00", "hold")],
+        "guest": [("11:00", "book"), ("11:00", "court_offer")],
+        "admin": [(f"{hour}:00", "decision") for hour in (11, 12, 14)],
+    }
+    fallback = [dict(channel="telegram", outcome="failed"), dict(channel="max", outcome="delivered")]
+    for actor, rows in inboxes.items():
+        require(sorted((n["start"], n["kind"]) for n in rows) == expected[actor],
+                f"Missing, duplicate, expired or misdirected Open Play notice for {actor}")
+        for notice in rows:
+            require(set(notice) == {"kind", "date", "start", "court", "created", "deliveries"}
+                    and notice["date"] == day and notice["court"] == 2,
+                    "Wrong notification scope or extra fields")
+            require(notice["deliveries"] == (fallback if actor == "player" else []),
+                    f"Wrong delivery order or missing consent for {actor}")
+    return inboxes
+
+
 def usage(post, owner, days, day, booked, cancelled, *, week=False):
     """Seats, holds and invitations never count as additional court hours."""
     selected = None if week else day
@@ -312,12 +346,16 @@ def check():
                 require(play("guest", saved["seat"])["board"] == before and at(before, 10)["registered"],
                         "Seat replay changed the game after restart")
                 require(play("admin", saved["cancel"])["board"] == saved["board"], "Cancellation replay changed game")
+                require(play("admin", saved["hold"])["board"] == saved["board"], "Hold replay changed game")
                 require(api.post("guest", saved["accept"], lookup=True)["result"] == saved["receipt"],
                         "Missing original court receipt")
                 require(check_settled() == saved["report"], "Settlement changed after restart")
                 require(hours(4, 2, week=True) == saved["week"], "Court usage changed after restart")
                 require(timetable(coach) == saved["schedule"] and not timetable(other), "Wrong coach after restart")
                 require(lines("guest") == saved["lines"], "Queue changed after restart")
+                require(decision_inboxes(api, post, admin, day) == saved["inboxes"],
+                        "A replay or restart changed an inbox or its delivery history")
+                print("D2 decision inboxes: 8 notices, failed primary, fallback, inbox-only roles and restart OK.")
                 require(api.post("guest", saved["other_bundle"], lookup=True)["result"] is None,
                         "Another club's coached receipt crossed the restart")
                 return
@@ -325,6 +363,7 @@ def check():
             post("/report", dict(actor="owner", date=day), finance, 403)
             post("/report", dict(actor="finance", date=day), owner, 403)
             hours(0, 0)
+            enable_test_routes(post, owner, api.run)
             fifo = dict(order="fifo", minutes=10, rejoin=True)
             for hour, minimum, capacity, fee in ((10,1,1,0),(11,2,2,47000),(12,2,2,0),(13,1,2,0)):
                 moment = dict(date=day, start=f"{hour}:00", court=2)
@@ -444,6 +483,7 @@ def check():
                 time.sleep(0.5)
             require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
             saved.update(admin=admin, day=day, cancel=cancel, hold=hold, board=play()["board"], seat=accept_seat,
+                         inboxes=decision_inboxes(api, post, admin, day),
                          accept=accept, receipt=receipt,
                          report=check_settled(), schedule=timetable(coach), lines=lines("guest"),
                          week=hours(4, 2, week=True), decline=decline)
@@ -469,6 +509,10 @@ def check():
                     "Foreign payment or refund in new club")
             usage(post, login(0), before["days"], saved["day"], 0, 0, week=True)
             after = api.read("guest")
+            require(not before["notices"] and not after["notices"] and not api.read("player")["notices"]
+                    and not post("", dict(actor="admin"), admin)["calendar"]["notices"]
+                    and post("/channels", dict(actor="player", action="read"))["available"]
+                    == {"telegram": False, "max": False}, "Foreign notices or channel policy in new club")
             target = slot(before, saved["day"], "11:00", 2)
             require(target["available"] and slot(after, saved["day"], "11:00", 2) == target and
                     before["bookings"] == after["bookings"] == [] and
