@@ -2,6 +2,7 @@
 
 import { StaffHeader, useStaff } from "../staff/access";
 import { clubFetch } from "../contract";
+import { NoticeDesk } from "./notice-desk";
 
 import { useEffect, useRef, useState } from "react";
 import { useAccessChange } from "../access-change";
@@ -159,6 +160,8 @@ export default function Channels({ initial: suggested }: { initial: Role }) {
           {notice.action === "retry" ? "Повторить запрос" : "Загрузить заново"}</button>}
       </div>}
       <p className={s.note}>Результаты видны в расписании. Нажмите «Обновить» и раскройте «Уведомления клуба».</p>
+      {staff && (staff.actor === "owner" || staff.actor === "admin") &&
+        <NoticeDesk key={staff.view} actor={staff.actor} view={staff.view}/>}
     </main>
   </div>;
 }
