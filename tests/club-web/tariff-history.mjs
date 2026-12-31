@@ -132,21 +132,29 @@ export async function inspectStates(page,capture) {
   state.revision=28;
   await button("Новее").first().press("Enter");
   const refresh=main.getByRole("button",{name:"Обновить тарифы",exact:true});
-  await refresh.waitFor();
+  // The notice receives focus on the next animation frame. A visible button
+  // alone is too early to send Enter when the scenario runs without screenshots.
+  const notice=main.locator('[role="status"]:focus').filter({hasText:"Обновить тарифы"});
+  async function refreshFromNotice() {
+    await page.keyboard.press("Tab");
+    await focused(refresh);
+    await page.keyboard.press("Enter");
+  }
+  await notice.waitFor();
   await check(15);
   await capture("stale");
-  await refresh.press("Enter");
+  await refreshFromNotice();
   await check(28);
   assert.deepEqual(state.requests.map(q=>q.historyThrough),[15,15,3,3,3,15,27]);
   await capture("refreshed");
 
   state.fail="denied";
   await button("Ранее").first().press("Enter");
-  await main.getByText(/Доступ изменился/).waitFor();
+  await notice.filter({hasText:"Доступ изменился"}).waitFor();
   assert.equal(await labels.count(),0);
   assert.equal(await draft.count(),0);
   state.fail="";
-  await refresh.press("Enter");
+  await refreshFromNotice();
   await amount.waitFor();
   assert.notEqual(await amount.inputValue(),"1834,56");
   assert.equal(state.writes.length,0);
