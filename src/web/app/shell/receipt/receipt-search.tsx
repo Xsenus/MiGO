@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { searchReceipt, validLookup, type Receipt } from "../../../lib/receipt-history";
 import styles from "./receipt.module.css";
 
@@ -108,15 +108,6 @@ export function ReceiptSearch({ view }: { view: string }) {
     }
   }
 
-  const message = {
-    idle: "", loading: "Ищем квитанцию…", cancelled: "Поиск остановлен. Данные сохранены в форме.",
-    error: "Не удалось получить ответ. Проверьте соединение и повторите поиск.",
-    invalid: byTime ? "Проверьте дату и время. Введите часы и минуты, например 09:05." :
-      "Проверьте номер. Скопируйте все 36 знаков вместе с дефисами.",
-    missing: "Не удалось однозначно определить бронь.", found: "Квитанция при оформлении",
-    closed: "Доступ изменился. Откройте кабинет заново.",
-  }[result.state];
-
   return (
     <section className={"shell-screen " + styles.panel} aria-labelledby="search-title">
       <h2 id="search-title">Поиск брони</h2>
@@ -153,18 +144,37 @@ export function ReceiptSearch({ view }: { view: string }) {
           {!busy && result.state !== "error" &&
             <button className={"shell-action " + styles.submit} type="submit">Найти квитанцию</button>}
         </fieldset>}
-        {message && <div className={styles.response}>
-          <h3 id="feedback" ref={feedback} tabIndex={-1} aria-live="polite">{message}</h3>
-          {busy && <button type="button" className="shell-action" onClick={cancel}>Остановить поиск</button>}
-          {result.state === "error" && <button ref={retry} aria-describedby="feedback" type="submit"
-            className={"shell-action " + styles.submit}>Повторить поиск</button>}
-          {result.state === "found" && <Summary receipt={result.receipt} />}
-          {result.state === "missing" && <>
-            <p>Проверьте исходные данные перед новой записью.</p>
-            {byTime && <button type="button" className="shell-action" onClick={() => switchMode(false)}>Уточнить по номеру</button>}
-          </>}
-        </div>}
+        <SearchFeedback result={result} byTime={byTime} feedback={feedback} retry={retry}
+          cancel={cancel} refine={() => switchMode(false)} />
       </form>
     </section>
+  );
+}
+
+function SearchFeedback({ result, byTime, feedback, retry, cancel, refine }: {
+  result: Result; byTime: boolean; feedback: Ref<HTMLHeadingElement>; retry: Ref<HTMLButtonElement>;
+  cancel: () => void; refine: () => void;
+}) {
+  const message = {
+    idle: "", loading: "Ищем квитанцию…", cancelled: "Поиск остановлен. Данные сохранены в форме.",
+    error: "Не удалось получить ответ. Проверьте соединение и повторите поиск.",
+    invalid: byTime ? "Проверьте дату и время. Введите часы и минуты, например 09:05." :
+      "Проверьте номер. Скопируйте все 36 знаков вместе с дефисами.",
+    missing: "Не удалось однозначно определить бронь.", found: "Квитанция при оформлении",
+    closed: "Доступ изменился. Откройте кабинет заново.",
+  }[result.state];
+  if (!message) return null;
+  return (
+    <div className={styles.response}>
+      <h3 id="feedback" ref={feedback} tabIndex={-1} aria-live="polite">{message}</h3>
+      {result.state === "loading" && <button type="button" className="shell-action" onClick={cancel}>Остановить поиск</button>}
+      {result.state === "error" && <button ref={retry} aria-describedby="feedback" type="submit"
+        className={"shell-action " + styles.submit}>Повторить поиск</button>}
+      {result.state === "found" && <Summary receipt={result.receipt} />}
+      {result.state === "missing" && <>
+        <p>Проверьте исходные данные перед новой записью.</p>
+        {byTime && <button type="button" className="shell-action" onClick={refine}>Уточнить по номеру</button>}
+      </>}
+    </div>
   );
 }
