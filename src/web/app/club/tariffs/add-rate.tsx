@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { price } from "../club-schedule";
 import c from "../club.module.css";
 import s from "./tariffs.module.css";
@@ -84,6 +84,12 @@ export function AddRate({ plan, busy, save, warn, check }: {
   const changed = review && outdated(review,plan);
   const next = availableInterval(rows);
   const multiple = rows.length>1;
+  // An asynchronous response can reach the next frame before React mounts its target.
+  useLayoutEffect(()=>{
+    if (error) form.current?.querySelector<HTMLElement>('[role="alert"]')?.focus();
+    else if (review && !review.stale) form.current?.querySelector<HTMLElement>("#rate-preview")?.focus();
+  },[error,review]);
+
   function focus(selector: string) {
     requestAnimationFrame(()=>form.current?.querySelector<HTMLElement>(selector)?.focus());
   }
@@ -113,11 +119,9 @@ export function AddRate({ plan, busy, save, warn, check }: {
       if (!result) return;
       if (typeof result==="object") {
         setError({...result,revision:plan.revision,today:plan.today});
-        focus(result.row===undefined ? "#rate-check-error" : "#rate-overlap");
         return;
       }
       setReview({bands,revision:plan.revision,today:plan.today,stale:result==="stale"});
-      if (result==="ready") focus("#rate-preview");
     }}>
     <h2>Новый тариф</h2>
     <div hidden={!!review}>
