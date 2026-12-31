@@ -4,11 +4,12 @@ namespace MiGO.Api.Modules.Pricing;
 // a reference to an offer book, account, session or pending database operation.
 internal sealed class TariffSource
 {
-    private sealed class Plan(TariffPublication initial)
+    private sealed class Plan(TariffPublication initial, int capacity = 0)
     {
         internal TariffPublication Current = initial;
         internal int Committing;
         internal readonly HashSet<Guid> Seen = initial.Active is { } version ? [version.Id] : [];
+        internal readonly List<TariffPublication>? Journal = capacity == 0 ? null : new(capacity) { initial };
     }
 
     private enum Mode { Local, Snapshot, History }
@@ -19,10 +20,12 @@ internal sealed class TariffSource
 
     // Local control starts at publication 1. A replica loaded at an arbitrary
     // revision cannot allocate a version ID on behalf of its upstream source.
-    internal TariffSource(IReadOnlyList<TariffVersion> versions)
+    internal TariffSource(IReadOnlyList<TariffVersion> versions, int archiveCapacity = 0)
     {
+        if (archiveCapacity is < 0 or > TariffArchive.MaxRevisions)
+            throw new ArgumentOutOfRangeException(nameof(archiveCapacity));
         foreach (var version in versions)
-            plans.Add(version.Scope, new(TariffPublication.Create(version.Scope, 1, version)!));
+            plans.Add(version.Scope, new(TariffPublication.Create(version.Scope, 1, version)!, archiveCapacity));
     }
 
     private TariffSource(Mode mode) => this.mode = mode;
@@ -71,6 +74,20 @@ internal sealed class TariffSource
     {
         lock (gate)
             return plans.GetValueOrDefault(scope)?.Current;
+    }
+
+    // The trusted server selects one plan. Copy immutable references at the same instant
+    // as the head. Serialization must never block a booking or run inside a staff lock.
+    internal TariffArchive? Capture(TariffScope? authorized)
+    {
+        TariffPublication[] entries;
+        lock (gate)
+        {
+            if (authorized is not { Valid: true } scope || plans.GetValueOrDefault(scope)?.Journal is not { } journal)
+                return null;
+            entries = [.. journal];
+        }
+        return TariffArchive.Encode(entries);
     }
 
     internal FutureTariff? PreviewRate(TariffScope? authorized, RateChange request, TimeProvider clock) =>
@@ -168,11 +185,12 @@ internal sealed class TariffSource
     private static bool Apply(Plan plan, TariffPublication publication)
     {
         // A gap can contain a resume followed by another pause.
-        if (plan.Committing != 0 ||
+        if (plan.Committing != 0 || (plan.Journal is { } journal && journal.Count == journal.Capacity) ||
             (plan.Current.Active is null && publication.Active is null &&
                 publication.Revision - plan.Current.Revision == 1) ||
             (publication.Active is { } next && !plan.Seen.Add(next.Id)))
             return false;
+        plan.Journal?.Add(publication);
         plan.Current = publication;
         return true;
     }

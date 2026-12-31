@@ -75,6 +75,45 @@ public sealed class VenueTariffEditorTests
     };
 
     [Fact]
+    public void RecordedStaffGroupIsInTheArchiveAndTheAuditExactlyOnce()
+    {
+        var log = new StandAuditJournal([A, B], clock, 4, 4096);
+        var publisher = new TariffSource([source.Read(Target)!.Active!, source.Read(Other)!.Active!], archiveCapacity: 2);
+        var writer = new VenueTariffEditor(Target, publisher, sessions, log);
+        Assert.True(writer.TryRefresh(access));
+        var saved = writer.PreviewRates(owner, [Later(0), change])!;
+        var stale = writer.Preview(colleague, change)!;
+        var initial = publisher.Capture(Target)!;
+        var other = publisher.Capture(Other)!;
+        using (publisher.TryPin(saved.Before.Active!)!)
+        {
+            Assert.Null(writer.Publish(owner, saved));
+            Assert.Empty(Rows(A, log));
+            Assert.Equal(initial.Contents, publisher.Capture(Target)!.Contents);
+        }
+        Assert.Same(saved.After, writer.Publish(owner, saved));
+        Assert.Null(writer.Publish(colleague, stale));
+        Assert.Same(saved.After, writer.Publish(owner, saved));
+        var data = publisher.Capture(Target)!;
+        var history = TariffArchive.Restore(Target, data.Manifest, data.Contents)!;
+        var original = history.Publications[0].Active;
+        var current = history.Reader.Read(Target)!.Active;
+        Assert.Equal(2, history.Publications.Count);
+        Assert.Equal(1200, TariffCalculator.Calculate(Target, original, Spring).Amount!.MinorUnits);
+        Assert.Equal(1950, TariffCalculator.Calculate(Target, current, Spring).Amount!.MinorUnits);
+        Assert.Equal(0, TariffCalculator.Calculate(Target, current, Later().Replacement.Window).Amount!.MinorUnits);
+        var overflow = writer.Preview(owner, Later(300) with { Revision = 2, VersionId = current!.Id })!;
+        Assert.Null(writer.Publish(owner, overflow));
+        Assert.Single(Rows(A, log));
+        Assert.Empty(Rows(B, log));
+        Assert.Equal(data.Contents, publisher.Capture(Target)!.Contents);
+        Assert.Equal(other.Contents, publisher.Capture(Other)!.Contents);
+        Assert.True(publisher.TryPublish(Other, 1, null));
+        Assert.Null(history.Reader.Read(Other));
+        Assert.Null(history.Reader.PreviewRate(Target, change, clock));
+    }
+
+    [Fact]
     public void SeparateDraftsCannotChangeTwoWindowsFromTheSameRevision()
     {
         var log = new StandAuditJournal([A], clock, 4, 4096);
