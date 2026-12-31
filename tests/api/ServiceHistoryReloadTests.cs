@@ -61,7 +61,8 @@ public sealed class ServiceHistoryReloadTests
     private sealed class ClubFiles : IDisposable
     {
         internal readonly DirectoryInfo Root = Directory.CreateTempSubdirectory("migo-court-order-");
-        internal string PathFor(Guid tenant) => Path.Combine(Root.FullName, $"{tenant:N}.courts.json");
+        internal string PathFor(Guid tenant, int revision = 1) =>
+            Path.Combine(Root.FullName, $"{tenant:N}.courts.json") + (revision % 2 == 0 ? ".alternate" : "");
 
         internal ServiceHistoryDirectory Open(Reader reader, HistoryVenue? first = null)
         {
@@ -82,6 +83,8 @@ public sealed class ServiceHistoryReloadTests
             foreach (var tenant in new[] { A, B })
             {
                 File.Delete(PathFor(tenant));
+                File.Delete(PathFor(tenant, 2));
+                File.Delete(PathFor(tenant) + ".current");
                 File.Delete(PathFor(tenant) + ".lock");
             }
             Root.Delete();
@@ -150,8 +153,8 @@ public sealed class ServiceHistoryReloadTests
         Assert.False(Publish(desk, 1, Swapped));
         var editor = files.Provision();
         var west = await SiteAsync(desk, Colleague);
-        var path = files.PathFor(A);
-        var first = File.ReadAllBytes(path);
+        var path = files.PathFor(A, 2);
+        var first = File.ReadAllBytes(files.PathFor(A));
         Assert.True(Publish(editor, 1, Swapped));
         var current = File.ReadAllBytes(path);
         var key = (await SiteAsync(desk, Staff)).Key;
@@ -182,6 +185,44 @@ public sealed class ServiceHistoryReloadTests
             Assert.False(Publish(incompatible, 2, Berlin));
             Assert.Equal(west, await SiteAsync(incompatible, Colleague));
         }
+    }
+
+    [Fact]
+    public async Task ReopenIgnoresUncommittedSlotAndRequiresThePublicationRecord()
+    {
+        using var files = new ClubFiles();
+        using var staged = new ClubFiles();
+        var editor = files.Provision();
+        var original = await SiteAsync(editor, Staff);
+        var west = await SiteAsync(editor, Colleague);
+        var other = staged.Provision();
+        Assert.True(Publish(other, 1, Swapped));
+        // Simulate exit between the two renames. This is a complete, valid new
+        // order for this exact seed, but the publication is still at revision 1.
+        File.Copy(staged.PathFor(A, 2), files.PathFor(A, 2));
+        var cold = files.Open(new Reader());
+        Assert.Equal(1, cold.Revision(A));
+        Assert.Equal(original, await SiteAsync(cold, Staff));
+        Assert.True(Publish(cold, 1, Swapped));
+        Assert.Equal(2, editor.Revision(A));
+        var marker = files.PathFor(A) + ".current";
+        var committed = File.ReadAllBytes(marker);
+        foreach (var bad in new byte[]?[] { null, [], committed[..^1], new byte[257],
+                     File.ReadAllBytes(files.PathFor(B) + ".current") })
+        {
+            if (bad is null) File.Delete(marker);
+            else File.WriteAllBytes(marker, bad);
+            var fresh = files.Open(new Reader());
+            Assert.Null(await fresh.ListAsync(Staff, default));
+            Assert.False(fresh.InitializeOrder(A));
+            Assert.False(Publish(fresh, 2, Berlin));
+            Assert.Equal(west, await SiteAsync(fresh, Colleague));
+        }
+        File.WriteAllBytes(marker, committed);
+        Assert.Equal(2, files.Open(new Reader()).Revision(A));
+        Assert.True(Publish(editor, 2, Berlin));
+        Assert.Equal(3, cold.Revision(A));
+        Assert.Equal(original, await SiteAsync(cold, Staff));
     }
 
     [Fact]
@@ -229,15 +270,16 @@ public sealed class ServiceHistoryReloadTests
         var west = await SiteAsync(desk, Colleague);
         Assert.Equal(2, desk.Revision(A));
         Assert.Equal(2, rival.Revision(A));
-        var backup = File.ReadAllBytes(files.PathFor(A));
-        File.Copy(competing.PathFor(A), files.PathFor(A), overwrite: true);
+        var backup = File.ReadAllBytes(files.PathFor(A, 2));
+        File.Copy(competing.PathFor(A, 2), files.PathFor(A, 2), overwrite: true);
+        Assert.Equal(0, files.Open(new Reader(), seed).Revision(A));
         Assert.Equal(0, desk.Revision(A));
         Assert.Null(await desk.ListAsync(Staff, default));
         Assert.False(Publish(desk, 2, seed));
         Assert.Null((await desk.FindAsync(Staff, original.Key, ByNumber, default))!.Receipt);
         Assert.Equal(0, history.Calls);
         Assert.Equal(west, await SiteAsync(desk, Colleague));
-        File.WriteAllBytes(files.PathFor(A), backup);
+        File.WriteAllBytes(files.PathFor(A, 2), backup);
         Assert.Equal(original, await SiteAsync(desk, Staff));
         Assert.Equal(2, (await desk.FindAsync(Staff, original.Key, ByNumber, default))!.Receipt!.Court);
     }

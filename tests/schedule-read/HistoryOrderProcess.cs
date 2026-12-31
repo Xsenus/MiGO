@@ -54,6 +54,8 @@ internal static class HistoryOrderProcess
             {
                 var file = Path.Combine(root.FullName, $"{tenant:N}.courts.json");
                 File.Delete(file);
+                File.Delete(file + ".alternate");
+                File.Delete(file + ".current");
                 File.Delete(file + ".lock");
             }
             root.Delete();

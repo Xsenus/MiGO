@@ -5,11 +5,13 @@ using System.Text.Json.Serialization;
 namespace MiGO.Api.Modules.Booking;
 
 // Optional stand configuration on one trusted local volume. Each club owns a separate
-// snapshot and writer lock. No browser path, booking, credential or grant is persisted.
+// publication record, two alternating slots and a writer lock. No browser path,
+// booking, credential or grant is persisted.
 internal sealed class HistoryOrderFile
 {
     private sealed record Payload(int Version, Guid Tenant, string Catalog, long Revision, Guid[][] Courts);
     private sealed record Document(Payload Order, string Checksum);
+    private sealed record Publication(long Revision, string Checksum);
     private static readonly JsonSerializerOptions Format = new(JsonSerializerDefaults.Web)
     {
         AllowDuplicateProperties = false,
@@ -19,7 +21,7 @@ internal sealed class HistoryOrderFile
         MaxDepth = 5
     };
     private const int Limit = 128 * 1024;
-    private readonly string path, lease, catalog;
+    private readonly string path, lease, publication, catalog;
     private readonly Guid tenant;
     private readonly HistoryVenue[] baseline;
     private readonly Lock gate = new();
@@ -34,7 +36,10 @@ internal sealed class HistoryOrderFile
         catalog = Digest(initial);
         path = Path.Combine(root.FullName, $"{tenant:N}.courts.json");
         lease = path + ".lock";
+        publication = path + ".current";
     }
+
+    private string Slot(long revision) => revision % 2 == 1 ? path : path + ".alternate";
 
     private static string Digest<T>(T value) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, Format)));
@@ -63,29 +68,51 @@ internal sealed class HistoryOrderFile
                 if (expected is not null && (ReadLocked() is not { } current ||
                     current.Revision != expected.Revision || !current.Sites.Zip(expected.Sites).All(pair =>
                         pair.First.Courts.SequenceEqual(pair.Second.Courts)))) return false;
-                var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                var created = false;
-                try
-                {
-                    using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    {
-                        created = true;
-                        output.Write(bytes);
-                        output.Flush(flushToDisk: true);
-                    }
-                    File.Move(temp, path, overwrite: expected is not null);
-                    created = false;
-                    observed = next.Revision;
-                    checksum = document.Checksum;
-                    return true;
-                }
-                finally
-                {
-                    if (created) File.Delete(temp);
-                }
+                if (expected is null && (File.Exists(publication) || File.Exists(Slot(2)))) return false;
+                // Only the second rename commits the order. A stopped writer leaves
+                // the previous publication and its active slot untouched.
+                var marker = new Publication(next.Revision, document.Checksum);
+                Stage(Slot(next.Revision), bytes, overwrite: expected is not null);
+                Stage(publication, JsonSerializer.SerializeToUtf8Bytes(marker, Format), overwrite: expected is not null);
+                observed = next.Revision;
+                checksum = document.Checksum;
+                return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
+    }
+
+    private static void Stage(string target, byte[] bytes, bool overwrite)
+    {
+        var temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var created = false;
+        try
+        {
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                output.Write(bytes);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temp, target, overwrite);
+            created = false;
+        }
+        finally
+        {
+            if (created) File.Delete(temp);
+        }
+    }
+
+    private static T? Load<T>(string file, int max) where T : class
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var length = stream.Length;
+        if (length <= 0 || length > max) return null;
+        var bytes = new byte[(int)length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1 || JsonSerializer.Deserialize<T>(bytes, Format) is not { } parsed)
+            return null;
+        return bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(parsed, Format)) ? parsed : null;
     }
 
     internal ServiceHistoryDirectory.Edition? Read()
@@ -97,19 +124,13 @@ internal sealed class HistoryOrderFile
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            var length = stream.Length;
-            if (length is not (> 0 and <= Limit)) return null;
-            var bytes = new byte[(int)length];
-            stream.ReadExactly(bytes);
-            if (stream.ReadByte() != -1 || JsonSerializer.Deserialize<Document>(bytes, Format) is not { } document)
-                return null;
+            if (Load<Publication>(publication, 256) is not { Revision: > 0 } marker ||
+                marker.Revision < observed || marker.Revision == observed && marker.Checksum != checksum ||
+                Load<Document>(Slot(marker.Revision), Limit) is not { } document) return null;
             var order = document.Order;
             if (order.Version != 1 || order.Tenant != tenant || order.Catalog != catalog ||
-                order.Revision < 1 || order.Revision < observed || order.Courts.Length != baseline.Length ||
-                order.Revision == observed && document.Checksum != checksum ||
-                document.Checksum != Digest(order) ||
-                !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(document, Format))) return null;
+                order.Revision != marker.Revision || order.Courts.Length != baseline.Length ||
+                document.Checksum != marker.Checksum || document.Checksum != Digest(order)) return null;
 
             var sites = new HistoryVenue[baseline.Length];
             for (var i = 0; i < sites.Length; i++)
@@ -121,6 +142,7 @@ internal sealed class HistoryOrderFile
                     order.Revision == 1 && !before.Courts.SequenceEqual(courts)) return null;
                 sites[i] = before with { Courts = courts };
             }
+            if (Load<Publication>(publication, 256) != marker) return null;
             observed = order.Revision;
             checksum = document.Checksum;
             return new(order.Revision, sites);
