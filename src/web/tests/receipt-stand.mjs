@@ -4,36 +4,74 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { withReceiptStand } from "./receipt-host.mjs";
 
-async function run({ api, proofs, booking, keys }) {
-  await withReceiptStand(api, proofs, async ({ bindings, origin, url, cookie }) => {
+async function run({ api, key, codes, booking, keys }) {
+  await withReceiptStand(api, key, async ({ origin, home, url, cookieName }) => {
+    const devices = [];
+    const hidden = () => [key, ...codes, booking, ...keys, ...devices.flatMap(d => [d.cookie.split("=")[1], d.view])];
+    const request = async (target, payload, headers, status) => {
+      const result = await fetch(target, {
+        method: "POST", redirect: "error", body: JSON.stringify(payload),
+        headers: { origin, "content-type": "application/json", ...headers },
+      });
+      assert.equal(result.status, status);
+      assert.match(result.headers.get("cache-control"), /no-store/);
+      return result;
+    };
+    const staff = (payload, headers = {}, status = 200) => request(home + "/data", payload, headers, status);
+    const login = async (i, status = 200) => {
+      const reply = await staff({ action: "login", code: codes[i] }, {}, status);
+      const value = reply.headers.get("set-cookie");
+      if (status !== 200) return assert.equal(value, null);
+      assert.ok(value.startsWith(cookieName + "="));
+      for (const pattern of [/; HttpOnly/i, /; SameSite=Strict/i, /; Path=\/club;/i, /; Max-Age=1800/i])
+        assert.match(value, pattern);
+      const cookie = value.split(";")[0];
+      const account = await reply.json();
+      assert.equal(account.signedIn, true);
+      assert.equal(account.actor, "admin");
+      assert.match(account.view, /^[a-f0-9]{32}$/);
+      for (const privateValue of [key, ...codes, cookie.split("=")[1], ...keys])
+        assert.ok(!JSON.stringify(account).includes(privateValue));
+      assert.ok(devices.every(d => d.cookie !== cookie && d.view !== account.view));
+      devices.push({ cookie, view: account.view });
+    };
+    const auth = i => ({ cookie: devices[i].cookie, "x-club-view": devices[i].view });
+    const read = async (i, query, status = 200, changes = {}) => {
+      const reply = await request(url + "/read", query,
+        { ...auth(i), "x-migo-site": keys[0], ...changes }, status);
+      const body = await reply.json();
+      if (status !== 200) assert.deepEqual(body, {});
+      return body;
+    };
+    const directory = async (i, status = 200) =>
+      (await request(url + "/read", [], auth(i), status)).json();
+    await staff({ action: "current" }, {}, 403);
+    await staff({ action: "login", code: codes[0], actor: "admin" }, {}, 400);
+    await staff({ action: "login", code: codes[0] }, { origin: "http://localhost" }, 404);
+    await login(2, 403);
+    await login(0);
+    await login(1);
+    await login(0);
     for (const i of [0, 1, 2]) {
-      const page = await fetch(url, { headers: { cookie: cookie(i) }, redirect: "error" });
+      const current = await (await staff({ action: "current" }, { cookie: devices[i].cookie })).json();
+      assert.equal(current.view, devices[i].view);
+    }
+    for (const headers of [{}, auth(0), auth(1)]) {
+      const page = await fetch(url, { headers, redirect: "error" });
       assert.equal(page.status, 200);
       assert.match(page.headers.get("cache-control"), /no-store/);
       const html = await page.text();
-      const visible = i === 0 ? ["Берлин", "Новосибирск", keys[0], keys[1]] :
-        i === 1 ? ["Запад", keys[2], "UTC"] : ["Нет доступных площадок"];
-      for (const text of ["Мои квитанции", ...visible]) assert.ok(html.includes(text));
-      for (const hidden of [booking, ...keys.filter(k => !visible.includes(k)),
-        ...bindings.flatMap(([cookie, view, proof], n) => n === i ? [cookie, proof] : [cookie, view, proof])])
-        assert.ok(!html.includes(hidden));
-      if (i === 2) assert.ok(!html.includes("Поиск брони"));
+      for (const value of [...hidden(), "Берлин", "Новосибирск", "Запад"]) assert.ok(!html.includes(value));
     }
-    const anonymous = await (await fetch(url)).text();
-    assert.ok(!anonymous.includes("Поиск брони") && !anonymous.includes(bindings[0][1]));
-
-    async function read(i, request, status = 200, changes = {}) {
-      const response = await fetch(url + "/read", {
-        method: "POST", redirect: "error", body: JSON.stringify(request),
-        headers: { origin, cookie: cookie(i), "content-type": "application/json",
-          "x-migo-view": bindings[i][1], "x-migo-site": keys[0], ...changes },
-      });
-      assert.equal(response.status, status);
-      assert.match(response.headers.get("cache-control"), /no-store/);
-      const body = await response.json();
-      if (status !== 200) assert.deepEqual(body, {});
-      return body;
-    }
+    const a = { sites: [
+      { key: keys[0], name: "Берлин", zone: "Europe/Berlin", courts: 1 },
+      { key: keys[1], name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
+    ] };
+    assert.deepEqual(await directory(0), a);
+    assert.deepEqual(await directory(1), { sites: [{ key: keys[2], name: "Запад", zone: "UTC", courts: 1 }] });
+    await request(url + "/read", [], { ...auth(0), cookie: devices[1].cookie }, 404);
+    await request(url + "/read", [], { cookie: devices[0].cookie }, 404);
+    await request(url + "/read", [], {}, 404);
     const start = "2044-01-15T09:05:00.000000+01:00";
     const expected = { receipt: {
       booking, court: 1, start, end: "2044-01-15T09:50:00.000000+01:00", withCoach: true,
@@ -52,15 +90,25 @@ async function run({ api, proofs, booking, keys }) {
       { receipt: null });
     assert.deepEqual(await read(0, [booking], 200, { "x-migo-site": keys[2] }), { receipt: null });
     assert.deepEqual(await read(1, [booking], 200, { "x-migo-site": keys[2] }), { receipt: null });
-    for (const i of [1, 2]) {
-      assert.deepEqual(await read(i, [booking]), { receipt: null });
-      assert.deepEqual(await read(i, time), { receipt: null });
-    }
+    assert.deepEqual(await read(1, [booking]), { receipt: null });
+    assert.deepEqual(await read(1, time), { receipt: null });
     await read(0, { booking, actor: "fixture-a" }, 400);
     await read(0, time, 404, { origin: "http://localhost" });
     await read(0, time, 404, { cookie: "" });
-    await read(0, time, 404, { cookie: cookie(1) });
+    await read(0, time, 404, { cookie: devices[1].cookie });
     assert.deepEqual(await read(0, time), expected);
+    await staff({ action: "logout" }, { ...auth(0), "x-club-view": devices[2].view }, 403);
+    assert.deepEqual(await read(0, [booking]), expected);
+    const closed = await staff({ action: "logout" }, auth(0));
+    assert.match(closed.headers.get("set-cookie"), /; Max-Age=0/i);
+    await staff({ action: "current" }, auth(0), 403);
+    await directory(0, 404);
+    await read(0, [booking], 404);
+    assert.deepEqual(await read(2, [booking]), expected);
+    await login(0);
+    await read(3, [booking], 404, { "x-club-view": devices[0].view });
+    assert.deepEqual(await read(3, time), expected);
+    for (const i of [1, 2, 3]) await staff({ action: "logout" }, auth(i));
   });
 }
 

@@ -41,7 +41,7 @@ internal static class HistoryStaffHost
             using var json = await JsonDocument.ParseAsync(http.Request.Body, new JsonDocumentOptions { MaxDepth = 2 }, timeout.Token);
             var body = json.RootElement;
             if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("action", out var action) ||
-                action.ValueKind != JsonValueKind.String) return Results.BadRequest();
+                action.ValueKind != JsonValueKind.String) throw new ClubFailure("invalid");
             var handle = ClubStaff.Token(http, ClubStaff.Header);
             HistoryStaffSessions.Ticket ticket;
             if (action.GetString() == "login" && body.EnumerateObject().Count() == 2 &&
@@ -58,7 +58,7 @@ internal static class HistoryStaffHost
                 http.Response.Headers[ClubStaff.Header] = "clear";
                 return Results.Json(new { signedIn = false });
             }
-            else return Results.BadRequest();
+            else throw new ClubFailure("invalid");
             return Results.Json(new { signedIn = true, actor = "admin", name = ticket.Staff.Name,
                 view = ticket.View.ToString("N") });
         });

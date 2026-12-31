@@ -68,9 +68,9 @@ export function readReply(value: unknown, lookup: Lookup, site?: Site): Receipt 
 }
 
 export async function searchReceipt(lookup: Lookup, view: string, site: Site, signal: AbortSignal) {
-  const response = await fetch("/shell/receipt/read", {
+  const response = await fetch("/club/staff/receipts/read", {
     method: "POST", cache: "no-store", redirect: "error", signal,
-    headers: { "Content-Type": "application/json", "X-MiGO-View": view, "X-MiGO-Site": site.key },
+    headers: { "Content-Type": "application/json", "X-Club-View": view, "X-MiGO-Site": site.key },
     body: JSON.stringify(lookup),
   });
   if (response.status === 404) return { state: "closed" } as const;

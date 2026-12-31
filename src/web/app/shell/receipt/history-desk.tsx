@@ -18,6 +18,7 @@ export function HistoryDesk({ sites, view }: { sites: Site[]; view: string }) {
   if (closed) return (
     <section className={styles.panel} aria-labelledby="closed">
       <h2 id="closed" ref={notice} tabIndex={-1}>Доступ изменился. Откройте кабинет заново.</h2>
+      <a className="shell-action" href="/club/staff">Открыть кабинет</a>
     </section>
   );
 

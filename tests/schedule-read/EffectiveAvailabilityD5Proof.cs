@@ -403,7 +403,7 @@ internal static class EffectiveAvailabilityD5Proof
                 await ServiceBookingHistoryProof.CheckPlansAsync(writer, a, existing.Booking, ct);
                 stage = "D5 web history";
                 await ServiceHistoryWebProof.CheckAsync(directory, history, Venue1, existing.Booking, a, b, another, ct);
-                Console.WriteLine("D5 web history: Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied.");
+                Console.WriteLine("D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied.");
                 Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend.");
                 stage = "D5 recovery with writes blocked";
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);

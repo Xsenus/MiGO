@@ -44,7 +44,9 @@ async function send(body: object, signal?: AbortSignal) {
   return response.json();
 }
 
-function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: string }) {
+function Login({ onLogin, message, receiptsOnly }: {
+  onLogin: (user: Staff) => void; message: string; receiptsOnly: boolean;
+}) {
   const [notice, setNotice] = useState(message);
   const channelRules = useContext(ChannelRules);
   const [alternate, setAlternate] = useState(false);
@@ -97,16 +99,18 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
     <a className={c.skip} href={alternate ? "#device-title" : "#staff-code"}>{alternate ? "К подтверждению" : "К личному коду"}</a>
     <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
-      <a href="/club/login">Вход для игрока</a>
+      {!receiptsOnly && <a href="/club/login">Вход для игрока</a>}
     </header>
     <main className={s.login}>
-      <Poster staff/>
+      <Poster staff multiVenue={receiptsOnly}/>
       {alternate ? <DeviceLogin onLogin={onLogin} back={() => {
         returnToCode.current = true;
         setAlternate(false);
-      }}/> : <form className={s.form} onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
+      }}/> : <form className={s.form} method="post" action="/club/staff/data"
+        onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
         <h2>Вход для сотрудников</h2>
-        <p id="staff-code-hint">Введите последний выданный код. После замены код из файла доступа больше не действует.</p>
+        <p id="staff-code-hint">{receiptsOnly ? "Введите учебный код для доступа к своим квитанциям." :
+          "Введите последний выданный код. После замены код из файла доступа больше не действует."}</p>
         <label htmlFor="staff-code">Личный код</label>
         <input id="staff-code" name="code" ref={input} type="password" autoComplete="off" autoCapitalize="none"
           spellCheck={false} required readOnly={busy} maxLength={64} aria-describedby="staff-code-hint login-note"
@@ -129,7 +133,7 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
           setHelp(false);
           setAlternate(true);
         }}>Войти через мессенджер</button>}
-        <div className={s.codeHelp} onKeyDown={event => {
+        {!receiptsOnly && <div className={s.codeHelp} onKeyDown={event => {
           if (help && event.key === "Escape") { event.preventDefault(); backToCode(); }
         }}>
           <button type="button" aria-expanded={help} aria-controls="staff-help" disabled={busy}
@@ -140,7 +144,7 @@ function Login({ onLogin, message }: { onLogin: (user: Staff) => void; message: 
             <p>Для профиля владельца оба способа недоступны.</p>
             <button type="button" disabled={busy} onClick={backToCode}>К вводу кода</button>
           </div>
-        </div>
+        </div>}
         <small>Сеанс действует 30 минут. На общем устройстве выйдите из кабинета после работы.</small>
       </form>}
     </main>
@@ -464,7 +468,7 @@ function Team({reissue,onDenied,user}:{reissue:boolean;onDenied:()=>void;user:St
   </section>;
 }
 
-export default function StaffShell({ children }: { children: React.ReactNode }) {
+export default function StaffShell({ children, receiptsOnly = false }: { children: React.ReactNode; receiptsOnly?: boolean }) {
   const path = usePathname();
   const [user, setUser] = useState<Staff | null>();
   const [notice, setNotice] = useState("");
@@ -573,10 +577,12 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
       {offline && <button onClick={() => window.location.reload()}>Повторить</button>}</main>
   </div>;
 
-  if (!user && (!publicPaths.includes(path) || notice)) return <Login message={notice}
+  if (!user && (receiptsOnly || !publicPaths.includes(path) || notice)) return <Login message={notice} receiptsOnly={receiptsOnly}
     onLogin={signedIn}/>;
 
-  const available = user ? sections[user.actor].some(([, url]) => url === path) : true;
+  const links = receiptsOnly ? (user?.actor === "admin" ? [["Мои квитанции", "/club/staff/receipts"]] : []) :
+    user ? sections[user.actor] : [];
+  const available = links.some(([, url]) => url === path);
   return <StaffContext.Provider value={user}>
     <div data-staff-view={user?.view}>
       {user && !available ? <div className={c.club}>
@@ -587,7 +593,7 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
         </header>
         <main className={s.dashboard}>
           <div className={s.intro}>
-            <p>{roles[user.actor]} · Новосибирск</p>
+            <p>{roles[user.actor]} · {receiptsOnly ? "Учебный клуб" : "Новосибирск"}</p>
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
             <div className={s.personal}>
               <ChangeRole key={user.view} user={user} onChange={signedIn}/>
@@ -603,14 +609,14 @@ export default function StaffShell({ children }: { children: React.ReactNode }) 
                   setUser(null);
                   setReplacement(code);
                 }}/>}
-              <HistoryButton key={"history-"+user.view} user={user}/>
+              {!receiptsOnly && <HistoryButton key={"history-"+user.view} user={user}/>}
               {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}
                 onDenied={()=>recheckAccess(checkSettings)} onOpen={()=>{ if (notice===checkSettings) setNotice(""); }}/>}
             </div>
             {notice && <p role="alert">{notice}</p>}
           </div>
           <nav id="staff-sections" tabIndex={-1} className={s.links} aria-label="Разделы клуба">
-            {sections[user.actor].map(([label, url]) => <a key={url} href={url}>{label}<span aria-hidden="true">↗</span></a>)}
+            {links.map(([label, url]) => <a key={url} href={url}>{label}<span aria-hidden="true">↗</span></a>)}
           </nav>
           {user.actor === "owner" && <Team user={user} reissue={!!user.staffReissue}
             onDenied={()=>recheckAccess("Проверьте состояние сотрудника перед повторным перевыпуском кода.")}/>}

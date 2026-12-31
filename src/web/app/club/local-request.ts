@@ -11,7 +11,7 @@ export async function forwardLocal(request: Request, path: PairPath | ReviewPath
   if (!key || !web || !api || !/^\d{1,5}$/.test(api) ||
       headers.get("host") !== host || headers.get("origin") !== "http://" + host ||
       headers.get("content-type")?.split(";")[0] !== "application/json") {
-    return Response.json({ error: "denied" }, { status: 404 });
+    return Response.json({ error: "denied" }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
   const size = Number(headers.get("content-length"));

@@ -125,7 +125,7 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
   }
 
   return (
-    <form method="post" action="/shell/receipt/read" onSubmit={submit} autoComplete="off" onChange={() => {
+    <form method="post" action="/club/staff/receipts/read" onSubmit={submit} autoComplete="off" onChange={() => {
       if (!busy && result.state !== "idle") setResult({ state: "idle" });
     }}>
       <fieldset disabled={busy}>

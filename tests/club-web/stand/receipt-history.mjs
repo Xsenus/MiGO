@@ -9,7 +9,9 @@ import { button, focused, press } from "./club.mjs";
 const engines = { chrome: chromium, firefox, webkit };
 const name = process.argv[2] ?? "chrome";
 assert.ok(Object.hasOwn(engines, name));
-const proofs = Array.from({ length: 3 }, () => randomBytes(32).toString("hex"));
+const key = randomBytes(32).toString("hex");
+const code = randomBytes(12).toString("hex");
+let device, view;
 const booking = "41000000-0000-0000-0000-000000000001";
 const start = "2044-01-15T09:05:00.000000+01:00";
 const requests = [];
@@ -18,11 +20,30 @@ const sites = [
   { key: "bb000000-0000-0000-0000-000000000002", name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
 ];
 const api = createServer((req, res) => {
-  if (req.url !== "/_proof/history" || req.method !== "POST" || req.headers["x-migo-proof"] !== proofs[0])
+  if (req.method !== "POST" || req.headers["x-club-key"] !== key || req.headers.cookie)
     return res.writeHead(404).end();
   let body = "";
   req.on("data", chunk => { body += chunk; });
   req.on("end", () => {
+    const reply = (data, status = 200) =>
+      res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+    if (req.url === "/local/club/staff") {
+      const cmd = JSON.parse(body);
+      if (cmd.action === "login" && cmd.code === code) {
+        device = randomBytes(16).toString("hex");
+        view = randomBytes(16).toString("hex");
+        res.setHeader("X-Club-Staff", device);
+      } else if (!device || req.headers["x-club-staff"] !== device) return reply({ error: "denied" }, 403);
+      else if (cmd.action === "logout" && req.headers["x-club-view"] === view) {
+        device = undefined;
+        res.setHeader("X-Club-Staff", "clear");
+        return reply({ signedIn: false });
+      } else if (cmd.action !== "current") return reply({ error: "denied" }, 403);
+      return reply({ signedIn: true, name: "Администратор площадок", actor: "admin", view });
+    }
+    if (!device || req.url !== "/local/club/staff/receipts" ||
+        req.headers["x-club-staff"] !== device || req.headers["x-club-view"] !== view)
+      return reply({}, 403);
     if (body === "[]" && !req.headers["x-migo-site"])
       return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ sites }));
     if (req.headers["x-migo-site"] !== sites[requests.length < 12 ? 0 : 1].key)
@@ -37,17 +58,25 @@ const api = createServer((req, res) => {
   });
 });
 
-async function keyboard({ origin, url, cookie }) {
+async function keyboard({ home, url }) {
   const browser = await engines[name].launch(name === "chrome" ? { channel: "chrome" } : {});
   try {
     const context = await browser.newContext({ viewport: { width: 320, height: 820 }, reducedMotion: "reduce" });
-    const [key, value] = cookie(0).split("=");
-    await context.addCookies([{ name: key, value, url: origin, httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on("pageerror", () => errors.push("Page error"));
-    await page.goto(url);
+    await page.goto(home);
+    const input = page.getByLabel("Личный код");
+    await input.fill("неверный");
+    await press(page, "Войти");
+    await page.getByText(/Код не подошёл/).waitFor();
+    await focused(input);
+    await input.fill(code);
+    await press(page, "Войти");
+    await focused(page.getByRole("heading", { name: "Администратор площадок" }));
+    await page.getByRole("link", { name: "Мои квитанции" }).press("Enter");
+    await page.waitForURL(url);
     assert.equal(page.url(), url);
     await page.getByRole("heading", { name: "Мои квитанции", exact: true }).waitFor();
     const day = page.locator("input[name=date]");
@@ -118,6 +147,14 @@ async function keyboard({ origin, url, cookie }) {
     assert.equal(await page.locator("select[name=offset]").inputValue(), "");
     assert.equal(await court.inputValue(), "");
     assert.equal(await page.locator("#feedback, dd").count(), 0);
+    await page.getByRole("link", { name: "В кабинет" }).press("Enter");
+    await page.waitForURL(home);
+    await press(page, "Выйти");
+    await input.waitFor();
+    assert.equal(device, undefined);
+    await page.goto(url);
+    await input.waitFor();
+    assert.equal(await select.count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -126,8 +163,8 @@ async function keyboard({ origin, url, cookie }) {
 
 await new Promise((ok, fail) => api.once("error", fail).listen(0, "127.0.0.1", ok));
 try {
-  await withReceiptStand(api.address().port, proofs, keyboard);
-  console.log("D5 keyboard passed", name, "10 refinements, retry, switch and cancellation");
+  await withReceiptStand(api.address().port, key, keyboard);
+  console.log("D5 keyboard passed", name, "staff login, 10 refinements, retry, switch, cancellation and logout");
 } catch (error) {
   // The programmatic Next host can intercept an uncaught top-level rejection.
   // Keep the failure visible to the caller without logging the page or bindings.
