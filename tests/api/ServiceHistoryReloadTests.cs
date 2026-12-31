@@ -181,6 +181,52 @@ public sealed class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public async Task InterruptedWestPublicationDoesNotQualifyAWholeCatalogOrAllowRepairInPlace()
+    {
+        using var source = new ClubFiles();
+        using var vault = new OrderVault();
+        var editor = source.Provision();
+        Assert.True(Publish(editor, 1, Swapped));
+        var expected = editor.CaptureOrdersForHandover()!;
+        static string[] Image(DirectoryInfo directory) => directory.EnumerateFiles()
+            .OrderBy(f => f.Name).Select(f => f.Name + ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f.FullName))))
+            .ToArray();
+        var before = Image(source.Root);
+        var digest = Assert.IsType<string>(editor.BackupOrders(vault.Copy));
+
+        // Simulate process exit after both active slots and only A's publication.
+        // Both lock files exist. A alone is still readable, but the set is incomplete.
+        vault.Target.Create();
+        using var interrupted = new ClubFiles(vault.Target);
+        foreach (var tenant in new[] { A, B })
+        {
+            var revision = tenant == A ? 2 : 1;
+            File.Copy(source.PathFor(tenant, revision), interrupted.PathFor(tenant, revision));
+            File.Copy(source.PathFor(tenant) + ".lock", interrupted.PathFor(tenant) + ".lock");
+        }
+        File.Copy(source.PathFor(A) + ".current", interrupted.PathFor(A) + ".current");
+        var partial = Image(interrupted.Root);
+        var cold = interrupted.Open(new Reader());
+        Assert.Equal(2, cold.Revision(A));
+        Assert.Null(await cold.ListAsync(Colleague, default));
+        Assert.False(cold.MatchesHandover(expected));
+        Assert.False(cold.MatchesOrderBackup(digest));
+        Assert.False(vault.Restore(digest));
+
+        var target = new DirectoryInfo(Path.Combine(vault.Root.FullName, "retry"));
+        using var seed = FileFor(Berlin, West);
+        Assert.True(ServiceHistoryCatalog.Load(new Reader(), seed).RestoreOrders(vault.Copy, digest, target));
+        using var retried = new ClubFiles(target);
+        var ready = retried.Open(new Reader());
+        Assert.True(ready.MatchesHandover(expected));
+        Assert.True(ready.MatchesOrderBackup(digest));
+        Assert.Equal(await SiteAsync(editor, Colleague), await SiteAsync(ready, Colleague));
+        Assert.Equal(before, Image(source.Root));
+        Assert.Equal(partial, Image(interrupted.Root));
+        Assert.Equal(digest, vault.Digest());
+    }
+
+    [Fact]
     public void InvalidLastClubCannotPublishAPartialArchiveOrLeaveStagedOrders()
     {
         using var files = new ClubFiles();
