@@ -52,9 +52,7 @@ internal static class EffectiveAvailabilityD5Proof
                 "Local midnight обязан исходить из IANA каталога, не timezone подключения или клиента.");
             stage = "D5 history directory";
             var berlin = new HistoryVenue(A, Venue1, "Берлин", siteA1.Zone, [Resource1]);
-            var novosibirsk = new HistoryVenue(A, Venue2, "Новосибирск", siteA2.Zone, [Resource2]);
-            var directory = new ServiceHistoryDirectory(history,
-                [berlin, novosibirsk, new(B, Venue1, "Запад", siteB.Zone, [Resource1])]);
+            var directory = ServiceHistoryCatalogProof.Open(history);
             Require(await directory.ListAsync(a, ct) is { Length: 0 },
                 "A D2 admission alone exposed a confirmation venue.");
             await GrantAsync(publisher,siteA1,ct);

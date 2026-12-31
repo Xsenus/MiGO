@@ -160,6 +160,7 @@ def install_bridge(db,contract):
 
 RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
 TAB_EVIDENCE = re.compile(r"D5 tab evidence: [0-9A-F]{64}")
+DIRECTORY_EVIDENCE = re.compile(r"D5 directory evidence: [0-9A-F]{64}")
 TARIFF_TRANSFER = re.compile(r"D5 tariff transfer: ([A-Za-z0-9+/]{1,32768}={0,2})")
 OFFLINE_TARIFFS = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
 LIVE_REPLICAS = "D5 live replicas: two independent readers withheld A before delivery, paused in reverse order, B stayed 1800."
@@ -249,6 +250,7 @@ def run(db,dotnet,contract,d4):
                            text=True,capture_output=True,timeout=28)
         lines = got.stdout.splitlines()
         evidence = [line for line in lines if line.startswith("D5 receipt evidence")]
+        catalog = [line for line in lines if line.startswith("D5 directory evidence")]
         facts = [line for line in lines if line.startswith("Availability D5: ")]
         parity = [line for line in lines if line.startswith("D5 parity C3B2A: ")]
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
@@ -260,6 +262,7 @@ def run(db,dotnet,contract,d4):
                    STORED_PRICE, CHOICE_RESULT, BOOKING_HISTORY, WEB_HISTORY, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
+                and len(catalog) == 1 and DIRECTORY_EVIDENCE.fullmatch(catalog[0])
                 and all(lines.count(marker) == 1 for marker in results)
                 and sum(line.startswith("D5 selection:") for line in lines) == 1
                 and sum(line.startswith("D5 priced confirmation:") for line in lines) == 1
@@ -291,7 +294,7 @@ def run(db,dotnet,contract,d4):
     tab = check_tab_transfer(lines)
     check_tariff_transfer(dotnet, lines)
     print("\n".join([*facts, *parity, *results, TAB_RESULT, OFFLINE_TARIFFS, LIVE_REPLICAS]), flush=True)
-    return evidence[0], tab
+    return evidence[0], tab, catalog[0]
 
 
 # The D5 fixture adds 257 synthetic capacity pairs and one expired reservation
@@ -373,9 +376,10 @@ def restored_read_enabled():
 def read_restored(db, dotnet, evidence):
     # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
     require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
-    require(isinstance(evidence, tuple) and len(evidence) == 2 and all(isinstance(item, str) for item in evidence)
-            and RECEIPT_EVIDENCE.fullmatch(evidence[0]) and TAB_EVIDENCE.fullmatch(evidence[1]),
-            "D5: missing source receipt or tab comparison.")
+    require(isinstance(evidence, tuple) and len(evidence) == 3 and all(isinstance(item, str) for item in evidence)
+            and RECEIPT_EVIDENCE.fullmatch(evidence[0]) and TAB_EVIDENCE.fullmatch(evidence[1])
+            and DIRECTORY_EVIDENCE.fullmatch(evidence[2]),
+            "D5: missing source receipt, tab or directory comparison.")
     names = quoted_roles(LOGIN)
     closed = f"""
         SELECT (SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL
@@ -424,6 +428,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
                   f"{RESTORED_HISTORY} Receipt and displayed offer matched the source. "
                   "D2 partition and full tab reply matched independently. "
+                  "Server directory reloaded, both clubs, all three selections and the receipt matched. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
     else:
         confirmation.restore_closed(source, roles, d2, inspect)

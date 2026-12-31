@@ -14,17 +14,7 @@ internal static class ServiceHistoryWebProof
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, CancellationToken ct)
     {
-        var own = await directory.ListAsync(a, ct);
-        var other = await directory.ListAsync(b, ct);
-        if (own is not [{ Name: "Берлин", Zone: "Europe/Berlin", Courts: 1 },
-                { Name: "Новосибирск", Zone: "Asia/Novosibirsk", Courts: 1 }] ||
-            other is not [{ Name: "Запад", Zone: "UTC", Courts: 1 }] ||
-            await directory.ListAsync(revoked, ct) is not { Length: 0 } ||
-            await directory.ListAsync(a with { RegisteredPublicId = b.RegisteredPublicId }, ct) is not { Length: 0 })
-            throw new ProofFailure("Incorrect D2 history directory.");
-        var keys = new[] { own[0].Key, own[1].Key, other[0].Key };
-        if (keys.Contains(Guid.Empty) || keys.Distinct().Count() != 3)
-            throw new ProofFailure("Shared venue selection across assignments.");
+        var (keys, evidence) = await ServiceHistoryCatalogProof.CaptureAsync(directory, a, b, revoked, booking, ct);
         var actors = new[] { a, b, revoked };
         var codes = actors.Select(_ => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12))).ToArray();
         var assigned = actors.Select((actor, index) => new HistoryStaffSessions.Assignment(actor, venue,
@@ -40,6 +30,7 @@ internal static class ServiceHistoryWebProof
         {
             var api = StandReceiptHost.ReceiptProofAddress(app).Port;
             await RunWebAsync(JsonSerializer.Serialize(new { api, key, codes, booking, keys }), ct);
+            Console.WriteLine(evidence);
         }
         finally
         {

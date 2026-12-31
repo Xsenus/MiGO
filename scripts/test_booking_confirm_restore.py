@@ -275,6 +275,7 @@ class ConfirmRecoveryTest(TestCase):
 
 SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
 TAB_EVIDENCE = "D5 tab evidence: " + "B2" * 32
+DIRECTORY_EVIDENCE = "D5 directory evidence: " + "C3" * 32
 
 
 class ReplicaExchangeTest(TestCase):
@@ -370,14 +371,14 @@ class PriceSelectionEvidenceTest(TestCase):
                   transfer=(transfer,), comparison=(comparison,), replica=(replica,),
                   publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error="",
                   tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error="", searches=(booking_history,),
-                  web=(web_history,)):
+                  web=(web_history,), directory=(DIRECTORY_EVIDENCE,)):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, *comparison, *replica, *publisher, *choice, *tab, *searches, *web, "ignored fixture detail",
+            *transfer, *comparison, *replica, *publisher, *choice, *tab, *searches, *web, *directory, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -405,7 +406,8 @@ class PriceSelectionEvidenceTest(TestCase):
             try:
                 expected = 'D5/tab/v1\n41000000-0000-0000-0000-000000000001\n{"booking":"match"}'
                 self.assertEqual(d5.run(db, "dotnet", {}, {}),
-                                 (SOURCE_EVIDENCE, "D5 tab evidence: " + sha256(expected.encode()).hexdigest().upper()))
+                                 (SOURCE_EVIDENCE, "D5 tab evidence: " + sha256(expected.encode()).hexdigest().upper(),
+                                  DIRECTORY_EVIDENCE))
                 follow.assert_awaited_once_with("dotnet", "YWJj")
             finally:
                 effective.assert_called_once_with(db, {}, {})
@@ -414,6 +416,7 @@ class PriceSelectionEvidenceTest(TestCase):
         log.assert_called_once()
         self.assertNotIn(SOURCE_EVIDENCE, log.call_args.args[0])
         self.assertNotIn("D5 tab evidence:", log.call_args.args[0])
+        self.assertNotIn("D5 directory evidence:", log.call_args.args[0])
         self.assertNotIn(self.transfer, log.call_args.args[0])
         self.assertNotIn("D5 tab transfer", log.call_args.args[0])
         self.assertNotIn(self.left, log.call_args.args[0])
@@ -422,6 +425,12 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertNotIn('{"booking":"match"}', log.call_args.args[0])
         self.assertNotIn("YWJj", log.call_args.args[0])
         return log.call_args.args[0].splitlines()
+
+    def test_require_one_well_formed_directory_from_source(self):
+        for case in ((), (DIRECTORY_EVIDENCE,) * 2, (DIRECTORY_EVIDENCE[:-1],),
+                     (DIRECTORY_EVIDENCE, "D5 directory evidence: invalid")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, directory=case)
 
     def test_require_exact_web_result_after_role_cleanup(self):
         self.assertEqual(self.check_run(self.selection).count(self.web_history), 1)
@@ -636,7 +645,7 @@ class TypedPlacementTest(TestCase):
 
 
 class RestoredAvailabilityReadTest(TestCase):
-    expected = (SOURCE_EVIDENCE, TAB_EVIDENCE)
+    expected = (SOURCE_EVIDENCE, TAB_EVIDENCE, DIRECTORY_EVIDENCE)
 
     def setUp(self):
         self.env = self.enterContext(patch.dict(d5.os.environ, {
@@ -646,7 +655,7 @@ class RestoredAvailabilityReadTest(TestCase):
         self.db = SimpleNamespace(socket="fixture-socket", env={})
         self.run = self.enterContext(patch.object(d5.subprocess, "run",
             return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
-                                         f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n"
+                                         f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
                                          "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only.\n",
@@ -672,6 +681,7 @@ class RestoredAvailabilityReadTest(TestCase):
         self.assertTrue(invocation.kwargs["capture_output"])
         self.assertNotIn(SOURCE_EVIDENCE, str(invocation))
         self.assertNotIn(TAB_EVIDENCE, str(invocation))
+        self.assertNotIn(DIRECTORY_EVIDENCE, str(invocation))
         values = invocation.kwargs["input"].splitlines()
         self.assertEqual(len(set(values)), 2)
         self.assertEqual(len(values), 2)
@@ -707,8 +717,10 @@ class RestoredAvailabilityReadTest(TestCase):
 
     def test_missing_source_evidence_keeps_logins_closed(self):
         for broken in (None, "", SOURCE_EVIDENCE, (SOURCE_EVIDENCE,), (SOURCE_EVIDENCE, None),
-                       (SOURCE_EVIDENCE[:-1], TAB_EVIDENCE), (SOURCE_EVIDENCE + "\n", TAB_EVIDENCE),
-                       self.expected[::-1], (SOURCE_EVIDENCE, TAB_EVIDENCE[:-1]), self.expected + (TAB_EVIDENCE,)):
+                       (SOURCE_EVIDENCE[:-1], TAB_EVIDENCE, DIRECTORY_EVIDENCE),
+                       (SOURCE_EVIDENCE + "\n", TAB_EVIDENCE, DIRECTORY_EVIDENCE),
+                       self.expected[::-1], (SOURCE_EVIDENCE, TAB_EVIDENCE[:-1], DIRECTORY_EVIDENCE),
+                       self.expected[:2], (*self.expected[:2], DIRECTORY_EVIDENCE[:-1]), self.expected + (TAB_EVIDENCE,)):
             with self.subTest(broken=broken), self.assertRaises(RuntimeError):
                 d5.read_restored(self.db, "dotnet", broken)
         self.sql.assert_not_called()
@@ -734,6 +746,16 @@ class RestoredAvailabilityReadTest(TestCase):
                 self.assert_closed()
         self.logged.assert_not_called()
 
+    def test_restored_directory_must_match_source_without_supplying_the_answer(self):
+        for changed in ("", DIRECTORY_EVIDENCE[:-1] + "4", DIRECTORY_EVIDENCE + "\n" + DIRECTORY_EVIDENCE):
+            output = self.run.return_value.stdout.replace(DIRECTORY_EVIDENCE + "\n", changed + "\n" if changed else "")
+            with self.subTest(changed=changed), patch.object(self.run.return_value, "stdout", output):
+                with self.assertRaises(RuntimeError) as error:
+                    d5.read_restored(self.db, "dotnet", self.expected)
+                self.assertNotIn("directory evidence:", str(error.exception))
+                self.assert_closed()
+        self.logged.assert_not_called()
+
     def test_read_requires_clean_start_and_cleanup(self):
         self.sql.return_value = "f"
         with self.assertRaises(RuntimeError):
@@ -745,7 +767,7 @@ class RestoredAvailabilityReadTest(TestCase):
         self.assert_closed()
 
     def test_restored_selection_cannot_skip_the_read_without_configuration(self):
-        prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
+        prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
         for suffix in ("", d5.RESTORED_CHOICE.replace("without", "with"), (d5.RESTORED_CHOICE + "\n") * 2):
             output = prefix + suffix + "\n" + d5.RESTORED_HISTORY + "\n"
             with self.subTest(suffix=suffix), patch.object(self.run.return_value, "stdout", output):
