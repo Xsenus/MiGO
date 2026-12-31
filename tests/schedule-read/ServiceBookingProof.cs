@@ -146,7 +146,7 @@ internal sealed class ServiceBookingProof
 
     // Keep the morning v2 confirmation with A's key. Only the new afternoon
     // confirmation in B has its own displayed quote and stored document.
-    internal async Task<ConfirmBookingReceipt> ConfirmWestAsync(VerifiedVenueCalendarContext a,
+    internal async Task<PricedReceipt> ConfirmWestAsync(VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, CancellationToken ct)
     {
         const string key = "fixture-d5-west";
@@ -167,7 +167,7 @@ internal sealed class ServiceBookingProof
             recovered.Price.QuoteId != view.QuoteId ||
             await recovery.LookupPricedAsync(a, selected.Request, key, claim, ct) is not { Receipt: null, Price: null })
             throw new ProofFailure("West price did not survive its original lookup or crossed clubs.");
-        return receipt;
+        return new(receipt, claim, recovered.Price);
     }
 
     internal ServiceReload Reload() => calendar.TryReload(replacement);
@@ -460,18 +460,20 @@ internal sealed class ServiceBookingProof
         Console.WriteLine("D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied.");
     }
 
-    // Captured by the test controller only. Never pass the source receipt or claim into the restored process.
-    internal static string ReceiptEvidence(ConfirmBookingReceipt receipt, QuoteClaim claim)
+    internal sealed record PricedReceipt(ConfirmBookingReceipt Receipt, QuoteClaim Displayed, HistoricalServicePrice Price);
+
+    // Both processes build the same ordered evidence independently. Only the
+    // controller compares it. DateTimeOffset serialization retains each offset.
+    internal static string ReceiptEvidence(PricedReceipt berlin, PricedReceipt west, ConfirmBookingReceipt legacy)
     {
-        var value = FormattableString.Invariant(
-            $"D5/v1|{receipt.Venue:D}|{receipt.Booking:D}|{receipt.Snapshot:D}|{claim.QuoteId:D}|{claim.Window.Start:O}|{claim.Window.End:O}|{claim.Currency}|{claim.MinorUnits}");
-        return "D5 receipt evidence: " + Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+        var value = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new { Format = "D5/receipts/v2", Berlin = berlin, West = west, LegacyWest = legacy });
+        return "D5 receipt evidence: v2/" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(value));
     }
 
     internal async Task CheckReceiptsAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, ConfirmBookingReceipt oldA, ConfirmBookingReceipt oldB,
-        CancellationToken ct)
+        PricedReceipt west, CancellationToken ct)
     {
         // Caller blocks even SELECT on current policies and writes to all receipt and ledger tables.
         var current = choice with { Service=new(Service,Changed) };
@@ -525,7 +527,18 @@ internal sealed class ServiceBookingProof
             await recovery.ReadPriceAsync(revoked, choice, Key, reference, price.Payload, ct) is not null)
             throw new ProofFailure("Historical price lost its receipt, account, original rates or local time.");
         Console.WriteLine("D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload.");
-        Console.WriteLine(ReceiptEvidence(oldA, claim));
+        var berlin = new PricedReceipt(oldA, claim, stored);
+        var evidence = ReceiptEvidence(berlin, west, oldB);
+        // Negative controls leave both totals unchanged. In particular a lost
+        // legacy snapshot or a different West rate must affect the comparison.
+        var rate = west.Price.Slices.Single();
+        var changed = west.Price with { Slices = [rate with { MinorUnitsPerHour = rate.MinorUnitsPerHour + 1 }] };
+        if (ReceiptEvidence(berlin, west with { Price = changed }, oldB) == evidence ||
+            ReceiptEvidence(berlin, west with { Displayed = west.Displayed with { QuoteId = claim.QuoteId } }, oldB) == evidence ||
+            ReceiptEvidence(berlin, west, oldB with { Snapshot = Guid.Empty }) == evidence ||
+            ReceiptEvidence(berlin with { Displayed = shifted }, west, oldB) == evidence)
+            throw new ProofFailure("Incomplete D5 receipt comparison.");
+        Console.WriteLine(evidence);
         Console.WriteLine("D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied.");
         Console.WriteLine("D5 service times: A list, B stepped range, 45 min plus separate court and coach buffers, " +
             "new edition denied old key, original receipts recovered with writes blocked.");

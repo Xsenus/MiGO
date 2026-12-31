@@ -143,8 +143,9 @@ internal static class BookingAvailabilityReadProof
             throw new ProofFailure("D5 restored West price mismatch.");
         var westClaim = new QuoteClaim(other.QuoteId, new(west.Start, west.End), "XXX", 1800);
         if (await prices.LookupPricedAsync(B, west, westClaim, ct) is not
-                { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } westReceipt, Price.MinorUnits: 1800 } ||
-            westReceipt.Booking != catalog.West.Booking ||
+                { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } westReceipt, Price: { } westPrice } ||
+            westReceipt.Booking != catalog.West.Booking || !westPrice.Slices.SequenceEqual(other.Slices) ||
+            westPrice with { Slices = other.Slices } != other ||
             await prices.LookupPricedAsync(B, west, westClaim with { QuoteId = price.QuoteId }, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })
             throw new ProofFailure("D5 restored West receipt or quote mismatch.");
@@ -202,8 +203,8 @@ internal static class BookingAvailabilityReadProof
         var partition = CalendarPartition.For(new(new(A.Session.Scope.TenantId, RoleScopeKind.Venue, Venue),
             A.Session.Scope.AccountId));
         var tab = System.Text.Encoding.UTF8.GetBytes($"D5/tab/v1\n{partition:D}\n{reply}");
-        Console.WriteLine(ServiceBookingProof.ReceiptEvidence(receipt, new(exact.QuoteId,
-            new(exact.Start, exact.End), exact.Currency, exact.MinorUnits)));
+        Console.WriteLine(ServiceBookingProof.ReceiptEvidence(new(receipt, claim, exact),
+            new(westReceipt, westClaim, westPrice), legacy));
         Console.WriteLine("D5 tab evidence: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tab)));
         Console.WriteLine(catalog.Evidence);
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");

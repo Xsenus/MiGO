@@ -275,7 +275,7 @@ class ConfirmRecoveryTest(TestCase):
         self.message.assert_not_called()
 
 
-SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
+SOURCE_EVIDENCE = "D5 receipt evidence: v2/" + "A5" * 32
 TAB_EVIDENCE = "D5 tab evidence: " + "B2" * 32
 DIRECTORY_EVIDENCE = "D5 directory evidence: " + "C3" * 32
 ORDER_BYTES = b'{"version":1,"fixture":true}'
@@ -546,6 +546,7 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def test_require_exactly_one_complete_receipt_comparison(self):
         for case in ((), (SOURCE_EVIDENCE[:-1],), (SOURCE_EVIDENCE + "0",),
+                     (SOURCE_EVIDENCE.replace("v2/", ""),), (SOURCE_EVIDENCE.replace("v2/", "v3/"),),
                      (SOURCE_EVIDENCE, SOURCE_EVIDENCE), (SOURCE_EVIDENCE, "D5 receipt evidence: bad")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, evidence=case)
@@ -788,7 +789,8 @@ class RestoredAvailabilityReadTest(TestCase):
         self.run.assert_not_called()
 
     def test_restored_receipt_must_match_source_even_when_both_messages_are_valid(self):
-        for changed in ("", SOURCE_EVIDENCE + "\n" + SOURCE_EVIDENCE, SOURCE_EVIDENCE[:-1] + "6"):
+        for changed in ("", SOURCE_EVIDENCE + "\n" + SOURCE_EVIDENCE, SOURCE_EVIDENCE[:-1] + "6",
+                        SOURCE_EVIDENCE.replace("v2/", "")):
             output = self.run.return_value.stdout.replace(SOURCE_EVIDENCE, changed)
             with self.subTest(changed=changed), patch.object(self.run.return_value, "stdout", output):
                 with self.assertRaises(RuntimeError) as error:

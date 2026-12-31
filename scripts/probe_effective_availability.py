@@ -159,7 +159,7 @@ def install_bridge(db,contract):
               """)
 
 
-RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
+RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: v2/[0-9A-F]{64}")
 TAB_EVIDENCE = re.compile(r"D5 tab evidence: [0-9A-F]{64}")
 DIRECTORY_EVIDENCE = re.compile(r"D5 directory evidence: [0-9A-F]{64}")
 ORDER_DIGEST = re.compile(r"D5 order backup: ([0-9A-F]{64})")
@@ -569,7 +569,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         require(len(timings) == 1, "D5: expected one set of read measurements after restore.")
         print(DIRECTORY_TIMES + " ".join("/".join(map(str, group)) for group in timings[0]), flush=True)
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
-                  f"{RESTORED_HISTORY} {RESTORED_ORDERS} Receipt and displayed offer matched the source. "
+                  f"{RESTORED_HISTORY} {RESTORED_ORDERS} Both displayed offers, full price histories and three receipts matched the source. "
                   "D2 partition and full tab reply matched independently. "
                   "Server directory reloaded, both clubs, all three selections and both receipts matched. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")

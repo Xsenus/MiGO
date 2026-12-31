@@ -311,7 +311,8 @@ internal static class EffectiveAvailabilityD5Proof
             var baseline=new Counts(3,3,5,5,3);
             Require(await AuditedSnapshotAsync(observe,ct)==baseline,"Неверное число подтверждений/квитанций.");
             stage = "D5 West priced booking after the legacy same-key pair";
-            var west = await services.ConfirmWestAsync(a, b, ct);
+            var westPrice = await services.ConfirmWestAsync(a, b, ct);
+            var west = westPrice.Receipt;
             baseline = new Counts(4,4,7,7,4);
             Require(west.Booking != existing.Booking && west.Booking != other.Result.Receipt!.Value.Booking &&
                     await services.AfternoonAsync(b, false, ct) == AvailabilityDecision.Occupied &&
@@ -415,7 +416,7 @@ internal static class EffectiveAvailabilityD5Proof
                 Console.WriteLine("D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices, separate order publisher, cold and resumed desks at A4 B1, B retained its own UTC receipt at 1800 by time and ID.");
                 Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, four scoped plans, writes blocked, B denied A, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend.");
                 stage = "D5 recovery with writes blocked";
-                await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
+                await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,westPrice,ct);
                 var bySelection = await ServiceBookingProof.CheckSelectionRecoveryAsync(selections,
                     services.Submitted, services.AlternativeQuote, a, b, another, ct);
                 Require(bySelection.Receipt == existing && bySelection.Price is { } recovered &&
