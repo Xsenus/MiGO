@@ -78,6 +78,13 @@ public sealed class ServiceHistoryReloadTests
             return editor;
         }
 
+        internal ServiceHistoryDirectory Resume(Reader reader,
+            IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint> handover, HistoryVenue? first = null)
+        {
+            using var source = FileFor(first ?? Berlin, West);
+            return ServiceHistoryCatalog.Resume(reader, source, Root, handover);
+        }
+
         public void Dispose()
         {
             foreach (var tenant in new[] { A, B })
@@ -249,7 +256,15 @@ public sealed class ServiceHistoryReloadTests
         Assert.Equal(2, cold.Revision(A));
         Assert.Equal(swapped, await SiteAsync(cold, Staff));
         Assert.Equal(2, (await cold.FindAsync(Staff, swapped.Key, ByNumber, default))!.Receipt!.Court);
-        foreach (var reader in new[] { warm, cold })
+        var history = new Reader();
+        var resumed = files.Resume(history, warm.LastSeenOrders());
+        Assert.Equal(0, resumed.Revision(A));
+        Assert.Null(await resumed.ListAsync(Staff, default));
+        Assert.Null((await resumed.FindAsync(Staff, swapped.Key, ByNumber, default))!.Receipt);
+        Assert.False(Publish(resumed, 2, Berlin));
+        Assert.Equal(0, history.Calls);
+        Assert.Equal(3, resumed.LastSeenOrders()[A].Revision);
+        foreach (var reader in new[] { warm, cold, resumed })
         {
             Assert.Equal(1, reader.Revision(B));
             Assert.Equal(west, await SiteAsync(reader, Colleague));
@@ -257,11 +272,79 @@ public sealed class ServiceHistoryReloadTests
         }
 
         File.WriteAllBytes(marker, latest);
-        foreach (var reader in new[] { warm, cold })
+        foreach (var reader in new[] { warm, cold, resumed })
         {
             Assert.Equal(3, reader.Revision(A));
             Assert.Null((await reader.FindAsync(Staff, swapped.Key, ByNumber, default))!.Receipt);
         }
+        Assert.True(Publish(resumed, 3, Swapped));
+        Assert.Equal(4, warm.Revision(A));
+        Assert.Equal(4, resumed.LastSeenOrders()[A].Revision);
+        Assert.Equal(1, resumed.LastSeenOrders()[B].Revision);
+    }
+
+    [Fact]
+    public async Task HandoverNeedsIndependentValidEvidenceForEachClub()
+    {
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var west = await SiteAsync(editor, Colleague);
+        var snapshot = editor.LastSeenOrders();
+        Assert.True(Publish(editor, 1, Swapped));
+        Assert.Equal(1, snapshot[A].Revision);
+        var next = files.Resume(new Reader(), snapshot);
+        Assert.Equal(2, next.Revision(A));
+        var current = next.LastSeenOrders()[A];
+        Assert.Equal(2, current.Revision);
+        Assert.Equal(snapshot[B], next.LastSeenOrders()[B]);
+        Assert.Empty(files.Open(new Reader()).LastSeenOrders());
+        var paused = files.Resume(new Reader(), new Dictionary<Guid, HistoryOrderFile.Checkpoint>());
+        Assert.Null(await paused.ListAsync(Staff, default));
+        Assert.Null(await paused.ListAsync(Colleague, default));
+        Assert.Throws<ArgumentNullException>(() => files.Resume(new Reader(), null!));
+
+        foreach (var invalid in new HistoryOrderFile.Checkpoint?[]
+        {
+            null, snapshot[B], current with { Revision = 0 }, current with { Revision = -1 },
+            current with { Checksum = new string('x', 64) }, current with { Checksum = "" },
+            current with { Catalog = "different" }
+        })
+        {
+            var input = new Dictionary<Guid, HistoryOrderFile.Checkpoint> { [B] = snapshot[B] };
+            if (invalid is not null) input[A] = invalid;
+            var resumed = files.Resume(new Reader(), input);
+            input[A] = current;
+            Assert.Null(await resumed.ListAsync(Staff, default));
+            Assert.False(resumed.InitializeOrder(A));
+            Assert.False(Publish(resumed, 2, Berlin));
+            Assert.Equal(west, await SiteAsync(resumed, Colleague));
+        }
+    }
+
+    [Fact]
+    public async Task HandoverCannotProvisionLostOrdersOrAcceptANewBaseline()
+    {
+        using var files = new ClubFiles();
+        using var empty = new ClubFiles();
+        var source = files.Provision();
+        Assert.True(Publish(source, 1, Swapped));
+        var west = await SiteAsync(source, Colleague);
+        var handover = source.LastSeenOrders();
+        var unavailable = empty.Resume(new Reader(), handover);
+        Assert.False(unavailable.InitializeOrder(A));
+        Assert.False(unavailable.InitializeOrder(B));
+        Assert.Empty(empty.Root.EnumerateFiles());
+
+        using var other = new ClubFiles();
+        var renamed = Berlin with { Name = "Новый зал" };
+        var editor = other.Open(new Reader(), renamed);
+        Assert.True(editor.InitializeOrder(A));
+        Assert.True(editor.InitializeOrder(B));
+        Assert.True(Publish(editor, 1, renamed with { Courts = Swapped.Courts }));
+        Assert.True(Publish(editor, 2, renamed));
+        var incompatible = other.Resume(new Reader(), handover, renamed);
+        Assert.Null(await incompatible.ListAsync(Staff, default));
+        Assert.Equal(west, await SiteAsync(incompatible, Colleague));
     }
 
     [Fact]
@@ -309,6 +392,11 @@ public sealed class ServiceHistoryReloadTests
         var west = await SiteAsync(desk, Colleague);
         Assert.Equal(2, desk.Revision(A));
         Assert.Equal(2, rival.Revision(A));
+        var resumed = competing.Resume(history, publisher.LastSeenOrders(), seed);
+        Assert.Equal(0, resumed.Revision(A));
+        Assert.Null(await resumed.ListAsync(Staff, default));
+        Assert.Equal(west, await SiteAsync(resumed, Colleague));
+        Assert.False(Publish(resumed, 2, seed));
         var backup = File.ReadAllBytes(files.PathFor(A, 2));
         File.Copy(competing.PathFor(A, 2), files.PathFor(A, 2), overwrite: true);
         Assert.Equal(0, files.Open(new Reader(), seed).Revision(A));

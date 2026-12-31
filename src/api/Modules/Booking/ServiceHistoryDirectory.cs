@@ -32,7 +32,7 @@ internal sealed class ServiceHistoryDirectory
     private readonly Dictionary<Guid, HistoryOrderFile>? files;
 
     internal ServiceHistoryDirectory(IServiceHistoryAccess history, IEnumerable<HistoryVenue> configured,
-        DirectoryInfo? sharedOrders = null)
+        DirectoryInfo? sharedOrders = null, IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? handover = null)
     {
         this.history = history;
         clubs = new(configured.GroupBy(v => v.Tenant).ToDictionary(g => g.Key, g =>
@@ -45,8 +45,26 @@ internal sealed class ServiceHistoryDirectory
                 throw new ArgumentException("Expected unambiguous venue and court assignments.", nameof(configured));
             return new Edition(1, sites.Select(v => v with { Courts = [.. v.Courts] }).ToArray());
         }));
-        if (sharedOrders is not null)
-            files = clubs.ToDictionary(c => c.Key, c => new HistoryOrderFile(sharedOrders, c.Value.Sites));
+        if (handover is not null && sharedOrders is null)
+            throw new ArgumentException("Expected a shared order directory.", nameof(sharedOrders));
+        if (sharedOrders is null) return;
+        files = [];
+        foreach (var (tenant, edition) in clubs)
+        {
+            // Partial handover must not silently open the remaining clubs without a minimum.
+            var file = handover is null ? new HistoryOrderFile(sharedOrders, edition.Sites)
+                : HistoryOrderFile.Resume(sharedOrders, edition.Sites, handover.GetValueOrDefault(tenant));
+            if (file is not null) files.Add(tenant, file);
+        }
+    }
+
+    internal IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint> LastSeenOrders()
+    {
+        var result = new Dictionary<Guid, HistoryOrderFile.Checkpoint>();
+        if (files is not null)
+            foreach (var (tenant, file) in files)
+                if (file.LastSeen() is { } seen) result.Add(tenant, seen);
+        return result;
     }
 
     internal bool InitializeOrder(Guid tenant) =>

@@ -9,6 +9,9 @@ namespace MiGO.Api.Modules.Booking;
 // booking, credential or grant is persisted.
 internal sealed class HistoryOrderFile
 {
+    // Kept by a trusted server outside the order files. Never read a handover
+    // from the volume being recovered or from a browser request.
+    internal sealed record Checkpoint(Guid Tenant, string Catalog, long Revision, string Checksum);
     private sealed record Payload(int Version, Guid Tenant, string Catalog, long Revision, Guid[][] Courts);
     private sealed record Document(Payload Order, string Checksum);
     private sealed record Publication(long Revision, string Checksum);
@@ -41,6 +44,24 @@ internal sealed class HistoryOrderFile
 
     private string Slot(long revision) => revision % 2 == 1 ? path : path + ".alternate";
 
+    internal static HistoryOrderFile? Resume(DirectoryInfo root, HistoryVenue[] initial, Checkpoint? minimum)
+    {
+        if (minimum is not { Revision: > 0, Checksum.Length: 64 } || minimum.Tenant != initial[0].Tenant ||
+            !minimum.Checksum.All(char.IsAsciiHexDigitUpper)) return null;
+        var file = new HistoryOrderFile(root, initial);
+        if (minimum.Catalog != file.catalog) return null;
+        file.observed = minimum.Revision;
+        file.checksum = minimum.Checksum;
+        return file;
+    }
+
+    // Snapshot the last verified observation, even if the disk is unavailable now.
+    // A handover does not assert that a more recent, unseen publication is absent.
+    internal Checkpoint? LastSeen()
+    {
+        lock (gate) return checksum is null ? null : new(tenant, catalog, observed, checksum);
+    }
+
     private static string Digest<T>(T value) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, Format)));
 
@@ -59,6 +80,7 @@ internal sealed class HistoryOrderFile
         if (bytes.Length > Limit) return false;
         lock (gate)
         {
+            if (expected is null && observed != 0) return false;
             try
             {
                 // All publishers take this same club-specific handle BEFORE comparing

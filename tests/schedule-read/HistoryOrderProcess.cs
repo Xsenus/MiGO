@@ -128,10 +128,17 @@ internal static class HistoryOrderProcess
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await RunAsync(async (root, publish) =>
         {
+            var reader = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
             await publish();
+            if (reader.Revision(A) != 3 || reader.Revision(B) != 1)
+                throw new ProofFailure("Missing D5 orders before handover.");
+            var resumed = ServiceHistoryCatalogProof.Resume(new NoDatabase(), root, reader);
+            if (resumed.Revision(A) != 3 || resumed.Revision(B) != 1)
+                throw new ProofFailure("D5 handover did not match the previous orders.");
             await publish();
             var fresh = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
-            if (fresh.Revision(A) != 4 || fresh.Revision(B) != 1)
+            if (fresh.Revision(A) != 4 || fresh.Revision(B) != 1 ||
+                resumed.Revision(A) != 4 || resumed.Revision(B) != 1)
                 throw new ProofFailure("D5 did not reopen the published court orders.");
         }, limit.Token);
         Console.WriteLine("D5 independent publisher: A 1/3/4, B 1, cold desk 4/1.");

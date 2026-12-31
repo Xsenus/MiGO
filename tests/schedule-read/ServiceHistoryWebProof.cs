@@ -85,7 +85,7 @@ internal static class ServiceHistoryWebProof
             }), ct);
             if (directory.Revision(a.Session.Scope.TenantId) != 4 || directory.Revision(b.Session.Scope.TenantId) != 1)
                 throw new ProofFailure("D5 web did not refresh exactly one club.");
-            var fresh = ServiceHistoryCatalogProof.Open(history, root);
+            var fresh = ServiceHistoryCatalogProof.Resume(history, root, directory);
             if (fresh.Revision(a.Session.Scope.TenantId) != 4 || fresh.Revision(b.Session.Scope.TenantId) != 1 ||
                 await fresh.ListAsync(a, ct) is not [var berlin, var east] || berlin.Key != snapshot.ReorderedKey ||
                 east != snapshot.Sites[1] || await fresh.ListAsync(b, ct) is not [var west] || west.Key != snapshot.Keys[2] ||

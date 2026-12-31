@@ -14,6 +14,14 @@ internal static class ServiceHistoryCatalogProof
         return ServiceHistoryCatalog.Load(history, source, sharedOrders);
     }
 
+    internal static ServiceHistoryDirectory Resume(IServiceHistoryAccess history, DirectoryInfo root,
+        ServiceHistoryDirectory previous)
+    {
+        var handover = previous.LastSeenOrders();
+        using var source = File.OpenRead(Path.Combine("infra", "stand", "d5-history-directory.json"));
+        return ServiceHistoryCatalog.Resume(history, source, root, handover);
+    }
+
     internal static void Reorder(ServiceHistoryDirectory directory, Guid tenant, long from = 1)
     {
         using var order = File.OpenRead(Path.Combine("infra", "stand", "d5-history-order-a.json"));

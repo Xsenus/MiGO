@@ -20,7 +20,17 @@ internal static class ServiceHistoryCatalog
     };
 
     internal static ServiceHistoryDirectory Load(IServiceHistoryAccess history, Stream source,
-        DirectoryInfo? sharedOrders = null)
+        DirectoryInfo? sharedOrders = null) => Read(history, source, sharedOrders, null);
+
+    internal static ServiceHistoryDirectory Resume(IServiceHistoryAccess history, Stream source,
+        DirectoryInfo sharedOrders, IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint> handover)
+    {
+        ArgumentNullException.ThrowIfNull(handover);
+        return Read(history, source, sharedOrders, handover);
+    }
+
+    private static ServiceHistoryDirectory Read(IServiceHistoryAccess history, Stream source,
+        DirectoryInfo? sharedOrders, IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? handover)
     {
         var length = source.CanRead && source.CanSeek && source.Position == 0 ? source.Length : 0;
         if (length is not (> 0 and <= MaxBytes))
@@ -35,7 +45,7 @@ internal static class ServiceHistoryCatalog
                 data.Venues.Any(v => v is null || !v.Valid || v.Name != v.Name.Trim() ||
                     v.Zone is not ("Europe/Berlin" or "Asia/Novosibirsk" or "UTC")))
                 throw new InvalidDataException("Expected a supported v1 venue directory.");
-            return new ServiceHistoryDirectory(history, data.Venues, sharedOrders);
+            return new ServiceHistoryDirectory(history, data.Venues, sharedOrders, handover);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
