@@ -322,6 +322,74 @@ public sealed class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public async Task RecheckAllClubsAfterASecondPublisherChangedOneDuringHandover()
+    {
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        Assert.True(Publish(editor, 1, Swapped));
+        var old = files.Open(new Reader());
+        Assert.Empty(old.LastSeenOrders());
+        var seen = old.CaptureOrdersForHandover()!;
+        Assert.Equal(2, seen[A].Revision);
+        Assert.Equal(1, seen[B].Revision);
+        var next = files.Resume(new Reader(), seen);
+        Assert.True(next.MatchesHandover(seen));
+        Assert.True(Publish(editor, 2, Berlin));
+        Assert.Equal(2, old.LastSeenOrders()[A].Revision);
+        Assert.False(next.MatchesHandover(seen));
+        Assert.Equal(3, next.Revision(A));
+        Assert.Equal(1, next.Revision(B));
+        var current = old.CaptureOrdersForHandover()!;
+        Assert.Equal(3, current[A].Revision);
+        Assert.Equal(seen[B], current[B]);
+        Assert.True(next.MatchesHandover(current));
+
+        var partial = new Dictionary<Guid, HistoryOrderFile.Checkpoint> { [A] = current[A] };
+        var one = files.Resume(new Reader(), partial);
+        Assert.Equal(3, one.Revision(A));
+        Assert.NotNull(await one.ListAsync(Staff, default));
+        Assert.Null(await one.ListAsync(Colleague, default));
+        Assert.Null(one.CaptureOrdersForHandover());
+        Assert.False(one.MatchesHandover(current));
+        Assert.False(next.MatchesHandover(null));
+        Assert.False(next.MatchesHandover(partial));
+        partial[B] = current[A];
+        Assert.False(next.MatchesHandover(partial));
+        partial[B] = current[B];
+        partial[Guid.NewGuid()] = current[B];
+        Assert.False(next.MatchesHandover(partial));
+    }
+
+    [Fact]
+    public async Task FailedGroupCaptureReleasesEveryLeaseAndDoesNotInterruptOtherReads()
+    {
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var snapshot = editor.CaptureOrdersForHandover()!;
+        var reader = files.Resume(new Reader(), snapshot);
+        var west = await SiteAsync(reader, Colleague);
+        var last = A.CompareTo(B) > 0 ? A : B;
+        var first = last == A ? B : A;
+        using (File.Open(files.PathFor(last) + ".lock", FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            Assert.Null(editor.CaptureOrdersForHandover());
+            Assert.False(reader.MatchesHandover(snapshot));
+            Assert.Equal(west, await SiteAsync(reader, Colleague));
+            using var released = File.Open(files.PathFor(first) + ".lock", FileMode.Open, FileAccess.Write, FileShare.None);
+        }
+        Assert.True(reader.MatchesHandover(snapshot));
+        var marker = files.PathFor(A) + ".current";
+        var saved = File.ReadAllBytes(marker);
+        File.WriteAllBytes(marker, []);
+        Assert.Null(editor.CaptureOrdersForHandover());
+        Assert.False(reader.MatchesHandover(snapshot));
+        Assert.Equal(west, await SiteAsync(reader, Colleague));
+        File.WriteAllBytes(marker, saved);
+        Assert.True(reader.MatchesHandover(snapshot));
+        Assert.True(Publish(editor, 1, Swapped));
+    }
+
+    [Fact]
     public async Task HandoverCannotProvisionLostOrdersOrAcceptANewBaseline()
     {
         using var files = new ClubFiles();

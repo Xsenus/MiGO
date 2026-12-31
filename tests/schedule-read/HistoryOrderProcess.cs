@@ -89,6 +89,8 @@ internal static class HistoryOrderProcess
                     throw new ProofFailure("Unexpected D5 club order.");
             }
             Expect(1);
+            if (reader.CaptureOrdersForHandover() is not null)
+                throw new ProofFailure("D5 handover ignored the independent publisher's lease.");
             using (var candidate = File.OpenRead("infra/stand/d5-history-order-a.json"))
                 if (reader.TryReload(A, 1, candidate))
                     throw new ProofFailure("D5 overwrote the other process's locked order.");
@@ -133,10 +135,16 @@ internal static class HistoryOrderProcess
             if (reader.Revision(A) != 3 || reader.Revision(B) != 1)
                 throw new ProofFailure("Missing D5 orders before handover.");
             var resumed = ServiceHistoryCatalogProof.Resume(new NoDatabase(), root, reader);
+            var before = resumed.CaptureOrdersForHandover();
+            if (before is null || !reader.MatchesHandover(before))
+                throw new ProofFailure("Missing D5 checkpoint before the second publication.");
             if (resumed.Revision(A) != 3 || resumed.Revision(B) != 1)
                 throw new ProofFailure("D5 handover did not match the previous orders.");
             await publish();
             var fresh = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
+            if (resumed.MatchesHandover(before) || reader.CaptureOrdersForHandover() is not { } after ||
+                !resumed.MatchesHandover(after))
+                throw new ProofFailure("D5 handover failed to detect a publication between checks.");
             if (fresh.Revision(A) != 4 || fresh.Revision(B) != 1 ||
                 resumed.Revision(A) != 4 || resumed.Revision(B) != 1)
                 throw new ProofFailure("D5 did not reopen the published court orders.");

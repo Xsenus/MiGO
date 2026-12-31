@@ -62,6 +62,34 @@ internal sealed class HistoryOrderFile
         lock (gate) return checksum is null ? null : new(tenant, catalog, observed, checksum);
     }
 
+    // Only during planned replacement on a trusted volume. Take the normal writer
+    // leases without waiting, read the whole set, release it before any caller code.
+    // This cannot keep publishers stopped after returning to the operator.
+    internal static IReadOnlyDictionary<Guid, Checkpoint>? CaptureTogether(HistoryOrderFile[] files)
+    {
+        var leases = new List<FileStream>(files.Length);
+        try
+        {
+            foreach (var file in files)
+                leases.Add(new FileStream(file.lease, FileMode.Open, FileAccess.Write, FileShare.None));
+            var result = new Dictionary<Guid, Checkpoint>(files.Length);
+            foreach (var file in files)
+            {
+                lock (file.gate)
+                {
+                    if (file.ReadLocked() is not { } current || file.checksum is null) return null;
+                    result.Add(file.tenant, new(file.tenant, file.catalog, current.Revision, file.checksum));
+                }
+            }
+            return result.AsReadOnly();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        finally
+        {
+            foreach (var lease in leases) lease.Dispose();
+        }
+    }
+
     private static string Digest<T>(T value) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, Format)));
 

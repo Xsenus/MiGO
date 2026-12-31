@@ -67,6 +67,17 @@ internal sealed class ServiceHistoryDirectory
         return result;
     }
 
+    // Serving an independently verified club and being ready to replace every
+    // club are different decisions. Never use partial observations for the latter.
+    internal IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? CaptureOrdersForHandover() =>
+        files is { Count: > 0 } && files.Count == clubs.Count
+            ? HistoryOrderFile.CaptureTogether(files.OrderBy(pair => pair.Key).Select(pair => pair.Value).ToArray())
+            : null;
+
+    internal bool MatchesHandover(IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? expected) =>
+        expected is not null && expected.Count == clubs.Count && CaptureOrdersForHandover() is { } current &&
+        current.All(pair => expected.TryGetValue(pair.Key, out var value) && value == pair.Value);
+
     internal bool InitializeOrder(Guid tenant) =>
         files is not null && files.TryGetValue(tenant, out var file) && file.Initialize();
 

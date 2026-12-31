@@ -17,9 +17,13 @@ internal static class ServiceHistoryCatalogProof
     internal static ServiceHistoryDirectory Resume(IServiceHistoryAccess history, DirectoryInfo root,
         ServiceHistoryDirectory previous)
     {
-        var handover = previous.LastSeenOrders();
+        var handover = previous.CaptureOrdersForHandover()
+            ?? throw new ProofFailure("D5 handover could not verify every published order.");
         using var source = File.OpenRead(Path.Combine("infra", "stand", "d5-history-directory.json"));
-        return ServiceHistoryCatalog.Resume(history, source, root, handover);
+        var next = ServiceHistoryCatalog.Resume(history, source, root, handover);
+        if (!next.MatchesHandover(handover))
+            throw new ProofFailure("D5 orders changed during handover.");
+        return next;
     }
 
     internal static void Reorder(ServiceHistoryDirectory directory, Guid tenant, long from = 1)
