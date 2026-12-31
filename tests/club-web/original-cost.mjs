@@ -46,6 +46,11 @@ export async function prepare(page) {
     if (mode === "free") row.price = { ...price, coach: 0, total: price.court };
     if (mode === "solo") row.price = { ...price, coach: null, court: 99999999, total: 99999999 };
     if (mode === "repair") Object.assign(row, { kind: "repair", price: null });
+    if (mode === "scale") {
+      const coach = { "MG-0051": null, "MG-0052": 0, "MG-0053": 30000 }[request.number];
+      row.id = "43000000-0000-0000-0000-00000000" + request.number.slice(3);
+      row.price = { ...price, court: 120000, coach, total: 120000 + (coach ?? 0) };
+    }
     return route.fulfill({ json: { run, receipt: mode === "missing" ? null : row } });
   });
 }
@@ -154,5 +159,34 @@ export async function inspectStates(page, capture) {
   await card.waitFor();
   await page.waitForFunction(node => document.activeElement === node, await card.elementHandle());
   assert.match(await card.innerText(), /15:00–16:00/);
+  if (page.viewportSize()?.width === 320) {
+    await page.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+    state.mode = "scale";
+    for (const [digits, parts] of [
+      ["0051", ["Корт без тренера", "1 200 ₽"]],
+      ["0052", ["Аренда корта", "1 200 ₽", "Тренер", "Без доплаты", "Итого", "1 200 ₽"]],
+      ["0053", ["Аренда корта", "1 200 ₽", "Тренер", "300 ₽", "Итого", "1 500 ₽"]],
+    ]) {
+      await toggle.press("Enter");
+      await toggle.press("Enter");
+      await field.waitFor();
+      assert.equal(await field.inputValue(), "");
+      assert.equal(await result.count(), 0);
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      assert.ok(await field.evaluate(node => document.activeElement === node));
+      await page.keyboard.type(digits);
+      await page.keyboard.press("Enter");
+      await check("Бронь № MG-" + digits);
+      await amounts(parts);
+      assert.match(await result.innerText(), /Оплату проверяйте отдельно/);
+      assert.match(await result.innerText(), /09:00–10:00 · Корт 2/);
+      assert.ok(await result.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        return box.top < innerHeight && box.bottom > 0 && node.scrollWidth <= node.clientWidth;
+      }));
+    }
+  }
   assert.deepEqual(state.commands, []);
 }
