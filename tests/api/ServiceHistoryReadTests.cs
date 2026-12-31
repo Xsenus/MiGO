@@ -137,6 +137,68 @@ public sealed class ServiceHistoryReadTests
     }
 
     [Fact]
+    public async Task ServerCatalogSurvivesRestartWithoutGivingTheFileAuthority()
+    {
+        var reader = new Reader(Entry);
+        var other = Actor with { Session = Actor.Session with { Scope = new(Guid.NewGuid(), Actor.Session.Scope.AccountId) } };
+        var second = Guid.NewGuid();
+        var data = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            version = 1,
+            venues = new[]
+            {
+                new { tenant = Site.Tenant, venue = Venue, name = Site.Name, zone = Zone, courts = new[] { second, Court } },
+                new { tenant = other.Session.Scope.TenantId, venue = Venue, name = "Запад", zone = "UTC", courts = new[] { Court } }
+            }
+        });
+        ServiceHistoryDirectory Reload()
+        {
+            using var source = new MemoryStream(data);
+            return ServiceHistoryCatalog.Load(reader, source);
+        }
+        var original = Assert.Single((await Reload().ListAsync(Actor, default))!);
+        var reopened = Reload();
+        Assert.Equal(original, Assert.Single((await reopened.ListAsync(Actor, default))!));
+        var foreign = Assert.Single((await reopened.ListAsync(other, default))!);
+        Assert.Equal("Запад", foreign.Name);
+        Assert.Null((await reopened.FindAsync(Actor, foreign.Key, ByNumber, default))!.Receipt);
+        Assert.Equal(2, (await reopened.FindAsync(Actor, original.Key, ByNumber, default))!.Receipt!.Court);
+        Assert.Single(reader.Calls);
+        reader.Allowed = [];
+        Assert.Empty((await reopened.ListAsync(Actor, default))!);
+        reader.Allowed = null;
+        Assert.Null(await reopened.ListAsync(Actor, default));
+    }
+
+    [Fact]
+    public void InvalidCatalogNeverPublishesAPartialList()
+    {
+        var reader = new Reader(Entry);
+        var row = JsonSerializer.Serialize(new { tenant = Site.Tenant, venue = Venue, name = "West", zone = "UTC", courts = new[] { Court } });
+        var valid = "{\"version\":1,\"venues\":[" + row + "]}";
+        foreach (var invalid in new[]
+        {
+            "", "null", "{}", valid[..^1], valid + valid, valid.Replace(":1,", ":2,"),
+            valid.Replace(":1,", ":1,\"version\":1,"), valid.Replace(":1,", ":1,\"actor\":\"admin\","),
+            valid.Replace(row, ""), valid.Replace(row, "null"), valid.Replace(row, row + "," + row),
+            valid.Replace("West", " West"), valid.Replace("West", "W\\u0000est"), valid.Replace("West", new string('w', 81)),
+            valid.Replace("UTC", "local"), valid.Replace(Court.ToString(), Guid.Empty.ToString()),
+            valid.Replace(Court.ToString(), "bad"), valid.Replace(row, row + ",null"),
+            valid.Replace("\"name\":", "\"name\":\"other\",\"name\":"),
+            valid.Replace("\"courts\":", "\"grants\":[1],\"courts\":")
+        })
+        {
+            using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(invalid));
+            Assert.Throws<InvalidDataException>(() => ServiceHistoryCatalog.Load(reader, source));
+        }
+        using var tooLarge = new MemoryStream(new byte[512 * 1024 + 1]);
+        Assert.Throws<InvalidDataException>(() => ServiceHistoryCatalog.Load(reader, tooLarge));
+        Assert.Equal(0, tooLarge.Position);
+        using var partial = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(" " + valid)) { Position = 1 };
+        Assert.Throws<InvalidDataException>(() => ServiceHistoryCatalog.Load(reader, partial));
+    }
+
+    [Fact]
     public async Task DirectoryRejectsAmbiguousConfigurationAndInconsistentReplies()
     {
         var reader = new Reader(Entry);
