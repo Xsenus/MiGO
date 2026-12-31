@@ -10,8 +10,9 @@ import c from "../club.module.css";
 import s from "./tariffs.module.css";
 
 import { AddRate } from "./add-rate";
-import { amount, Amounts, courtName, earliest, hour, RateSummary, weekdays, when,
-  type Actor, type Band, type Plan, type Write } from "./rate-fields";
+import { Amounts, RateSummary } from "./rate-fields";
+import { amount, courtName, earliest, hour, weekdays, when,
+  type Actor, type Band, type Plan, type Write } from "./rate-model";
 
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
 type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean; compare?: boolean };

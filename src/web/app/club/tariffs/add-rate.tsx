@@ -2,8 +2,8 @@ import { useRef, useState } from "react";
 import { price } from "../club-schedule";
 import c from "../club.module.css";
 import s from "./tariffs.module.css";
-import { amount, Amounts, courtName, earliest, hour, RateSummary, weekdays, when,
-  type Band, type Plan, type Write } from "./rate-fields";
+import { Amounts, RateSummary } from "./rate-fields";
+import { amount, courtName, earliest, hour, weekdays, when, type Band, type Plan, type Write } from "./rate-model";
 
 type Interval = { id: number; start: number; end: number; evening: boolean };
 type Review = { revision: number; today: string; bands: Band[] };
@@ -23,9 +23,21 @@ function availableInterval(rows: Interval[]) {
   return {start,end,evening:start>=17};
 }
 
+function firstOverlap(bands: Band[]) {
+  for (const [i,row] of bands.entries()) {
+    const j = bands.findIndex(other=>other.start<row.end && row.start<other.end);
+    if (j<i) return {row:i,text:"Интервал "+(i+1)+" ("+hour(row.start)+"–"+hour(row.end)+
+      ") пересекается с интервалом "+(j+1)+" ("+hour(bands[j].start)+"–"+hour(bands[j].end)+"). Измените время."};
+  }
+}
+
+function outdated(review: Review, plan: Plan) {
+  return review.revision!==plan.revision || review.today!==plan.today;
+}
+
 function Preview({ review, plan }: { review: Review; plan: Plan }) {
   const b = review.bands[0];
-  const changed = review.revision!==plan.revision || review.today!==plan.today;
+  const changed = outdated(review,plan);
   const current = changed ? plan.rules.filter(({band:r})=>
     (!b.court || !r.court || r.court===b.court) && r.from<=b.through && r.through>=b.from) : [];
   return <>
@@ -62,7 +74,7 @@ export function AddRate({ plan, busy, save, warn }: {
   const [rows,setRows] = useState<Interval[]>([{id:0,start:9,end:17,evening:false}]);
   const [review,setReview] = useState<Review>();
   const [error,setError] = useState<{ row:number; text:string }>();
-  const changed = review && (review.revision!==plan.revision || review.today!==plan.today);
+  const changed = review && outdated(review,plan);
   const next = availableInterval(rows);
   const multiple = rows.length>1;
   function focus(selector: string) {
@@ -89,14 +101,11 @@ export function AddRate({ plan, busy, save, warn }: {
       const bands = rows.map(({start,end},i)=>({from,through,days,start,end,court:Number(values.get("court")),
         price:amount(values,"amount",i),coach:amount(values,"coach",i)}));
       if (!multiple) return save({action:"add",band:bands[0]});
-      for (const [i,row] of bands.entries()) {
-        const j = bands.findIndex(other=>other.start<row.end && row.start<other.end);
-        if (j<i) {
-          setError({row:i,text:"Интервал "+(i+1)+" ("+hour(row.start)+"–"+hour(row.end)+
-            ") пересекается с интервалом "+(j+1)+" ("+hour(bands[j].start)+"–"+hour(bands[j].end)+"). Измените время."});
-          focus("#rate-overlap");
-          return;
-        }
+      const overlap = firstOverlap(bands);
+      if (overlap) {
+        setError(overlap);
+        focus("#rate-overlap");
+        return;
       }
       setReview({bands,revision:plan.revision,today:plan.today});
       focus("#rate-preview");
@@ -126,10 +135,10 @@ export function AddRate({ plan, busy, save, warn }: {
           </label>)}</div>
         </fieldset>
         {rows.map(({id,start,end,evening},i)=><fieldset key={id} className={s.interval}>
-          <legend className={multiple ? undefined : s.sr}>Интервал {i+1}</legend>
+          <legend className={multiple ? s.intervalTitle : s.sr}>Интервал {i+1}</legend>
           {error?.row===i && <div className={s.wide}>
             <p id="rate-overlap" role="alert" tabIndex={-1} className={c.warning}>{error.text}</p>
-            <button type="button" onClick={()=>focus("#start-"+id)}>К интервалу {i+1}</button>
+            <button className={s.errorLink} type="button" onClick={()=>focus("#start-"+id)}>К интервалу {i+1}</button>
           </div>}
           <label>Начало<select id={"start-"+id} name="start" value={start}
             aria-invalid={error?.row===i || undefined} aria-describedby={error?.row===i ? "rate-overlap" : undefined}
