@@ -156,7 +156,7 @@ export function ReceiptSearch({ view, site, onClose, onRefresh }: {
       const current = await searchReceipt(lookup, view, site, controller.signal);
       if (active.current !== controller) return;
       if (current.state === "closed") return onClose();
-      if ("sites" in current) onRefresh(current.sites);
+      if (current.state !== "found") onRefresh(current.sites);
       if (current.state !== "removed") setResult(current);
     } catch {
       if (active.current === controller) setResult({ state: "error" });
