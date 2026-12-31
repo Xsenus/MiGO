@@ -185,6 +185,31 @@ public sealed class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public async Task ReopenedDeskRejectsASingleOldFileEvenWhenItContainsTheSameCourtOrder()
+    {
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var warm = files.Open(new Reader());
+        var other = await SiteAsync(warm, Colleague);
+        var slot = files.PathFor(A);
+        var original = File.ReadAllBytes(slot);
+        Assert.True(Publish(editor, 1, Swapped));
+        Assert.True(Publish(editor, 2, Berlin));
+        Assert.Equal(3, warm.Revision(A));
+        var latest = File.ReadAllBytes(slot);
+        File.WriteAllBytes(slot, original);
+        Assert.Equal(0, warm.Revision(A));
+        var cold = files.Open(new Reader());
+        Assert.Equal(0, cold.Revision(A));
+        Assert.Null(await cold.ListAsync(Staff, default));
+        Assert.False(Publish(cold, 1, Swapped));
+        Assert.Equal(other, await SiteAsync(cold, Colleague));
+        File.WriteAllBytes(slot, latest);
+        Assert.Equal(3, cold.Revision(A));
+        Assert.Equal(3, warm.Revision(A));
+    }
+
+    [Fact]
     public async Task SameNumberFromDifferentOrderIsRejectedUntilTheOriginalFileReturns()
     {
         var third = Guid.NewGuid();
