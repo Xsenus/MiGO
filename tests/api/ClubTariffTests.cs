@@ -28,6 +28,24 @@ public sealed class ClubTariffTests
     private static readonly TariffRequest Group = new("owner","add",null,1,Guid.NewGuid(),null,null,null)
         { Bands=[Work,Evening] };
 
+    private static readonly RateBand Afternoon = Work with { Court=2,Start=16,End=18 };
+    private static readonly RateBand Late = Afternoon with { Start=18,End=19 };
+    private static readonly TariffRequest TuesdayGroup = Group with { Revision=2,Bands=[Afternoon,Late] };
+    private static readonly TariffPlan Tuesdays = Initial.Change(Group with {
+        Bands=null,Band=Work with { Court=0,Days=[2],Start=18,End=20 } },Monday.AddDays(-1));
+
+    [Fact]
+    public void TuesdayAllCourtsRejectsOnlyTheSecondWindowButSavesNeither()
+    {
+        var today = Monday.AddDays(-1);
+        Assert.Equal("overlap",Assert.Throws<ClubFailure>(()=>Tuesdays.Change(TuesdayGroup,today)).Code);
+        Assert.Single(Tuesdays.Sheet.Rules);
+        var corrected = TuesdayGroup with { Bands=[Afternoon,Late with { Start=20,End=21 }] };
+        Assert.Equal(3,Tuesdays.Change(corrected,today).Sheet.Rules.Length);
+        var later = TuesdayGroup with { Bands=TuesdayGroup.Bands!.Select(b=>b with { From=Monday.AddDays(2) }).ToArray() };
+        Assert.Equal(3,Tuesdays.Change(later,today).Sheet.Rules.Length);
+    }
+
     [Fact]
     public void AdjacentHoursGetIndependentIdsAndOneRevision()
     {
