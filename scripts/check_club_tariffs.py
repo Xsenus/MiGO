@@ -89,8 +89,14 @@ def check_tariffs(port, key, *, cutover=False):
                 page["history"][-1]==split["history"][0],"Truncated history changed the first visible event")
         query = dict(actor="owner",action="history",revision=14,historyThrough=2)
         require(send(query)["history"]==saved["history"], "Missing original addition at the page boundary")
-        stop = send(write(14,"stop",id=rule_id))
+        # A second editor publishes between owner page requests. Retain the independent
+        # cutover proof's exact 15 entries including the seed and both original bookings.
+        stop = send(write(14,"stop","admin",id=rule_id))
+        require(stop["saved"]==15 and stop["history"][0]["actor"]=="admin", "Missing second editor")
         require(send(query,(409,))=={"error":"stale"}, "Mixed history before and after the stop")
+        refreshed = send(dict(actor="owner",action="read"))
+        require(refreshed["revision"]==15 and refreshed["history"]==stop["history"],
+                "Refresh did not open on the colleague's latest decision")
         older = dict(query,revision=15,historyThrough=3)
         for actor in ("admin","owner"):
             result = send(dict(older,actor=actor))
@@ -105,13 +111,13 @@ def check_tariffs(port, key, *, cutover=False):
             send(bad,(400,))
         send(dict(older,actor="player"),(403,))
         send(dict(older,run=str(uuid4())),(409,))
-        print("D2 tariff pages: 15 to 2, both roles, original cutover, stale page denied, no duplicate.")
         require(stop["history"][0]["band"]==revised and stop["history"][1:]==page["history"][:-1]
                 and stop["rules"]==prefix,"Stopping new period altered the audit or original period")
         replay = send(change)
         require(replay["saved"]==3 and replay["revision"]==15 and replay["history"]==stop["history"]
                 and replay["rules"]==prefix,
                 "Replay of a command outside the history window")
+        print("D2 tariff pages: 15 to 2, second editor, stale page denied, exact reprice replay, no duplicate.")
         now = api.read("player")
         require(slot(now,start,"14:00",2)["coachedPrice"]==178000 and
                 slot(now,switch,"14:00",2)["coachedPrice"]==200000 and
