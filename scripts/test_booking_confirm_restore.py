@@ -890,6 +890,11 @@ class RestoredAvailabilityReadTest(TestCase):
         self.run.return_value = SimpleNamespace(returncode=1, stdout="D5 order operation failed.\n", stderr="detail")
         with self.assertRaises(RuntimeError):
             d5.check_order_tool("dotnet", self.expected[3])
+        self.run.side_effect = d5.subprocess.TimeoutExpired(["restore", ORDER_HASH, self.vault.name], 10)
+        with self.assertRaisesRegex(RuntimeError, "TimeoutExpired") as error:
+            d5.check_order_tool("dotnet", self.expected[3])
+        self.assertNotIn(ORDER_HASH, str(error.exception))
+        self.assertNotIn(self.vault.name, str(error.exception))
         self.sql.assert_not_called()
         self.logged.assert_not_called()
 

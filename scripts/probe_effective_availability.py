@@ -271,9 +271,13 @@ def check_order_tool(dotnet, orders):
         target, second = parent / "restored", parent / "roundtrip.json"
 
         def invoke(action, *args, expected, code=0):
-            result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--history-orders", action, catalog, target, *args],
-                                    cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                    text=True, timeout=10)
+            try:
+                result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--history-orders", action, catalog, target, *args],
+                                        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                        text=True, timeout=10)
+            except (OSError, subprocess.SubprocessError) as error:
+                # TimeoutExpired includes the command line, including paths and the accepted digest.
+                raise RuntimeError(f"D5: offline order tool {action} failed ({type(error).__name__}).") from None
             require(result.returncode == code and result.stdout == expected + "\n" and not result.stderr,
                     "D5: offline order tool failed.")
 
