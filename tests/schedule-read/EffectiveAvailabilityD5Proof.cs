@@ -78,6 +78,12 @@ internal static class EffectiveAvailabilityD5Proof
             await services.CheckStartsAsync(a, b, false, ct);
             var tabChoice = ServiceChoiceDocument.Encode(services.Submitted) ??
                 throw new ProofFailure("The displayed choice could not be saved before confirmation.");
+            static Guid Partition(VerifiedVenueCalendarContext actor, Guid venue) =>
+                CalendarPartition.For(new(new(actor.Session.Scope.TenantId, RoleScopeKind.Venue, venue),
+                    actor.Session.Scope.AccountId));
+            var tabA = Partition(a, Venue1);
+            var tabB = Partition(b, Venue1);
+            Require(tabA != tabB && tabA != Partition(a, Venue2), "D2 calendar storage crossed venues or clubs.");
             stage="D5 service offers before booking";
             var offers = await services.Offers.BeforeAsync(a, b, ct);
             Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"Offers must not create bookings.");
@@ -333,6 +339,10 @@ internal static class EffectiveAvailabilityD5Proof
             var beforeRevocation = await services.RecoverAsync(another, ct);
             IServiceSelectionLookup selections = new PostgresBookingConfirm(resolver, writer);
             var beforeRetirement = await selections.LookupSelectionAsync(another, services.Submitted, ct);
+            var replacementTab = Partition(another, Venue1);
+            Require(tabA == replacementTab &&
+                    await ServiceChoiceDocument.CheckAsync(selections, another, tabChoice, ct) is not null,
+                "The pending choice was lost after a new D2 session for the same assignment.");
             Require(beforeRetirement is { Status: ConfirmationLookupStatus.Confirmed, Price.MinorUnits: 1100 } &&
                     beforeRetirement.Receipt == existing, "Expected selection recovery in the replacement session.");
             Require(beforeRevocation is { Status: ConfirmationLookupStatus.Confirmed, Price.MinorUnits: 1100 } &&
@@ -379,7 +389,7 @@ internal static class EffectiveAvailabilityD5Proof
                         await ServiceChoiceDocument.CheckAsync(selections, another, tabChoice, ct) is null,
                     "Tab recovery lost the original booking or crossed a club or access boundary.");
                 // Private synthetic input to the offline Web Storage check. Never include it in stand logs.
-                Console.WriteLine("D5 tab transfer: " + tabChoice + "\t" + tabReply);
+                Console.WriteLine($"D5 tab transfer: {tabChoice}\t{tabReply}\t{tabA:D}\t{tabB:D}\t{replacementTab:D}");
                 await services.CheckTariffComparisonAsync(a, b, another, tariffHistory, ct);
                 Require(await confirm.ConfirmObservedAsync(a,alternative,ct) is
                             { Phase:ConfirmBookingPhase.ReceiptMismatch, Result.Receipt:null } &&

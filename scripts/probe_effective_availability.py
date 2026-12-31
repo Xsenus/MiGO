@@ -38,9 +38,10 @@ PRICE_COLUMNS = "tenant_id venue_id principal_id booking_id snapshot_id checksum
 PRICE_SQL = ROOT / "infra/stand/d5-service-price.sql"
 STORED_PRICE = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
 CHOICE_RESULT = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
-TAB_RESULT = "D5 tab recovery: sessionStorage retained the original 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
+TAB_RESULT = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 TAB_PROBE = ROOT / "tests/schedule-read/choice-roundtrip.mjs"
-TAB_TRANSFER = re.compile(r"D5 tab transfer: (\{[ -~]{1,638}\})\t(\{[ -~]{1,718}\})")
+TAB_ID = r"\t([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
+TAB_TRANSFER = re.compile(r"D5 tab transfer: (\{[ -~]{1,638}\})\t(\{[ -~]{1,718}\})" + TAB_ID * 3)
 RESTORED_CHOICE = "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only."
 RESTORED_PRICE = "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only."
 CONFIRM_PRICE_RESULT = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
@@ -217,12 +218,13 @@ def check_tariff_transfer(dotnet, lines):
 def check_tab_transfer(lines):
     candidates = [line for line in lines if line.startswith("D5 tab transfer")]
     pair = TAB_TRANSFER.fullmatch(candidates[0]) if len(candidates) == 1 else None
-    require(pair, "D5 не передал одну пару выбора и результата для вкладки.")
+    require(pair and pair[3] != pair[4] and pair[3] == pair[5],
+            "D5 не передал одну пару для вкладки или перепутал назначения D2.")
     # Windows also requires SystemRoot to start Node.
     env = {key: os.environ[key] for key in ("PATH", "SystemRoot") if key in os.environ}
     reader = subprocess.run(["node", "--experimental-webstorage", "--disable-warning=ExperimentalWarning", TAB_PROBE],
                             cwd=ROOT, env=env,
-                            input=pair[1] + "\n" + pair[2], text=True, capture_output=True, timeout=10)
+                            input="\n".join(pair.groups()), text=True, capture_output=True, timeout=10)
     require(reader.returncode == 0 and not reader.stderr and reader.stdout == pair[1],
             "Вкладка не воспроизвела точный выбор D5 после перезапуска.")
 

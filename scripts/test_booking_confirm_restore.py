@@ -357,8 +357,10 @@ class PriceSelectionEvidenceTest(TestCase):
 
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
     choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
-    tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}'
-    tab_result = "D5 tab recovery: sessionStorage retained the original 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
+    left = "41000000-0000-0000-0000-000000000001"
+    right = "41000000-0000-0000-0000-000000000002"
+    tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
+    tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
@@ -384,7 +386,8 @@ class PriceSelectionEvidenceTest(TestCase):
                 self.assertEqual(args[-1], d5.TAB_PROBE)
                 self.assertIn("--experimental-webstorage", args)
                 self.assertLessEqual(set(options["env"]), {"PATH", "SystemRoot"})
-                self.assertEqual(options["input"], '{"key":"saved"}\n{"booking":"match"}')
+                self.assertEqual(options["input"], '{"key":"saved"}\n{"booking":"match"}' +
+                                 f"\n{self.left}\n{self.right}\n{self.left}")
                 return SimpleNamespace(returncode=tab_code, stdout=tab_output, stderr=tab_error)
             self.assertEqual(args, ["dotnet", d5.SCHEDULE_READ_PROBE, "--read-tariff-history"])
             effective.assert_called_once_with(db, {}, {})
@@ -406,6 +409,8 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertNotIn(SOURCE_EVIDENCE, log.call_args.args[0])
         self.assertNotIn(self.transfer, log.call_args.args[0])
         self.assertNotIn("D5 tab transfer", log.call_args.args[0])
+        self.assertNotIn(self.left, log.call_args.args[0])
+        self.assertNotIn(self.right, log.call_args.args[0])
         self.assertNotIn('{"key":"saved"}', log.call_args.args[0])
         self.assertNotIn('{"booking":"match"}', log.call_args.args[0])
         self.assertNotIn("YWJj", log.call_args.args[0])
@@ -413,6 +418,8 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def test_require_one_bounded_pair_after_role_cleanup(self):
         for case in ((), (self.tab, self.tab), (self.tab, "D5 tab transfer altered"),
+                     (self.tab.replace(self.right, self.left),), (self.tab[:-1] + "3",),
+                     (self.tab.replace(self.left, ""),), (self.tab.rsplit("\t", 1)[0],),
                      (self.tab.split("\t")[0],), (self.tab.replace("saved", "a" * 640),),
                      (self.tab.replace("match", "b" * 720),)):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
