@@ -72,6 +72,36 @@ public sealed partial class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public void InterruptedFirstEnrollmentNeverAcceptsAnOrphanAndOnlyNewDirectoriesCanStartAgain()
+    {
+        using var store = new JournalFiles();
+        using var files = new ClubFiles();
+        using var vault = new OrderVault();
+        var editor = files.Provision();
+        Assert.True(Publish(editor, 1, Swapped));
+        var digest = Assert.IsType<string>(editor.BackupOrders(vault.Copy));
+        // First enrollment stopped after the archive rename, before any approval.
+        using (File.Create(store.Lease)) { }
+        File.Copy(vault.Copy.FullName, store.Copy(digest));
+        foreach (var action in new[] { Enroll, Sync, Check })
+            Assert.False(store.Open().Run(files.Open(new Reader()), action));
+        Assert.False(store.Restore(vault.Target));
+        Assert.False(Path.Exists(vault.Target.FullName));
+        Assert.False(File.Exists(store.Marker));
+        Assert.True(editor.MatchesOrderBackup(digest));
+
+        using var replacement = new JournalFiles();
+        Assert.True(replacement.Open().Run(files.Open(new Reader()), Enroll));
+        Assert.Equal(digest, replacement.Digest);
+        Assert.True(replacement.Restore(vault.Target));
+        using var ready = new ClubFiles(vault.Target);
+        Assert.True(replacement.Open().Run(ready.Open(new Reader()), Check));
+        Assert.Equal(store.Lease, Assert.Single(store.Register.EnumerateFiles()).FullName);
+        Assert.Equal(store.Copy(digest), Assert.Single(store.Vault.EnumerateFiles()).FullName);
+        Assert.Equal(File.ReadAllBytes(vault.Copy.FullName), File.ReadAllBytes(store.Copy(digest)));
+    }
+
+    [Fact]
     public void NewerAAndOlderBCannotReplaceTheLastCompleteSetEvenOnColdStart()
     {
         using var store = new JournalFiles();
@@ -86,6 +116,7 @@ public sealed partial class ServiceHistoryReloadTests
         var rival = mixed.Provision();
         Assert.True(Publish(rival, 1, Swapped));
         Assert.True(Publish(rival, 2, Berlin));
+        Assert.False(store.Open().Run(mixed.Open(new Reader()), Check));
         Assert.False(store.Open().Run(mixed.Open(new Reader()), Sync));
         using var one = FileFor(Berlin);
         Assert.False(store.Open().Run(ServiceHistoryCatalog.Load(new Reader(), one, mixed.Root), Sync));
@@ -99,6 +130,16 @@ public sealed partial class ServiceHistoryReloadTests
         Assert.True(Publish(editor, 1, Swapped));
         Assert.True(store.Open().Run(editor, Sync));
         Assert.NotEqual(accepted, store.Digest);
+        using var latest = new OrderVault();
+        Assert.True(store.Restore(latest.Target));
+        using var recovered = new ClubFiles(latest.Target);
+        var current = recovered.Open(new Reader());
+        Assert.Equal(2, current.Revision(A));
+        Assert.Equal(2, current.Revision(B));
+        Assert.True(current.MatchesHandover(editor.CaptureOrdersForHandover()));
+        Assert.True(store.Open().Run(current, Check));
+        Assert.False(store.Open().Run(reopened, Check));
+        Assert.True(reopened.MatchesOrderBackup(accepted));
     }
 
     [Fact]
