@@ -124,7 +124,6 @@ function Search(props: Props) {
       {"error" in answer ? <p className={r.problem}>{answer.error}</p> :
         original === null ? <p>Однозначного совпадения нет. Проверьте номер или исходные дату, время и корт.</p> :
         original && <ReceiptCard {...props} original={original}/>}
-        </>}
     </div>}
   </form>;
 }
