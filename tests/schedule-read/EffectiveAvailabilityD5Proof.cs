@@ -291,7 +291,8 @@ internal static class EffectiveAvailabilityD5Proof
             await StartBridgeSessionAsync(publisher,A,bridgeActor.Session.SessionId,ct);
             await VerifyBoundedBridgeAsync(writer,siteA2,gameStart,a2Permit,revoked:false,ct);
             stage = "D5 history cancellation and revocation during tenant wait";
-            await CheckHistoryDuringRevocationAsync();
+            await new HistoryDeviceRevocationProof(history, bridgeActor, existing.Booking)
+                .CheckAsync(Venue1, b, CheckHistoryDuringRevocationAsync, ct);
             stage = "D5 typed placement after revocation";
             await VerifyBoundedBridgeAsync(writer,siteA2,gameStart,a2Permit,revoked:true,ct);
             await services.CheckRevokedSlotAsync(bridgeActor, ct);
@@ -402,7 +403,7 @@ internal static class EffectiveAvailabilityD5Proof
                 stage = "D5 web history";
                 await ServiceHistoryWebProof.CheckAsync(directory, history, Venue1, existing.Booking, a, b, another, ct);
                 Console.WriteLine("D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied.");
-                Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend.");
+                Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend.");
                 stage = "D5 recovery with writes blocked";
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
                 var bySelection = await ServiceBookingProof.CheckSelectionRecoveryAsync(selections,

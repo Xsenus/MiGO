@@ -362,7 +362,7 @@ class PriceSelectionEvidenceTest(TestCase):
     choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
     left = "41000000-0000-0000-0000-000000000001"
     web_history = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied."
-    booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend."
+    booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
     right = "41000000-0000-0000-0000-000000000002"
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
@@ -443,6 +443,7 @@ class PriceSelectionEvidenceTest(TestCase):
     def test_require_one_exact_history_result_without_the_tab(self):
         self.assertEqual(self.check_run(self.selection).count(self.booking_history), 1)
         for case in ((), (self.booking_history,) * 2, (self.booking_history.replace("1100", "1800"),),
+                     ("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend.",),
                      ("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B and revoked denied.",),
                      (self.booking_history, "D5 booking history: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
