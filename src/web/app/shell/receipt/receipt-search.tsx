@@ -1,0 +1,158 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { searchReceipt, validLookup, type Receipt } from "../../../lib/receipt-history";
+import styles from "./receipt.module.css";
+
+type Result = Awaited<ReturnType<typeof searchReceipt>> |
+  { state: "idle" | "loading" | "cancelled" | "error" | "invalid" };
+
+function local(value: string) {
+  const [day, time] = value.split("T");
+  const clock = time.slice(0, -6).replace(/\.000000$/, "").replace(/^(\d\d:\d\d):00$/, "$1");
+  return day.split("-").reverse().join(".") + " · " + clock + " UTC" + value.slice(-6);
+}
+
+function Summary({ receipt: r }: { receipt: Receipt }) {
+  return (
+    <>
+      <dl className={"shell-facts " + styles.facts}>
+        <div><dt>Номер брони</dt><dd>{r.booking}</dd></div>
+        <div><dt>Занятие</dt><dd>Корт {r.court} · {r.withCoach ? "с тренером" : "без тренера"}</dd></div>
+        <div><dt>Сумма при оформлении</dt><dd>{r.minorUnits} уч. ед.</dd></div>
+        <div><dt>Начало</dt><dd>{local(r.start)}</dd></div>
+        <div><dt>Окончание</dt><dd>{local(r.end)}</dd></div>
+      </dl>
+      <p>В квитанции указаны исходные условия. Текущее время занятия и оплату проверьте отдельно.</p>
+    </>
+  );
+}
+
+function stamp(date: string, time: string, offset: string) {
+  const [clock, micros = ""] = time.trim().split(".", 2);
+  if (!/^\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?$/.test(time.trim())) return "";
+  return date + "T" + clock + (clock.length === 5 ? ":00" : "") + "." + micros.padEnd(6, "0") + offset;
+}
+
+export function ReceiptSearch({ view }: { view: string }) {
+  const [byTime, setByTime] = useState(true);
+  const [result, setResult] = useState<Result>({ state: "idle" });
+  const active = useRef<AbortController | null>(null);
+  const feedback = useRef<HTMLHeadingElement>(null);
+  const booking = useRef<HTMLInputElement>(null);
+  const day = useRef<HTMLInputElement>(null);
+  const nextField = useRef(false);
+  const busy = result.state === "loading";
+  const closed = result.state === "closed";
+
+  useEffect(() => {
+    const hide = () => {
+      active.current?.abort();
+      active.current = null;
+      setResult({ state: "idle" });
+    };
+    window.addEventListener("pagehide", hide);
+    return () => {
+      window.removeEventListener("pagehide", hide);
+      active.current?.abort();
+      active.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (nextField.current) {
+      nextField.current = false;
+      (byTime ? day : booking).current?.focus();
+    } else if (result.state !== "idle") feedback.current?.focus();
+  }, [byTime, result]);
+
+  function switchMode(time: boolean) {
+    nextField.current = true;
+    setByTime(time);
+    setResult({ state: "idle" });
+  }
+
+  function cancel() {
+    active.current?.abort();
+    active.current = null;
+    setResult({ state: "cancelled" });
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (active.current || closed) return;
+    const data = new FormData(event.currentTarget);
+    const field = (name: string) => String(data.get(name) ?? "");
+    const lookup = byTime ? [Number(field("court")), stamp(field("date"), field("time"), field("offset"))]
+      : [field("booking").trim().toLowerCase()];
+    if (!validLookup(lookup)) {
+      setResult({ state: "invalid" });
+      return;
+    }
+    const controller = new AbortController();
+    active.current = controller;
+    setResult({ state: "loading" });
+    try {
+      const current = await searchReceipt(lookup, view, controller.signal);
+      if (active.current === controller) setResult(current);
+    } catch {
+      if (active.current === controller) setResult({ state: "error" });
+    } finally {
+      if (active.current === controller) active.current = null;
+    }
+  }
+
+  const message = {
+    idle: "", loading: "Ищем квитанцию…", cancelled: "Поиск остановлен. Данные сохранены в форме.",
+    error: "Не удалось получить ответ. Проверьте соединение и повторите поиск.",
+    invalid: byTime ? "Проверьте дату и время. Введите часы и минуты, например 09:05." :
+      "Проверьте номер. Скопируйте все 36 знаков вместе с дефисами.",
+    missing: "Не удалось однозначно определить бронь.", found: "Квитанция при оформлении",
+    closed: "Доступ изменился. Откройте кабинет заново.",
+  }[result.state];
+
+  return (
+    <section className={"shell-screen " + styles.panel} aria-labelledby="search-title">
+      <h2 id="search-title">Поиск брони</h2>
+      <form onSubmit={submit} autoComplete="off" onChange={() => {
+        if (!busy && !closed && result.state !== "idle") setResult({ state: "idle" });
+      }}>
+        <fieldset disabled={busy || closed}>
+          <legend className={styles.legend}>Способ поиска</legend>
+          <div className="shell-actions">
+            <button type="button" className="shell-action" aria-pressed={byTime} onClick={() => switchMode(true)}>По времени</button>
+            <button type="button" className="shell-action" aria-pressed={!byTime} onClick={() => switchMode(false)}>По номеру</button>
+          </div>
+          <div hidden={!byTime}>
+            <div className={styles.grid}>
+              <label>Дата<input ref={day} name="date" type="date" required={byTime} /></label>
+              <label>Начало<input name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15} required={byTime} /></label>
+              <label>Корт<select name="court"><option value="1">Корт 1</option><option value="2">Корт 2</option></select></label>
+              <label>Время Берлина<select name="offset" defaultValue="" required={byTime}>
+                <option value="" disabled>Выберите</option><option>+01:00</option><option>+02:00</option>
+              </select></label>
+            </div>
+            <p>Укажите смещение от UTC на дату занятия. Зимой в Берлине обычно +01:00, летом +02:00.</p>
+          </div>
+          <div hidden={byTime}>
+            <label>Номер брони<input ref={booking} name="booking" spellCheck={false} autoCapitalize="none"
+              aria-describedby="hint" required={!byTime} /></label>
+            <p id="hint">Скопируйте номер из календаря целиком, вместе с дефисами.</p>
+          </div>
+          {!busy && !closed && result.state !== "error" &&
+            <button className={"shell-action " + styles.submit} type="submit">Найти квитанцию</button>}
+        </fieldset>
+        {message && <div className={styles.response}>
+          <h3 ref={feedback} tabIndex={-1} aria-live="polite">{message}</h3>
+          {busy && <button type="button" className="shell-action" onClick={cancel}>Остановить поиск</button>}
+          {result.state === "error" && <button type="submit" className={"shell-action " + styles.submit}>Повторить поиск</button>}
+          {result.state === "found" && <Summary receipt={result.receipt} />}
+          {result.state === "missing" && <>
+            <p>Проверьте исходные данные перед новой записью.</p>
+            {byTime && <button type="button" className="shell-action" onClick={() => switchMode(false)}>Уточнить по номеру</button>}
+          </>}
+        </div>}
+      </form>
+    </section>
+  );
+}
