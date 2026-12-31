@@ -19,9 +19,9 @@ public sealed partial class PricedServiceStartsTests
                 Context, Venue, Desk.Editor, Desk.Owner, Desk.Prepare()));
     }
 
-    private async Task<DraftHistory> OpenHistoryAsync(string variant = "")
+    private async Task<DraftHistory> OpenHistoryAsync(string variant = "", DateTimeOffset? expiresAt = null)
     {
-        var (prepared, view) = await PrepareAsync(Terms());
+        var (prepared, view) = await PrepareAsync(Terms(), expiresAt);
         var command = ServiceBooking.Command(prepared.Source.Offer.Window, First.Service, PriceKey);
         var proof = (command with { PriceChecksum = prepared.Checksum }).Fingerprint();
         var price = PreparedServicePrice.FromReceipt(Context, command, proof, prepared.Checksum, prepared.Payload);
@@ -82,6 +82,48 @@ public sealed partial class PricedServiceStartsTests
         for (int i = 1; i < ServiceHistoryMatch.Limit; i++) Assert.True(history.Add(many, Guid.NewGuid()));
         Assert.False(history.Add(many, Guid.NewGuid()));
         Assert.Null(many.Preview(pending, default));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalMidnightDuringBothReadsRespectsTheSameDayRuleWithoutChangingTheReceipt(bool sameDay)
+    {
+        var midnight = new DateTimeOffset(2044, 1, 15, 0, 0, 0, TimeSpan.FromHours(1)).ToUniversalTime();
+        clock.Now = midnight.AddMinutes(-10);
+        var history = await OpenHistoryAsync(expiresAt: midnight.AddMinutes(-5));
+        var desk = history.Desk;
+        Assert.True(desk.Editor.TryRefresh(desk.Policy with { Revision = 2, SameDay = sameDay }));
+        var journal = desk.Audit.Capture(Tenant)!;
+        clock.Now = midnight.AddTicks(-1);
+        var draft = desk.Prepare();
+        var pending = ServiceTariffPreview.Pending.Begin(Context, Venue, desk.Editor, desk.Owner, draft);
+        Assert.NotNull(pending);
+        var match = new ServiceHistoryMatch(Context, history.ByTime);
+        desk.Reader.Wait = () => clock.Now = midnight;
+        var tab = await desk.Preview(draft);
+        Assert.Equal(1, desk.Reader.Calls);
+        Assert.True(clock.Now < Start);
+        Assert.True(history.Add(match, Receipt.Booking));
+        var restored = match.Preview(pending, default);
+        Assert.Equal(sameDay, tab is not null);
+        Assert.Equal(sameDay, restored is not null);
+        Assert.Equal(1400, match.Result!.MinorUnits);
+        if (!sameDay)
+        {
+            Assert.Null(desk.Editor.Publish(desk.Owner, draft));
+            Assert.True(desk.Editor.TryRefresh(desk.Policy with { Revision = 3, SameDay = true }));
+            Assert.Null(match.Preview(pending, default));
+        }
+        var retry = history.Begin();
+        var reread = new ServiceHistoryMatch(Context, history.ById);
+        Assert.True(history.Add(reread, Receipt.Booking));
+        var fresh = reread.Preview(retry, default);
+        Assert.NotNull(fresh);
+        Assert.Equal(match.Result, fresh.Receipt);
+        Assert.Equal(1400, fresh.Rates.History.BookedMinorUnits);
+        Assert.Equal(1950, fresh.Rates.Proposed.Amount!.MinorUnits);
+        Assert.Equal(journal.Contents, desk.Audit.Capture(Tenant)!.Contents);
     }
 
     [Theory]

@@ -37,7 +37,7 @@ public sealed partial class PricedServiceStartsTests
             price.Currency, variant == "slices" ? [new(claim.Window, 1500)] : price.Slices)!;
         var rates = new TariffSource([version], variant == "no journal" ? 0 : 6);
         var staff = new TariffOperator(Context.Session, new(Tenant, RoleScopeKind.Venue, Venue), StandRole.ClubOwner);
-        var sessions = new StandIdentityBoundary(clock, [new(Context.Session, Start.AddHours(-2), Start.AddHours(1))],
+        var sessions = new StandIdentityBoundary(clock, [new(Context.Session, clock.Now.AddHours(-1), Start.AddHours(1))],
             [Context.Session.Scope], []);
         var audit = new StandAuditJournal([Tenant], clock, 4, 4096);
         var policy = new VenueTariffAccess(scope, 1, TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin"), true,
