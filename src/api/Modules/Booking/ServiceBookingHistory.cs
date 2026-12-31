@@ -22,6 +22,8 @@ internal readonly record struct ServiceHistoryQuery(Guid Venue, Guid? Booking, G
 internal sealed record ServiceHistoryEntry(Guid Venue, Guid Booking, Guid Court, Guid? Coach,
     DateTimeOffset Start, DateTimeOffset End, string Zone, string Currency, long MinorUnits);
 
+internal sealed record ServiceReceiptPreview(ServiceHistoryEntry Receipt, ServiceTariffPreview Rates);
+
 internal interface IServiceBookingHistory
 {
     ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context, ServiceHistoryQuery query,
@@ -33,7 +35,7 @@ internal sealed class ServiceHistoryMatch(VerifiedVenueCalendarContext context, 
 {
     internal const int Limit = 16;
     private int count;
-    private ServiceHistoryEntry? found;
+    private (ServiceHistoryEntry Entry, HistoricalServicePrice Price)? found;
     private bool incomplete;
 
     // A requirement includes buffers. It selects candidates only. Never accept a first or nearest match.
@@ -41,20 +43,28 @@ internal sealed class ServiceHistoryMatch(VerifiedVenueCalendarContext context, 
     {
         if (incomplete || ++count > Limit || !query.Valid || booking == Guid.Empty ||
             PreparedServicePrice.FromHistory(context, query.Venue, booking, key, fingerprint, checksum, payload)
-                is not { } entry)
+                is not { } candidate)
         {
             incomplete = true;
             return false;
         }
-        if (!query.Matches(entry)) return true;
+        if (!query.Matches(candidate.Entry)) return true;
         if (found is not null)
         {
             incomplete = true;
             return false;
         }
-        found = entry;
+        found = candidate;
         return true;
     }
 
-    internal ServiceHistoryEntry? Result => incomplete ? null : found;
+    internal ServiceHistoryEntry? Result => incomplete ? null : found?.Entry;
+
+    internal ServiceReceiptPreview? Preview(ServiceTariffPreview.Pending pending, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return !incomplete && found is { } match &&
+            pending.Finish(context, match.Entry.Venue, match.Price, ct) is { } rates
+            ? new(match.Entry, rates) : null;
+    }
 }

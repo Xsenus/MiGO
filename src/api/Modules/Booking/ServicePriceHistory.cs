@@ -134,7 +134,8 @@ internal sealed class PreparedServicePrice
 
     // A read with no surviving client document starts from the immutable, scoped D4 receipt.
     // Require its independent v3 fingerprint as well as the exact keyed D5 document and rate calculation.
-    internal static ServiceHistoryEntry? FromHistory(VerifiedVenueCalendarContext context, Guid venue,
+    internal static (ServiceHistoryEntry Entry, HistoricalServicePrice Price)? FromHistory(
+        VerifiedVenueCalendarContext context, Guid venue,
         Guid booking, string key, byte[] fingerprint, string checksum, string payload)
     {
         if (!PostgresVenueAuthority.ValidContext(context) || booking == Guid.Empty ||
@@ -153,8 +154,8 @@ internal sealed class PreparedServicePrice
             !CryptographicOperations.FixedTimeEquals(original.Fingerprint(), fingerprint) ||
             Decode(context, original, payload, data) is not { } price)
             return null;
-        return new(venue, booking, original.Court.Id, original.Coach?.Id,
-            price.Start, price.End, price.Zone, price.Currency, price.MinorUnits);
+        return (new(venue, booking, original.Court.Id, original.Coach?.Id,
+            price.Start, price.End, price.Zone, price.Currency, price.MinorUnits), price);
     }
 
     private static Document? Parse(string payload)

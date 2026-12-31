@@ -27,6 +27,11 @@ public sealed partial class PricedServiceStartsTests
     private async Task<DraftDesk> OpenDraftDeskAsync(string variant = "")
     {
         var (_, claim, price) = await StoredAsync();
+        return OpenDraftDesk(claim, price, variant);
+    }
+
+    private DraftDesk OpenDraftDesk(QuoteClaim claim, HistoricalServicePrice price, string variant)
+    {
         var scope = new TariffScope(Tenant, Venue, variant == "plan" ? Guid.NewGuid() : price.PlanId);
         var version = TariffVersion.Create(scope, variant == "version" ? Guid.NewGuid() : price.TariffVersionId,
             price.Currency, variant == "slices" ? [new(claim.Window, 1500)] : price.Slices)!;

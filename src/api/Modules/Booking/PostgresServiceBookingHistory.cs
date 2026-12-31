@@ -1,4 +1,5 @@
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Pricing;
 using Npgsql;
 
 namespace MiGO.Api.Modules.Booking;
@@ -8,6 +9,25 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
     : IServiceHistoryAccess
 {
     public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
+        ServiceHistoryQuery query, CancellationToken cancellation) =>
+        (await FindMatchAsync(context, query, cancellation))?.Result;
+
+    // A separate internal path for the author of a pending draft. Neither the general
+    // history interface nor its HTTP summary exposes the underlying price document.
+    internal async ValueTask<ServiceReceiptPreview?> PreviewAsync(VerifiedVenueCalendarContext context,
+        ServiceHistoryQuery query, VenueTariffEditor editor, TariffOperator staff,
+        VenueTariffEditor.Draft draft, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!query.Valid ||
+            ServiceTariffPreview.Pending.Begin(context, query.Venue, editor, staff, draft) is not { } pending)
+            return null;
+        var match = await FindMatchAsync(context, query, ct);
+        ct.ThrowIfCancellationRequested();
+        return match?.Preview(pending, ct);
+    }
+
+    private async ValueTask<ServiceHistoryMatch?> FindMatchAsync(VerifiedVenueCalendarContext context,
         ServiceHistoryQuery query, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -48,13 +68,13 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
                         return null;
             }
             // Check the installed recorder while holding the receipt relation lock, and check access
-            // again after any waits. Only the original summary leaves the read-only transaction.
+            // again after any waits. The operation key and raw document stay in this reader.
             if (!await ConfirmationProfile.EffectsReadyAsync(c, tx, ct) ||
                 await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return null;
             await tx.RollbackAsync(ct);
             ct.ThrowIfCancellationRequested();
-            return match.Result;
+            return match;
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
         {

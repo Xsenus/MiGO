@@ -58,7 +58,7 @@ public sealed partial class PricedServiceStartsTests
         ServiceHistoryEntry? Read(VerifiedVenueCalendarContext actor, Guid? venue = null, string key = PriceKey,
             byte[]? proof = null, string? digest = null, string? document = null) =>
             PreparedServicePrice.FromHistory(actor, venue ?? Venue, Receipt.Booking, key,
-                proof ?? fingerprint, digest ?? checksum, document ?? payload);
+                proof ?? fingerprint, digest ?? checksum, document ?? payload)?.Entry;
 
         Assert.NotNull(Read(Context));
         foreach (var scope in new[] { new StandAccountScope(Guid.NewGuid(), Account), new(Tenant, Guid.NewGuid()) })

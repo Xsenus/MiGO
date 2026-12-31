@@ -16,10 +16,8 @@ internal sealed record ServiceTariffPreview(ServiceTariffPreview.Agreed History,
         TariffOperator staff, VenueTariffEditor.Draft draft, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var scope = draft.Before.Scope;
-        if (!choice.Valid || staff.Session != context.Session || scope.TenantId != context.Session.Scope.TenantId ||
-            scope.VenueId != choice.Selection.Venue || draft.Before.Active is not { } current ||
-            draft.After.Active is not { } proposal || editor.InspectDraft(staff, draft) is not { } entries)
+        if (!choice.Valid ||
+            Pending.Begin(context, choice.Selection.Venue, editor, staff, draft) is not { } pending)
             return null;
 
         // A tariff assignment cannot read a receipt. The booking lookup verifies
@@ -27,19 +25,53 @@ internal sealed record ServiceTariffPreview(ServiceTariffPreview.Agreed History,
         var result = await lookup.LookupSelectionAsync(context, choice, ct);
         ct.ThrowIfCancellationRequested();
         if (result is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt, Price: { } price } ||
-            receipt.Venue != scope.VenueId || price.Zone != draft.ZoneId ||
             price.QuoteId != choice.Displayed.QuoteId || price.MinorUnits != choice.Displayed.MinorUnits ||
-            price.Currency != choice.Displayed.Currency || !choice.Displayed.MatchesDisplay(price.Start, price.End) ||
-            ServiceTariffComparison.FindBooked(scope, price, entries, ct) is not { } booked)
+            price.Currency != choice.Displayed.Currency || !choice.Displayed.MatchesDisplay(price.Start, price.End))
             return null;
+        return pending.Finish(context, receipt.Venue, price, ct);
+    }
 
-        var history = new Agreed(booked, price.Currency, price.BaseMinorUnits,
-            price.DiscountMinorUnits, price.MinorUnits);
-        var before = TariffCalculator.Calculate(scope, current, choice.Displayed.Window);
-        var after = TariffCalculator.Calculate(scope, proposal, choice.Displayed.Window);
-        ct.ThrowIfCancellationRequested();
-        if (!ReferenceEquals(entries, editor.InspectDraft(staff, draft))) return null;
-        ct.ThrowIfCancellationRequested();
-        return new(history, draft.Before.Revision, current.Currency, before, after);
+    // Both receipt paths bind the same editor to a single D2 context before reading.
+    // This captures an immutable revision, never an editor lock or a right to publish.
+    internal sealed class Pending
+    {
+        private readonly VerifiedVenueCalendarContext actor;
+        private readonly VenueTariffEditor editor;
+        private readonly TariffOperator staff;
+        private readonly VenueTariffEditor.Draft draft;
+        private readonly IReadOnlyList<TariffPublication> entries;
+
+        private Pending(VerifiedVenueCalendarContext actor, VenueTariffEditor editor, TariffOperator staff,
+            VenueTariffEditor.Draft draft, IReadOnlyList<TariffPublication> entries) =>
+            (this.actor, this.editor, this.staff, this.draft, this.entries) = (actor, editor, staff, draft, entries);
+
+        internal static Pending? Begin(VerifiedVenueCalendarContext context, Guid venue, VenueTariffEditor editor,
+            TariffOperator staff, VenueTariffEditor.Draft draft)
+        {
+            var scope = draft.Before.Scope;
+            return staff.Session == context.Session && scope.TenantId == context.Session.Scope.TenantId &&
+                scope.VenueId == venue && draft.Before.Active is not null && draft.After.Active is not null &&
+                editor.InspectDraft(staff, draft) is { } entries
+                ? new(context, editor, staff, draft, entries) : null;
+        }
+
+        internal ServiceTariffPreview? Finish(VerifiedVenueCalendarContext context, Guid venue,
+            HistoricalServicePrice price, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var scope = draft.Before.Scope;
+            if (context != actor || venue != scope.VenueId || price.Zone != draft.ZoneId ||
+                ServiceTariffComparison.FindBooked(scope, price, entries, ct) is not { } booked)
+                return null;
+            var history = new Agreed(booked, price.Currency, price.BaseMinorUnits,
+                price.DiscountMinorUnits, price.MinorUnits);
+            var current = draft.Before.Active!;
+            var before = TariffCalculator.Calculate(scope, current, new(price.Start, price.End));
+            var after = TariffCalculator.Calculate(scope, draft.After.Active, new(price.Start, price.End));
+            ct.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(entries, editor.InspectDraft(staff, draft))) return null;
+            ct.ThrowIfCancellationRequested();
+            return new(history, draft.Before.Revision, current.Currency, before, after);
+        }
     }
 }
