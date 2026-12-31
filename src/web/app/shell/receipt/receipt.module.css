@@ -6,6 +6,7 @@
   --surface: #fff;
   --strong: #22362a;
   --ring: #245c43;
+  --paper: #f3f5ef;
   color: var(--ink);
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
@@ -41,7 +42,7 @@
 .clock p { margin: 0; }
 .clock .problem { color: #8a301f; font-weight: 600; }
 .panel .choices { display: grid; gap: .5rem; margin-block-start: .75rem; }
-.choices label {
+.panel .choice {
   grid-template-columns: 1.125rem minmax(0, 1fr);
   align-items: center;
   min-height: 44px;
@@ -52,9 +53,9 @@
   cursor: pointer;
 }
 .choices input { min-height: 0; width: 1.125rem; height: 1.125rem; margin: 0; padding: 0; accent-color: var(--strong); }
-.choices label:has(:checked) { border-color: var(--strong); background: #f3f5ef; }
-.choices label:has(:focus-visible) { outline: 3px solid var(--ring); outline-offset: 3px; }
-.panel .submit[aria-disabled="true"] { color: var(--muted); background: #f3f5ef; border-color: var(--frame); cursor: default; }
+.choice:has(:checked) { border-color: var(--strong); background: var(--paper); }
+.choice:has(:focus-visible) { outline: 3px solid var(--ring); outline-offset: 3px; }
+.panel .submit[aria-disabled="true"] { color: var(--muted); background: var(--paper); border-color: var(--frame); cursor: default; }
 .facts dd { font-weight: 600; }
 .response { margin-block-start: 1.5rem; scroll-margin-block: 1.5rem; }
 .response h3 { margin: 0 0 1rem; font-size: 1.125rem; line-height: 1.35; }

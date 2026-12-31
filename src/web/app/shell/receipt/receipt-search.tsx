@@ -65,7 +65,7 @@ function VenueTime({ clock, day, time, required, invalid }: {
       {start.state === "fold" && <fieldset className={styles.choices} aria-describedby="clock-note">
         <legend className={styles.legend}>Какое время начала указано в брони?</legend>
         {[start.first, start.second].map((offset, index) => (
-          <label key={offset}>
+          <label key={offset} className={styles.choice}>
             <input type="radio" name="offset" value={offset} checked={draft.choice === offset} required={required}
               onChange={() => setDraft({ ...draft, choice: offset })} />
             <span>{index === 0 ? "Первое" : "Второе"} {display} (UTC{offset})</span>
