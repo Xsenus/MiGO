@@ -19,7 +19,7 @@ export async function prepare(page) {
   const state = { calls: [], commands: [], mode: "error", hold: null };
   sessions.set(page, state);
   await page.route("**/club/staff/data", route => route.fulfill({ json: {
-    actor: "admin", name: staff, view: "a".repeat(32), calendarPartition: "b".repeat(64) } }));
+    actor: "admin", name: staff, view: "a".repeat(32), calendarPartition: "43000000-0000-0000-0000-000000000003" } }));
   await page.route("**/club/gateway", route => {
     const data = route.request().postDataJSON();
     if (data.actor !== "admin" || data.command || data.lookup) {

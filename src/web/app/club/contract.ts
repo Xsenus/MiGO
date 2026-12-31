@@ -132,6 +132,14 @@ export function checkedOriginal(reply: { run: string; receipt: OriginalReceipt |
   return row;
 }
 
+function matchesReceiptKind(original: OriginalReceipt, row: Booking) {
+  if (original.kind === "repair")
+    return row.price === 0 && !row.coach && (row.status === "maintenance" || row.version > 1 && row.status === "cancelled");
+  if (row.status === "maintenance" || row.price < 1 || row.price > 200_000_000) return false;
+  return row.version > 1 || (row.status === "confirmed" && original.price !== null &&
+    row.price === original.price.total && row.coach === (original.price.coach !== null));
+}
+
 // A calendar read can precede the receipt lookup. Never pair a newer receipt
 // with an older card or let a duplicate identity pick the first matching row.
 export function receiptBooking(original: OriginalReceipt, bookings: Booking[]) {
@@ -141,12 +149,8 @@ export function receiptBooking(original: OriginalReceipt, bookings: Booking[]) {
     if (match || row.id !== original.id || row.number !== original.number || row.game !== false ||
         row.version < original.currentVersion)
       return undefined;
-    const repair = original.kind === "repair";
-    if (repair ? row.price !== 0 || row.coach || !["maintenance", "cancelled"].includes(row.status)
-      : row.status === "maintenance" || row.price < 1 || row.price > 200_000_000) return undefined;
-    if (row.version === 1 && (row.date !== original.date || row.start !== original.start ||
-        row.court !== original.court || row.status !== (repair ? "maintenance" : "confirmed") ||
-        (original.price && (row.price !== original.price.total || row.coach !== (original.price.coach !== null)))))
+    if (!matchesReceiptKind(original, row)) return undefined;
+    if (row.version === 1 && (row.date !== original.date || row.start !== original.start || row.court !== original.court))
       return undefined;
     match = row;
   }
