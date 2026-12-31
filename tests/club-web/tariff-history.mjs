@@ -1,5 +1,6 @@
 // Run on the loopback /club/tariffs page. Only the authenticated shell and tariff reads are simulated.
 import assert from "node:assert/strict";
+import { paintedFocus } from "./stand/painted-focus.mjs";
 
 export const requiredStates=["latest","waiting","retry","middle","oldest","stale","refreshed"];
 const sessions=new WeakMap();
@@ -23,9 +24,10 @@ function entries(through) {
 }
 
 export async function prepare(page) {
-  const state={revision:27,requests:[],writes:[],fail:"",hold:null};
+  const state={revision:27,requests:[],writes:[],fail:"",hold:null,actor:"owner"};
   sessions.set(page,state);
-  await page.route("**/club/staff/data",route=>route.fulfill({json:{actor:"owner",name:author,view:"a".repeat(32)}}));
+  await page.route("**/club/staff/data",route=>route.fulfill({json:{
+    actor:state.actor,name:author,view:(state.actor==="owner" ? "a" : "b").repeat(32)}}));
   await page.route("**/club/tariffs/data",async route=>{
     const cmd=route.request().postDataJSON();
     const {actor,action,historyThrough}=cmd;
@@ -139,5 +141,43 @@ export async function inspectStates(page,capture) {
   await refresh.press("Enter");
   await amount.waitFor();
   assert.notEqual(await amount.inputValue(),"1834,56");
+  assert.equal(state.writes.length,0);
+
+  if (page.viewportSize()?.width!==320) return;
+  await page.evaluate(()=>{ document.documentElement.style.fontSize="150%"; });
+  await amount.fill("1834,56");
+  await summary.press("Enter");
+  await check(28);
+  await paintedFocus(summary);
+  async function tabTo(target) {
+    await page.keyboard.press("Tab");
+    await paintedFocus(target);
+  }
+  await tabTo(button("Ранее").first());
+  state.fail="network";
+  await page.keyboard.press("Enter");
+  await retry.waitFor();
+  await check(28);
+  await paintedFocus(status);
+  await tabTo(retry);
+  state.fail="";
+  await page.keyboard.press("Enter");
+  await check(16);
+  await paintedFocus(status);
+  await tabTo(button("Новее").first());
+  await tabTo(button("Ранее").first());
+
+  // A different confirmed staff view replaces the page. No previous draft or range survives.
+  state.actor="admin";
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForURL(new URL("/club/staff",page.url()).href);
+  await page.getByRole("link",{name:"Тарифы кортов",exact:true}).press("Enter");
+  await main.locator("[data-rates-ready]").waitFor();
+  await summary.press("Enter");
+  await status.filter({hasText:"Записи 1–12 из 27"}).waitFor();
+  assert.equal(await draft.count(),0);
+  await button("Ранее").first().press("Enter");
+  await status.filter({hasText:"Записи 13–24 из 27"}).waitFor();
+  assert.equal(state.requests.at(-1).actor,"admin");
   assert.equal(state.writes.length,0);
 }
