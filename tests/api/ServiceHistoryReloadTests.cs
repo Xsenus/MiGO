@@ -226,6 +226,45 @@ public sealed class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public async Task EarlierPublicationMarkerNeedsAnIndependentRevisionAfterRestart()
+    {
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var warm = files.Open(new Reader());
+        var west = await SiteAsync(warm, Colleague);
+        var marker = files.PathFor(A) + ".current";
+        Assert.True(Publish(editor, 1, Swapped));
+        var earlier = File.ReadAllBytes(marker);
+        var swapped = await SiteAsync(warm, Staff);
+        Assert.True(Publish(editor, 2, Berlin));
+        var latest = File.ReadAllBytes(marker);
+        Assert.Equal(3, warm.Revision(A));
+
+        // The second slot is still intact. To a new reader this is indistinguishable
+        // from an exit just before committing revision 3. Only a warm reader saw 3.
+        File.WriteAllBytes(marker, earlier);
+        Assert.Null(await warm.ListAsync(Staff, default));
+        Assert.False(Publish(warm, 2, Berlin));
+        var cold = files.Open(new Reader());
+        Assert.Equal(2, cold.Revision(A));
+        Assert.Equal(swapped, await SiteAsync(cold, Staff));
+        Assert.Equal(2, (await cold.FindAsync(Staff, swapped.Key, ByNumber, default))!.Receipt!.Court);
+        foreach (var reader in new[] { warm, cold })
+        {
+            Assert.Equal(1, reader.Revision(B));
+            Assert.Equal(west, await SiteAsync(reader, Colleague));
+            Assert.Equal("1800", (await reader.FindAsync(Colleague, west.Key, ByNumber, default))!.Receipt!.MinorUnits);
+        }
+
+        File.WriteAllBytes(marker, latest);
+        foreach (var reader in new[] { warm, cold })
+        {
+            Assert.Equal(3, reader.Revision(A));
+            Assert.Null((await reader.FindAsync(Staff, swapped.Key, ByNumber, default))!.Receipt);
+        }
+    }
+
+    [Fact]
     public async Task ReopenedDeskRejectsASingleOldFileEvenWhenItContainsTheSameCourtOrder()
     {
         using var files = new ClubFiles();
