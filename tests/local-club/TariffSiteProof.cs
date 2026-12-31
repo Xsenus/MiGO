@@ -183,16 +183,29 @@ internal static class TariffSiteProof
             await Send(a2,new { actor="owner",action="stop",run=assignments[a2].Run,revision=2,
                 key=Guid.NewGuid(),id=ids[foreign] },409,"stale");
 
+        var groupedKey=Guid.NewGuid();
+        object Group(string ticket,int court,int end,bool preview=false,int revision=3) => new {
+            actor=assignments[ticket].Actor,action=preview ? "preview" : "add",run=assignments[ticket].Run,revision,
+            key=preview ? (Guid?)null : groupedKey,
+            bands=new[] {
+                new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=9,end=12,court,price=92000,coach=0 },
+                new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=12,end,court,price=115500,coach=30000 }
+            }
+        };
         object Policy(int revision,bool grant) => new {
             actor="owner",action="policy",run=assignments[a2].Run,revision,key=Guid.NewGuid(),
             policy=new { adminEdit=grant,sameDay=false }
         };
         await Send(a2,Policy(2,true));
+        Require((await Send(clerk,Group(clerk,1,17,true))).GetProperty("conflict").GetProperty("row").GetInt32()==2,
+            "granted admin cannot preview this venue");
+        await Send(neighbor,Group(neighbor,1,17,true,2),403,"denied");
         var adminAdd=Add(clerk,3,119900,2);
         await Send(clerk,adminAdd);
         await Send(neighbor,Add(neighbor,2,119900,2),403,"denied");
         await Send(clerk,Policy(4,true),403,"denied");
         await Send(a2,Policy(4,false));
+        await Send(clerk,Group(clerk,1,17,true,5),403,"denied");
         await Send(clerk,adminAdd,403,"denied");
         await Send(a2,Policy(5,true));
         var renewed=await Send(clerk,adminAdd);
@@ -398,6 +411,7 @@ internal static class TariffSiteProof
             JsonElement.DeepEquals(viewOnly.GetProperty("history"),changedHistory),"read-only session");
         await Send(limited,change,403,"denied");
         await Send(limited,Policy(7,false),403,"denied");
+        await Send(limited,Group(limited,1,17,true,7),403,"denied");
         await UpdateSession(limited,"revoked_at=clock_timestamp()");
         await Send(limited,read,403,"denied");
 
@@ -525,15 +539,6 @@ internal static class TariffSiteProof
         }
         Require(JsonElement.DeepEquals((await Send(a2,read)).GetProperty("history"),changedHistory),"A2 journal changed");
         Console.WriteLine("Equal amounts: A1/B v3, same key, 147777 on courts 2 and 3. Swapped courts rejected, exact replay and A2 history verified.");
-        var groupedKey=Guid.NewGuid();
-        object Group(string ticket,int court,int end,bool preview=false) => new {
-            actor="owner",action=preview ? "preview" : "add",run=assignments[ticket].Run,revision=3,
-            key=preview ? (Guid?)null : groupedKey,
-            bands=new[] {
-                new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=9,end=12,court,price=92000,coach=0 },
-                new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=12,end,court,price=115500,coach=30000 }
-            }
-        };
         var grouped=new Dictionary<string,JsonElement>();
         foreach (var (ticket,court) in new[]{(a1,2),(b,3)})
         {
