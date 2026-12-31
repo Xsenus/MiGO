@@ -4,7 +4,7 @@ export const offsets = {
   "Asia/Novosibirsk": ["+07:00"],
   UTC: ["+00:00"],
 } as const;
-export type Site = { key: string; name: string; zone: keyof typeof offsets; courts: number };
+export type Site = { key: string; context: string; name: string; zone: keyof typeof offsets; courts: number };
 export type Lookup = [booking: string] | [court: number, start: string];
 export type Receipt = {
   booking: string; court: number; withCoach: boolean; start: string; end: string;
@@ -27,11 +27,13 @@ export function readSites(value: unknown): Site[] {
   const keys = new Set<string>();
   const names = new Set<string>();
   for (const site of sites) {
-    if (!site || Object.keys(site).length !== 4 || !validId(site.key) || keys.has(site.key) ||
+    if (!site || Object.keys(site).length !== 5 || !validId(site.key) || keys.has(site.key) ||
+        !validId(site.context) || keys.has(site.context) || site.context === site.key ||
         typeof site.name !== "string" || !site.name.trim() || site.name.length > 80 || names.has(site.name.trim().toLowerCase()) ||
         !court(site.courts, 64) || typeof site.zone !== "string" || !Object.hasOwn(offsets, site.zone))
       throw new Error("Invalid site");
     keys.add(site.key);
+    keys.add(site.context);
     names.add(site.name.trim().toLowerCase());
   }
   return sites;
@@ -142,5 +144,17 @@ export async function searchReceipt(lookup: Lookup, view: string, site: Site, si
   if (response.status === 404) return { state: "closed" } as const;
   if (response.status !== 200) throw new Error("Read unavailable");
   const receipt = readReply(await response.json(), lookup, site);
-  return receipt ? { state: "found", receipt } as const : { state: "missing" } as const;
+  if (receipt) return { state: "found", receipt } as const;
+
+  // An empty reply alone says nothing about the old court number. Only a fresh
+  // directory for this device can distinguish a new mapping. Never replay a lookup.
+  signal.throwIfAborted();
+  const sites = await fetchSites(view, signal);
+  signal.throwIfAborted();
+  if (sites === "closed") return { state: "closed" } as const;
+  const current = sites.find(item => item.context === site.context);
+  if (!current) return { state: "removed", sites } as const;
+  if (site.name !== current.name || site.zone !== current.zone ||
+      (site.key === current.key && site.courts !== current.courts)) throw new Error("Inconsistent directory");
+  return current.key === site.key ? { state: "missing", sites } as const : { state: "courts", sites } as const;
 }

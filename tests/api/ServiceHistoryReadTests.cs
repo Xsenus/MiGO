@@ -95,6 +95,9 @@ public sealed class ServiceHistoryReadTests
         var colleague = Assert.Single((await directory.ListAsync(staff, default))!);
         Assert.NotEqual(first.Key, b.Key);
         Assert.NotEqual(first.Key, colleague.Key);
+        Assert.NotEqual(first.Context, b.Context);
+        Assert.NotEqual(first.Context, colleague.Context);
+        Assert.Null((await directory.FindAsync(Actor, first.Context, ByNumber, default))!.Receipt);
         Assert.Equal("Другой клуб", b.Name);
         Assert.Equal(1, first.Courts);
         Assert.Null((await directory.FindAsync(other, first.Key, ByNumber, default))!.Receipt);
@@ -105,6 +108,33 @@ public sealed class ServiceHistoryReadTests
         Assert.Equal(Number, (await directory.FindAsync(Actor, first.Key, ByTime, default))!.Receipt!.Booking);
         Assert.Equal(Venue, Assert.Single(reader.Calls).Site!.Venue);
         Assert.Empty((await directory.ListAsync(default, default))!);
+    }
+
+    [Fact]
+    public async Task OnlyTheSameAssignmentAndLocalClockKeepTheFormWhenCourtNumbersChange()
+    {
+        var second = Guid.NewGuid();
+        var reader = new Reader(Entry);
+        async Task<ServiceHistoryDirectory.Site> Read(VerifiedVenueCalendarContext actor, HistoryVenue venue)
+        {
+            reader.Allowed = [venue.Venue];
+            return Assert.Single((await new ServiceHistoryDirectory(reader, [venue]).ListAsync(actor, default))!);
+        }
+        var original = Site with { Courts = [Court, second] };
+        var before = await Read(Actor, original);
+        foreach (var version in new[] { Site, original with { Courts = [second, Court] },
+            original with { Courts = [Court, Guid.NewGuid()] } })
+        {
+            var changed = await Read(Actor, version);
+            Assert.NotEqual(before.Key, changed.Key);
+            Assert.Equal(before.Context, changed.Context);
+        }
+        var foreign = Actor with { Session = Actor.Session with { Scope = new(Guid.NewGuid(), Actor.Session.Scope.AccountId) } };
+        Assert.NotEqual(before.Context, (await Read(foreign, original with { Tenant = foreign.Session.Scope.TenantId })).Context);
+        foreach (var version in new[] { original with { Zone = "UTC" }, original with { Name = "Новый зал" },
+            original with { Venue = Guid.NewGuid() } })
+            Assert.NotEqual(before.Context, (await Read(Actor, version)).Context);
+        Assert.Empty(reader.Calls);
     }
 
     [Fact]

@@ -4,7 +4,8 @@ import { exactStart, fetchSites, localStart, readReply, readSites, searchReceipt
 
 const booking = "aaaaaaaa-0000-0000-0000-000000000001";
 const start = "2044-01-15T09:05:00.000001+01:00";
-const site = { key: "bb000000-0000-0000-0000-000000000001", name: "Берлин", zone: "Europe/Berlin", courts: 2 };
+const site = { key: "bb000000-0000-0000-0000-000000000001", context: "cc000000-0000-0000-0000-000000000001",
+  name: "Берлин", zone: "Europe/Berlin", courts: 2 };
 const receipt = {
   booking, court: 1, withCoach: true, start, end: "2044-01-15T09:50:00.000001+01:00",
   zone: "Europe/Berlin", currency: "XXX", minorUnits: "9223372036854775807",
@@ -30,6 +31,18 @@ test("D5 directory and lookup send the current view, only lookup supplies a site
   }
 });
 
+test("D5 checks the current directory after a miss without retrying a previous court number", async t => {
+  const updated = { ...site, key: "bb000000-0000-0000-0000-000000000002" };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls.push([init.headers["X-Club-View"], init.headers["X-MiGO-Site"], JSON.parse(init.body)]);
+    return Response.json(init.body === "[]" ? { sites: [updated] } : { receipt: null });
+  });
+  const result = await searchReceipt([1, start], "device", site, new AbortController().signal);
+  assert.deepEqual(calls, [["device", site.key, [1, start]], ["device", undefined, []]]);
+  assert.deepEqual(result, { state: "courts", sites: [updated] });
+});
+
 test("D5 distinguishes a closed directory from empty, invalid and unavailable replies", async t => {
   const signal = new AbortController().signal;
   const request = t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 404 }));
@@ -40,6 +53,42 @@ test("D5 distinguishes a closed directory from empty, invalid and unavailable re
   await assert.rejects(fetchSites("view", signal), /Invalid directory/);
   request.mock.mockImplementation(async () => Response.json({ sites: [] }, { status: 503 }));
   await assert.rejects(fetchSites("view", signal), /Directory unavailable/);
+});
+
+test("D5 refresh recognizes removal, never substitutes a matching name, and handles loss of access", async t => {
+  const signal = new AbortController().signal;
+  let list;
+  t.mock.method(globalThis, "fetch", async (_url, init) => init.body === "[]" ? list : Response.json({ receipt: null }));
+  const query = () => searchReceipt([booking], "device", site, signal);
+  const replacement = { ...site, key: booking, context: "cc000000-0000-0000-0000-000000000022" };
+  for (const sites of [[replacement], []]) {
+    list = Response.json({ sites });
+    assert.deepEqual(await query(), { state: "removed", sites });
+  }
+  list = Response.json({ sites: [site] });
+  assert.deepEqual(await query(), { state: "missing", sites: [site] });
+  for (const changed of [{ name: "Другая площадка" }, { zone: "UTC" }, { courts: 3 }]) {
+    list = Response.json({ sites: [{ ...site, ...changed }] });
+    await assert.rejects(query(), /Inconsistent directory/);
+  }
+  list = Response.json({}, { status: 503 });
+  await assert.rejects(query(), /unavailable/);
+  list = Response.json({}, { status: 404 });
+  assert.deepEqual(await query(), { state: "closed" });
+});
+
+test("D5 drops delayed replies before and during reloading, even when the transport ignored cancellation", async t => {
+  for (const stopAt of [1, 2]) {
+    const stop = new AbortController();
+    let calls = 0;
+    const request = t.mock.method(globalThis, "fetch", async (_url, init) => {
+      if (++calls === stopAt) stop.abort();
+      return Response.json(init.body === "[]" ? { sites: [site] } : { receipt: null });
+    });
+    await assert.rejects(searchReceipt([1, start], "device", site, stop.signal), { name: "AbortError" });
+    assert.equal(calls, stopAt);
+    request.mock.restore();
+  }
 });
 
 test("D5 only accepts a stand court and exact start, or a booking", () => {
@@ -63,12 +112,14 @@ test("D5 mismatches, private fields, rounding and partial receipts fail closed",
 });
 
 test("D2 directory rejects partial and duplicate assignments and scopes times to the selected site", () => {
-  const second = { key: booking, name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 };
+  const second = { key: booking, context: "cc000000-0000-0000-0000-000000000002",
+    name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 };
   assert.deepEqual(readSites({ sites: [site, second] }), [site, second]);
   assert.deepEqual(readSites({ sites: [] }), []);
   for (const data of [null, { sites: [site, site] }, { sites: [site, { ...second, name: site.name }] },
     { sites: [site], extra: true }, { sites: Array(33).fill(site) },
-    ...[{ key: "" }, { courts: 0 }, { courts: 65 }, { zone: "unknown" }, { actor: "admin" }]
+    { sites: [site, { ...second, context: site.context }] }, { sites: [site, { ...second, context: site.key }] },
+    ...[{ key: "" }, { context: "" }, { context: site.key }, { courts: 0 }, { courts: 65 }, { zone: "unknown" }, { actor: "admin" }]
       .map(change => ({ sites: [{ ...site, ...change }] }))]) assert.throws(() => readSites(data));
   assert.equal(validLookup([1, start], second), false);
   assert.equal(validLookup([1, start.replace("+01", "+07")], second), true);

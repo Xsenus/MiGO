@@ -17,10 +17,14 @@ const booking = "41000000-0000-0000-0000-000000000001";
 const start = "2044-01-15T09:05:00.000000+01:00";
 const requests = [];
 const clockReads = [];
+const remapReads = [];
+let remapping = false;
 const fold = "2044-10-30T02:30:00.000000";
 const sites = [
-  { key: "bb000000-0000-0000-0000-000000000001", name: "Берлин", zone: "Europe/Berlin", courts: 1 },
-  { key: "bb000000-0000-0000-0000-000000000002", name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
+  { key: "bb000000-0000-0000-0000-000000000001", context: "cc000000-0000-0000-0000-000000000001",
+    name: "Берлин", zone: "Europe/Berlin", courts: 2 },
+  { key: "bb000000-0000-0000-0000-000000000002", context: "cc000000-0000-0000-0000-000000000002",
+    name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
 ];
 const api = createServer((req, res) => {
   if (req.method !== "POST" || req.headers["x-club-key"] !== key || req.headers.cookie)
@@ -55,6 +59,17 @@ const api = createServer((req, res) => {
       }
       return reply({ sites });
     }
+    if (remapping) {
+      remapReads.push([req.headers["x-migo-site"], JSON.parse(body)]);
+      if (remapReads.length === 1 || remapReads.length === 3) {
+        sites[0] = { ...sites[0], key: remapReads.length === 1 ? nextKey : lastKey };
+        return reply({ receipt: null });
+      }
+      return reply({ receipt: {
+        booking, start: fold + "+01:00", end: fold.replace("02:30:", "02:45:") + "+01:00",
+        court: 2, withCoach: true, zone: "Europe/Berlin", currency: "XXX", minorUnits: "1100",
+      } });
+    }
     if (req.headers["x-migo-site"] !== sites[requests.length < 12 ? 0 : 1].key)
       return res.writeHead(400).end();
     const query = JSON.parse(body);
@@ -75,6 +90,54 @@ const api = createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ receipt }));
   });
 });
+
+const nextKey = "bb000000-0000-0000-0000-000000000003";
+const lastKey = "bb000000-0000-0000-0000-000000000004";
+
+async function remap(page, day, court, number) {
+  const original = sites[0].key;
+  const time = page.locator("input[name=time]");
+  const second = page.getByRole("radio", { name: "Второе 02:30 (UTC+01:00)" });
+  const changed = page.getByRole("heading", { name: /Список кортов изменился/ });
+  const current = page.getByText("Берлин · сейчас корт №2 · с тренером");
+  remapping = true;
+  await day.fill("2044-10-30");
+  await time.fill("02:30");
+  await second.press("Space");
+  await press(page, "Найти квитанцию");
+  await focused(changed);
+  assert.equal(await court.inputValue(), "");
+  assert.equal(await day.inputValue(), "2044-10-30");
+  assert.equal(await time.inputValue(), "02:30");
+  assert.equal(await second.isChecked(), true);
+  assert.deepEqual(remapReads, [[original, [1, fold + "+01:00"]]]);
+  await page.keyboard.press("Tab");
+  await focused(button(page, "Выбрать корт"));
+  await page.keyboard.press("Enter");
+  await focused(court);
+  await court.selectOption("2");
+  await press(page, "Найти квитанцию");
+  await current.waitFor();
+  await press(page, "По номеру");
+  await number.fill(booking);
+  await number.press("Enter");
+  await focused(changed);
+  assert.equal(await page.locator("dd").count(), 0);
+  assert.equal(await number.inputValue(), booking);
+  assert.equal(remapReads.length, 3);
+  await page.keyboard.press("Tab");
+  await focused(button(page, "Повторить поиск по номеру"));
+  await page.keyboard.press("Enter");
+  await current.waitFor();
+  assert.deepEqual(remapReads.slice(1), [
+    [nextKey, [2, fold + "+01:00"]], [nextKey, [booking]], [lastKey, [booking]],
+  ]);
+  remapping = false;
+  await number.fill("");
+  await press(page, "По времени");
+  await focused(court);
+  await court.selectOption("1");
+}
 
 async function localTime(page, day) {
   const time = page.locator("input[name=time]");
@@ -156,6 +219,7 @@ async function keyboard({ home, url }) {
     await select.selectOption(sites[0].key);
     assert.equal(await court.inputValue(), "");
     await page.getByLabel("Корт · Берлин").selectOption("1");
+    await remap(page, day, court, number);
     await localTime(page, day);
     await day.fill("2044-01-15");
     await page.locator("input[name=time]").fill("09:05");
@@ -181,7 +245,7 @@ async function keyboard({ home, url }) {
     await page.keyboard.press("Enter");
     await focused(page.getByRole("heading", { name: "Квитанция при оформлении" }));
     await page.getByText("1100 уч. ед.").waitFor();
-    await page.getByText("Берлин · Корт 1 · с тренером").waitFor();
+    await page.getByText("Берлин · сейчас корт №1 · с тренером").waitFor();
     assert.deepEqual(requests.slice(10), Array(2).fill(JSON.stringify([booking])));
     await select.focus();
     await select.selectOption(sites[1].key);
@@ -248,7 +312,7 @@ async function keyboard({ home, url }) {
 await new Promise((ok, fail) => api.once("error", fail).listen(0, "127.0.0.1", ok));
 try {
   await withReceiptStand(api.address().port, key, keyboard);
-  console.log("D5 keyboard passed", name, "gap, both repeated hours, staff login, 10 refinements, retry, switch, cancellation and logout");
+  console.log("D5 keyboard passed", name, "remap, gap, both repeated hours, staff login, 10 refinements, retry, switch, cancellation and logout");
 } catch (error) {
   // The programmatic Next host can intercept an uncaught top-level rejection.
   // Keep the failure visible to the caller without logging the page or bindings.

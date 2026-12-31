@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { exactStart, localStart, searchReceipt, validLookup, type Receipt, type Site } from "../../../lib/receipt-history";
 import styles from "./receipt.module.css";
 
-type Result = Exclude<Awaited<ReturnType<typeof searchReceipt>>, { state: "closed" }> |
+type Result = Exclude<Awaited<ReturnType<typeof searchReceipt>>, { state: "closed" | "removed" }> |
   { state: "idle" | "editing" | "loading" | "cancelled" | "error" | "invalid" };
 
 function local(value: string) {
@@ -18,7 +18,7 @@ function Summary({ receipt: r, venue }: { receipt: Receipt; venue: string }) {
     <>
       <dl className={"shell-facts " + styles.facts}>
         <div className={styles.number}><dt>Номер брони</dt><dd>{r.booking}</dd></div>
-        <div><dt>Занятие</dt><dd>{venue} · Корт {r.court} · {r.withCoach ? "с тренером" : "без тренера"}</dd></div>
+        <div><dt>Занятие</dt><dd>{venue} · сейчас корт №{r.court} · {r.withCoach ? "с тренером" : "без тренера"}</dd></div>
         <div><dt>Сумма при оформлении</dt><dd>{r.minorUnits} уч. ед.</dd></div>
         <div><dt>Начало</dt><dd>{local(r.start)}</dd></div>
         <div><dt>Окончание</dt><dd>{local(r.end)}</dd></div>
@@ -76,7 +76,9 @@ function VenueTime({ clock, day, time, required, invalid }: {
   </>;
 }
 
-export function ReceiptSearch({ view, site, onClose }: { view: string; site: Site; onClose: () => void }) {
+export function ReceiptSearch({ view, site, onClose, onRefresh }: {
+  view: string; site: Site; onClose: () => void; onRefresh: (sites: Site[]) => void;
+}) {
   const clock = useVenueTime(site.zone);
   const [byTime, setByTime] = useState(true);
   const [result, setResult] = useState<Result>({ state: "idle" });
@@ -90,7 +92,8 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
   const retry = useRef<HTMLButtonElement>(null);
   const busy = result.state === "loading";
 
-  useEffect(() => {
+  // Invalidate pending callbacks at unmount, before a new venue can accept input.
+  useLayoutEffect(() => {
     const hide = () => {
       active.current?.abort();
       active.current = null;
@@ -152,8 +155,9 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
     try {
       const current = await searchReceipt(lookup, view, site, controller.signal);
       if (active.current !== controller) return;
-      if (current.state === "closed") onClose();
-      else setResult(current);
+      if (current.state === "closed") return onClose();
+      if ("sites" in current) onRefresh(current.sites);
+      if (current.state !== "removed") setResult(current);
     } catch {
       if (active.current === controller) setResult({ state: "error" });
     } finally {
@@ -178,7 +182,7 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
         <div className={styles.fields} hidden={!byTime}>
           <div className={styles.grid}>
             <label className={styles.fullRow}>Корт · {site.name}
-              <select ref={court} name="court" required={byTime} defaultValue="">
+              <select key={site.key} ref={court} name="court" required={byTime} defaultValue="">
                 <option value="" disabled>Выберите корт</option>
                 {courts.map(number => <option value={number} key={number}>Корт {number}</option>)}
               </select>
@@ -191,25 +195,27 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
             aria-describedby={result.state === "invalid" && !byTime ? "hint feedback" : "hint"} required={!byTime} /></label>
           <p id="hint">Скопируйте номер из календаря целиком, вместе с дефисами.</p>
         </div>
-        {!busy && result.state !== "error" &&
+        {!busy && result.state !== "error" && result.state !== "courts" &&
           <button className={"shell-action " + styles.submit} type="submit" aria-disabled={byTime && clock.blocked}>
             Найти квитанцию
           </button>}
       </fieldset>
       <SearchFeedback result={result} venue={site.name} byTime={byTime} feedback={feedback} retry={retry}
-        cancel={cancel} refine={() => switchMode(false)} />
+        cancel={cancel} refine={() => switchMode(false)} chooseCourt={() => switchMode(true)} />
     </form>
   );
 }
 
-function SearchFeedback({ result, venue, byTime, feedback, retry, cancel, refine }: {
+function SearchFeedback({ result, venue, byTime, feedback, retry, cancel, refine, chooseCourt }: {
   venue: string;
   result: Result; byTime: boolean; feedback: Ref<HTMLHeadingElement>; retry: Ref<HTMLButtonElement>;
-  cancel: () => void; refine: () => void;
+  cancel: () => void; refine: () => void; chooseCourt: () => void;
 }) {
   const message = {
     idle: "", editing: "", loading: "Ищем квитанцию…", cancelled: "Поиск остановлен. Данные сохранены в форме.",
     error: "Не удалось получить ответ. Проверьте соединение и повторите поиск.",
+    courts: byTime ? "Список кортов изменился. Выберите корт заново." :
+      "Список кортов изменился. Повторите поиск по номеру брони.",
     invalid: byTime ? "Проверьте дату и время. Введите часы и минуты, например 09:05." :
       "Проверьте номер. Скопируйте все 36 знаков вместе с дефисами.",
     missing: "Не удалось однозначно определить бронь.", found: "Квитанция при оформлении",
@@ -222,6 +228,9 @@ function SearchFeedback({ result, venue, byTime, feedback, retry, cancel, refine
       {result.state === "error" && <button ref={retry} aria-describedby="feedback" type="submit"
         className={"shell-action " + styles.submit}>Повторить поиск</button>}
       {result.state === "found" && <Summary receipt={result.receipt} venue={venue} />}
+      {result.state === "courts" && (byTime ?
+        <button type="button" className="shell-action" onClick={chooseCourt}>Выбрать корт</button> :
+        <button type="submit" className="shell-action">Повторить поиск по номеру</button>)}
       {result.state === "missing" && <>
         <p>Проверьте исходные данные перед новой записью.</p>
         {byTime && <button type="button" className="shell-action" onClick={refine}>Уточнить по номеру</button>}

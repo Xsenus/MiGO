@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { withReceiptStand } from "./receipt-host.mjs";
 
-async function run({ api, key, codes, booking, keys }) {
+async function run({ api, key, codes, booking, keys, contexts }) {
   await withReceiptStand(api, key, async ({ origin, home, url, cookieName }) => {
     const devices = [];
-    const hidden = () => [key, ...codes, booking, ...keys, ...devices.flatMap(d => [d.cookie.split("=")[1], d.view])];
+    const hidden = () => [key, ...codes, booking, ...keys, ...contexts, ...devices.flatMap(d => [d.cookie.split("=")[1], d.view])];
     const request = async (target, payload, headers, status) => {
       const result = await fetch(target, {
         method: "POST", redirect: "error", body: JSON.stringify(payload),
@@ -30,7 +30,7 @@ async function run({ api, key, codes, booking, keys }) {
       assert.equal(account.signedIn, true);
       assert.equal(account.actor, "admin");
       assert.match(account.view, /^[a-f0-9]{32}$/);
-      for (const privateValue of [key, ...codes, cookie.split("=")[1], ...keys])
+      for (const privateValue of [key, ...codes, cookie.split("=")[1], ...keys, ...contexts])
         assert.ok(!JSON.stringify(account).includes(privateValue));
       assert.ok(devices.every(d => d.cookie !== cookie && d.view !== account.view));
       devices.push({ cookie, view: account.view });
@@ -64,11 +64,11 @@ async function run({ api, key, codes, booking, keys }) {
       for (const value of [...hidden(), "Берлин", "Новосибирск", "Запад"]) assert.ok(!html.includes(value));
     }
     const a = { sites: [
-      { key: keys[0], name: "Берлин", zone: "Europe/Berlin", courts: 1 },
-      { key: keys[1], name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
+      { key: keys[0], context: contexts[0], name: "Берлин", zone: "Europe/Berlin", courts: 1 },
+      { key: keys[1], context: contexts[1], name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
     ] };
     assert.deepEqual(await directory(0), a);
-    assert.deepEqual(await directory(1), { sites: [{ key: keys[2], name: "Запад", zone: "UTC", courts: 1 }] });
+    assert.deepEqual(await directory(1), { sites: [{ key: keys[2], context: contexts[2], name: "Запад", zone: "UTC", courts: 1 }] });
     await request(url + "/read", [], { ...auth(0), cookie: devices[1].cookie }, 404);
     await request(url + "/read", [], { cookie: devices[0].cookie }, 404);
     await request(url + "/read", [], {}, 404);
@@ -80,6 +80,7 @@ async function run({ api, key, codes, booking, keys }) {
     const time = [1, start];
     const found = await read(0, time);
     assert.deepEqual(found, expected);
+    assert.deepEqual(await read(0, time, 200, { "x-migo-site": contexts[0] }), { receipt: null });
     assert.deepEqual(await read(0, [found.receipt.booking]), expected);
     assert.deepEqual(await read(0, [1, start.replace("+01", "+02")]), { receipt: null });
     await read(0, [2, start], 400);

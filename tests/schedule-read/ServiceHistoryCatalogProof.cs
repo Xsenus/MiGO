@@ -14,7 +14,7 @@ internal static class ServiceHistoryCatalogProof
         return ServiceHistoryCatalog.Load(history, source);
     }
 
-    internal sealed record Snapshot(Guid[] Keys, string Evidence, ServiceHistoryDirectory.Site[] Sites,
+    internal sealed record Snapshot(Guid[] Keys, Guid[] Contexts, string Evidence, ServiceHistoryDirectory.Site[] Sites,
         ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber);
 
     // The source and restored processes independently read the server configuration and the
@@ -32,7 +32,9 @@ internal static class ServiceHistoryCatalogProof
             await directory.ListAsync(a with { RegisteredPublicId = b.RegisteredPublicId }, ct) is not { Length: 0 })
             throw new ProofFailure("Incorrect D2 history directory.");
         var keys = new[] { own[0].Key, own[1].Key, other[0].Key };
-        if (keys.Contains(Guid.Empty) || keys.Distinct().Count() != 3)
+        var contexts = own.Concat(other).Select(site => site.Context).ToArray();
+        var handles = keys.Concat(contexts).ToArray();
+        if (handles.Contains(Guid.Empty) || handles.Distinct().Count() != 6)
             throw new ProofFailure("Shared venue selection across assignments.");
 
         var local = JsonSerializer.SerializeToElement(new object[] { 1, "2044-01-15T09:05:00.000000+01:00" });
@@ -42,6 +44,7 @@ internal static class ServiceHistoryCatalogProof
             throw new ProofFailure("Directory did not identify the original court and price.");
         var number = JsonSerializer.SerializeToElement(new[] { receipt.Booking });
         if (await directory.FindAsync(a, keys[0], number, ct) != byTime ||
+            await directory.FindAsync(a, own[0].Context, number, ct) is not { Receipt: null } ||
             await directory.FindAsync(a, keys[1], number, ct) is not { Receipt: null } ||
             await directory.FindAsync(b, keys[0], number, ct) is not { Receipt: null } ||
             await directory.FindAsync(b, keys[2], number, ct) is not { Receipt: null } ||
@@ -49,7 +52,7 @@ internal static class ServiceHistoryCatalogProof
             throw new ProofFailure("History directory crossed a venue, club or session boundary.");
 
         var payload = JsonSerializer.SerializeToUtf8Bytes(new { Format = "D5/directory/v1", own, other, receipt });
-        return new(keys, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)),
+        return new(keys, contexts, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)),
             own, byTime, local, number);
     }
 

@@ -29,7 +29,10 @@ internal static class ServiceHistoryWebProof
         try
         {
             var api = StandReceiptHost.ReceiptProofAddress(app).Port;
-            await RunWebAsync(JsonSerializer.Serialize(new { api, key, codes, booking, keys = snapshot.Keys }), ct);
+            await RunWebAsync(JsonSerializer.Serialize(new
+            {
+                api, key, codes, booking, keys = snapshot.Keys, contexts = snapshot.Contexts
+            }), ct);
             Console.WriteLine(snapshot.Evidence);
         }
         finally

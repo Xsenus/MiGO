@@ -24,7 +24,7 @@ internal interface IServiceHistoryAccess : IServiceBookingHistory
 
 internal sealed class ServiceHistoryDirectory
 {
-    internal sealed record Site(Guid Key, string Name, string Zone, int Courts);
+    internal sealed record Site(Guid Key, Guid Context, string Name, string Zone, int Courts);
     private readonly IServiceHistoryAccess history;
     private readonly Dictionary<Guid, HistoryVenue[]> venues;
 
@@ -57,6 +57,19 @@ internal sealed class ServiceHistoryDirectory
         return new Guid(SHA256.HashData(selection).AsSpan(0, 16), bigEndian: true);
     }
 
+    // Let a form retain the same venue clock across a new court list. Context is only
+    // for comparison within an authorized list, never a selector for a receipt.
+    private static Guid FormContext(VerifiedVenueCalendarContext actor, HistoryVenue venue)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Format = "migo.history.form.v1",
+            Assignment = CalendarPartition.For(venue.Assignment(actor.Session.Scope)),
+            venue.Name, venue.Zone
+        });
+        return new Guid(SHA256.HashData(data).AsSpan(0, 16), bigEndian: true);
+    }
+
     // Empty = no eligible sites. A failed or inconsistent directory cannot be displayed as complete.
     internal async ValueTask<Site[]?> ListAsync(VerifiedVenueCalendarContext actor, CancellationToken ct)
     {
@@ -67,7 +80,7 @@ internal sealed class ServiceHistoryDirectory
         ct.ThrowIfCancellationRequested();
         if (ids is null || ids.Distinct().Count() != ids.Length) return null;
         var result = sites.Where(site => ids.Contains(site.Venue))
-            .Select(site => new Site(Key(actor, site), site.Name, site.Zone, site.Courts.Length)).ToArray();
+            .Select(site => new Site(Key(actor, site), FormContext(actor, site), site.Name, site.Zone, site.Courts.Length)).ToArray();
         return result.Length == ids.Length ? result : null;
     }
 

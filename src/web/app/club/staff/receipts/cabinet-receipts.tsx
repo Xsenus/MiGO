@@ -32,12 +32,14 @@ function DirectoryPage({ view }: { view: string }) {
     <main aria-labelledby="title">
       <CabinetLink>В кабинет</CabinetLink>
       <h1 id="title" ref={title} tabIndex={-1}>Мои квитанции</h1>
-      <DirectoryContent sites={sites} view={view} />
+      <DirectoryContent sites={sites} view={view} onRefresh={setSites} />
     </main>
   );
 }
 
-function DirectoryContent({ sites, view }: { sites: Directory; view: string }) {
+function DirectoryContent({ sites, view, onRefresh }: {
+  sites: Directory; view: string; onRefresh: (sites: Site[]) => void;
+}) {
   const problem = useRef<HTMLHeadingElement>(null);
   useEffect(() => { problem.current?.focus(); }, [sites]);
 
@@ -59,6 +61,6 @@ function DirectoryContent({ sites, view }: { sites: Directory; view: string }) {
   );
   return <>
     <p>Найдите свою бронь по номеру или по исходному времени до переноса.</p>
-    <HistoryDesk sites={sites} view={view} />
+    <HistoryDesk sites={sites} view={view} onRefresh={onRefresh} />
   </>;
 }
