@@ -56,7 +56,8 @@ def exercise(api, post, login):
     api.post("player", command("book", **fields), statuses=(400,))
     api.post("player", command("book", coachId=5, **choice(calendar, next_day, "11:00", 1, True)), statuses=(409,))
     api.post("player", command("book", coachId=3, **fields), statuses=(409,))
-    first = command("book", coachId=5, customer="player", **fields)
+    first = command("book", coachId=5, customer="player", expectedCourtPrice=slot(calendar, day, "11:00", 1)["price"],
+                    **fields)
     body = dict(actor="admin", run=api.run, command=first)
     receipt = post("", body, admin)["result"]
     api.post("player", command("book", coachId=5, **dict(fields, court=2)), statuses=(409,))
@@ -537,7 +538,12 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         require(team[6]["name"] == roster[6]["name"], "Different namesake fixture")
         access.extend([peers[0], peers[6]])
         api.read("player")
-        verify_game(api, post, login(2), named, other=True)
+        admin = login(2)
+        verify_game(api, post, admin, named, other=True)
+        by_number = dict(run=api.run, number=lesson["number"])
+        require(post("/staff/receipt", by_number, admin) == dict(run=api.run, receipt=None),
+                "Another installation inherited a namesake administrator's receipt")
+        print("D2 original receipt: second installation with the same staff number saw no lesson.")
         require_codes(api, post, owner)
         customer_login(api, post, "player")
         initial = post("/tariffs", dict(actor="owner", action="read", run=api.run), owner)
@@ -619,6 +625,22 @@ def check_state(run, options, clean, repo):
             post("/staff", dict(action="current"), previous, 403)
             login(5, 403)
             owner, admin, peer = login(0), login(2), login(3)
+            # Recover a coached lesson without replay or the pre-restart tab, before any command.
+            where = {k: first[k] for k in ("date", "start", "court")}
+            court_price = first["expectedCourtPrice"]
+            price = dict(currency="RUB", court=court_price, coach=first["price"] - court_price, total=first["price"])
+            expected = dict(id=receipt["id"], number=receipt["number"], currentVersion=1,
+                            kind="book", price=price, **where)
+            for fields in (dict(number=receipt["number"]), where):
+                query = dict(run=api.run, **fields)
+                require(post("/staff/receipt", query, admin) == dict(run=api.run, receipt=expected),
+                        "Restart lost the original court and coach breakdown")
+                require(post("/staff/receipt", query, peer) == dict(run=api.run, receipt=None),
+                        "A peer recovered a saved receipt after restart")
+            post("/staff/receipt", query, previous, 403)
+            require(post("/staff/receipt", dict(run=api.run, number=paid_tariff.receipt["number"]), admin)
+                    == dict(run=api.run, receipt=None), "Administrator inherited the player's own purchase")
+            print("D2 original receipt: restart, court and coach split, stale session, player and peer isolated.")
             rule, record, audit, journal = accrual
             post("/coach-pay", audit, admin, 403)
             for operation in (rule, record):
