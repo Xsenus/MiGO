@@ -355,6 +355,7 @@ class PriceSelectionEvidenceTest(TestCase):
     preview = (
         "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
         " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
+        " Ordinary receipt unchanged across refusal, unpriced denied by time and ID."
     )
     transfer = "D5 tariff transfer: YWJj"
     comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
@@ -555,6 +556,8 @@ class PriceSelectionEvidenceTest(TestCase):
                      (self.preview.replace("1500", "1800"),), (self.preview.replace("denied", "accepted"),),
                      (self.preview.split(" Without tab:")[0],), (self.preview.replace("and ID", "only"),),
                      (self.preview.replace("unpriced denied", "unpriced accepted"),),
+                     (self.preview.split(" Ordinary receipt")[0],),
+                     (self.preview.replace("unchanged across refusal", "changed after refusal"),),
                      (self.preview, "D5 staff draft: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, preview=case)

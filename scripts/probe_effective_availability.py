@@ -58,6 +58,7 @@ BATCH_RATE_RESULT = "D5 batch rates: two windows in revision 3, 1400 across five
 STAFF_DRAFT_RESULT = (
     "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
     " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
+    " Ordinary receipt unchanged across refusal, unpriced denied by time and ID."
 )
 TARIFF_COMPARISON = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
 REPLICA_RESULT = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
