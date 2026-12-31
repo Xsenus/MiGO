@@ -70,6 +70,8 @@ internal static class HistoryStaffHost
             var ticket = await sessions.CurrentAsync(ClubStaff.Token(http, ClubStaff.Header),
                 ClubStaff.Token(http, ClubStaff.Page), token);
             var actor = ticket.Staff.Actor;
+            var tenant = actor.Session.Scope.TenantId;
+            var revision = directory.Revision(tenant);
             using var body = await JsonDocument.ParseAsync(http.Request.Body, new JsonDocumentOptions { MaxDepth = 2 }, token);
             var headers = http.Request.Headers;
             if (!headers.ContainsKey("X-MiGO-Site") && body.RootElement.ValueKind == JsonValueKind.Array &&
@@ -77,14 +79,18 @@ internal static class HistoryStaffHost
             {
                 var sites = await directory.ListAsync(actor, token);
                 await sessions.RequireOpenAsync(ticket, token);
-                return sites is null ? Results.StatusCode(503) : Results.Json(new { sites });
+                return sites is null || directory.Revision(tenant) != revision
+                    ? Results.StatusCode(503) : Results.Json(new { sites });
             }
             var value = headers["X-MiGO-Site"].ToString();
             if (!Guid.TryParseExact(value, "D", out var selection) || selection == Guid.Empty || selection.ToString("D") != value)
                 return Results.BadRequest();
             var result = await directory.FindAsync(actor, selection, body.RootElement, token);
             await sessions.RequireOpenAsync(ticket, token);
-            return result is null ? Results.BadRequest() : Results.Json(result);
+            if (result is null) return Results.BadRequest();
+            // The final D2 verification is asynchronous. A live reorder can also finish
+            // during that wait, even if the original receipt was read successfully.
+            return Results.Json(directory.Revision(tenant) == revision ? result : new ServiceHistoryRead.Reply(null));
         });
     }
 }

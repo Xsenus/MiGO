@@ -106,18 +106,21 @@ internal sealed class ServiceHistoryDirectory
         if (ids is null || ids.Distinct().Count() != ids.Length) return null;
         var result = sites.Where(site => ids.Contains(site.Venue))
             .Select(site => new Site(Key(actor, site), FormContext(actor, site), site.Name, site.Zone, site.Courts.Length)).ToArray();
-        return result.Length == ids.Length ? result : null;
+        return result.Length == ids.Length && Revision(actor.Session.Scope.TenantId) == edition.Revision
+            ? result : null;
     }
 
-    internal ValueTask<ServiceHistoryRead.Reply?> FindAsync(VerifiedVenueCalendarContext actor,
+    internal async ValueTask<ServiceHistoryRead.Reply?> FindAsync(VerifiedVenueCalendarContext actor,
         Guid key, JsonElement body, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (!PostgresVenueAuthority.ValidContext(actor) || key == Guid.Empty ||
             !clubs.TryGetValue(actor.Session.Scope.TenantId, out var edition) ||
             edition.Sites.SingleOrDefault(v => Key(actor, v) == key) is not { } site)
-            return ValueTask.FromResult<ServiceHistoryRead.Reply?>(new(null));
+            return new(null);
         // A public key selects a candidate only. No cached authorization from the list.
-        return new ServiceHistoryRead(history, site).FindAsync(actor, body, ct);
+        var result = await new ServiceHistoryRead(history, site).FindAsync(actor, body, ct);
+        ct.ThrowIfCancellationRequested();
+        return result is null || Revision(site.Tenant) == edition.Revision ? result : new(null);
     }
 }
