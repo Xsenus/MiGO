@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import selectors
 import socket
 import subprocess
 import sys
@@ -173,6 +174,27 @@ def web_server(base, mode, settings, key, api_port, web_port, url):
         # Keep one deadline and the same early exit for a cold Next.js process on Windows.
         wait_ready(web, url, timeout=30 if os.name == "nt" else 10)
         yield web
+
+
+def stop_database(control, base, *, observe_exit=None):
+    """Keep the saved fixture locked until its postmaster has finished logging."""
+    with contextlib.ExitStack() as stack:
+        watcher = None
+        try:
+            if observe_exit is not None:
+                # PG18 UnlinkLockFiles removes postmaster.pid before writing its
+                # last log line. pg_ctl -w can return during that interval.
+                with (observe_exit / "postmaster.pid").open("rb") as source:
+                    pid = int(source.readline(32))
+                descriptor = os.pidfd_open(pid)
+                stack.callback(os.close, descriptor)
+                watcher = stack.enter_context(selectors.DefaultSelector())
+                watcher.register(descriptor, selectors.EVENT_READ)
+        finally:
+            # Observation failure must never skip normal shutdown.
+            subprocess.run([*control, "-m", "fast", "stop"], env=base, check=True)
+        if watcher is not None and not watcher.select(timeout=10):
+            raise TimeoutError("LocalClub postmaster did not exit after pg_ctl stop")
 
 
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
@@ -371,7 +393,9 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
                     time.sleep(0.5)
                 raise RuntimeError("A local service stopped")
     finally:
-        subprocess.run([*control, "-m", "fast", "stop"], env=base, check=True)
+        # Linux verification takes a byte-for-byte snapshot immediately on return.
+        observe = sys.platform == "linux" and state is not None and verify is not None
+        stop_database(control, base, observe_exit=db if observe else None)
 
 
 def clean_environment():
