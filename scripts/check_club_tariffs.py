@@ -194,4 +194,29 @@ def check_tariffs(port, key, *, cutover=False):
             "Price replacement lost quote or affected payment")
     send(write(9,"policy",policy=dict(adminEdit=False,sameDay=True)))
     send(replace,(403,))
+    morning = dict(band, court=3, start=9, end=12, price=80000)
+    lunch = dict(morning, start=12, end=14, price=110000)
+    group = write(10, bands=[morning, lunch])
+    send(dict(group, actor="admin"), (403,))
+    send(dict(read, bands=group["bands"]), (400,))
+    send(dict(group, band=morning), (400,))
+    require(send(dict(group, bands=[morning, dict(lunch, start=11)]), (409,))["error"] == "overlap",
+            "Overlapping group accepted")
+    competitor = write(10, bands=[dict(morning, price=90000), dict(lunch, price=140000)])
+    answers = race([group, competitor])
+    require(sum(a.get("saved") == 11 for a in answers) == sum(a.get("error") == "stale" for a in answers) == 1,
+            "Expected one complete tariff revision")
+    winner = group if answers[0].get("saved") else competitor
+    result = send(winner)
+    additions = result["history"][0]["added"]
+    require(result["revision"] == result["saved"] == 11 and [r["band"] for r in additions] == winner["bands"]
+            and result["rules"][-2:] == additions and result["history"][0]["id"] == additions[0]["id"]
+            and not any(h.get("added") for h in result["history"][1:]), "Mixed tariff revision or duplicate")
+    send(dict(winner, bands=[winner["bands"][0], dict(lunch, price=77000)]), (400,))
+    final = send(write(11, "stop", id=additions[1]["id"]))
+    again = send(winner)
+    require(again["saved"] == 11 and again["revision"] == 12 and again["history"] == final["history"]
+            and again["history"][1] == result["history"][0] and additions[0] in again["rules"]
+            and additions[1] not in again["rules"], "Replay rewrote a grouped tariff or restored a stopped rate")
+    print("D2 tariff groups: one winner, exact replay, one independent stop and unchanged history.")
     print("Tariffs: grant and revoke, replay, revision race, calendar, queue, price snapshot, payment and move OK.")

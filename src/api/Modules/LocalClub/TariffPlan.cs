@@ -69,7 +69,12 @@ internal sealed record TariffPolicy([property: JsonRequired] bool AdminEdit,[pro
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record TariffRequest(string Actor, string Action, Guid? Run, int? Revision, Guid? Key,
-    TariffPolicy? Policy, RateBand? Band, Guid? Id);
+    TariffPolicy? Policy, RateBand? Band, Guid? Id)
+{
+    // Keep the serialized bytes of existing request fingerprints unchanged.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public RateBand[]? Bands { get; init; }
+}
 
 internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
 {
@@ -79,6 +84,8 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     {
         if (!CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
         if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
+        if (cmd.Bands is not null && (cmd.Action!="add" || cmd.Band is not null))
+            throw new ClubFailure("invalid");
         var first = Policy.SameDay ? today : today.AddDays(1);
         var rules = Sheet.Rules.Where(r=>r.Band.AppliesBetween(today,r.Band.Through)).ToList();
         var policy = Policy;
@@ -87,11 +94,22 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
             case { Action:"policy", Policy: not null, Band:null, Id:null }:
                 policy = cmd.Policy;
                 break;
-            case { Action:"add", Band: not null, Policy:null, Id:null }:
-                cmd.Band.Validate(first,today.AddDays(365));
-                if (rules.Any(r=>r.Band.Overlaps(cmd.Band))) throw new ClubFailure("overlap");
-                if (rules.Count>=32) throw new ClubFailure("limit");
-                rules.Add(new(Guid.NewGuid(),cmd.Band));
+            case { Action:"add", Policy:null, Id:null }:
+                // There are twelve hourly slots in the club day. Append in request order
+                // to a private copy so a later conflict discards the entire proposal.
+                RateBand[] additions = cmd.Band is { } one ? [one] :
+                    cmd.Bands is { Length: >=2 and <=12 } group ? group : throw new ClubFailure("invalid");
+                foreach (var band in additions)
+                {
+                    if (band is null) throw new ClubFailure("invalid");
+                    band.Validate(first,today.AddDays(365));
+                    var scope = additions[0];
+                    if (band.From!=scope.From || band.Through!=scope.Through || band.Court!=scope.Court ||
+                        !band.Days.SequenceEqual(scope.Days)) throw new ClubFailure("invalid");
+                    if (rules.Any(r=>r.Band.Overlaps(band))) throw new ClubFailure("overlap");
+                    if (rules.Count>=32) throw new ClubFailure("limit");
+                    rules.Add(new(Guid.NewGuid(),band with { Days = [.. band.Days] }));
+                }
                 break;
             case { Action:"reprice", Id: not null, Policy:null, Band: not null }:
                 var existing = rules.SingleOrDefault(r=>r.Id==cmd.Id);

@@ -55,7 +55,7 @@ internal sealed partial class ClubStore
             }
 
         var next = current.Change(cmd,today);
-        var target = cmd.Action=="add" ? next.Sheet.Rules[^1].Id : cmd.Id;
+        var target = cmd.Action=="add" ? next.Sheet.Rules[^(cmd.Bands?.Length ?? 1)].Id : cmd.Id;
         await using var insert = Query(c,"""
             INSERT INTO club.tariff_log(tenant,venue,revision,actor,request_id,fingerprint,action,rule_id,
                 admin_edit,same_day,rules)
@@ -64,6 +64,16 @@ internal sealed partial class ClubStore
             next.Policy.AdminEdit,next.Policy.SameDay,JsonSerializer.Serialize(next.Sheet.Rules));
         if (await insert.ExecuteNonQueryAsync(ct)!=1) throw new ClubFailure("denied");
         return next.Sheet.Revision;
+    }
+
+    // An add always appends to its own immutable snapshot. The recorded id marks
+    // the first new rule, including for single additions written before groups.
+    private static ClubRate[]? AddedRates(NpgsqlDataReader r)
+    {
+        if (r.IsDBNull(10)) return null;
+        var rules = JsonSerializer.Deserialize<ClubRate[]>(r.GetString(10))!;
+        int first = Array.FindIndex(rules,rule=>rule.Id==r.GetGuid(3));
+        return first>=0 && first<rules.Length-1 ? rules[first..] : null;
     }
 
     private static async Task RequireStaff(NpgsqlConnection c, bool write, CancellationToken ct)
@@ -84,6 +94,7 @@ internal sealed partial class ClubStore
             var site = access.Site;
             var run = access.Run;
             bool write = cmd.Action!="read";
+            if (!write && cmd.Bands is not null) throw new ClubFailure("invalid");
             if ((write || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
@@ -115,7 +126,8 @@ internal sealed partial class ClubStore
                         CASE WHEN h.action='stop' THEN prev.rules ELSE h.rules END) item
                      WHERE item->>'Id'=h.rule_id::text),
                     (SELECT item->'Band' FROM jsonb_array_elements(prev.rules) item
-                     WHERE h.action='reprice' AND item->>'Id'=h.rule_id::text), h.author
+                     WHERE h.action='reprice' AND item->>'Id'=h.rule_id::text), h.author,
+                    CASE WHEN h.action='add' THEN h.rules END
                 FROM club.tariff_log h
                 LEFT JOIN club.tariff_log prev ON h.action IN ('stop','reprice') AND
                     (prev.tenant,prev.venue,prev.revision)=(h.tenant,h.venue,h.revision-1)
@@ -127,7 +139,8 @@ internal sealed partial class ClubStore
                         id=r.IsDBNull(3) ? (Guid?)null : r.GetGuid(3), at=ClubRules.Local(new(r.GetDateTime(4))),
                         adminEdit=r.GetBoolean(5),sameDay=r.GetBoolean(6),
                         band=r.IsDBNull(7) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(7)),
-                        previous=r.IsDBNull(8) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(8)) });
+                        previous=r.IsDBNull(8) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(8)),
+                        added=AddedRates(r) });
             // Recheck the deadline after all reads and possible writes, including receipt replay.
             bool mayEdit=plan.CanEdit(cmd.Actor);
             if (!write && mayEdit)
