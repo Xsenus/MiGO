@@ -153,7 +153,7 @@ export async function inspectStates(page, capture) {
   await check("Запись перенесли");
   await page.keyboard.press("Tab");
   const link = result.getByRole("link", { name: "Открыть текущую запись" });
-  assert.ok(await link.evaluate(node => document.activeElement === node));
+  assert.ok(await link.evaluate(node => document.activeElement === node), "Tab should reach the current booking link");
   await page.keyboard.press("Enter");
   const card = page.getByRole("article").filter({ hasText: number });
   await card.waitFor();
@@ -175,7 +175,7 @@ export async function inspectStates(page, capture) {
       await page.keyboard.press("Tab");
       await page.keyboard.press("Tab");
       await page.keyboard.press("Tab");
-      assert.ok(await field.evaluate(node => document.activeElement === node));
+      assert.ok(await field.evaluate(node => document.activeElement === node), "Expected focus on the reference field");
       await page.keyboard.type(digits);
       await page.keyboard.press("Enter");
       await check("Бронь № MG-" + digits);

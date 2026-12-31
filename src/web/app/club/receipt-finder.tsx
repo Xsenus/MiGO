@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { checkedOriginal, clubFetch, receiptBooking, receiptNumber, staffView } from "./contract";
 import type { Booking, OriginalReceipt, ReceiptQuery } from "./contract";
 import { BookingCost, period, price } from "./club-schedule";
@@ -50,8 +50,17 @@ function Search(props: Props) {
       window.removeEventListener("pagehide", clear);
     };
   }, []);
-  useEffect(() => {
-    if (answer && focusReply.current) result.current?.focus();
+  useLayoutEffect(() => {
+    const node = result.current;
+    if (answer && focusReply.current && node) {
+      // Some browsers reveal only the first line of the focused status. Keep
+      // the outline in view, or start at the title if large text fills the screen.
+      node.focus({ preventScroll: true });
+      const { top, bottom, height } = node.getBoundingClientRect();
+      if (top < 12 || bottom > window.innerHeight - 12) {
+        node.scrollIntoView({ block: height + 24 > window.innerHeight ? "start" : "center", behavior: "instant" });
+      }
+    }
     focusReply.current = false;
   }, [answer]);
 
@@ -177,7 +186,7 @@ function ReceiptCard({ original, bookings, statuses, locked, chosenDay, reveal, 
           <p>Стоимость в расписании · <b>{price(row.price)}</b></p>}
       </div>
       {chosenDay && chosenDay !== row.date && <p>Откроется другой день. Время нужно будет выбрать заново.</p>}
-      {!locked && <a href={"#booking-" + row.id} onClick={() => reveal(row)}>Открыть текущую запись</a>}
+      {!locked && <a tabIndex={0} href={"#booking-" + row.id} onClick={() => reveal(row)}>Открыть текущую запись</a>}
     </> : <>
       <p>Карточка недоступна в загруженном расписании.</p>
       <button type="button" disabled={locked} onClick={refresh}>Обновить расписание</button>
