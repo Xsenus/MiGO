@@ -310,6 +310,14 @@ internal static class EffectiveAvailabilityD5Proof
                     other.Result.Receipt!=existing,"Тот же ключ в B должен создать независимую пару.");
             var baseline=new Counts(3,3,5,5,3);
             Require(await AuditedSnapshotAsync(observe,ct)==baseline,"Неверное число подтверждений/квитанций.");
+            stage = "D5 West priced booking after the legacy same-key pair";
+            var west = await services.ConfirmWestAsync(a, b, ct);
+            baseline = new Counts(4,4,7,7,4);
+            Require(west.Booking != existing.Booking && west.Booking != other.Result.Receipt!.Value.Booking &&
+                    await services.AfternoonAsync(b, false, ct) == AvailabilityDecision.Occupied &&
+                    await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible &&
+                    await AuditedSnapshotAsync(observe, ct) == baseline,
+                "The additional priced booking must affect only the West afternoon.");
             Console.WriteLine("Availability D5: catalog IANA midnight/UTC horizons, Current empty D3 permits one pair; exact buffer adjacency " +
                 "accepted, 1 us coach break and malformed A/B pairs denied before receipt, closed/outside bounds and shared coach A1/A2 isolated.");
 
@@ -400,6 +408,8 @@ internal static class EffectiveAvailabilityD5Proof
                 Require(await ServiceBookingHistoryProof.FindAsync(history, a, b, another, ct) == existing.Booking,
                     "History returned a different booking from the original.");
                 await ServiceBookingHistoryProof.CheckPlansAsync(writer, a, existing.Booking, ct);
+                await ServiceBookingHistoryProof.CheckPlansAsync(writer, b, west.Booking, ct,
+                    ServiceBookingHistoryProof.WestTime);
                 stage = "D5 web history";
                 await ServiceHistoryWebProof.CheckAsync(history, Venue1, existing.Booking, a, b, another, ct);
                 Console.WriteLine("D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices, separate order publisher, cold desk at A4 B1.");
@@ -499,7 +509,7 @@ internal static class EffectiveAvailabilityD5Proof
                 "Нужен существующий held/snapshot/hold allocation без receipt.");
             await RejectNonConfirmedReceiptAsync(writer,siteB,holdId,holdSnapshot,"fixture-d6-held-false-success",ct);
             Require(await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==originalHold
-                    && await AuditedSnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(5,5,8,8,4),
                 "Откат ложной D4 квитанции изменил факты held.");
             stage="D6A hold остаётся busy по часам до release";
             await using (var clock=new NpgsqlCommand("SELECT pg_catalog.clock_timestamp()>=@until",observe))
@@ -512,7 +522,7 @@ internal static class EffectiveAvailabilityD5Proof
                     await Task.Delay(10,ct);
             }
             await DenyAsync(b,reserved,AvailabilityDecision.Occupied);
-            Require(await AuditedSnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),"D5 создал receipt пока D6 hold активен в GiST.");
+            Require(await AuditedSnapshotAsync(observe,ct)==new Counts(5,5,8,8,4),"D5 создал receipt пока D6 hold активен в GiST.");
             await using (var release=await publisher.BeginTransactionAsync(ct))
             {
                 await OwnerGateAsync(publisher,release,siteB.Tenant,ct);
@@ -533,24 +543,24 @@ internal static class EffectiveAvailabilityD5Proof
                 "Нужен точный сохранённый expired snapshot без квитанции.");
             await RejectNonConfirmedReceiptAsync(writer,siteB,holdId,holdSnapshot,"fixture-d6-expired-false-success",ct);
             Require(await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==expiredHold
-                    && await AuditedSnapshotAsync(observe,ct)==new Counts(4,4,6,6,3),
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(5,5,8,8,4),
                 "Откат ложной D4 квитанции изменил факты expired.");
 
             stage="подтверждение после release и exact replay/reconcile";
             var newConfirmed=await confirm.ConfirmObservedAsync(b,reserved,ct);
             Require(newConfirmed is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null}
-                    && await AuditedSnapshotAsync(observe,ct)==new Counts(5,5,7,7,4),
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(6,6,9,9,5),
                 "D5 должен после release ровно один раз записать новое подтверждение и его квитанцию.");
             var sameReplay=await confirm.ConfirmObservedAsync(b,reserved,ct);
             var sameReconcile=await confirm.ReconcileAsync(b,reserved,ct);
             Require(sameReplay.Phase==ConfirmBookingPhase.Replayed && sameReplay.Result.Receipt==newConfirmed.Result.Receipt
                     && sameReconcile.Phase==ConfirmBookingPhase.Reconciled && sameReconcile.Result.Receipt==newConfirmed.Result.Receipt
-                    && await AuditedSnapshotAsync(observe,ct)==new Counts(5,5,7,7,4)
+                    && await AuditedSnapshotAsync(observe,ct)==new Counts(6,6,9,9,5)
                     && await HoldReceiptImageAsync(observe,siteB,holdId,holdSnapshot,ct)==expiredHold,
                 "Exact replay/reconcile не должны менять подтверждённый результат или expired историю.");
             Console.WriteLine("Availability D5: canonical D6A hold is busy before and after TTL until PostgreSQL releases it; " +
                 "authorized D4 raw receipt for exact held/expired snapshot is deferred-FK denied, live Confirm/replay/read-only reconcile succeeds after release.");
-            Console.WriteLine("Availability D5: four confirmations, four exact audit/outbox pairs. " +
+            Console.WriteLine("Availability D5: five confirmations, five exact audit/outbox pairs. " +
                 "Revoked D2 session denied, same-key B and A reconciled under no-write locks, " +
                 "one microsecond change inconclusive, expired policy rolled back all effects.");
             stage="D6C3B2A same-lease availability decision parity";
@@ -616,11 +626,15 @@ internal static class EffectiveAvailabilityD5Proof
         await using var q = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM migo_d4_effect.audit_transition)=@n
                AND (SELECT count(*) FROM migo_d4_effect.outbox_event)=@n
-               AND (SELECT count(*) FROM migo_d5_availability.service_price)=CASE WHEN @n=0 THEN 0 ELSE 1 END
+               AND (SELECT count(*) FROM migo_d5_availability.service_price)=CASE WHEN @n=0 THEN 0 WHEN @n<4 THEN 1 ELSE 2 END
                AND (SELECT count(*) FROM migo_d5_availability.service_price p
                     JOIN migo_d4_confirm.receipt receipt USING (tenant_id,venue_id,principal_id,booking_id,snapshot_id)
                     WHERE p.xmin=receipt.xmin AND p.tenant_id=@a AND receipt.command_key='fixture-d5-confirmed')
                     =CASE WHEN @n=0 THEN 0 ELSE 1 END
+               AND (SELECT count(*) FROM migo_d5_availability.service_price p
+                    JOIN migo_d4_confirm.receipt receipt USING (tenant_id,venue_id,principal_id,booking_id,snapshot_id)
+                    WHERE p.xmin=receipt.xmin AND p.tenant_id=@b AND receipt.command_key='fixture-d5-west')
+                    =CASE WHEN @n<4 THEN 0 ELSE 1 END
                AND count(*)=@n AND count(DISTINCT r.xmin::text)=@n
                AND coalesce(bool_and(r.xmin=a.xmin AND a.xmin=o.xmin AND a.recorded_at=o.recorded_at
                                      AND a.event_kind='booking.confirmed' AND a.event_version=1),true)
@@ -630,6 +644,7 @@ internal static class EffectiveAvailabilityD5Proof
             """, observer);
         q.Parameters.AddWithValue("n",counts.Receipts);
         q.Parameters.AddWithValue("a",A);
+        q.Parameters.AddWithValue("b",B);
         Require(await q.ExecuteScalarAsync(ct) is true,
             "Не совпали подтверждения D5, аудит и события либо они записаны в разных транзакциях.");
         return counts;

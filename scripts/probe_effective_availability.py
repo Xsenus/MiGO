@@ -280,7 +280,7 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("D5 tariff comparison:") for line in lines) == 1
                 and sum(line.startswith("D5 replica:") for line in lines) == 1
                 and sum(line.startswith("D5 publisher:") for line in lines) == 1
-                and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
+                and sum(line.startswith("Availability D5: five confirmations, five exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
@@ -299,16 +299,16 @@ def run(db,dotnet,contract,d4):
 
 
 # The D5 fixture adds 257 synthetic capacity pairs and one expired reservation
-# without receipts, in addition to the four audited confirmations.
+# without receipts, in addition to the five audited confirmations.
 RECOVERY_TABLES = {
     **confirmation.RECOVERY_TABLES,
-    "migo_booking.booking": 262,
-    "migo_booking.booking_snapshot": 262,
-    "migo_booking.snapshot_requirement": 521,
-    "migo_booking.allocation": 521,
-    "migo_d4_confirm.receipt": 4,
-    confirm_effects.AUDIT: 4,
-    confirm_effects.OUTBOX: 4,
+    "migo_booking.booking": 263,
+    "migo_booking.booking_snapshot": 263,
+    "migo_booking.snapshot_requirement": 523,
+    "migo_booking.allocation": 523,
+    "migo_d4_confirm.receipt": 5,
+    confirm_effects.AUDIT: 5,
+    confirm_effects.OUTBOX: 5,
     "migo_catalog.tenant": None,
     "migo_catalog.venue": None,
     "migo_catalog.resource": None,
@@ -317,7 +317,7 @@ RECOVERY_TABLES = {
     "migo_d5_availability.publication": 22,
     "migo_d5_availability.resource_scope": 43,
     "migo_d5_availability.effective_window": 333,
-    PRICE: 1,
+    PRICE: 2,
     HISTORY: 1,
 }
 
@@ -327,28 +327,34 @@ def recovery_snapshot(db):
     return json.loads(bootstrap(db, "D5 snapshot", confirmation.snapshot_sql(RECOVERY_TABLES, graph)))
 
 
-def verify_price_fixture(payload, receipt):
+def verify_price_fixture(payload, receipt, *, west):
     # Independent v1 fixture, not a second pricing engine. Only the offer ID is generated
     # at runtime. The application separately checks it against the original D4 command.
     match = re.search(r'"quote":"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"', payload)
     require(match and match[1] != "00000000-0000-0000-0000-000000000000", "D5: missing original offer.")
     minute = 60 * 10_000_000  # .NET UTC ticks
-    start = 644_720_547_000_000_000  # 2044-01-15 08:05 UTC
+    # 2044-01-15 at 08:05 UTC for Berlin, 14:05 UTC for West.
+    start = 644_720_763_000_000_000 if west else 644_720_547_000_000_000
+    total, offset = (1800, 0) if west else (1100, 3600)
     edge, end = start + 25 * minute, start + 45 * minute
     document = {
         "format": 1, "tenant": receipt["tenant_id"], "subject": receipt["principal_id"], "venue": receipt["venue_id"],
-        "plan": "40000000-0000-0000-0000-000000000024", "tariff": "40000000-0000-0000-0000-000000000025",
+        "plan": "40000000-0000-0000-0000-000000000026" if west else "40000000-0000-0000-0000-000000000024",
+        "tariff": "40000000-0000-0000-0000-000000000025",
         "quote": match[1], "service": {"serviceId": "40000000-0000-0000-0000-000000000021",
                                       "versionId": "40000000-0000-0000-0000-000000000022"},
         "publication": 1,
         "court": {"id": "30000000-0000-0000-0000-000000000001", "before": 300, "after": 600},
         "coach": {"id": "30000000-0000-0000-0000-000000000003", "before": 120, "after": 180},
-        "start": start, "end": end, "zone": "Europe/Berlin", "startOffsetSeconds": 3600, "endOffsetSeconds": 3600,
+        "start": start, "end": end, "zone": "UTC" if west else "Europe/Berlin",
+        "startOffsetSeconds": offset, "endOffsetSeconds": offset,
         "issued": start - 120 * minute, "checked": start - 120 * minute, "expires": start - 60 * minute,
-        "currency": "XXX", "base": 1100, "discount": None, "total": 1100,
-        "rates": [{"from": start, "to": edge, "perHour": 1200}, {"from": edge, "to": end, "perHour": 1800}],
+        "currency": "XXX", "base": total, "discount": None, "total": total,
+        "rates": [{"from": start, "to": end, "perHour": 2400}] if west else [
+            {"from": start, "to": edge, "perHour": 1200}, {"from": edge, "to": end, "perHour": 1800}],
     }
     require(payload == json.dumps(document, separators=(",", ":")), "D5: unexpected original price document.")
+    return match[1]
 
 
 def verify_recovery(data, expected=None):
@@ -370,22 +376,26 @@ def verify_recovery(data, expected=None):
             and {(row.get("tenant_id"), row.get("venue_id"), row["revision"]) for row in publications} == revisions,
             "D5: incomplete publication history.")
     keys = {(uid(1, tenant), uid(2, 1), "fixture-d5-" + name) for tenant, name in (
-        (1, "confirmed"), (1, "pause"), (2, "confirmed"), (2, "hold-companion"))}
+        (1, "confirmed"), (1, "pause"), (2, "confirmed"), (2, "hold-companion"), (2, "west"))}
     require({(row.get("tenant_id"), row.get("venue_id"), row.get("command_key"))
              for row in data["migo_d4_confirm.receipt"]} == keys, "D5: wrong receipt scope or intent.")
     confirm_effects.verify_pairs(data)
-    price, = data[PRICE]
-    original, = [r for r in data["migo_d4_confirm.receipt"]
-                 if r["tenant_id"] == uid(1, 1) and r["command_key"] == "fixture-d5-confirmed"]
-    payload = price.get("payload")
-    require(set(price) == set(PRICE_COLUMNS.split())
-            and all(price[k] == original.get(k) for k in (*confirm_effects.IDENTITY, "principal_id"))
-            and price["principal_id"] == uid(3, 6)
-            and isinstance(payload, str) and 0 < len(payload.encode("utf-8")) <= 65536
-            and price["checksum"] == sha256(("service-price:v1\nfixture-d5-confirmed\n" + payload)
-                                            .encode("utf-8")).hexdigest().upper(),
-            "D5: stored price detached from its receipt or original document.")
-    verify_price_fixture(payload, original)
+    quotes = set()
+    for tenant, key in ((1, "fixture-d5-confirmed"), (2, "fixture-d5-west")):
+        original, = [r for r in data["migo_d4_confirm.receipt"]
+                     if r["tenant_id"] == uid(1, tenant) and r["command_key"] == key]
+        rows = [p for p in data[PRICE] if p.get("tenant_id") == original["tenant_id"]]
+        require(len(rows) == 1, "D5: expected one price per club.")
+        price, = rows
+        payload = price.get("payload")
+        require(set(price) == set(PRICE_COLUMNS.split())
+                and all(price[k] == original.get(k) for k in (*confirm_effects.IDENTITY, "principal_id"))
+                and price["principal_id"] == uid(3, 6)
+                and isinstance(payload, str) and 0 < len(payload.encode("utf-8")) <= 65536
+                and price["checksum"] == sha256((f"service-price:v1\n{key}\n" + payload).encode("utf-8"))
+                .hexdigest().upper(), "D5: stored price detached from its receipt or original document.")
+        quotes.add(verify_price_fixture(payload, original, west=tenant == 2))
+    require(len(quotes) == 2, "D5: expected independent offers for both clubs.")
     if expected is not None:
         require(json.dumps(data, sort_keys=True) == json.dumps(expected, sort_keys=True),
                 "D5: restored or original values changed.")
@@ -476,8 +486,8 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
     else:
         confirmation.restore_closed(source, roles, d2, inspect)
         result = "No application login on the restored PG18."
-    print("Availability recovery D5: 22 editions, 43 resource scopes, 333 windows, 4 receipt/audit/outbox sets. "
-          f"Two revoked sessions and one released allocation preserved. Full v1 price fixture matched. {result} "
+    print("Availability recovery D5: 22 editions, 43 resource scopes, 333 windows, 5 receipt/audit/outbox sets. "
+          f"Two revoked sessions and one released allocation preserved. Both v1 price fixtures matched. {result} "
           "Separate copy and archive removed.", flush=True)
 
 

@@ -374,7 +374,7 @@ class PriceSelectionEvidenceTest(TestCase):
                   tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error="", searches=(booking_history,),
                   web=(web_history,), directory=(DIRECTORY_EVIDENCE,)):
         lines = [
-            "Availability D5: four confirmations, four exact audit/outbox pairs.",
+            "Availability D5: five confirmations, five exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,

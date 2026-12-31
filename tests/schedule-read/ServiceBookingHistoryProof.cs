@@ -11,6 +11,8 @@ internal static class ServiceBookingHistoryProof
     private static readonly Guid Venue = Id(2, 1), Court = Id(3, 1);
     private static readonly DateTimeOffset Start = new(2044, 1, 15, 9, 5, 0, TimeSpan.FromHours(1));
     internal static readonly ServiceHistoryQuery Time = new(Venue, null, Court, Start);
+    internal static readonly ServiceHistoryQuery WestTime = new(Venue, null, Court,
+        new DateTimeOffset(2044, 1, 15, 14, 5, 0, TimeSpan.Zero));
     private static Guid Id(int family, int n) => Guid.Parse($"{family}0000000-0000-0000-0000-{n:D12}");
 
     internal static async Task<Guid> FindAsync(IServiceBookingHistory history, VerifiedVenueCalendarContext a,
@@ -44,7 +46,7 @@ internal static class ServiceBookingHistoryProof
 
     // Only on the disposable source under the same scoped D4 role. Neither plans nor parameters leave the process.
     internal static async Task CheckPlansAsync(NpgsqlDataSource reader, VerifiedVenueCalendarContext actor,
-        Guid booking, CancellationToken ct)
+        Guid booking, CancellationToken ct, ServiceHistoryQuery? time = null)
     {
         var session = actor.Session;
         var scope = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, Venue), session.Scope.AccountId);
@@ -57,7 +59,7 @@ internal static class ServiceBookingHistoryProof
             await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) is not { } authority ||
             !await ConfirmationAccess.BindVenueAsync(c, tx, Venue, ct))
             throw new ProofFailure("No scoped permission for the history plans.");
-        foreach (var query in new[] { Time, new ServiceHistoryQuery(Venue, booking, null, null) })
+        foreach (var query in new[] { time ?? Time, new ServiceHistoryQuery(Venue, booking, null, null) })
         {
             await using var command = PostgresServiceBookingHistory.Candidates(c, tx, scope, query);
             command.CommandText = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, TIMING OFF, FORMAT JSON) " + command.CommandText;

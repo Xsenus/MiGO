@@ -36,6 +36,12 @@ WITH ids AS (
                      '[2044-01-15 09:00:00+00,2044-01-15 09:30:00+00)',0,0 FROM ids
     UNION ALL SELECT b,'fixture-d5-hold-companion','court',court,'[2044-01-15 18:00:00+00,2044-01-15 19:00:00+00)',
                      '[2044-01-15 18:00:00+00,2044-01-15 19:00:00+00)',0,0 FROM ids
+    UNION ALL SELECT b,'fixture-d5-west',kind,resource,occupied,
+                     '[2044-01-15 14:05:00+00,2044-01-15 14:50:00+00)'::tstzrange,pre,post
+    FROM ids CROSS JOIN LATERAL (VALUES
+        ('court',court,'[2044-01-15 14:00:00+00,2044-01-15 15:00:00+00)'::tstzrange,300,600),
+        ('coach',coach,'[2044-01-15 14:03:00+00,2044-01-15 14:53:00+00)'::tstzrange,120,180)
+    ) r(kind,resource,occupied,pre,post)
 )
 SELECT jsonb_build_object('guards',
     NOT EXISTS (SELECT * FROM wanted EXCEPT ALL SELECT * FROM confirmed)

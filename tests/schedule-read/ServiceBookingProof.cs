@@ -144,6 +144,32 @@ internal sealed class ServiceBookingProof
     internal ValueTask<ObservedConfirm> ConfirmAsync(VerifiedVenueCalendarContext context,CancellationToken ct) =>
         booking.ConfirmObservedAsync(context,choice,Key,ct);
 
+    // Keep the morning v2 confirmation with A's key. Only the new afternoon
+    // confirmation in B has its own displayed quote and stored document.
+    internal async Task<ConfirmBookingReceipt> ConfirmWestAsync(VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b, CancellationToken ct)
+    {
+        const string key = "fixture-d5-west";
+        var book = currentOffers.CreateBook(booking, a, b);
+        var selected = await laggingOffers.SelectAsync(book, b, false, ct);
+        var view = selected.View;
+        if (view is not { Zone: "UTC", MinorUnits: 1800 } || view.QuoteId == Offers.DisplayedClaim.QuoteId ||
+            !view.Start.EqualsExact(new DateTimeOffset(2044, 1, 15, 14, 5, 0, TimeSpan.Zero)))
+            throw new ProofFailure("Unexpected afternoon selection for West.");
+        var document = await selected.PrepareAsync(key, ct);
+        var confirmed = await booking.ConfirmSelectionAsync(b, selected.Request, key, book, document, ct);
+        if (confirmed is not { Phase: ConfirmBookingPhase.Committed, Result.Receipt: { } receipt })
+            throw new ProofFailure("West could not confirm its own priced afternoon.");
+        var claim = new QuoteClaim(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
+        var recovered = await recovery.LookupPricedAsync(b, selected.Request, key, claim, ct);
+        if (recovered is not { Status: ConfirmationLookupStatus.Confirmed, Price: { MinorUnits: 1800,
+                Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2400 }] } } || recovered.Receipt != receipt ||
+            recovered.Price.QuoteId != view.QuoteId ||
+            await recovery.LookupPricedAsync(a, selected.Request, key, claim, ct) is not { Receipt: null, Price: null })
+            throw new ProofFailure("West price did not survive its original lookup or crossed clubs.");
+        return receipt;
+    }
+
     internal ServiceReload Reload() => calendar.TryReload(replacement);
 
     internal async Task<(ServicePriceOfferProof.Selection A, ServicePriceOfferProof.Selection B)>
