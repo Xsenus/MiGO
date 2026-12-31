@@ -78,6 +78,8 @@ test("unknown, damaged or oversized entries are retained without submitting anot
   const { open, values } = fixture();
   for (const raw of ["", "null", "x".repeat(2049), "{", JSON.stringify({ ...attempt, extra: 1 }),
     ...[{ key: "bad" }, { actor: "admin" }, { action: "unknown" }, { coachId: {} }, { price: null },
+        { id: {} }, { version: 1 }, { court: 0 }, { price: -1 }, { coachId: 7 }, { expectedCourtPrice: 80000 },
+        { action: "repair" }, { action: "cancel", id: guid(9), version: 1 },
         { action: "move" }, { action: "pay" }].map(patch => JSON.stringify({ command: { ...command, ...patch }, run }))]) {
     assert.equal(open().stage(attempt, false), undefined);
     values.set([...values.keys()][0], raw);

@@ -442,7 +442,7 @@ function CalendarPage() {
                 ) : <p>{notice?.text}</p>}
                 {target && <a tabIndex={0} href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>}
                 {notice?.storage ? <button type="button" disabled={offline} onClick={club.restorePending}>
-                  Проверить сохранённую заявку
+                  {notice.storage === "unavailable" ? "Проверить хранилище" : "Проверить сохранённую заявку"}
                 </button> : notice?.error
                   ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>
                   : !target && <p>Запись недоступна в текущем расписании.</p>}

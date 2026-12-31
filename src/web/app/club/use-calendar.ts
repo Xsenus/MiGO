@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
-import { adminPending } from "./admin-pending";
+import { adminPending, type StorageProblem } from "./admin-pending";
 import type { Actor, Booking, Calendar, Command, Pending, ReceiptPrice, Slot } from "./contract";
 
 export const roles = {
@@ -37,7 +37,7 @@ export type Draft = {
 export const initial: Draft = { coach: false, repair: false, customer: "player" };
 type Notice = {
   text: string;
-  storage?: boolean;
+  storage?: StorageProblem;
   error?: boolean;
   id?: string;
   shifted?: boolean;
@@ -249,19 +249,27 @@ export function useCalendar() {
         next.coachId !== draft.coachId)) ? undefined : current);
   }
 
-  function storageIssue(problem: "unavailable" | "changed" | "damaged", beforeSend = false) {
-    seq.current++;
+  function finishRequest() {
     writing.current = false;
-    session.current = undefined;
     setBusy(false);
+  }
+
+  function invalidateCalendar() {
+    seq.current++;
+    finishRequest();
+    session.current = undefined;
     setMissing(false);
     setCalendar(undefined);
+  }
+
+  function storageIssue(problem: StorageProblem, beforeSend = false) {
+    invalidateCalendar();
     setPending(undefined);
     const text = problem === "damaged"
       ? "Не удалось прочитать сохранённую заявку. Сверьте записи с клубом перед новой отправкой."
       : problem === "changed" ? "Сохранённая заявка изменилась. Проверьте её состояние."
       : "Хранилище вкладки недоступно. Разрешите сохранение данных и повторите проверку.";
-    setNotice({ error: true, storage: true, text: (beforeSend ? "Новый запрос не отправлен. " : "") + text });
+    setNotice({ error: true, storage: problem, text: (beforeSend ? "Новый запрос не отправлен. " : "") + text });
   }
 
   async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false, retry = false) {
@@ -372,21 +380,13 @@ export function useCalendar() {
         setNotice({ text: "Не удалось обновить расписание. Проверьте соединение и повторите запрос.", error: true });
       }
     } finally {
-      if (token === seq.current) {
-        setBusy(false);
-        writing.current = false;
-      }
+      if (token === seq.current) finishRequest();
     }
   }
 
   useAccessChange(kind => {
     if (kind === "access" && actor !== "player" && actor !== "guest") return;
-    seq.current++;
-    writing.current = false;
-    session.current = undefined;
-    setBusy(false);
-    setMissing(false);
-    setCalendar(undefined);
+    invalidateCalendar();
     setNotice({ error: true, text: kind === "directory" ?
       "Состав клуба изменился. Обновите расписание." : "Условия входа изменились. Проверьте профиль и обновите расписание." });
   });

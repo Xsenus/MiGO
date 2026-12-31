@@ -1,9 +1,9 @@
 // Last phase of scripts/check_notice_web.py, after the read-only comparisons.
-// Each browser has a separate profile. Only the final tariff response is dropped after commit.
+// Each browser has a separate profile. Drop a repair and a grouped tariff reply only after commit.
 import assert from "node:assert/strict";
 import { button, exercise, focused, loseReply, press } from "./club.mjs";
 
-await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => {
+await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, day }) => {
   const rates = await signIn(owner, 1440, "Тарифы кортов", "/club/tariffs", "main#rates [data-rates-ready]");
   const calendar = "main#club [data-club-calendar]";
   const desk = await signIn(admin, 768, "Расписание", "/club", calendar);
@@ -96,8 +96,36 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   await press(desk, "Ремонт");
   await hour(desk, "14:00").press("Space");
   await press(desk, check);
+  const gateway = origin + "/club/gateway";
+  const operations = [];
+  let number;
+  await desk.route(gateway, async route => {
+    const body = route.request().postDataJSON();
+    if (body.command || body.lookup) operations.push(body);
+    if (!body.command) return route.continue();
+    if (operations.length === 1 && body.command.action === "repair") {
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+      if (response.status() === 200) number = (await response.json()).result?.number;
+      await response.dispose();
+    }
+    return route.abort();
+  });
   await press(desk.getByRole("dialog"), "Закрыть на ремонт");
-  await focused(status(desk, "Корт закрыт на ремонт"));
+  await focused(status(desk, "Ответ не получен"));
+  assert.ok(number);
+  assert.equal(operations.length, 1);
+  step("administrator signs out with the repair reply missing");
+  await desk.goto(origin + "/club/staff");
+  await press(desk, "Выйти");
+  await desk.getByLabel("Личный код").waitFor();
+  await signInOn(desk, admin, "Расписание", "/club", calendar);
+  step("same administrator receives the original repair receipt by lookup");
+  await focused(status(desk, "Корт закрыт на ремонт · № " + number));
+  const [repairRequest, repairLookup] = operations;
+  assert.equal(operations.length, 2);
+  assert.deepEqual(repairLookup, { actor: "admin", run: repairRequest.run, lookup: repairRequest.command });
+  await desk.unroute(gateway);
+  console.log("D2 calendar browser: one repair, lost reply, new login, one exact lookup, original receipt.");
   await submit(2, "14:00", 157550, 220050, "busy");
   const conflict = status(player, "Это время уже заняли.");
   await focused(conflict);

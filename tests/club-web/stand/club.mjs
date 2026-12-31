@@ -57,9 +57,8 @@ export async function exercise(scenario) {
       return page;
     }
 
-    async function signIn(code, width, label, path, target) {
+    async function signInOn(page, code, label, path, target) {
       step(label + " sign-in");
-      const page = await openPage(width);
       await page.goto(origin + "/club/staff");
       await page.getByLabel("Личный код").fill(code);
       await press(page, "Войти");
@@ -71,8 +70,12 @@ export async function exercise(scenario) {
       return page;
     }
 
+    async function signIn(code, width, label, path, target) {
+      return signInOn(await openPage(width), code, label, path, target);
+    }
+
     try {
-      await scenario({ ...fixture, origin, step, signIn, openPage });
+      await scenario({ ...fixture, origin, step, signIn, signInOn, openPage });
       step("browser checks");
       for (const page of pages)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
