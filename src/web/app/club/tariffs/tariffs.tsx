@@ -10,7 +10,8 @@ import c from "../club.module.css";
 import s from "./tariffs.module.css";
 
 import { AddRate } from "./add-rate";
-import { Amounts, RateSummary } from "./rate-fields";
+import { Amounts } from "./rate-fields";
+import { RateHistory, historyRows, type HistoryPage, type HistoryRequest } from "./rate-history";
 import { amount, courtName, earliest, hour, previewResult, weekdays, when,
   type Actor, type Band, type Plan, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
 
@@ -159,6 +160,7 @@ export default function Tariffs() {
   const staff = useStaff();
   const [actor,setActor] = useState<Actor>(staff?.actor === "admin" ? "admin" : "owner");
   const [plan,setPlan] = useState<Plan>();
+  const [history,setHistory] = useState<HistoryPage>();
   const [busy,setBusy] = useState(true);
   const [note,setNote] = useState<Note>();
   const [panel,setPanel] = useState<Panel>();
@@ -171,14 +173,17 @@ export default function Tariffs() {
     requestAnimationFrame(()=>message.current?.focus());
   }
 
-  async function send(request: Request | PreviewRequest, signal?: AbortSignal): Promise<PreviewResult | undefined> {
+  async function send(request: Request | PreviewRequest | HistoryRequest, signal?: AbortSignal): Promise<PreviewResult | undefined> {
+    const visible = history?.rows ?? plan?.history;
+    if (request.action==="history" && (!visible || busy)) return;
     const id = ++sequence.current;
     // Keep keyboard focus on a persistent element when the retry button disappears.
     // Initial reads and role changes must not take focus from the user.
     const manualRead = request.action==="read" && !signal;
     if (manualRead) message.current?.focus();
     setBusy(true);
-    setNote(undefined);
+    if (request.action==="history" && visible) setHistory({rows:visible,loading:true});
+    else setNote(undefined);
     try {
       const res = await clubFetch("/club/tariffs/data", {
         method:"POST", cache:"no-store", redirect:"error", headers:{ "Content-Type":"application/json" },
@@ -190,6 +195,8 @@ export default function Tariffs() {
       if (!res.ok) {
         const error = value?.error;
         if (!Object.hasOwn(issues,error)) throw new Error("unavailable");
+        if (request.action==="history" && !["stale","denied","reset"].includes(error))
+          throw new Error("unavailable");
         if ("bands" in request && error==="stale") {
           notify({ text:"Тарифы изменились. Ваши интервалы не сохранены. Черновик остался в форме.",
             error:true, refresh:true, compare:true });
@@ -198,8 +205,15 @@ export default function Tariffs() {
         if (error==="denied" || error==="reset") {
           setPlan(undefined);
           setPanel(undefined);
+          setHistory(undefined);
+        } else if (request.action==="history" && visible) {
+          setHistory({rows:visible});
         }
         notify({ text:issues[error], error:true, refresh:["denied","stale","reset"].includes(error) });
+        return;
+      }
+      if (request.action==="history") {
+        setHistory({rows:historyRows(request,value)});
         return;
       }
       if (request.action==="preview") {
@@ -221,6 +235,7 @@ export default function Tariffs() {
         setNote(fresh.note);
         if (note?.compare) requestAnimationFrame(()=>document.getElementById("rate-preview")?.focus());
       }
+      setHistory(undefined);
       setPlan(value);
       if (request.action!=="read") {
         const fresh = afterSave(plan,value,panel,request,value.saved);
@@ -230,6 +245,10 @@ export default function Tariffs() {
       }
     } catch {
       if (sequence.current!==id || signal?.aborted) return;
+      if (request.action==="history") {
+        if (visible) setHistory({rows:visible,retry:request.historyThrough});
+        return;
+      }
       if (request.action==="preview")
         return {text:"Не удалось проверить интервалы. Ничего не сохранено. Повторите проверку."};
       notify({ error:true,retry:request,
@@ -262,7 +281,7 @@ export default function Tariffs() {
       <label className={c.role}><span>Сменить роль</span>
         <select name="role" aria-label="Сменить роль" value={actor} disabled={busy || !!note?.retry}
           onChange={event=>{
-            setPlan(undefined); setNote(undefined); setPanel(undefined); setBusy(true);
+            setPlan(undefined); setHistory(undefined); setNote(undefined); setPanel(undefined); setBusy(true);
             setActor(event.target.value as Actor);
           }}>
           <option value="owner">Владелец</option><option value="admin">Администратор</option>
@@ -279,7 +298,7 @@ export default function Tariffs() {
         </button>
       </div>
       <div className={s.feedback} ref={message} tabIndex={-1} role="status" aria-atomic="true">
-        <Feedback loaded={!!plan} busy={busy} note={note}
+        <Feedback loaded={!!plan} busy={busy && !history?.loading} note={note}
           repeat={request=>void send(request ?? {action:"read",actor})}/>
       </div>
       {plan && <div key={plan.run} className={s.grid} data-rates-ready="">
@@ -312,25 +331,8 @@ export default function Tariffs() {
             <button type="submit" disabled={blocked}>Сохранить настройки</button>
           </form> : <p className={s.admin}>{plan.canEdit ? "Права и сроки задаёт владелец клуба." :
             "Доступен только просмотр. Для изменения тарифов проверьте свои права."}</p>}
-          <details className={s.history}>
-            <summary>История изменений</summary>
-            {plan.revision>13 && <p>Показаны последние 12 изменений.</p>}
-            {plan.history.length ? <ol>{plan.history.map(item=><li key={item.revision}>
-              <b>№ {item.revision} · {item.author && item.author+" · "}{item.actor==="owner" ? "Владелец" : "Администратор"}</b>
-              <time dateTime={item.at}>{when(item.at.slice(0,10))} · {item.at.slice(11,16)}</time>
-              {item.added ? <details className={s.snapshot}>
-                <summary>Версия {item.revision} · {item.added.length} {item.added.length<=4 ? "интервала" : "интервалов"}</summary>
-                <strong>Условия на момент сохранения</strong>
-                {item.added.map(r=><RateSummary key={r.id} band={r.band}/>)}
-              </details> : <>
-                <p>{item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
-                  (item.adminEdit ? "Владелец и администратор" : "Только владелец") +
-                  (item.sameDay ? " · с сегодняшнего дня" : " · со следующего дня")}</p>
-                {item.previous && <p>Было {price(item.previous.price)}/ч · тренер +{price(item.previous.coach)}</p>}
-                {item.band && <RateSummary band={item.band}/>}
-              </>}
-            </li>)}</ol> : <p>Изменений пока нет.</p>}
-          </details>
+          <RateHistory plan={plan} page={history} blocked={blocked} load={historyThrough=>
+            void send({action:"history",actor,run:plan.run,revision:plan.revision,historyThrough})}/>
         </div>
       </div>}
     </main>

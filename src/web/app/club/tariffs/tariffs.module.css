@@ -40,6 +40,18 @@
 .history { padding-block:8px; }
 .history summary { cursor:pointer; padding:12px 0; font-weight:680; }
 .history[open] { padding-bottom:20px; }
+.pages, .historyActions {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px;
+}
+.pages { justify-content:space-between; padding-block:8px; }
+.pages p { min-width:0; border-radius:4px; }
+.pages span { color:var(--muted); font-size:.9375rem; }
+.history ol + .pages { border-top:1px solid var(--line); margin-top:16px; padding-top:16px; }
+.history li b { min-width:0; }
+.pages button:enabled:is(:hover,:active) { background:var(--selected); }
 .snapshot { width:100%; min-width:0; }
 .snapshot strong { font-size:.9375rem; }
 .snapshot p { margin-top:8px; }
