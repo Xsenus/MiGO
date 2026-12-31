@@ -161,6 +161,7 @@ def install_bridge(db,contract):
 RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
 TAB_EVIDENCE = re.compile(r"D5 tab evidence: [0-9A-F]{64}")
 DIRECTORY_EVIDENCE = re.compile(r"D5 directory evidence: [0-9A-F]{64}")
+DIRECTORY_TIMES = "D5 directory us list/id/time n=100 p50/p95/p99: "
 TARIFF_TRANSFER = re.compile(r"D5 tariff transfer: ([A-Za-z0-9+/]{1,32768}={0,2})")
 OFFLINE_TARIFFS = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
 LIVE_REPLICAS = "D5 live replicas: two independent readers withheld A before delivery, paused in reverse order, B stayed 1800."
@@ -373,6 +374,18 @@ def restored_read_enabled():
             and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and os.environ.get("GITHUB_WORKFLOW") == "Stand")
 
 
+def history_percentiles(line):
+    # Only bounded aggregate microseconds can leave the read-only process.
+    triple = r"([1-9][0-9]{0,7})/([1-9][0-9]{0,7})/([1-9][0-9]{0,7})"
+    values = re.fullmatch(re.escape(DIRECTORY_TIMES) + " ".join([triple] * 3), line)
+    require(values, "D5: missing or invalid read timings.")
+    numbers = tuple(map(int, values.groups()))
+    groups = tuple(numbers[i:i+3] for i in (0, 3, 6))
+    require(all(p50 <= p95 <= p99 <= 15_000_000 for p50, p95, p99 in groups),
+            "D5: invalid read percentiles.")
+    return groups
+
+
 def read_restored(db, dotnet, evidence):
     # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
     require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
@@ -399,9 +412,11 @@ def read_restored(db, dotnet, evidence):
         got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
                              cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                              text=True, capture_output=True, timeout=20)
-        require(got.returncode == 0 and got.stdout.splitlines() ==
+        lines = got.stdout.splitlines()
+        require(got.returncode == 0 and lines[:-1] ==
                 [DECISIONS, *evidence, RESTORED_PRICE, RESTORED_CHOICE, RESTORED_HISTORY]
                 and not got.stderr, "D5: restored availability or receipt not confirmed.")
+        return history_percentiles(lines[-1])
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -423,8 +438,11 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         return data
 
     if dotnet and restored_read_enabled():
+        timings = []
         confirmation.restore_closed(source, roles, d2, inspect,
-                                    read_copy=lambda target: read_restored(target, dotnet, evidence))
+                                    read_copy=lambda target: timings.append(read_restored(target, dotnet, evidence)))
+        require(len(timings) == 1, "D5: expected one set of read measurements after restore.")
+        print(DIRECTORY_TIMES + " ".join("/".join(map(str, group)) for group in timings[0]), flush=True)
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
                   f"{RESTORED_HISTORY} Receipt and displayed offer matched the source. "
                   "D2 partition and full tab reply matched independently. "

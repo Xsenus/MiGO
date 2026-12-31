@@ -97,8 +97,8 @@ internal static class BookingAvailabilityReadProof
     {
         var revoked = A with { Session = A.Session with { SessionId = RevokedLookup } };
         var booking = await ServiceBookingHistoryProof.FindAsync(history, A, B, revoked, ct);
-        var catalog = await ServiceHistoryCatalogProof.CaptureAsync(ServiceHistoryCatalogProof.Open(history),
-            A, B, revoked, booking, ct);
+        var directory = ServiceHistoryCatalogProof.Open(history);
+        var catalog = await ServiceHistoryCatalogProof.CaptureAsync(directory, A, B, revoked, booking, ct);
         IServicePriceLookup prices = service;
         var original = new ConfirmBookingCommand(Venue, new(Court,300,600), new(Coach.Id,120,180),
             Day.AddHours(8).AddMinutes(5),Day.AddHours(8).AddMinutes(50),"fixture-d5-confirmed")
@@ -177,6 +177,7 @@ internal static class BookingAvailabilityReadProof
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
         Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only.");
+        Console.WriteLine(await ServiceHistoryCatalogProof.MeasureAsync(directory, A, catalog, ct));
     }
 
     internal static async Task<int> RestoredAsync(string path)

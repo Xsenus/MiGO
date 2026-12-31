@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using MiGO.Api.Modules.Access;
@@ -13,9 +14,12 @@ internal static class ServiceHistoryCatalogProof
         return ServiceHistoryCatalog.Load(history, source);
     }
 
+    internal sealed record Snapshot(Guid[] Keys, string Evidence, ServiceHistoryDirectory.Site[] Sites,
+        ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber);
+
     // The source and restored processes independently read the server configuration and the
     // scoped PG18 catalog. Only the parent compares their results, after the processes exit.
-    internal static async Task<(Guid[] Keys, string Evidence)> CaptureAsync(ServiceHistoryDirectory directory,
+    internal static async Task<Snapshot> CaptureAsync(ServiceHistoryDirectory directory,
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, Guid booking, CancellationToken ct)
     {
@@ -45,6 +49,39 @@ internal static class ServiceHistoryCatalogProof
             throw new ProofFailure("History directory crossed a venue, club or session boundary.");
 
         var payload = JsonSerializer.SerializeToUtf8Bytes(new { Format = "D5/directory/v1", own, other, receipt });
-        return (keys, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)));
+        return new(keys, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)),
+            own, byTime, local, number);
+    }
+
+    // Restored database, existing read-only logins, no HTTP. Rotate the first operation
+    // each round and check every response, including warmup, outside the measured interval.
+    internal static async Task<string> MeasureAsync(ServiceHistoryDirectory directory,
+        VerifiedVenueCalendarContext actor, Snapshot expected, CancellationToken ct)
+    {
+        const int count = 100;
+        var micros = new[] { new long[count], new long[count], new long[count] };
+        for (int round = 0; round < count + 6; round++)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var operation = (i + round) % 3;
+                var query = operation == 1 ? expected.ByNumber : expected.ByTime;
+                var start = Stopwatch.GetTimestamp();
+                var sites = operation == 0 ? await directory.ListAsync(actor, ct) : null;
+                var reply = operation == 0 ? null : await directory.FindAsync(actor, expected.Keys[0], query, ct);
+                var elapsed = Stopwatch.GetElapsedTime(start).Ticks / 10;
+                ct.ThrowIfCancellationRequested();
+                if (operation == 0 ? sites is null || !sites.SequenceEqual(expected.Sites) : reply != expected.Original)
+                    throw new ProofFailure("Directory or receipt changed during measurement.");
+                if (round >= 6) micros[operation][round - 6] = elapsed;
+            }
+        }
+
+        static string Percentiles(long[] times)
+        {
+            Array.Sort(times);
+            return FormattableString.Invariant($"{times[49]}/{times[94]}/{times[98]}");
+        }
+        return "D5 directory us list/id/time n=100 p50/p95/p99: " + string.Join(" ", micros.Select(Percentiles));
     }
 }

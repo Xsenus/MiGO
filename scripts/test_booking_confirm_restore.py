@@ -276,6 +276,7 @@ class ConfirmRecoveryTest(TestCase):
 SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
 TAB_EVIDENCE = "D5 tab evidence: " + "B2" * 32
 DIRECTORY_EVIDENCE = "D5 directory evidence: " + "C3" * 32
+DIRECTORY_TIMES = "D5 directory us list/id/time n=100 p50/p95/p99: 10/20/30 11/21/31 12/22/32"
 
 
 class ReplicaExchangeTest(TestCase):
@@ -658,7 +659,8 @@ class RestoredAvailabilityReadTest(TestCase):
                                          f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
-                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only.\n",
+                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only.\n"
+                                         f"{DIRECTORY_TIMES}\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -673,7 +675,8 @@ class RestoredAvailabilityReadTest(TestCase):
         self.sql.assert_not_called()
 
     def test_only_two_read_only_sessions_no_table_grants_or_owner(self):
-        d5.read_restored(self.db, "dotnet", self.expected)
+        self.assertEqual(d5.read_restored(self.db, "dotnet", self.expected),
+                         ((10, 20, 30), (11, 21, 31), (12, 22, 32)))
         self.run.assert_called_once()
         invocation = self.run.call_args
         self.assertEqual(invocation.args[0], ["dotnet", d5.SCHEDULE_READ_PROBE,
@@ -710,10 +713,35 @@ class RestoredAvailabilityReadTest(TestCase):
             with patch.dict(d5.os.environ, {"GITHUB_ACTIONS": ""}):
                 d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=self.expected)
                 self.assertNotIn("read_copy", restore.call_args.kwargs)
-            d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=self.expected)
             read.assert_not_called()
-            restore.call_args.kwargs["read_copy"](copy)
+            read.return_value = ((10, 20, 30), (11, 21, 31), (12, 22, 32))
+            restore.side_effect = lambda *args, read_copy: read_copy(copy)
+            d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=self.expected)
             read.assert_called_once_with(copy, "dotnet", self.expected)
+            self.logged.assert_any_call(DIRECTORY_TIMES, flush=True)
+
+    def test_require_exact_aggregate_timings_and_cleanup_on_invalid_read(self):
+        for changed in ("", "private", DIRECTORY_TIMES + "\n" + DIRECTORY_TIMES,
+                        DIRECTORY_TIMES.replace("10/20/30", "10/40/30"),
+                        DIRECTORY_TIMES.replace("11/21/31", "11/21/15000001"),
+                        DIRECTORY_TIMES.replace("12/22/32", "12/22"),
+                        DIRECTORY_TIMES.replace("n=100", "n=1")):
+            output = self.run.return_value.stdout.replace(DIRECTORY_TIMES + "\n", changed + "\n" if changed else "")
+            with self.subTest(changed=changed), patch.object(self.run.return_value, "stdout", output):
+                with self.assertRaises(RuntimeError) as error:
+                    d5.read_restored(self.db, "dotnet", self.expected)
+                self.assertNotIn("private", str(error.exception))
+                self.assert_closed()
+        self.logged.assert_not_called()
+
+    def test_no_timings_report_if_post_read_restore_checks_fail(self):
+        def changed(*args, read_copy):
+            read_copy(self.db)
+            raise RuntimeError("copy changed")
+        with patch.object(d4, "restore_closed", side_effect=changed), self.assertRaisesRegex(RuntimeError, "copy changed"):
+            d5.restore_availability(object(), {}, {}, dotnet="dotnet", evidence=self.expected)
+        self.assert_closed()
+        self.logged.assert_not_called()
 
     def test_missing_source_evidence_keeps_logins_closed(self):
         for broken in (None, "", SOURCE_EVIDENCE, (SOURCE_EVIDENCE,), (SOURCE_EVIDENCE, None),
@@ -769,7 +797,7 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_restored_selection_cannot_skip_the_read_without_configuration(self):
         prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
         for suffix in ("", d5.RESTORED_CHOICE.replace("without", "with"), (d5.RESTORED_CHOICE + "\n") * 2):
-            output = prefix + suffix + "\n" + d5.RESTORED_HISTORY + "\n"
+            output = prefix + suffix + "\n" + d5.RESTORED_HISTORY + "\n" + DIRECTORY_TIMES + "\n"
             with self.subTest(suffix=suffix), patch.object(self.run.return_value, "stdout", output):
                 with self.assertRaises(RuntimeError):
                     d5.read_restored(self.db, "dotnet", self.expected)

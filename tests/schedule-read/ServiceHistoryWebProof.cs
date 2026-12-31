@@ -14,7 +14,7 @@ internal static class ServiceHistoryWebProof
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, CancellationToken ct)
     {
-        var (keys, evidence) = await ServiceHistoryCatalogProof.CaptureAsync(directory, a, b, revoked, booking, ct);
+        var snapshot = await ServiceHistoryCatalogProof.CaptureAsync(directory, a, b, revoked, booking, ct);
         var actors = new[] { a, b, revoked };
         var codes = actors.Select(_ => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12))).ToArray();
         var assigned = actors.Select((actor, index) => new HistoryStaffSessions.Assignment(actor, venue,
@@ -29,8 +29,8 @@ internal static class ServiceHistoryWebProof
         try
         {
             var api = StandReceiptHost.ReceiptProofAddress(app).Port;
-            await RunWebAsync(JsonSerializer.Serialize(new { api, key, codes, booking, keys }), ct);
-            Console.WriteLine(evidence);
+            await RunWebAsync(JsonSerializer.Serialize(new { api, key, codes, booking, keys = snapshot.Keys }), ct);
+            Console.WriteLine(snapshot.Evidence);
         }
         finally
         {
