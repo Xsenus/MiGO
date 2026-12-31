@@ -13,12 +13,20 @@ const proofs = Array.from({ length: 3 }, () => randomBytes(32).toString("hex"));
 const booking = "41000000-0000-0000-0000-000000000001";
 const start = "2044-01-15T09:05:00.000000+01:00";
 const requests = [];
+const sites = [
+  { key: "bb000000-0000-0000-0000-000000000001", name: "Берлин", zone: "Europe/Berlin", courts: 1 },
+  { key: "bb000000-0000-0000-0000-000000000002", name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
+];
 const api = createServer((req, res) => {
   if (req.url !== "/_proof/history" || req.method !== "POST" || req.headers["x-migo-proof"] !== proofs[0])
     return res.writeHead(404).end();
   let body = "";
   req.on("data", chunk => { body += chunk; });
   req.on("end", () => {
+    if (body === "[]" && !req.headers["x-migo-site"])
+      return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ sites }));
+    if (req.headers["x-migo-site"] !== sites[requests.length < 12 ? 0 : 1].key)
+      return res.writeHead(400).end();
     requests.push(body);
     if (requests.length === 11) return res.writeHead(503).end();
     const receipt = requests.length === 12 ? { booking, start, end: "2044-01-15T09:50:00.000000+01:00",
@@ -42,6 +50,9 @@ async function keyboard({ origin, url, cookie }) {
     await page.getByRole("heading", { name: "Мои квитанции", exact: true }).waitFor();
     const day = page.locator("input[name=date]");
     const number = page.locator("input[name=booking]");
+    const select = page.locator("select[name=site]");
+    assert.equal(await day.count(), 0);
+    await select.selectOption(sites[0].key);
     await day.fill("2044-01-15");
     await page.locator("input[name=time]").fill("09:05");
     await page.locator("select[name=offset]").selectOption("+01:00");
@@ -67,6 +78,20 @@ async function keyboard({ origin, url, cookie }) {
     await focused(page.getByRole("heading", { name: "Квитанция при оформлении" }));
     await page.getByText("1100 уч. ед.").waitFor();
     assert.deepEqual(requests.slice(10), Array(2).fill(JSON.stringify([booking])));
+    await select.focus();
+    await select.selectOption(sites[1].key);
+    await focused(select);
+    await page.getByText(/Asia\/Novosibirsk/).waitFor();
+    assert.equal(await day.inputValue(), "");
+    assert.equal(await number.inputValue(), "");
+    assert.equal(await page.locator("input[name=time]").inputValue(), "");
+    assert.equal(await page.locator("select[name=offset]").inputValue(), "+07:00");
+    assert.equal(await page.locator("dd").count(), 0);
+    await day.fill("2044-01-15");
+    await page.locator("input[name=time]").fill("09:05");
+    await press(page, "Найти квитанцию");
+    await focused(page.locator("h3").filter({ hasText: "однозначно" }));
+    assert.equal(requests[12], JSON.stringify([1, start.replace("+01", "+07")]));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
   } finally {
@@ -77,7 +102,7 @@ async function keyboard({ origin, url, cookie }) {
 await new Promise((ok, fail) => api.once("error", fail).listen(0, "127.0.0.1", ok));
 try {
   await withReceiptStand(api.address().port, proofs, keyboard);
-  console.log("D5 keyboard passed", name, "10 refinements and one read retry");
+  console.log("D5 keyboard passed", name, "10 refinements, retry and switch to another venue");
 } finally {
   api.closeAllConnections();
   api.close();

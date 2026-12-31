@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
-import { searchReceipt, validLookup, type Receipt } from "../../../lib/receipt-history";
+import { offsets, searchReceipt, validLookup, type Receipt, type Site } from "../../../lib/receipt-history";
 import styles from "./receipt.module.css";
 
-type Result = Awaited<ReturnType<typeof searchReceipt>> |
+type Result = Exclude<Awaited<ReturnType<typeof searchReceipt>>, { state: "closed" }> |
   { state: "idle" | "editing" | "loading" | "cancelled" | "error" | "invalid" };
 
 function local(value: string) {
@@ -34,7 +34,23 @@ function stamp(date: string, time: string, offset: string) {
   return date + "T" + clock + (clock.length === 5 ? ":00" : "") + "." + micros.padEnd(6, "0") + offset;
 }
 
-export function ReceiptSearch({ view }: { view: string }) {
+function CourtAndZone({ site, required }: { site: Site; required: boolean }) {
+  const values = offsets[site.zone];
+  const courts = Array.from({ length: site.courts }, (_, index) => index + 1);
+  return (
+    <>
+      <label>Корт<select name="court">
+        {courts.map(court => <option value={court} key={court}>Корт {court}</option>)}
+      </select></label>
+      <label>Смещение от UTC<select name="offset" defaultValue={values.length === 1 ? values[0] : ""} required={required}>
+        {values.length > 1 && <option value="" disabled>Выберите</option>}
+        {values.map(value => <option key={value}>{value}</option>)}
+      </select></label>
+    </>
+  );
+}
+
+export function ReceiptSearch({ view, site, onClose }: { view: string; site: Site; onClose: () => void }) {
   const [byTime, setByTime] = useState(true);
   const [result, setResult] = useState<Result>({ state: "idle" });
   const active = useRef<AbortController | null>(null);
@@ -44,7 +60,6 @@ export function ReceiptSearch({ view }: { view: string }) {
   const time = useRef<HTMLInputElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
   const busy = result.state === "loading";
-  const closed = result.state === "closed";
 
   useEffect(() => {
     const hide = () => {
@@ -85,12 +100,12 @@ export function ReceiptSearch({ view }: { view: string }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (active.current || closed) return;
+    if (active.current) return;
     const data = new FormData(event.currentTarget);
     const field = (name: string) => String(data.get(name) ?? "");
     const lookup = byTime ? [Number(field("court")), stamp(field("date"), field("time"), field("offset"))]
       : [field("booking").trim().toLowerCase()];
-    if (!validLookup(lookup)) {
+    if (!validLookup(lookup, site)) {
       setResult({ state: "invalid" });
       return;
     }
@@ -98,8 +113,10 @@ export function ReceiptSearch({ view }: { view: string }) {
     active.current = controller;
     setResult({ state: "loading" });
     try {
-      const current = await searchReceipt(lookup, view, controller.signal);
-      if (active.current === controller) setResult(current);
+      const current = await searchReceipt(lookup, view, site, controller.signal);
+      if (active.current !== controller) return;
+      if (current.state === "closed") onClose();
+      else setResult(current);
     } catch {
       if (active.current === controller) setResult({ state: "error" });
     } finally {
@@ -108,45 +125,39 @@ export function ReceiptSearch({ view }: { view: string }) {
   }
 
   return (
-    <section className={"shell-screen " + styles.panel} aria-labelledby="search-title">
-      <h2 id="search-title">Поиск брони</h2>
-      <form method="post" action="/shell/receipt/read" onSubmit={submit} autoComplete="off" onChange={() => {
-        if (!busy && !closed && result.state !== "idle") setResult({ state: "idle" });
-      }}>
-        {!closed && <fieldset disabled={busy}>
-          <legend className={styles.legend}>Способ поиска</legend>
-          <div className="shell-actions">
-            <button type="button" className="shell-action" aria-pressed={byTime} onClick={() => switchMode(true)}>
-              {byTime && <span aria-hidden="true" className="shell-choice-mark">✓</span>}По времени
-            </button>
-            <button type="button" className="shell-action" aria-pressed={!byTime} onClick={() => switchMode(false)}>
-              {!byTime && <span aria-hidden="true" className="shell-choice-mark">✓</span>}По номеру
-            </button>
+    <form method="post" action="/shell/receipt/read" onSubmit={submit} autoComplete="off" onChange={() => {
+      if (!busy && result.state !== "idle") setResult({ state: "idle" });
+    }}>
+      <fieldset disabled={busy}>
+        <legend className={styles.legend}>Способ поиска</legend>
+        <div className="shell-actions">
+          <button type="button" className="shell-action" aria-pressed={byTime} onClick={() => switchMode(true)}>
+            {byTime && <span aria-hidden="true" className="shell-choice-mark">✓</span>}По времени
+          </button>
+          <button type="button" className="shell-action" aria-pressed={!byTime} onClick={() => switchMode(false)}>
+            {!byTime && <span aria-hidden="true" className="shell-choice-mark">✓</span>}По номеру
+          </button>
+        </div>
+        <div className={styles.fields} hidden={!byTime}>
+          <div className={styles.grid}>
+            <label>Дата<input ref={day} name="date" type="date" required={byTime} /></label>
+            <label>Начало<input ref={time} name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15}
+              aria-describedby={result.state === "invalid" && byTime ? "feedback" : undefined} required={byTime} /></label>
+            <CourtAndZone site={site} required={byTime} />
           </div>
-          <div className={styles.fields} hidden={!byTime}>
-            <div className={styles.grid}>
-              <label>Дата<input ref={day} name="date" type="date" required={byTime} /></label>
-              <label>Начало<input ref={time} name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15}
-                aria-describedby={result.state === "invalid" && byTime ? "feedback" : undefined} required={byTime} /></label>
-              <label>Корт<select name="court"><option value="1">Корт 1</option><option value="2">Корт 2</option></select></label>
-              <label>Смещение от UTC<select name="offset" defaultValue="" required={byTime}>
-                <option value="" disabled>Выберите</option><option>+01:00</option><option>+02:00</option>
-              </select></label>
-            </div>
-            <p>Выберите смещение на дату занятия. Зимой в Берлине обычно +01:00, летом +02:00.</p>
-          </div>
-          <div className={styles.fields} hidden={byTime}>
-            <label>Номер брони<input ref={booking} name="booking" spellCheck={false} autoCapitalize="none"
-              aria-describedby={result.state === "invalid" && !byTime ? "hint feedback" : "hint"} required={!byTime} /></label>
-            <p id="hint">Скопируйте номер из календаря целиком, вместе с дефисами.</p>
-          </div>
-          {!busy && result.state !== "error" &&
-            <button className={"shell-action " + styles.submit} type="submit">Найти квитанцию</button>}
-        </fieldset>}
-        <SearchFeedback result={result} byTime={byTime} feedback={feedback} retry={retry}
-          cancel={cancel} refine={() => switchMode(false)} />
-      </form>
-    </section>
+          {site.zone === "Europe/Berlin" && <p>Выберите смещение на дату занятия. Зимой в Берлине обычно +01:00, летом +02:00.</p>}
+        </div>
+        <div className={styles.fields} hidden={byTime}>
+          <label>Номер брони<input ref={booking} name="booking" spellCheck={false} autoCapitalize="none"
+            aria-describedby={result.state === "invalid" && !byTime ? "hint feedback" : "hint"} required={!byTime} /></label>
+          <p id="hint">Скопируйте номер из календаря целиком, вместе с дефисами.</p>
+        </div>
+        {!busy && result.state !== "error" &&
+          <button className={"shell-action " + styles.submit} type="submit">Найти квитанцию</button>}
+      </fieldset>
+      <SearchFeedback result={result} byTime={byTime} feedback={feedback} retry={retry}
+        cancel={cancel} refine={() => switchMode(false)} />
+    </form>
   );
 }
 
@@ -160,7 +171,6 @@ function SearchFeedback({ result, byTime, feedback, retry, cancel, refine }: {
     invalid: byTime ? "Проверьте дату и время. Введите часы и минуты, например 09:05." :
       "Проверьте номер. Скопируйте все 36 знаков вместе с дефисами.",
     missing: "Не удалось однозначно определить бронь.", found: "Квитанция при оформлении",
-    closed: "Доступ изменился. Откройте кабинет заново.",
   }[result.state];
   if (!message) return null;
   return (

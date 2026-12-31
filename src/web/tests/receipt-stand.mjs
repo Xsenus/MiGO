@@ -4,14 +4,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { withReceiptStand } from "./receipt-host.mjs";
 
-async function run({ api, proofs, booking }) {
+async function run({ api, proofs, booking, keys }) {
   await withReceiptStand(api, proofs, async ({ bindings, origin, url, cookie }) => {
-    const page = await fetch(url, { headers: { cookie: cookie(0) }, redirect: "error" });
-    assert.equal(page.status, 200);
-    const html = await page.text();
-    assert.ok(html.includes("Мои квитанции") && html.includes(bindings[0][1]));
-    for (const hidden of [booking, bindings[0][0], bindings[0][2], ...bindings[1], ...bindings[2]])
-      assert.ok(!html.includes(hidden));
+    for (const i of [0, 1, 2]) {
+      const page = await fetch(url, { headers: { cookie: cookie(i) }, redirect: "error" });
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get("cache-control"), /no-store/);
+      const html = await page.text();
+      const visible = i === 0 ? ["Берлин", "Новосибирск", keys[0], keys[1]] :
+        i === 1 ? ["Запад", keys[2], "UTC"] : ["Нет доступных площадок"];
+      for (const text of ["Мои квитанции", ...visible]) assert.ok(html.includes(text));
+      for (const hidden of [booking, ...keys.filter(k => !visible.includes(k)),
+        ...bindings.flatMap(([cookie, view, proof], n) => n === i ? [cookie, proof] : [cookie, view, proof])])
+        assert.ok(!html.includes(hidden));
+      if (i === 2) assert.ok(!html.includes("Поиск брони"));
+    }
     const anonymous = await (await fetch(url)).text();
     assert.ok(!anonymous.includes("Поиск брони") && !anonymous.includes(bindings[0][1]));
 
@@ -19,7 +26,7 @@ async function run({ api, proofs, booking }) {
       const response = await fetch(url + "/read", {
         method: "POST", redirect: "error", body: JSON.stringify(request),
         headers: { origin, cookie: cookie(i), "content-type": "application/json",
-          "x-migo-view": bindings[i][1], ...changes },
+          "x-migo-view": bindings[i][1], "x-migo-site": keys[0], ...changes },
       });
       assert.equal(response.status, status);
       assert.match(response.headers.get("cache-control"), /no-store/);
@@ -36,8 +43,15 @@ async function run({ api, proofs, booking }) {
     const found = await read(0, time);
     assert.deepEqual(found, expected);
     assert.deepEqual(await read(0, [found.receipt.booking]), expected);
-    for (const input of [[1, start.replace("+01", "+02")], [2, start]])
-      assert.deepEqual(await read(0, input), { receipt: null });
+    assert.deepEqual(await read(0, [1, start.replace("+01", "+02")]), { receipt: null });
+    await read(0, [2, start], 400);
+    await read(0, [], 400);
+    await read(0, time, 400, { "x-migo-site": "" });
+    assert.deepEqual(await read(0, [booking], 200, { "x-migo-site": keys[1] }), { receipt: null });
+    assert.deepEqual(await read(0, [1, start.replace("+01", "+07")], 200, { "x-migo-site": keys[1] }),
+      { receipt: null });
+    assert.deepEqual(await read(0, [booking], 200, { "x-migo-site": keys[2] }), { receipt: null });
+    assert.deepEqual(await read(1, [booking], 200, { "x-migo-site": keys[2] }), { receipt: null });
     for (const i of [1, 2]) {
       assert.deepEqual(await read(i, [booking]), { receipt: null });
       assert.deepEqual(await read(i, time), { receipt: null });

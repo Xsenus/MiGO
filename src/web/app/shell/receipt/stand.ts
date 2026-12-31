@@ -1,4 +1,5 @@
 import "server-only";
+import { readSites } from "../../../lib/receipt-history";
 
 // Only the short-lived loopback runner supplies bindings. The cookie, public view
 // and private proof are independent. Never accept a D2 identity or URL from a browser.
@@ -16,4 +17,19 @@ export function stand(headers: Pick<Headers, "get">) {
       new Set(rows.flat()).size !== rows.length * 3) return null;
   const row = rows.find(([key]) => key === cookie);
   return row ? { api, origin: "http://" + host, view: row[1], proof: row[2] } : null;
+}
+
+// Only the server can request the complete list. A client search cannot supply an empty tuple.
+export async function directory(run: NonNullable<ReturnType<typeof stand>>) {
+  try {
+    const response = await fetch("http://127.0.0.1:" + run.api + "/_proof/history", {
+      method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7000),
+      headers: { "Content-Type": "application/json", "X-MiGO-Proof": run.proof },
+      body: "[]",
+    });
+    if (response.status !== 200) return null;
+    return readSites(await response.json());
+  } catch {
+    return null;
+  }
 }

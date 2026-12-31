@@ -31,6 +31,8 @@
 .panel :disabled { cursor: default; }
 .panel p { color: var(--muted); margin-block: .75rem 0; }
 .fields { margin-block: 1.25rem 1rem; }
+.site { padding-block: .25rem 1rem; margin-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.site p { margin-top: .5rem; }
 .response p { margin-bottom: 1rem; }
 .panel .submit { background: var(--strong); color: var(--surface); border-color: var(--strong); }
 .submit:hover { background: var(--ring); }
