@@ -5,6 +5,9 @@ using Npgsql;
 if (args is ["--read-tariff-history"])
     return TariffArchiveProof.Read();
 
+if (args is ["--follow-tariff-history"])
+    return TariffArchiveProof.Follow();
+
 if (args is ["--joined-restored-profiles", var profileSocket])
     return await JoinedDurableSessionProof.RunRestoredProfilesAsync(profileSocket);
 

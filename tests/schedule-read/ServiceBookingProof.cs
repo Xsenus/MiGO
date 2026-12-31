@@ -213,6 +213,51 @@ internal sealed class ServiceBookingProof
         await second.CheckNewPriceAsync(second.Terms with { Version = revised }, other, ct);
     }
 
+    internal async Task CheckReplicaAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        TariffPublication update, CancellationToken ct)
+    {
+        const string key = "fixture-d5-replica";
+        var issuer = currentOffers.CreateSource(a, b, archiveCapacity: 2);
+        var scope = update.Scope;
+        var foreign = scope with { TenantId = b.Session.Scope.TenantId };
+        var replica = TariffSource.Replica.Create([scope, foreign])!;
+        var original = issuer.Capture(scope)!;
+        var neighbor = issuer.Capture(foreign)!;
+        if (!replica.Announce(scope, original.Manifest) || !replica.Install(scope, original.Contents) ||
+            !replica.Announce(foreign, neighbor.Manifest) || !replica.Install(foreign, neighbor.Contents))
+            throw new ProofFailure("Could not load both tariff plans.");
+        var book = currentOffers.Open(booking, replica.Reader);
+        var another = currentOffers.Open(booking, replica.Reader);
+        var first = await currentOffers.SelectAsync(book, a, true, ct);
+        var second = await currentOffers.SelectAsync(another, a, true, ct);
+        var other = await laggingOffers.SelectAsync(another, b, false, ct);
+        var prepared = await first.PrepareAsync(key, ct);
+        TariffArchive? changed = null;
+        var observed = await booking.ConfirmSelectionAsync(a, first.Request, key, book, prepared, ct,
+            (pending, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (pending.Xid.Length == 0 || changed is not null || !issuer.TryPublish(scope, 1, update.Active))
+                    throw new ProofFailure("Expected a single new publication after tentative inserts.");
+                changed = issuer.Capture(scope)!;
+                if (!replica.Announce(scope, changed.Manifest))
+                    throw new ProofFailure("The trusted announcement was declined.");
+                return ValueTask.CompletedTask;
+            });
+        if (changed is null || update.Active is not { } revised ||
+            observed is not { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null } ||
+            replica.Install(scope, original.Contents) || replica.Install(scope, neighbor.Contents) ||
+            await second.CheckAsync(ct) is not null || await first.CheckAsync(ct) is not null ||
+            await book.SearchAsync(a, first.Request, 1, 1, first.Terms, first.View.ExpiresAt, ct) is not null ||
+            await another.SearchAsync(a, second.Request, 1, 1, second.Terms with { Version = revised },
+                second.View.ExpiresAt, ct) is not null ||
+            (await other.CheckAsync(ct))?.Price.MinorUnits != 1800 ||
+            !replica.Install(scope, changed.Contents) || replica.Announce(scope, original.Manifest))
+            throw new ProofFailure("An undelivered tariff allowed a booking or changed the neighboring club.");
+        await first.CheckNewPriceAsync(first.Terms with { Version = revised }, other, ct);
+        await second.CheckNewPriceAsync(second.Terms with { Version = revised }, other, ct);
+    }
+
     internal async Task CheckTariffHistoryAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         TariffPublication update, CancellationToken ct)
     {

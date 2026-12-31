@@ -1,10 +1,12 @@
 """Cold-copy acceptance criteria for the closed synthetic D4 stand."""
+import asyncio
+import base64
 from copy import deepcopy
 from hashlib import sha256
 import json
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import probe_booking_confirm as d4
 import probe_effective_availability as d5
@@ -274,6 +276,67 @@ class ConfirmRecoveryTest(TestCase):
 SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
 
 
+class ReplicaExchangeTest(TestCase):
+    pair = {"Active": {"Contents": "active"}, "Neighbor": {"Contents": "neighbor"}}
+    announcement = {"Revision": 4}
+    transfer = base64.b64encode(json.dumps({
+        **pair, "Stopped": {"Manifest": announcement, "Contents": "cGF1c2U="}
+    }).encode())
+
+    def setUp(self):
+        self.sent = []
+
+    def reader(self, label, replies=(b"active\n", b"withheld\n", b"paused\n"), trailing=b"", err=b""):
+        reader = Mock(returncode=None)
+        reader.stdin.write.side_effect = lambda value: self.sent.append((label, base64.b64decode(value)))
+        reader.stdin.drain = AsyncMock()
+        reader.stdout.readline = AsyncMock(side_effect=replies)
+
+        async def finish():
+            reader.returncode = 0
+            return trailing, err
+
+        reader.communicate = AsyncMock(side_effect=finish)
+        return reader
+
+    def test_both_readers_acknowledge_before_either_body_and_no_database_is_passed(self):
+        left, right = self.reader("a"), self.reader("b")
+        with patch.object(asyncio, "create_subprocess_exec", side_effect=[left, right]) as start:
+            asyncio.run(d5.follow_tariffs("dotnet", self.transfer))
+        self.assertEqual(len(start.await_args_list), 2)
+        for call in start.await_args_list:
+            self.assertEqual(call.args, ("dotnet", d5.SCHEDULE_READ_PROBE, "--follow-tariff-history"))
+            self.assertEqual(call.kwargs["env"], d5.clean_env())
+        self.assertEqual([label for label, _ in self.sent], list("ababba"))
+        self.assertEqual([json.loads(data) for _, data in self.sent[:4]],
+                         [self.pair, self.pair, self.announcement, self.announcement])
+        self.assertEqual(self.sent[4:], [("b", b"pause"), ("a", b"pause")])
+        for reader in (left, right):
+            reader.kill.assert_not_called()
+            reader.stdin.close.assert_called_once()
+
+    def test_no_delivery_after_wrong_or_missing_ack_and_reap_both_readers(self):
+        for reply in (b"", b"active\n", b"paused\n", b"withheld twice\n"):
+            self.sent.clear()
+            left = self.reader("a")
+            right = self.reader("b", (b"active\n", reply))
+            with patch.object(asyncio, "create_subprocess_exec", side_effect=[left, right]), self.assertRaises(RuntimeError):
+                asyncio.run(d5.follow_tariffs("dotnet", self.transfer))
+            self.assertEqual(len(self.sent), 4)
+            for reader in (left, right):
+                reader.kill.assert_called_once()
+                reader.communicate.assert_awaited_once()
+
+    def test_failed_second_start_and_unexpected_output_stop_the_first_reader(self):
+        for second in (OSError(), self.reader("b", trailing=b"x"), self.reader("b", err=b"x")):
+            first = self.reader("a")
+            with patch.object(asyncio, "create_subprocess_exec", side_effect=[first, second]), \
+                    self.assertRaises((OSError, RuntimeError)):
+                asyncio.run(d5.follow_tariffs("dotnet", self.transfer))
+            first.kill.assert_called_once()
+            first.communicate.assert_awaited_once()
+
+
 class PriceSelectionEvidenceTest(TestCase):
     selection = "D5 selection: same time and price, new ID required for A, original B still valid."
     tariff = "D5 tariff: two independent books accepted one publication, waiting confirmation and selection declined, equal total in A, B unchanged."
@@ -283,6 +346,8 @@ class PriceSelectionEvidenceTest(TestCase):
     batch = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
     transfer = "D5 tariff transfer: YWJj"
     comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied."
+    replica = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
+    live = "D5 live replicas: two independent readers withheld A before delivery, paused in reverse order, B stayed 1800."
     offline = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
 
     history = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
@@ -293,14 +358,15 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
-                  transfer=(transfer,), comparison=(comparison,), reader_output=offline, reader_code=0, reader_error=""):
+                  transfer=(transfer,), comparison=(comparison,), replica=(replica,),
+                  reader_output=offline, reader_code=0, reader_error=""):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, *comparison, "ignored fixture detail",
+            *transfer, *comparison, *replica, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -314,10 +380,12 @@ class PriceSelectionEvidenceTest(TestCase):
             return SimpleNamespace(returncode=reader_code, stdout=reader_output, stderr=reader_error)
 
         with patch.object(d5.subprocess, "run", side_effect=launch), \
+                patch.object(d5, "follow_tariffs") as follow, \
                 patch.object(d5, "bootstrap", return_value="t") as bootstrap, \
                 patch.object(d5, "effective", return_value=True) as effective, patch("builtins.print") as log:
             try:
                 self.assertEqual(d5.run(db, "dotnet", {}, {}), SOURCE_EVIDENCE)
+                follow.assert_awaited_once_with("dotnet", "YWJj")
             finally:
                 effective.assert_called_once_with(db, {}, {})
                 self.assertEqual(bootstrap.call_count, 3)
@@ -341,6 +409,12 @@ class PriceSelectionEvidenceTest(TestCase):
                         dict(reader_output=self.offline + "\n" + self.offline)):
             with self.subTest(options=options), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, **options)
+
+    def test_require_one_replica_rollback_and_fresh_choice(self):
+        for case in ((), (self.replica, self.replica), (self.replica.replace("1100", "1400"),),
+                     (self.replica, "D5 replica: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, replica=case)
 
     def test_require_exact_tariff_comparison_under_no_write_locks(self):
         for case in ((), (self.comparison, self.comparison), (self.comparison.replace("1100", "1400"),),
@@ -385,6 +459,8 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.batch), 1)
         self.assertEqual(logged.count(self.offline), 1)
         self.assertEqual(logged.count(self.comparison), 1)
+        self.assertEqual(logged.count(self.replica), 1)
+        self.assertEqual(logged.count(self.live), 1)
         self.assertEqual(logged.count(self.history), 1)
         self.assertEqual(logged.count(self.priced), 1)
         self.assertEqual(logged.count(self.stored), 1)

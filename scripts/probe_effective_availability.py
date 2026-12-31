@@ -1,5 +1,7 @@
 """D5: versioned effective windows и D4 запись на той же PostgreSQL D3 книге, без внешнего транспорта."""
 import argparse
+import asyncio
+import base64
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -44,6 +46,7 @@ TARIFF_HISTORY_RESULT = "D5 tariff history: restart from pause and live catch-up
 FUTURE_RATE_RESULT = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
 BATCH_RATE_RESULT = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
 TARIFF_COMPARISON = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied."
+REPLICA_RESULT = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
 SELECTION_RESULT = "D5 selection: same time and price, new ID required for A, original B still valid."
 PRICES_RESULT = "D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection."
 STARTS_RESULT = "D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked."
@@ -148,6 +151,49 @@ def install_bridge(db,contract):
 RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
 TARIFF_TRANSFER = re.compile(r"D5 tariff transfer: ([A-Za-z0-9+/]{1,32768}={0,2})")
 OFFLINE_TARIFFS = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
+LIVE_REPLICAS = "D5 live replicas: two independent readers withheld A before delivery, paused in reverse order, B stayed 1800."
+
+
+async def exchange_replicas(readers, data):
+    def frame(value):
+        return base64.b64encode(json.dumps(value, separators=(",", ":")).encode())
+
+    async def send(reader, payload, expected):
+        reader.stdin.write(payload + b"\n")
+        await reader.stdin.drain()
+        line = await reader.stdout.readline()
+        require(line in (expected + b"\n", expected + b"\r\n"), "Не подтверждён этап обновления тарифа D5.")
+
+    initial = frame({name: data[name] for name in ("Active", "Neighbor")})
+    for reader in readers:
+        await send(reader, initial, b"active")
+    for reader in readers:
+        await send(reader, frame(data["Stopped"]["Manifest"]), b"withheld")
+    # Neither process has received the next price document at the second barrier.
+    for reader in reversed(readers):
+        await send(reader, data["Stopped"]["Contents"].encode("ascii"), b"paused")
+        reader.stdin.close()
+        out, err = await reader.communicate()
+        require(reader.returncode == 0 and not out and not err, "Ошибка завершения чтения тарифов D5.")
+
+
+async def follow_tariffs(dotnet, transfer):
+    data = json.loads(base64.b64decode(transfer, validate=True))
+    readers = []
+    try:
+        for _ in range(2):
+            readers.append(await asyncio.create_subprocess_exec(
+                dotnet, SCHEDULE_READ_PROBE, "--follow-tariff-history", cwd=ROOT, env=clean_env(),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE))
+        await asyncio.wait_for(exchange_replicas(readers, data), timeout=10)
+    finally:
+        for reader in readers:
+            if reader.returncode is None:
+                try:
+                    reader.kill()
+                except ProcessLookupError:
+                    pass
+                await reader.communicate()
 
 
 def check_tariff_transfer(dotnet, lines):
@@ -159,6 +205,7 @@ def check_tariff_transfer(dotnet, lines):
                             capture_output=True, timeout=10)
     require(reader.returncode == 0 and not reader.stderr and reader.stdout.splitlines() == [OFFLINE_TARIFFS],
             "Новый процесс не подтвердил историю тарифов D5.")
+    asyncio.run(follow_tariffs(dotnet, match[1]))
 
 
 def run(db,dotnet,contract,d4):
@@ -180,7 +227,7 @@ def run(db,dotnet,contract,d4):
         results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT,
                    SHARED_TARIFF_RESULT, TARIFF_HISTORY_RESULT, FUTURE_RATE_RESULT, BATCH_RATE_RESULT,
-                   TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT, STORED_PRICE, DECISIONS)
+                   REPLICA_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT, STORED_PRICE, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
                 and all(lines.count(marker) == 1 for marker in results)
@@ -194,6 +241,7 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("D5 future rate:") for line in lines) == 1
                 and sum(line.startswith("D5 batch rates:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff comparison:") for line in lines) == 1
+                and sum(line.startswith("D5 replica:") for line in lines) == 1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
     finally:
@@ -207,7 +255,7 @@ def run(db,dotnet,contract,d4):
             """)=="t" and effective(db,contract,d4),"Остались D5 LOGIN/backend или отличается ACL.")
     # Only the synthetic plan snapshots go to the offline reader, after the source logins close.
     check_tariff_transfer(dotnet, lines)
-    print("\n".join([*facts, *parity, *results, OFFLINE_TARIFFS]), flush=True)
+    print("\n".join([*facts, *parity, *results, OFFLINE_TARIFFS, LIVE_REPLICAS]), flush=True)
     return evidence[0]
 
 
