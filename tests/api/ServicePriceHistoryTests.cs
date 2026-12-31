@@ -33,14 +33,15 @@ public sealed partial class PricedServiceStartsTests
     }
 
     private async Task<(PreparedServicePrice Price, ServiceStartView View)> PrepareAsync(ServicePriceTerms terms,
-        DateTimeOffset? expiresAt = null)
+        DateTimeOffset? expiresAt = null, DateTimeOffset? startsAt = null)
     {
         var book = Book(terms);
         var expiry = expiresAt ?? Deadline;
-        var page = await book.SearchAsync(Context, First, 3, 30, terms, expiry, default);
+        var selection = First with { Start = startsAt ?? Start };
+        var page = await book.SearchAsync(Context, selection, 3, 30, terms, expiry, default);
         var view = page![0];
         clock.Now = expiry.AddTicks(-1);
-        var price = await book.PreparePriceAsync(Context, First with { Start = view.Start }, terms,
+        var price = await book.PreparePriceAsync(Context, selection with { Start = view.Start }, terms,
             Claim(view), PriceKey, default);
         Assert.NotNull(price);
         Assert.True(book.TryPublishTariff(terms.Scope.Tariff, 1, null));

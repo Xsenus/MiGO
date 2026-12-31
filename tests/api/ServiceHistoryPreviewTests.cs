@@ -1,5 +1,6 @@
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.Pricing;
 using Xunit;
 
 namespace MiGO.Api.Tests;
@@ -19,9 +20,10 @@ public sealed partial class PricedServiceStartsTests
                 Context, Venue, Desk.Editor, Desk.Owner, Desk.Prepare()));
     }
 
-    private async Task<DraftHistory> OpenHistoryAsync(string variant = "", DateTimeOffset? expiresAt = null)
+    private async Task<DraftHistory> OpenHistoryAsync(string variant = "", DateTimeOffset? expiresAt = null,
+        ServicePriceTerms? terms = null, DateTimeOffset? startsAt = null)
     {
-        var (prepared, view) = await PrepareAsync(Terms(), expiresAt);
+        var (prepared, view) = await PrepareAsync(terms ?? Terms(), expiresAt, startsAt);
         var command = ServiceBooking.Command(prepared.Source.Offer.Window, First.Service, PriceKey);
         var proof = (command with { PriceChecksum = prepared.Checksum }).Fingerprint();
         var price = PreparedServicePrice.FromReceipt(Context, command, proof, prepared.Checksum, prepared.Payload);
@@ -53,6 +55,53 @@ public sealed partial class PricedServiceStartsTests
         Assert.Equal(0, desk.Reader.Calls);
         Assert.Equal(journal.Contents, desk.Audit.Capture(Tenant)!.Contents);
         Assert.Equal(1, desk.Rates.Read(desk.Policy.Scope)!.Revision);
+    }
+
+    [Fact]
+    public async Task RepeatedLocalHourKeepsBothRateSlicesAndTheOriginalDiscountWithoutTheTab()
+    {
+        // Berlin, 02:30 +02:00 until 02:30 +01:00. The rate changes at the clock transition.
+        var begin = new DateTimeOffset(2044, 10, 30, 0, 30, 0, TimeSpan.Zero);
+        var split = begin.AddMinutes(30);
+        var end = begin.AddHours(1);
+        var terms = Terms();
+        HourlyRate[] slices = [new(new(begin, split), 1200), new(new(split, end), 1800)];
+        var version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX", slices);
+        Assert.NotNull(version);
+        clock.Now = begin.AddMinutes(-65);
+        source.RepeatedHour = true;
+        source.Indices = [0];
+        var history = await OpenHistoryAsync("no receipt", begin.AddHours(-1), terms with { Version = version }, begin);
+        clock.Now = begin.AddMinutes(-10);
+        var desk = history.Desk;
+        var journal = desk.Audit.Capture(Tenant)!;
+        var first = begin.ToOffset(TimeSpan.FromHours(2));
+        var second = end.ToOffset(TimeSpan.FromHours(1));
+        var expected = new ServiceHistoryEntry(Venue, Receipt.Booking, Court, null, first, second, "Europe/Berlin", "XXX", 1400);
+        foreach (var query in new[] { history.ByTime with { Start = first }, history.ById })
+        {
+            var pending = history.Begin();
+            var match = new ServiceHistoryMatch(Context, query);
+            Assert.True(history.Add(match, Receipt.Booking));
+            var preview = match.Preview(pending, default);
+            Assert.NotNull(preview);
+            Assert.Equal(expected, preview.Receipt);
+            Assert.True(first.EqualsExact(preview.Receipt.Start));
+            Assert.True(second.EqualsExact(preview.Receipt.End));
+            Assert.Equal(new ServiceTariffPreview.Agreed(1, "XXX", 1500, 100, 1400), preview.Rates.History);
+            Assert.Equal(1500, preview.Rates.Current.Amount!.MinorUnits);
+            Assert.Equal(slices, preview.Rates.Current.Amount.Slices);
+            Assert.Equal(1950, preview.Rates.Proposed.Amount!.MinorUnits);
+            Assert.Equal(new[] { slices[0] with { MinorUnitsPerHour = 2100 }, slices[1] },
+                preview.Rates.Proposed.Amount.Slices);
+        }
+        var other = new ServiceHistoryMatch(Context, history.ByTime with { Start = second });
+        Assert.True(history.Add(other, Receipt.Booking));
+        Assert.Null(other.Result);
+        Assert.Null(other.Preview(history.Begin(), default));
+        Assert.Equal(0, desk.Reader.Calls);
+        Assert.Equal(1, desk.Rates.Read(desk.Policy.Scope)!.Revision);
+        Assert.Equal(journal.Contents, desk.Audit.Capture(Tenant)!.Contents);
     }
 
     [Fact]
