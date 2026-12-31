@@ -20,6 +20,13 @@ internal static class HistoryOrderBackup
         MaxDepth = 7
     };
 
+    internal static bool Matches(HistoryOrderFile.Snapshot[] items, string digest)
+    {
+        if (digest is not { Length: 64 }) return false;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Archive(1, items), Format);
+        return bytes.Length <= Limit && Convert.ToHexString(SHA256.HashData(bytes)) == digest;
+    }
+
     internal static string? Save(DirectoryInfo source, FileInfo destination, HistoryOrderFile.Snapshot[] items)
     {
         var relative = Path.GetRelativePath(source.FullName, destination.FullName);
@@ -72,8 +79,7 @@ internal static class HistoryOrderBackup
                 for (var i = 0; i < files.Length; i++)
                     if (!files[i].Restore(archive.Clubs[i])) return false;
                 var verified = HistoryOrderFile.CaptureTogether(files);
-                if (verified is null || !verified.Select(s => s.Proof).SequenceEqual(archive.Clubs.Select(s => s.Proof)))
-                    return false;
+                if (verified is null || !Matches(verified, digest)) return false;
                 Directory.Move(stage.FullName, destination.FullName);
                 installed = true;
                 return true;

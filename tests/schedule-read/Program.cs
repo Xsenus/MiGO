@@ -8,6 +8,9 @@ if (args is ["--publish-history-order"])
 if (args is ["--check-history-orders"])
     return await HistoryOrderProcess.CheckAsync();
 
+if (args is ["--history-orders", ..])
+    return HistoryOrderProcess.Offline(args, Console.Out);
+
 if (args is ["--read-tariff-history"])
     return TariffArchiveProof.Read();
 

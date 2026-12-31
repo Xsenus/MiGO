@@ -83,6 +83,9 @@ internal sealed class ServiceHistoryDirectory
         orderRoot is not null && CaptureOrders() is { } items
             ? HistoryOrderBackup.Save(orderRoot, destination, items) : null;
 
+    internal bool MatchesOrderBackup(string digest) =>
+        CaptureOrders() is { } items && HistoryOrderBackup.Matches(items, digest);
+
     internal bool RestoreOrders(FileInfo backup, string expectedDigest, DirectoryInfo destination) =>
         files is null && HistoryOrderBackup.Restore(backup, expectedDigest, destination,
             clubs.OrderBy(pair => pair.Key).Select(pair => pair.Value.Sites).ToArray());

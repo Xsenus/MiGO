@@ -20,6 +20,47 @@ internal static class HistoryOrderProcess
             ServiceHistoryQuery query, CancellationToken ct) => throw new InvalidOperationException();
     }
 
+    // Operator-only commands for trusted stand files. No database or network
+    // settings are needed. Do not output paths, catalog entries or receipts.
+    internal static int Offline(string[] args, TextWriter output)
+    {
+        if (args is not (["--history-orders", "save" or "verify", _, _, _] or
+                         ["--history-orders", "restore", _, _, _, _]) ||
+            args.Any(string.IsNullOrWhiteSpace))
+        {
+            output.WriteLine("Expected --history-orders save <catalog> <orders> <backup> | verify <catalog> <orders> <digest> | restore <catalog> <new-directory> <backup> <digest>");
+            return 2;
+        }
+        try
+        {
+            using var seed = File.OpenRead(args[2]);
+            var target = new DirectoryInfo(args[3]);
+            var directory = ServiceHistoryCatalog.Load(new NoDatabase(), seed, args[1] == "restore" ? null : target);
+            if (args[1] == "save" && directory.BackupOrders(new FileInfo(args[4])) is { } saved)
+            {
+                output.WriteLine(saved);
+                return 0;
+            }
+            if (args[1] == "verify" && directory.MatchesOrderBackup(args[4]))
+            {
+                output.WriteLine("D5 orders match.");
+                return 0;
+            }
+            if (args[1] == "restore" && directory.RestoreOrders(new FileInfo(args[4]), args[5], target))
+            {
+                output.WriteLine("D5 orders restored.");
+                return 0;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or ArgumentException or NotSupportedException)
+        {
+            // Same generic failure for unavailable files, an invalid catalog or a mismatched copy.
+        }
+        output.WriteLine("D5 order operation failed.");
+        return 1;
+    }
+
     internal static int Publish()
     {
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
@@ -92,7 +133,8 @@ internal static class HistoryOrderProcess
             try
             {
                 var recovered = ServiceHistoryCatalogProof.Open(history, target);
-                if (recovered.Revision(A) != 4 || recovered.Revision(B) != 1)
+                if (recovered.Revision(A) != 4 || recovered.Revision(B) != 1 ||
+                    !recovered.MatchesOrderBackup(digest))
                     throw new ProofFailure("D5 recovered a different order version.");
                 await inspect(recovered);
             }

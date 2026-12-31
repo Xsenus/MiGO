@@ -117,7 +117,9 @@ public sealed class ServiceHistoryReloadTests
             confirmed = editor.CaptureOrdersForHandover()!;
             digest = Assert.IsType<string>(editor.BackupOrders(vault.Copy));
             Assert.Equal(64, digest.Length);
+            Assert.True(editor.MatchesOrderBackup(digest));
             Assert.True(Publish(editor, 2, Berlin));
+            Assert.False(editor.MatchesOrderBackup(digest));
             Assert.Null(editor.BackupOrders(vault.Copy));
             Assert.Equal(digest, vault.Digest());
             Assert.False(editor.RestoreOrders(vault.Copy, digest, vault.Target));
@@ -131,6 +133,7 @@ public sealed class ServiceHistoryReloadTests
         Assert.True(vault.Restore(digest));
         using var restored = new ClubFiles(vault.Target);
         var cold = restored.Open(new Reader());
+        Assert.True(cold.MatchesOrderBackup(digest));
         Assert.True(cold.MatchesHandover(confirmed));
         Assert.Equal(changed, await SiteAsync(cold, Staff));
         Assert.Equal(west, await SiteAsync(cold, Colleague));
@@ -138,6 +141,7 @@ public sealed class ServiceHistoryReloadTests
         Assert.Equal(2, (await cold.FindAsync(Staff, changed.Key, When(2), default))!.Receipt!.Court);
         Assert.Equal("1800", (await cold.FindAsync(Colleague, west.Key, ByNumber, default))!.Receipt!.MinorUnits);
         Assert.True(Publish(cold, 2, Berlin));
+        Assert.False(cold.MatchesOrderBackup(digest));
         Assert.False(vault.Restore(digest));
         Assert.Equal(3, restored.Open(new Reader()).Revision(A));
         Assert.Equal(1, cold.Revision(B));

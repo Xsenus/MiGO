@@ -858,6 +858,41 @@ class RestoredAvailabilityReadTest(TestCase):
         self.assert_closed()
         self.logged.assert_not_called()
 
+    def test_offline_order_tool_requires_exact_output_without_database_or_session_data(self):
+        created = []
+
+        def invoke(args, **kwargs):
+            self.assertEqual(args[:3], ["dotnet", d5.SCHEDULE_READ_PROBE, "--history-orders"])
+            self.assertLessEqual({key.upper() for key in kwargs["env"]},
+                                 {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "DOTNET_ROOT", "HOME"})
+            self.assertEqual(kwargs["stdin"], d5.subprocess.DEVNULL)
+            self.assertTrue(kwargs["capture_output"])
+            action, target = args[3], args[5]
+            created.append(target.parent)
+            code, output = 1, "D5 order operation failed."
+            if action == "restore" and args[-1] == ORDER_HASH and not target.exists():
+                target.mkdir()
+                code, output = 0, "D5 orders restored."
+            if action == "verify" and args[-1] == ORDER_HASH:
+                code, output = 0, "D5 orders match."
+            if action == "save" and not args[-1].exists():
+                args[-1].write_bytes(ORDER_BYTES)
+                code, output = 0, ORDER_HASH
+            return SimpleNamespace(returncode=code, stdout=output + "\n", stderr="")
+
+        self.run.side_effect = invoke
+        d5.check_order_tool("dotnet", self.expected[3])
+        self.assertEqual(self.run.call_count, 7)
+        self.assertFalse(any(path.exists() for path in created))
+        self.assertNotIn(ORDER_HASH, str(self.logged.call_args))
+        self.logged.reset_mock()
+        self.run.side_effect = None
+        self.run.return_value = SimpleNamespace(returncode=1, stdout="D5 order operation failed.\n", stderr="detail")
+        with self.assertRaises(RuntimeError):
+            d5.check_order_tool("dotnet", self.expected[3])
+        self.sql.assert_not_called()
+        self.logged.assert_not_called()
+
     def test_restore_requires_one_exact_result_from_the_separate_order_copy(self):
         marker = d5.RESTORED_ORDERS
         for replacement in ("", marker + "\n" + marker, marker.replace("A4 B1", "A1 B1")):

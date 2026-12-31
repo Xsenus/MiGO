@@ -259,6 +259,40 @@ class OrderBackup:
                 "D5: missing, unexpected or changed order backup.")
 
 
+def check_order_tool(dotnet, orders):
+    """Only trusted, synthetic files. All D5 source logins are already closed."""
+    orders.verify()
+    catalog = ROOT / "infra" / "stand" / "d5-history-directory.json"
+    original = orders.vault / "orders.json"
+    env = {k: v for k, v in clean_env().items()
+           if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "DOTNET_ROOT", "HOME"}}
+    with tempfile.TemporaryDirectory(prefix="migo-d5-offline-") as directory:
+        parent = Path(directory)
+        target, second = parent / "restored", parent / "roundtrip.json"
+
+        def invoke(action, *args, expected, code=0):
+            result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--history-orders", action, catalog, target, *args],
+                                    cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                    text=True, timeout=10)
+            require(result.returncode == code and result.stdout == expected + "\n" and not result.stderr,
+                    "D5: offline order tool failed.")
+
+        denied = "D5 order operation failed."
+        wrong = ("0" if orders.digest[0] != "0" else "1") + orders.digest[1:]
+        invoke("restore", original, wrong, expected=denied, code=1)
+        require(not list(parent.iterdir()), "D5: rejected restore left files.")
+        invoke("restore", original, orders.digest, expected="D5 orders restored.")
+        invoke("restore", original, orders.digest, expected=denied, code=1)
+        invoke("verify", wrong, expected=denied, code=1)
+        invoke("verify", orders.digest, expected="D5 orders match.")
+        invoke("save", second, expected=orders.digest)
+        invoke("save", second, expected=denied, code=1)
+        require(second.is_file() and second.read_bytes() == original.read_bytes(), "D5: order archive changed.")
+        orders.verify()
+    require(not parent.exists(), "D5: leftover offline files.")
+    print("D5 offline orders: new directory only, wrong digest and replacement denied, identical archive.", flush=True)
+
+
 def run(db,dotnet,contract,d4,vault):
     roles = quoted_roles(LOGIN)
     passwords=[secrets.token_hex(24) for _ in LOGIN]
@@ -616,6 +650,7 @@ def main():
                 with tempfile.TemporaryDirectory(prefix="migo-d5-orders-") as directory:
                     vault = Path(directory)
                     evidence = run(db,args.dotnet,contract,d4,vault)
+                    check_order_tool(args.dotnet, evidence[3])
                     confirm_effects.check_recorder(db)
                     confirm_effects.check_source(db, with_availability=True)
                     restore_availability(db,contract,d4,dotnet=args.dotnet,evidence=evidence)
