@@ -305,6 +305,7 @@ internal sealed partial class ClubStore
             {
                 ["signedIn"]=true, ["name"]=name, ["actor"]=actor, ["view"]=view.ToString("N")
             };
+            if (actor == "admin") result["calendarPartition"] = CalendarPartition.For(admission.Scope);
             if (staff.Channels) result["simulatedChannels"]=true;
             if (staff.SupportsRemoval && recovery) result["staffRecovery"]=true;
             if (staff.Linked && devices) result["personalDevices"]=true;

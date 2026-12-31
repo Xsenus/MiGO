@@ -1,7 +1,7 @@
 """Private LocalClub: separate staff identities, access, audit and session lifetime."""
 from http.client import HTTPConnection
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from check_local_club import Club, choice, require
 
@@ -115,10 +115,18 @@ def check_staff(port, key, codes, roster, change_access):
     post("/staff", dict(action="login", code=codes[2], role="owner"), expected=400)
     post("/staff", dict(action="login", code=codes[2], venue=2), expected=400)
     users = [login(n) for n in range(len(roster))]
+    partitions = {}
     for user, (actor, _, label) in zip(users, roster, strict=True):
-        require(post("/staff", dict(action="current"), user) ==
-                dict(signedIn=True, actor=actor, name=label, view=user[1], personalDevices=True,
-                     **({"staffReissue": True} if actor == "owner" else {})), "Wrong confirmed employee")
+        current = post("/staff", dict(action="current"), user)
+        expected = dict(signedIn=True, actor=actor, name=label, view=user[1], personalDevices=True,
+                        **({"staffReissue": True} if actor == "owner" else {}))
+        if actor == "admin":
+            slot = current["calendarPartition"]
+            require(str(UUID(slot)) == slot and UUID(slot).int and UUID(slot).hex not in user
+                    and slot not in partitions.values(), "Calendar storage must be distinct from devices and peers")
+            partitions[user] = slot
+            expected["calendarPartition"] = slot
+        require(current == expected, "Wrong confirmed employee")
 
     first, second, alice, bob, coach, _, finance, _ = users
     read = dict(action="read")
@@ -215,6 +223,9 @@ def check_staff(port, key, codes, roster, change_access):
 
     device = login(2)
     require(device != alice, "Shared session")
+    require(post("/staff", dict(action="current"), device)["calendarPartition"] == partitions[alice]
+            and post("", lookup, device)["result"] == original, "New page lost the same employee's receipt")
+    post("", dict(lookup, calendarPartition=partitions[alice]), bob, 400)
     post("/staff", dict(action="logout"), (device[0], alice[1]), 403)
     post("/staff", dict(action="logout"), device)
     post("/tariffs", add, device, 403)
@@ -227,13 +238,22 @@ def check_staff(port, key, codes, roster, change_access):
     login(2, 403)
     for former in (alice, extra):
         post("/staff", dict(action="current"), former, 403)
+        post("", lookup, former, 403)
         post("/tariffs", add, former, 403)
     require(post("/tariffs", other, bob)["saved"] == 5, "Peer lost access")
     post("/staff", dict(change, enabled=True, revision=2), second)
     post("/tariffs", add, alice, 403)
     fresh = login(2)
+    require(post("/staff", dict(action="current"), fresh)["calendarPartition"] == partitions[alice]
+            and post("", lookup, fresh)["result"] == original, "Restored employee lost the pending receipt")
     require(post("/tariffs", add, fresh)["history"] == changes, "Changed audit after restoration")
     rotated = login(3, previous=fresh)
+    require(post("/staff", dict(action="current"), rotated)["calendarPartition"] == partitions[bob],
+            "The active employee must select a different calendar partition")
+    post("", lookup, fresh, 403)
+    require(post("", dict(lookup, lookup=dict(book, court=2)), rotated)["result"] == another,
+            "Same operation key in a different partition lost its own receipt")
+    print("D2 calendar: same profile recovered after new login and reinstatement, peer isolated, revoked denied.")
     post("/tariffs", add, fresh, 403)
     post("/tariffs", other, (rotated[0], fresh[1]), 403)
     require(post("/tariffs", other, rotated)["saved"] == 5, "Rotated login failed")
