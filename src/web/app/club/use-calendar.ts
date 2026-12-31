@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
+import { adminPending } from "./admin-pending";
 import type { Actor, Booking, Calendar, Command, Pending, ReceiptPrice, Slot } from "./contract";
 
 export const roles = {
@@ -36,6 +37,7 @@ export type Draft = {
 export const initial: Draft = { coach: false, repair: false, customer: "player" };
 type Notice = {
   text: string;
+  storage?: boolean;
   error?: boolean;
   id?: string;
   shifted?: boolean;
@@ -201,6 +203,7 @@ function reconcile(calendar: Calendar, draft: Draft) {
 
 export function useCalendar() {
   const staff = useStaff();
+  const stored = staff?.actor === "admin" ? adminPending(staff.calendarPartition, staff.view) : undefined;
   const [actor, setActor] = useState<Actor>("player");
   const [calendar, setCalendar] = useState<Calendar>();
   const [draft, setDraft] = useState<Draft>(initial);
@@ -246,8 +249,24 @@ export function useCalendar() {
         next.coachId !== draft.coachId)) ? undefined : current);
   }
 
-  async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false) {
+  function storageIssue(problem: "unavailable" | "changed" | "damaged", beforeSend = false) {
+    seq.current++;
+    writing.current = false;
+    session.current = undefined;
+    setBusy(false);
+    setMissing(false);
+    setCalendar(undefined);
+    setPending(undefined);
+    const text = problem === "damaged"
+      ? "Не удалось прочитать сохранённую заявку. Сверьте записи с клубом перед новой отправкой."
+      : problem === "changed" ? "Сохранённая заявка изменилась. Проверьте её состояние."
+      : "Хранилище вкладки недоступно. Разрешите сохранение данных и повторите проверку.";
+    setNotice({ error: true, storage: true, text: (beforeSend ? "Новый запрос не отправлен. " : "") + text });
+  }
+
+  async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false, retry = false) {
     if (writing.current) return;
+    if (staff && staffView() !== staff.view) return;
     const token = ++seq.current;
     const command = attempt?.command;
     restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
@@ -255,16 +274,25 @@ export function useCalendar() {
     const key = role + ".pending";
     setChecking(lookup);
     setMissing(false);
+    if (attempt && stored) {
+      const problem = lookup ? stored.verify(attempt, false) : stored.stage(attempt, retry);
+      if (problem) return storageIssue(problem, !lookup && !retry);
+    }
     if (attempt && !lookup) {
       writing.current = true;
-      if (!save(key, attempt)) setVolatile(true);
+      if (!stored && !save(key, attempt)) setVolatile(true);
       setPending(attempt);
     }
     setBusy(true);
     setNotice(undefined);
     try {
       const { calendar: updated, error, result, receiptPrice, run: current, unresolved } = await requestClub(role, attempt, lookup);
-      if (token !== seq.current) return;
+      if (token !== seq.current || (staff && staffView() !== staff.view)) return;
+      if (attempt && stored) {
+        const complete = !unresolved && !(lookup && !error && !result);
+        const problem = stored.verify(attempt, complete);
+        if (problem) return storageIssue(problem);
+      }
       const previous = role === actor && current === session.current ? calendar : undefined;
       if (unresolved) {
         setCalendar(undefined);
@@ -285,7 +313,7 @@ export function useCalendar() {
         return;
       }
       if (command) {
-        if (!save(key, null)) setVolatile(true);
+        if (!stored && !save(key, null)) setVolatile(true);
         setPending(undefined);
       }
       let next = choice;
@@ -369,10 +397,12 @@ export function useCalendar() {
     rememberCalendarRole(role);
     setCalendar(undefined);
     session.current = undefined;
-    const previous = read(role + ".pending");
+    const existing = stored?.load();
+    if (typeof existing === "string") return storageIssue(existing);
+    const previous = stored ? existing : read(role + ".pending");
     // Older builds stored a bare command. It has no valid run and can only be checked, never resubmitted.
     const command = previous?.command ?? previous;
-    const saved = command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
+    const saved = stored ? existing : command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
       ? { command, run: previous?.run ?? "00000000-0000-0000-0000-000000000000" } : undefined;
     setPending(saved);
     const choice = restore(role);
@@ -397,8 +427,9 @@ export function useCalendar() {
   return {
     actor, calendar, draft, change, pending, checking, missing, busy, offline, volatile, feedback, notice, switchRole,
     refresh: () => run(actor, draft),
+    restorePending: () => switchRole(actor),
     checkPending: () => pending && run(actor, draft, pending, true),
-    retry: () => pending && missing && run(actor, draft, pending),
+    retry: () => pending && missing && run(actor, draft, pending, false, true),
     submit: (command: Command) => session.current && run(actor, draft, { command, run: session.current }),
   };
 }

@@ -287,6 +287,11 @@ function Reservation({ booking, actor, blocked, move, review, coachName }: {
 
 export default function Club() {
   const staff = useStaff();
+  return <CalendarPage key={staff?.view}/>;
+}
+
+function CalendarPage() {
+  const staff = useStaff();
   const club = useCalendar();
   const { actor, calendar, draft, change, pending, busy, offline, notice } = club;
   const [review, setReview] = useState<Review>();
@@ -436,7 +441,9 @@ export default function Club() {
                   </div>
                 ) : <p>{notice?.text}</p>}
                 {target && <a tabIndex={0} href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>}
-                {notice?.error
+                {notice?.storage ? <button type="button" disabled={offline} onClick={club.restorePending}>
+                  Проверить сохранённую заявку
+                </button> : notice?.error
                   ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>
                   : !target && <p>Запись недоступна в текущем расписании.</p>}
               </>}
