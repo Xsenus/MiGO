@@ -329,6 +329,10 @@ internal static class EffectiveAvailabilityD5Proof
                 "Новый действующий сеанс того же сотрудника должен увидеть исходное подтверждение.");
             stage="D5 priced recovery during D2 revocation";
             var beforeRevocation = await services.RecoverAsync(another, ct);
+            IServiceSelectionLookup selections = new PostgresBookingConfirm(resolver, writer);
+            var beforeRetirement = await selections.LookupSelectionAsync(another, services.Submitted, ct);
+            Require(beforeRetirement is { Status: ConfirmationLookupStatus.Confirmed, Price.MinorUnits: 1100 } &&
+                    beforeRetirement.Receipt == existing, "Expected selection recovery in the replacement session.");
             Require(beforeRevocation is { Status: ConfirmationLookupStatus.Confirmed, Price.MinorUnits: 1100 } &&
                     beforeRevocation.Receipt == existing, "Expected the original priced receipt before revocation.");
             await using (var revocation = await publisher.BeginTransactionAsync(ct))
@@ -360,6 +364,13 @@ internal static class EffectiveAvailabilityD5Proof
                     """,publisher,locked);
                 await fence.ExecuteNonQueryAsync(ct);
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
+                var bySelection = await ServiceBookingProof.CheckSelectionRecoveryAsync(selections,
+                    services.Submitted, services.AlternativeQuote, a, b, another, ct);
+                Require(bySelection.Receipt == existing && bySelection.Price is { } recovered &&
+                        originalPrice.Price is { } saved && saved.Slices.SequenceEqual(recovered.Slices) &&
+                        saved with { Slices = recovered.Slices } == recovered,
+                    "Selection recovery did not match the originally committed receipt and price.");
+                Console.WriteLine("D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied.");
                 await services.CheckTariffComparisonAsync(a, b, another, tariffHistory, ct);
                 Require(await confirm.ConfirmObservedAsync(a,alternative,ct) is
                             { Phase:ConfirmBookingPhase.ReceiptMismatch, Result.Receipt:null } &&

@@ -369,6 +369,50 @@ internal sealed class ServiceBookingProof
     internal ValueTask<PricedConfirmationResult> RecoverAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
         recovery.LookupPricedAsync(context, choice, Key, Offers.DisplayedClaim, ct);
 
+    internal SubmittedServiceChoice Submitted => new(choice with { Start = Offers.DisplayedClaim.Window.Start },
+        Key, Offers.DisplayedClaim);
+
+    // Both the original and the restored process use a reader with no calendar or confirmation method.
+    internal static async Task<PricedConfirmationResult> CheckSelectionRecoveryAsync(IServiceSelectionLookup reader,
+        SubmittedServiceChoice submitted, Guid anotherOffer, VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b, VerifiedVenueCalendarContext revoked, CancellationToken ct)
+    {
+        var claim = submitted.Displayed;
+        var selected = submitted.Selection;
+        var first = await reader.LookupSelectionAsync(a, submitted, ct);
+        if (first is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt,
+                Price: { MinorUnits: 1100, Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } price } ||
+            price.QuoteId != claim.QuoteId || !claim.MatchesDisplay(price.Start, price.End))
+            throw new ProofFailure("The original selection could not be recovered without a service catalog.");
+
+        SubmittedServiceChoice[] wrong =
+        [
+            submitted with { Key = "fixture-d5-no-such-selection" },
+            submitted with { Displayed = claim with { QuoteId = anotherOffer } },
+            submitted with { Displayed = claim with { Window = new(claim.Window.Start, claim.Window.End.ToUniversalTime()) } },
+            submitted with { Selection = selected with { Court = Guid.NewGuid() } },
+            submitted with { Selection = selected with { Coach = null } },
+            submitted with { Selection = selected with { Coach = Guid.NewGuid() } },
+            submitted with { Selection = selected with { Service = new(Service, Changed) } }
+        ];
+        foreach (var other in wrong)
+            if (!other.Valid || await reader.LookupSelectionAsync(a, other, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Price: null, Receipt: null })
+                throw new ProofFailure("A different selection disclosed a result or allowed a retry.");
+        if (await reader.LookupSelectionAsync(b, submitted, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Price: null, Receipt: null } ||
+            await reader.LookupSelectionAsync(revoked, submitted, ct) is not
+                { Status: ConfirmationLookupStatus.Unavailable, Price: null, Receipt: null } ||
+            await reader.LookupSelectionAsync(a, submitted, ct) is not
+                { Status: ConfirmationLookupStatus.Confirmed, Price: { } repeat, Receipt: { } same } ||
+            same != receipt || !price.Slices.SequenceEqual(repeat.Slices) || price with { Slices = repeat.Slices } != repeat)
+            throw new ProofFailure("Selection recovery crossed clubs, ignored revocation or lost the original result.");
+        return first;
+    }
+
+    internal Guid AlternativeQuote => alternative?.Source.Offer.Price.Id ??
+        throw new ProofFailure("Missing second offer for the same amount.");
+
     // Same no-write locks as the receipt lookup. No plan rows are needed from PostgreSQL.
     internal async Task CheckTariffComparisonAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, TariffArchiveProof.Transfer data, CancellationToken ct)

@@ -356,18 +356,19 @@ class PriceSelectionEvidenceTest(TestCase):
     priced = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
 
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
+    choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
                   transfer=(transfer,), comparison=(comparison,), replica=(replica,),
-                  publisher=(publisher,), reader_output=offline, reader_code=0, reader_error=""):
+                  publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error=""):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, *comparison, *replica, *publisher, "ignored fixture detail",
+            *transfer, *comparison, *replica, *publisher, *choice, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -473,7 +474,14 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.history), 1)
         self.assertEqual(logged.count(self.priced), 1)
         self.assertEqual(logged.count(self.stored), 1)
+        self.assertEqual(logged.count(self.choice), 1)
         self.assertNotIn("ignored fixture detail", logged)
+
+    def test_choice_recovery_without_configuration_is_mandatory(self):
+        for case in ((), (self.choice, self.choice), (self.choice.replace("without", "with"),),
+                     (self.choice, "D5 choice recovery: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, choice=case)
 
     def test_staged_history_cannot_substitute_for_storage(self):
         for case in ((), (self.stored + " changed",), (self.stored, self.stored),
@@ -581,7 +589,8 @@ class RestoredAvailabilityReadTest(TestCase):
         self.run = self.enterContext(patch.object(d5.subprocess, "run",
             return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
                                          f"{SOURCE_EVIDENCE}\n"
-                                         "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n",
+                                         "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
+                                         "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -662,6 +671,15 @@ class RestoredAvailabilityReadTest(TestCase):
         with self.assertRaises(RuntimeError):
             d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
         self.assert_closed()
+
+    def test_restored_selection_cannot_skip_the_read_without_configuration(self):
+        prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
+        for suffix in ("", d5.RESTORED_CHOICE.replace("without", "with"), (d5.RESTORED_CHOICE + "\n") * 2):
+            with self.subTest(suffix=suffix), patch.object(self.run.return_value, "stdout", prefix + suffix):
+                with self.assertRaises(RuntimeError):
+                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+                self.assert_closed()
+        self.logged.assert_not_called()
 
     def test_reject_partial_or_noisy_proof_with_finally_cleanup(self):
         for field, value in (("returncode", 2), ("stdout", ""), ("stderr", "private diagnostics"),

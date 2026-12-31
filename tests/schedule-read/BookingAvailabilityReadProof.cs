@@ -92,8 +92,9 @@ internal static class BookingAvailabilityReadProof
     }
 
     // New process. No live book, price bytes, checksum, generated receipt IDs or publisher connection.
-    private static async Task ReadOriginalPriceAsync(IServicePriceLookup prices, CancellationToken ct)
+    private static async Task ReadOriginalPriceAsync(PostgresBookingConfirm service, CancellationToken ct)
     {
+        IServicePriceLookup prices = service;
         var original = new ConfirmBookingCommand(Venue, new(Court,300,600), new(Coach.Id,120,180),
             Day.AddHours(8).AddMinutes(5),Day.AddHours(8).AddMinutes(50),"fixture-d5-confirmed")
         {
@@ -143,9 +144,20 @@ internal static class BookingAvailabilityReadProof
                 { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } same, Price: { } repeat } ||
             same != receipt || repeat.QuoteId != price.QuoteId)
             throw new ProofFailure("D5 restored priced receipt mismatch.");
-        Console.WriteLine(ServiceBookingProof.ReceiptEvidence(receipt, new(found.QuoteId,
-            new(found.Start, found.End), found.Currency, found.MinorUnits)));
+        // Keep the blind comparison with the source. Only the displayed fields and resource IDs
+        // go into this read. Neither service rules nor a receipt, price document or buffers are inputs.
+        var submitted = new SubmittedServiceChoice(
+            new(Venue, new(Id(4,21), Id(4,22)), Court, Coach.Id, claim.Window.Start, 45),
+            "fixture-d5-confirmed", claim);
+        var matched = await ServiceBookingProof.CheckSelectionRecoveryAsync(service, submitted, Guid.NewGuid(), A, B,
+            revoked, ct);
+        if (matched.Receipt != receipt || matched.Price is not { } exact || !found.Slices.SequenceEqual(exact.Slices) ||
+            exact with { Slices = found.Slices } != found)
+            throw new ProofFailure("Selection without the catalog did not match the restored price.");
+        Console.WriteLine(ServiceBookingProof.ReceiptEvidence(receipt, new(exact.QuoteId,
+            new(exact.Start, exact.End), exact.Currency, exact.MinorUnits)));
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
+        Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
     }
 
     internal static async Task<int> RestoredAsync(string path)

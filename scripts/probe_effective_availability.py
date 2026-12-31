@@ -37,6 +37,8 @@ PRICE = "migo_d5_availability.service_price"
 PRICE_COLUMNS = "tenant_id venue_id principal_id booking_id snapshot_id checksum payload"
 PRICE_SQL = ROOT / "infra/stand/d5-service-price.sql"
 STORED_PRICE = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
+CHOICE_RESULT = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
+RESTORED_CHOICE = "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only."
 RESTORED_PRICE = "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only."
 CONFIRM_PRICE_RESULT = "D5 priced confirmation: tariff changed during wait, expiry rolled back pending rows, original replayed, equal-total replacement and missing selection denied."
 HISTORY_RESULT = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
@@ -229,7 +231,7 @@ def run(db,dotnet,contract,d4):
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT,
                    SHARED_TARIFF_RESULT, TARIFF_HISTORY_RESULT, FUTURE_RATE_RESULT, BATCH_RATE_RESULT,
                    REPLICA_RESULT, PUBLISHER_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT,
-                   STORED_PRICE, DECISIONS)
+                   STORED_PRICE, CHOICE_RESULT, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
                 and all(lines.count(marker) == 1 for marker in results)
@@ -237,6 +239,7 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("D5 priced confirmation:") for line in lines) == 1
                 and sum(line.startswith("D5 price history:") for line in lines) == 1
                 and sum(line.startswith("D5 stored price:") for line in lines) == 1
+                and sum(line.startswith("D5 choice recovery:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff:") for line in lines) == 1
                 and sum(line.startswith("D5 shared tariff:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff history:") for line in lines) == 1
@@ -362,7 +365,7 @@ def read_restored(db, dotnet, evidence):
         got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
                              cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                              text=True, capture_output=True, timeout=20)
-        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, evidence, RESTORED_PRICE]
+        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, evidence, RESTORED_PRICE, RESTORED_CHOICE]
                 and not got.stderr, "D5: restored availability or receipt not confirmed.")
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
@@ -387,7 +390,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
     if dotnet and restored_read_enabled():
         confirmation.restore_closed(source, roles, d2, inspect,
                                     read_copy=lambda target: read_restored(target, dotnet, evidence))
-        result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} "
+        result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
                   "Receipt and displayed offer matched the source. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
     else:
