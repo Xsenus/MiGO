@@ -227,7 +227,8 @@ function SearchFeedback({ result, venue, byTime, feedback, retry, cancel, refine
   if (!message) return null;
   return (
     <div className={styles.response}>
-      <h3 id="feedback" ref={feedback} tabIndex={-1} aria-live="polite">{message}</h3>
+      <h3 id="feedback" ref={feedback} tabIndex={-1} aria-live="polite"
+        className={result.state === "found" ? styles.receiptTitle : undefined}>{message}</h3>
       {result.state === "loading" && <button type="button" className="shell-action" onClick={cancel}>Остановить поиск</button>}
       {result.state === "error" && <button ref={retry} aria-describedby="feedback" type="submit"
         className={"shell-action " + styles.submit}>Повторить поиск</button>}
