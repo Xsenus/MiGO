@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
@@ -104,6 +105,49 @@ def check_booking_conflict(folder, clean, codes, day):
     print("D2 booking receipts: one maintenance, one replacement at revision nine, no other entries.", flush=True)
 
 
+def check_history_pages(folder, clean, codes):
+    """Keep the original group and both reprices behind a full page, then restart."""
+    earlier = []
+
+    def extend(api_port, key):
+        api = Club(api_port, key)
+        post, login = staff_client(api, codes)
+        owner = login(1)
+        plan = post("/tariffs", dict(actor="owner", action="read"), owner)
+        require(plan["revision"] == 11 and not plan["policy"]["adminEdit"], "Unexpected initial policy")
+        earlier.extend(plan["history"])
+        policy = plan["policy"]
+        for revision in range(11, 23):
+            policy = dict(policy, sameDay=not policy["sameDay"])
+            result = post("/tariffs", dict(actor="owner", action="policy", run=api.run, key=str(uuid4()),
+                                           revision=revision, policy=policy), owner)
+            require(result["saved"] == revision + 1, "Missing policy change")
+        require(result["policy"] == plan["policy"] and result["rules"] == plan["rules"]
+                and [item["revision"] for item in result["history"]] == list(range(23, 11, -1)),
+                "The first page must contain only the twelve new decisions")
+
+    def reopen(api_port, key):
+        api = Club(api_port, key)
+        post, login = staff_client(api, codes)
+        for role, index in (("owner", 1), ("admin", 3)):
+            reply = post("/tariffs", dict(actor=role, action="history", revision=23, run=api.run,
+                                          historyThrough=11), login(index))
+            require(reply["history"] == earlier, "Original staff, times or grouped terms changed on restart")
+        web = port()
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
+            subprocess.run(["node", "tests/club-web/stand/tariff-history.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2])),
+                           text=True, encoding="utf-8", check=True)
+
+    before = evidence(folder, clean, ("outbox",))
+    run(folder, clean, extend)
+    pinned = evidence(folder, clean, ("outbox",))
+    require({k for k in pinned if before[k] != pinned[k]} == {"tariff_log"}, "Unexpected setup effects")
+    run(folder, clean, reopen)
+    require(pinned == evidence(folder, clean, ("outbox",)), "History reads changed protected data")
+    print("D2 tariff archive: 22 decisions, four staff, exact old terms after restart, 12 tables unchanged.", flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -195,6 +239,7 @@ def check():
         print("D2 browser notices after restart: player and admin calendars, two recoveries, "
               "original queue unchanged, two clubs and a branch OK.", flush=True)
         check_booking_conflict(folder, clean, codes, days[2])
+        check_history_pages(folder, clean, codes)
 
 
 if __name__ == "__main__":
