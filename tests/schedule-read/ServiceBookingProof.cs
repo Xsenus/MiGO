@@ -443,7 +443,8 @@ internal sealed class ServiceBookingProof
 
     // Same no-write locks as the receipt lookup. No plan rows are needed from PostgreSQL.
     internal async Task CheckTariffComparisonAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
-        VerifiedVenueCalendarContext revoked, TariffArchiveProof.Transfer data, CancellationToken ct)
+        VerifiedVenueCalendarContext revoked, TariffArchiveProof.Transfer data, IServiceSelectionLookup lookup,
+        PricedReceipt berlin, PricedReceipt west, CancellationToken ct)
     {
         ValueTask<ServiceTariffComparison?> Read(VerifiedVenueCalendarContext context, TariffArchive archive) =>
             ServiceTariffComparison.ReadAsync(recovery, context, choice, Key, Offers.DisplayedClaim,
@@ -459,10 +460,39 @@ internal sealed class ServiceBookingProof
             await Read(b, data.Stopped) is not null || await Read(b, data.Neighbor) is not null ||
             await Read(a, data.Neighbor) is not null || await Read(revoked, data.Stopped) is not null)
             throw new ProofFailure("A comparison lost the original price or crossed a session or club boundary.");
-        Console.WriteLine("D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied.");
+        var resumed = Offers.ResumeWithSameTotal(a, b);
+        if (await Read(a, resumed) is not { BookedRevision: 1, BookedMinorUnits: 1100,
+                Later: [_, _, { State: LaterRateState.Paused },
+                    { Revision: 5, State: LaterRateState.Priced, BaseMinorUnits: 1100 }] })
+            throw new ProofFailure("The equal-total edition displaced the booked revision.");
+        await CheckAlternatingAsync(lookup, a, b, Submitted, berlin,
+            new(afternoon with { Start = west.Displayed.Window.Start }, "fixture-d5-west", west.Displayed), west, ct);
+        Console.WriteLine("D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied.");
     }
 
     internal sealed record PricedReceipt(ConfirmBookingReceipt Receipt, QuoteClaim Displayed, HistoricalServicePrice Price);
+
+    internal static async Task CheckAlternatingAsync(IServiceSelectionLookup reader,
+        VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b, SubmittedServiceChoice first, PricedReceipt berlin,
+        SubmittedServiceChoice second, PricedReceipt west, CancellationToken ct)
+    {
+        static bool Exact(PricedConfirmationResult result, PricedReceipt expected) =>
+            result is { Status: ConfirmationLookupStatus.Confirmed, Price: { } price } &&
+            result.Receipt == expected.Receipt && expected.Displayed.MatchesDisplay(price.Start, price.End) &&
+            price.Slices.SequenceEqual(expected.Price.Slices) && price with { Slices = expected.Price.Slices } == expected.Price;
+
+        var wrongA = first with { Displayed = first.Displayed with { QuoteId = west.Displayed.QuoteId } };
+        var wrongB = second with { Displayed = second.Displayed with { QuoteId = berlin.Displayed.QuoteId } };
+        if (berlin.Price.TariffVersionId != west.Price.TariffVersionId || berlin.Price.PlanId == west.Price.PlanId ||
+            !Exact(await reader.LookupSelectionAsync(b, second, ct), west) ||
+            !Exact(await reader.LookupSelectionAsync(a, first, ct), berlin) ||
+            !Exact(await reader.LookupSelectionAsync(b, second, ct), west) ||
+            await reader.LookupSelectionAsync(a, wrongA, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await reader.LookupSelectionAsync(b, wrongB, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })
+            throw new ProofFailure("D5 alternating reads changed a receipt or mixed the two offers.");
+    }
 
     // Both processes build the same ordered evidence independently. Only the
     // controller compares it. DateTimeOffset serialization retains each offset.

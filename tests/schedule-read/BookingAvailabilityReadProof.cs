@@ -203,13 +203,16 @@ internal static class BookingAvailabilityReadProof
         var partition = CalendarPartition.For(new(new(A.Session.Scope.TenantId, RoleScopeKind.Venue, Venue),
             A.Session.Scope.AccountId));
         var tab = System.Text.Encoding.UTF8.GetBytes($"D5/tab/v1\n{partition:D}\n{reply}");
-        Console.WriteLine(ServiceBookingProof.ReceiptEvidence(new(receipt, claim, exact),
-            new(westReceipt, westClaim, westPrice), legacy));
+        var berlin = new ServiceBookingProof.PricedReceipt(receipt, claim, exact);
+        var afternoon = new ServiceBookingProof.PricedReceipt(westReceipt, westClaim, westPrice);
+        await ServiceBookingProof.CheckAlternatingAsync(service, A, B, submitted, berlin,
+            new(submitted.Selection with { Start = westClaim.Window.Start }, west.Key, westClaim), afternoon, ct);
+        Console.WriteLine(ServiceBookingProof.ReceiptEvidence(berlin, afternoon, legacy));
         Console.WriteLine("D5 tab evidence: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tab)));
         Console.WriteLine(catalog.Evidence);
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
-        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, read only.");
+        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.");
         Console.WriteLine("D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.");
         Console.WriteLine(await ServiceHistoryCatalogProof.MeasureAsync(directory, A, catalog, ct));
     }

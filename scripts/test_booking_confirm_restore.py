@@ -354,7 +354,7 @@ class PriceSelectionEvidenceTest(TestCase):
     batch = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
     preview = "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
     transfer = "D5 tariff transfer: YWJj"
-    comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied."
+    comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
     replica = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
     publisher = "D5 publisher: revision changed after inserts without notice, A rolled back, two readers refreshed at 1100, B stayed 1800, original booking retained."
     live = "D5 live replicas: two independent readers withheld A before delivery, paused in reverse order, B stayed 1800."
@@ -521,6 +521,8 @@ class PriceSelectionEvidenceTest(TestCase):
     def test_require_exact_tariff_comparison_under_no_write_locks(self):
         for case in ((), (self.comparison, self.comparison), (self.comparison.replace("1100", "1400"),),
                      (self.comparison.replace("writes blocked", "writes allowed"),),
+                     (self.comparison.replace("B/A/B exact", "A only"),),
+                     (self.comparison.replace("swapped quotes denied", "swapped quotes accepted"),),
                      (self.comparison, "D5 tariff comparison: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, comparison=case)
@@ -697,7 +699,7 @@ class RestoredAvailabilityReadTest(TestCase):
                                          f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
-                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, read only.\n"
+                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.\n"
                                          "D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.\n"
                                          f"{DIRECTORY_TIMES}\n",
                                          stderr="")))
@@ -939,6 +941,8 @@ class RestoredAvailabilityReadTest(TestCase):
         for replacement in ("", marker + "\n" + marker, marker.replace("before", "after"),
                             marker.replace(", B at 1800 with one exact UTC window", ""),
                             marker.replace(", distinct B v2 receipt without price", ""),
+                            marker.replace(", B/A/B exact", ""),
+                            marker.replace("swapped quotes denied", "swapped quotes accepted"),
                             marker.replace("1800", "1100")):
             output = self.run.return_value.stdout.replace(marker + "\n", replacement + "\n" if replacement else "")
             with self.subTest(replacement=replacement), patch.object(self.run.return_value, "stdout", output):

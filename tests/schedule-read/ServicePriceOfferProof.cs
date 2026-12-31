@@ -40,7 +40,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         {
             var first = Terms(a, true).Scope.Tariff;
             var other = Terms(b, false).Scope.Tariff;
-            publisher = CreateSource(a, b, archiveCapacity: 4);
+            publisher = CreateSource(a, b, archiveCapacity: 5);
             receiver = TariffSource.Replica.Create([first, other], publisher);
             if (receiver is null || !receiver.Refresh(first) || !receiver.Refresh(other))
                 throw new ProofFailure("Could not load the current price from the tariff publisher.");
@@ -171,6 +171,27 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             publisher.Capture(foreign) is not { Manifest.Revision: 1 } neighbor)
             throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
         return new(active, stopped, neighbor);
+    }
+
+    // Resume only the paused synthetic A plan after its offline snapshots have
+    // been taken. The new split keeps the exact 1100 total (600 + 500).
+    internal TariffArchive ResumeWithSameTotal(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b)
+    {
+        var scope = Terms(a, true).Scope.Tariff;
+        var foreign = Terms(b, false).Scope.Tariff;
+        var window = DisplayedClaim.Window;
+        var edge = window.Start.AddMinutes(25);
+        var revised = TariffVersion.Create(scope, Guid.NewGuid(), "XXX",
+            [new(new(window.Start, edge), 1440), new(new(edge, window.End), 1500)]);
+        if (publisher is null || receiver is null || revised is null ||
+            publisher.Read(foreign) is not { Revision: 1 } neighbor ||
+            publisher.Read(scope) is not { Revision: 4, Active: null } ||
+            !publisher.TryPublish(scope, 4, revised) || !receiver.Refresh(scope) ||
+            receiver.Reader.Read(scope)?.Active != revised || publisher.Read(foreign) != neighbor ||
+            TariffCalculator.Calculate(scope, revised, window).Amount is not { MinorUnits: 1100 } ||
+            publisher.Capture(scope) is not { Manifest.Revision: 5 } resumed)
+            throw new ProofFailure("Could not resume only A with the same total and different rates.");
+        return resumed;
     }
 
     // Both plans have the same version ID, currency and total for B. Only the

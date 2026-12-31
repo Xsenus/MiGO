@@ -432,7 +432,8 @@ internal static class EffectiveAvailabilityD5Proof
                     "Tab recovery lost the original booking or crossed a club or access boundary.");
                 // Private synthetic input to the offline Web Storage check. Never include it in stand logs.
                 Console.WriteLine($"D5 tab transfer: {tabChoice}\t{tabReply}\t{tabA:D}\t{tabB:D}\t{replacementTab:D}");
-                await services.CheckTariffComparisonAsync(a, b, another, tariffHistory, ct);
+                await services.CheckTariffComparisonAsync(a, b, another, tariffHistory, selections,
+                    new(existing, services.Submitted.Displayed, originalPrice.Price!), westPrice, ct);
                 Require(await confirm.ConfirmObservedAsync(a,alternative,ct) is
                             { Phase:ConfirmBookingPhase.ReceiptMismatch, Result.Receipt:null } &&
                         await confirm.ConfirmObservedAsync(a,first,ct) is
