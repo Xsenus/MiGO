@@ -67,13 +67,13 @@ internal static class ServiceHistoryWebProof
         try
         {
             // Suppress framework diagnostics, never surface either child stream.
-            var output = child.StandardOutput.ReadToEndAsync(ct);
+            var output = HasOneResultAsync(child.StandardOutput, ct);
             var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
             await child.StandardInput.WriteAsync(input.AsMemory(), ct);
             child.StandardInput.Close();
             await child.WaitForExitAsync(ct);
             await errors;
-            if (child.ExitCode != 0 || (await output).Trim() != "D5_WEB_READ_OK")
+            if (!await output || child.ExitCode != 0)
                 throw new ProofFailure("D5 web history did not pass.");
         }
         finally
@@ -84,5 +84,19 @@ internal static class ServiceHistoryWebProof
                 await child.WaitForExitAsync();
             }
         }
+    }
+
+    // Framework startup lines vary with the platform. Only accept one exact probe marker.
+    private static async Task<bool> HasOneResultAsync(StreamReader stream, CancellationToken ct)
+    {
+        int markers = 0;
+        bool passed = false;
+        while (await stream.ReadLineAsync(ct) is { } line)
+        {
+            if (!line.StartsWith("D5_WEB_", StringComparison.Ordinal)) continue;
+            markers++;
+            passed = line == "D5_WEB_READ_OK";
+        }
+        return passed && markers == 1;
     }
 }

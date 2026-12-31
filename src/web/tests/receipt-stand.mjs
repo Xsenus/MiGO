@@ -80,7 +80,7 @@ async function run({ api, proofs, booking }) {
 
 try {
   await run(JSON.parse(readFileSync(0, "utf8")));
-  process.stdout.write("D5_WEB_READ_OK\n");
+  process.stdout.write("\nD5_WEB_READ_OK\n");
 } catch {
   // Never emit HTML, response bodies, bindings or assertion diffs to CI.
   process.exitCode = 1;
