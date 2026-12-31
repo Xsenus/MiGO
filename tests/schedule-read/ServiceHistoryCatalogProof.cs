@@ -8,10 +8,10 @@ namespace MiGO.Schedule.ReadProbe;
 
 internal static class ServiceHistoryCatalogProof
 {
-    internal static ServiceHistoryDirectory Open(IServiceHistoryAccess history)
+    internal static ServiceHistoryDirectory Open(IServiceHistoryAccess history, DirectoryInfo? sharedOrders = null)
     {
         using var source = File.OpenRead(Path.Combine("infra", "stand", "d5-history-directory.json"));
-        return ServiceHistoryCatalog.Load(history, source);
+        return ServiceHistoryCatalog.Load(history, source, sharedOrders);
     }
 
     internal static void Reorder(ServiceHistoryDirectory directory, Guid tenant, long from = 1)

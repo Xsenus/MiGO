@@ -1,0 +1,128 @@
+using System.Diagnostics;
+using System.Text.Json;
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Booking;
+
+namespace MiGO.Schedule.ReadProbe;
+
+// The synthetic publisher creates its own volume directory. Its two input bytes
+// determine WHEN to publish, never the path, club, configuration or revision.
+internal static class HistoryOrderProcess
+{
+    private static readonly Guid A = Guid.Parse("10000000-0000-0000-0000-000000000001");
+    private static readonly Guid B = Guid.Parse("10000000-0000-0000-0000-000000000002");
+
+    private sealed class NoDatabase : IServiceHistoryAccess
+    {
+        public ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext actor,
+            HistoryVenue[] candidates, CancellationToken ct) => throw new InvalidOperationException();
+        public ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext actor,
+            ServiceHistoryQuery query, CancellationToken ct) => throw new InvalidOperationException();
+    }
+
+    internal static int Publish()
+    {
+        if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
+        var root = Directory.CreateTempSubdirectory("migo-d5-order-");
+        try
+        {
+            var editor = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
+            if (!editor.InitializeOrder(A) || !editor.InitializeOrder(B)) return 1;
+            Console.WriteLine(root.Name);
+            if (Console.Read() != '3') return 1;
+            ServiceHistoryCatalogProof.Reorder(editor, A);
+            using var seed = JsonDocument.Parse(File.ReadAllBytes("infra/stand/d5-history-directory.json"));
+            var venues = seed.RootElement.GetProperty("venues").EnumerateArray()
+                .Where(site => site.GetProperty("tenant").GetGuid() == A).ToArray();
+            using var first = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { version = 1, venues }));
+            if (!editor.TryReload(A, 2, first) || editor.Revision(A) != 3) return 1;
+            Console.WriteLine("3");
+            if (Console.Read() != '4') return 1;
+            ServiceHistoryCatalogProof.Reorder(editor, A, 3);
+            Console.WriteLine("4");
+            return Console.Read() == -1 ? 0 : 1;
+        }
+        finally
+        {
+            foreach (var tenant in new[] { A, B })
+            {
+                var file = Path.Combine(root.FullName, $"{tenant:N}.courts.json");
+                File.Delete(file);
+                File.Delete(file + ".lock");
+            }
+            root.Delete();
+        }
+    }
+
+    internal static async Task RunAsync(Func<DirectoryInfo, Func<Task>, Task> inspect, CancellationToken ct)
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, CreateNoWindow = true
+        };
+        start.ArgumentList.Add(typeof(HistoryOrderProcess).Assembly.Location);
+        start.ArgumentList.Add("--publish-history-order");
+        start.Environment.Clear();
+        foreach (var key in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR" })
+            if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+        using var child = Process.Start(start) ?? throw new ProofFailure("D5 order publisher failed to launch.");
+        var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        try
+        {
+            var name = await child.StandardOutput.ReadLineAsync(ct);
+            if (name is null || !name.StartsWith("migo-d5-order-", StringComparison.Ordinal) ||
+                name != Path.GetFileName(name)) throw new ProofFailure("D5 order provisioning failed.");
+            var root = new DirectoryInfo(Path.Combine(Path.GetTempPath(), name));
+            var reader = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
+            void Expect(long revision)
+            {
+                if (reader.Revision(A) != revision || reader.Revision(B) != 1)
+                    throw new ProofFailure("Unexpected D5 club order.");
+            }
+            Expect(1);
+            var expected = 3;
+            async Task PublishNext()
+            {
+                if (expected > 4) throw new ProofFailure("Unexpected D5 publication.");
+                var signal = expected == 3 ? "3" : "4";
+                await child.StandardInput.WriteAsync(signal.AsMemory(), ct);
+                await child.StandardInput.FlushAsync(ct);
+                if (await child.StandardOutput.ReadLineAsync(ct) != signal)
+                    throw new ProofFailure("Missing D5 publication.");
+                Expect(expected++);
+            }
+            await inspect(root, PublishNext);
+            if (expected != 5) throw new ProofFailure("Incomplete D5 publications.");
+        }
+        finally
+        {
+            child.StandardInput.Close();
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            try { await child.WaitForExitAsync(shutdown.Token); }
+            catch (OperationCanceledException)
+            {
+                if (!child.HasExited) child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync();
+            }
+            await errors;
+        }
+        if (child.ExitCode != 0 || await child.StandardOutput.ReadLineAsync(ct) is not null)
+            throw new ProofFailure("D5 order publisher did not exit cleanly.");
+    }
+
+    internal static async Task<int> CheckAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await RunAsync(async (root, publish) =>
+        {
+            await publish();
+            await publish();
+            var fresh = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
+            if (fresh.Revision(A) != 4 || fresh.Revision(B) != 1)
+                throw new ProofFailure("D5 did not reopen the published court orders.");
+        }, limit.Token);
+        Console.WriteLine("D5 independent publisher: A 1/3/4, B 1, cold desk 4/1.");
+        return 0;
+    }
+}

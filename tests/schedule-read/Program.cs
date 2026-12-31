@@ -2,6 +2,12 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--publish-history-order"])
+    return HistoryOrderProcess.Publish();
+
+if (args is ["--check-history-orders"])
+    return await HistoryOrderProcess.CheckAsync();
+
 if (args is ["--read-tariff-history"])
     return TariffArchiveProof.Read();
 

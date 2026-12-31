@@ -12,9 +12,8 @@ internal static class ServiceHistoryWebProof
     // The test server controls the interleaving. The browser has no publication endpoint.
     // Interleave with the final D2 check, first on the list and later on the receipt.
     private sealed class ReorderAtReply(PostgresServiceBookingHistory history,
-        VerifiedVenueCalendarContext actor, Guid booking) : IServiceHistoryAccess
+        VerifiedVenueCalendarContext actor, Guid booking, Func<Task> publish) : IServiceHistoryAccess
     {
-        private HistoryVenue[]? original;
         private int phase;
 
         public async ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext context, HistoryVenue[] candidates,
@@ -22,7 +21,7 @@ internal static class ServiceHistoryWebProof
         {
             var allowed = await history.AllowedAsync(context, candidates, ct);
             if (context == actor && allowed is { Length: 2 })
-                Interlocked.CompareExchange(ref original, candidates, null);
+                Interlocked.CompareExchange(ref phase, 1, 0);
             return allowed;
         }
 
@@ -31,28 +30,20 @@ internal static class ServiceHistoryWebProof
         {
             var entry = await history.FindAsync(context, query, ct);
             if (context == actor && query.Booking == booking && entry?.Booking == booking && entry.MinorUnits == 1100)
-                Interlocked.CompareExchange(ref phase, 2, 1);
+                Interlocked.CompareExchange(ref phase, 3, 2);
             return entry;
         }
 
         internal async ValueTask<HistoryStaffSessions.Access> CheckAsync(HistoryStaffSessions.Assignment staff,
-            ServiceHistoryDirectory directory, CancellationToken ct)
+            CancellationToken ct)
         {
             var result = await history.CheckStaffAsync(staff, ct);
             if (staff.Actor != actor || result.Status != SessionVerification.Current) return result;
-            var tenant = actor.Session.Scope.TenantId;
-            if (Volatile.Read(ref original) is { } venues && Interlocked.CompareExchange(ref phase, 1, 0) == 0)
-            {
-                // A fresh list will have the exact same keys. Comparing keys alone would
-                // incorrectly return HTTP 200 on the request spanning both publications.
-                ServiceHistoryCatalogProof.Reorder(directory, tenant);
-                using var first = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(
-                    new { version = 1, venues }, JsonSerializerOptions.Web));
-                if (!directory.TryReload(tenant, 2, first))
-                    throw new ProofFailure("D5 could not return to the original order during listing.");
-            }
-            else if (Interlocked.CompareExchange(ref phase, 3, 2) == 2)
-                ServiceHistoryCatalogProof.Reorder(directory, tenant, 3);
+            // The first signal restores the original keys via two changes. The second
+            // changes court numbers while the exact receipt is waiting for release.
+            if (Interlocked.CompareExchange(ref phase, 2, 1) == 1 ||
+                Interlocked.CompareExchange(ref phase, 4, 3) == 3)
+                await publish();
             return result;
         }
     }
@@ -60,18 +51,24 @@ internal static class ServiceHistoryWebProof
     internal static async Task CheckAsync(PostgresServiceBookingHistory history,
         Guid venue, Guid booking,
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
-        VerifiedVenueCalendarContext revoked, CancellationToken ct)
+        VerifiedVenueCalendarContext revoked, CancellationToken ct) =>
+        await HistoryOrderProcess.RunAsync((root, publish) =>
+            CheckSharedAsync(history, venue, booking, a, b, revoked, root, publish, ct), ct);
+
+    private static async Task CheckSharedAsync(PostgresServiceBookingHistory history, Guid venue, Guid booking,
+        VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        VerifiedVenueCalendarContext revoked, DirectoryInfo root, Func<Task> publish, CancellationToken ct)
     {
         var snapshot = await ServiceHistoryCatalogProof.CaptureAsync(history, a, b, revoked, booking, ct);
-        var interleaving = new ReorderAtReply(history, a, booking);
-        var directory = ServiceHistoryCatalogProof.Open(interleaving);
+        var interleaving = new ReorderAtReply(history, a, booking, publish);
+        var directory = ServiceHistoryCatalogProof.Open(interleaving, root);
         var actors = new[] { a, b, revoked };
         var codes = actors.Select(_ => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12))).ToArray();
         var assigned = actors.Select((actor, index) => new HistoryStaffSessions.Assignment(actor, venue,
             index == 1 ? "Администратор запада" : "Администратор площадок")).ToArray();
         var profiles = Enumerable.Range(0, actors.Length).ToDictionary(i => StaffCodeVerifier.Digest(codes[i]), i => assigned[i]);
         var sessions = new HistoryStaffSessions(TimeProvider.System, digest => profiles.GetValueOrDefault(digest),
-            (staff, token) => interleaving.CheckAsync(staff, directory, token));
+            interleaving.CheckAsync);
         var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         await using var app = StandReceiptHost.CreateReceiptProofHost();
         HistoryStaffHost.Map(app, key, sessions, directory, ct);
@@ -86,6 +83,14 @@ internal static class ServiceHistoryWebProof
             }), ct);
             if (directory.Revision(a.Session.Scope.TenantId) != 4 || directory.Revision(b.Session.Scope.TenantId) != 1)
                 throw new ProofFailure("D5 web did not refresh exactly one club.");
+            var fresh = ServiceHistoryCatalogProof.Open(history, root);
+            if (fresh.Revision(a.Session.Scope.TenantId) != 4 || fresh.Revision(b.Session.Scope.TenantId) != 1 ||
+                await fresh.ListAsync(a, ct) is not [var berlin, var east] || berlin.Key != snapshot.ReorderedKey ||
+                east != snapshot.Sites[1] || await fresh.ListAsync(b, ct) is not [var west] || west.Key != snapshot.Keys[2] ||
+                (await fresh.FindAsync(a, berlin.Key, snapshot.ByNumber, ct))?.Receipt !=
+                    (snapshot.Original.Receipt! with { Court = 2 }) ||
+                await fresh.FindAsync(a, snapshot.Keys[0], snapshot.ByNumber, ct) is not { Receipt: null })
+                throw new ProofFailure("D5 cold desk lost the published order or the original receipt.");
             Console.WriteLine(snapshot.Evidence);
         }
         finally
