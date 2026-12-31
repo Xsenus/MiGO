@@ -14,16 +14,19 @@ internal sealed partial class TariffSource
         }
 
         private readonly Dictionary<TariffScope, State> subscriptions = [];
-        internal TariffSource Reader { get; } = new(Mode.Replica);
+        internal TariffSource Reader { get; }
 
-        private Replica() { }
+        private Replica(TariffSource? publisher) => Reader = new(Mode.Replica, publisher);
 
-        internal static Replica? Create(IReadOnlyList<TariffScope> authorized)
+        // Offline readers can compare snapshots but cannot issue or confirm offers. A writer
+        // has a fixed set of plans and never depends on any replica or external callback.
+        internal static Replica? Create(IReadOnlyList<TariffScope> authorized, TariffSource? publisher = null)
         {
-            if (authorized.Count == 0) return null;
-            var replica = new Replica();
+            if (authorized.Count == 0 || publisher is not null && publisher.mode != Mode.Local) return null;
+            var replica = new Replica(publisher);
             foreach (var scope in authorized)
-                if (!scope.Valid || !replica.subscriptions.TryAdd(scope, new()))
+                if (!scope.Valid || !replica.subscriptions.TryAdd(scope, new()) ||
+                    publisher is not null && publisher.plans.GetValueOrDefault(scope)?.Journal is null)
                     return null;
             return replica;
         }
@@ -71,13 +74,25 @@ internal sealed partial class TariffSource
                     TariffArchive.Encode(history.Publications.Take(prior.Revision).ToArray()).Manifest != prior))
                 return false;
 
+            var head = history.Publications[^1];
+            if (Reader.publisher is { } publisher)
+            {
+                // Compare the entire journal once on install. Recheck the identity under the
+                // reader lock in case the publisher advanced while the archive was encoded.
+                if (publisher.Read(scope) is not { } current || current.Revision != expected.Revision ||
+                    publisher.Capture(scope)?.Manifest != expected)
+                    return false;
+                head = current;
+            }
             lock (Reader.gate)
             {
-                if (state.Conflict || state.Expected != expected) return false;
+                if (state.Conflict || state.Expected != expected ||
+                    Reader.publisher is { } owner && !ReferenceEquals(owner.Read(scope), head))
+                    return false;
                 if (state.Installed == expected) return true;
                 if (state.Installed != prior || Reader.plans.GetValueOrDefault(scope) is { Committing: > 0 })
                     return false;
-                Reader.plans[scope] = new(history.Publications[^1]);
+                Reader.plans[scope] = new(head);
                 state.Installed = expected;
                 return true;
             }

@@ -19,7 +19,7 @@ public sealed partial class PricedServiceStartsTests
         Assert.Null(current.TryPin(terms.Version));
         var archiveBook = ServiceOfferBook.FromSource(calendar, source, source, clock, current);
         Assert.Null(await archiveBook.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
-        var replica = TariffSource.Replica.Create([scope])!;
+        var replica = TariffSource.Replica.Create([scope], writer)!;
         var book = ServiceOfferBook.FromSource(calendar, source, source, clock, replica.Reader);
         Assert.Null(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
         Assert.False(replica.Install(scope, original.Contents));
@@ -29,12 +29,13 @@ public sealed partial class PricedServiceStartsTests
         using var waiting = ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source,
             Context, request, PriceKey, prepared);
         Assert.NotNull(waiting);
+        Assert.True(waiting.Current());
         Assert.True(writer.TryPublish(scope, 1, null));
         var stopped = writer.Capture(scope)!;
         Assert.Null(TariffArchive.Restore(scope, stopped.Manifest, original.Contents));
         Assert.Null(TariffArchive.Restore(scope, stopped.Manifest, stopped.Contents)!.Reader.Read(scope)!.Active);
-        // A separate archive cannot announce anything to the booking server.
-        Assert.True(waiting.Current());
+        // The authoritative check catches the pause before the announcement.
+        Assert.False(waiting.Current());
         Assert.True(replica.Announce(scope, stopped.Manifest));
         Assert.Null(replica.Reader.Read(scope));
         Assert.Null(replica.Reader.TryPin(terms.Version));
@@ -102,7 +103,7 @@ public sealed partial class PricedServiceStartsTests
         Assert.Null(TariffSource.Replica.Create([]));
         Assert.Null(TariffSource.Replica.Create([scope, default]));
         Assert.Null(TariffSource.Replica.Create([scope, scope]));
-        var replica = TariffSource.Replica.Create(scopes)!;
+        var replica = TariffSource.Replica.Create(scopes, writer)!;
         var initial = writer.Capture(scope)!;
         Assert.False(replica.Announce(null, initial.Manifest));
         Assert.False(replica.Announce(scope, null));
@@ -121,8 +122,8 @@ public sealed partial class PricedServiceStartsTests
         using var two = replica.Reader.TryPin(first);
         Assert.NotNull(one);
         Assert.NotNull(two);
-        Assert.True(writer.TryPublish(scope, 1, null));
-        var stopped = writer.Capture(scope)!;
+        Assert.False(writer.TryPublish(scope, 1, null));
+        var stopped = TariffArchive.Encode([writer.Read(scope)!, TariffPublication.Create(scope, 2, null)!]);
         Assert.False(replica.Announce(scope, stopped.Manifest with { Sha256 = new string('X',64) }));
         Assert.True(first.SameDefinition(replica.Reader.Read(scope)!.Active));
         Assert.True(replica.Announce(scope, stopped.Manifest));
@@ -138,8 +139,12 @@ public sealed partial class PricedServiceStartsTests
             Assert.True(replica.Install(s, change.Contents));
         }
         one.Dispose();
+        Assert.False(writer.TryPublish(scope, 1, null));
         Assert.False(replica.Install(scope, stopped.Contents));
         two.Dispose();
+        Assert.False(replica.Install(scope, stopped.Contents));
+        Assert.True(writer.TryPublish(scope, 1, null));
+        Assert.Equal(stopped.Manifest, writer.Capture(scope)!.Manifest);
         Assert.True(replica.Install(scope, stopped.Contents));
         var installed = replica.Reader.Read(scope);
         Assert.True(replica.Install(scope, stopped.Contents));

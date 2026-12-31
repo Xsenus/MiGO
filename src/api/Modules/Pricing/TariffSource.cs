@@ -16,10 +16,11 @@ internal sealed partial class TariffSource
     private enum Mode { Local, Snapshot, History, Archive, Replica }
     private readonly Dictionary<TariffScope, Plan> plans = [];
     private readonly Mode mode;
+    private readonly TariffSource? publisher;
     private readonly Lock gate = new();
-    internal bool CanOpenBooking => mode is Mode.Local or Mode.History or Mode.Replica;
+    internal bool CanOpenBooking => mode is Mode.Local or Mode.History || publisher is not null;
     internal bool MatchesOffer(TariffVersion version) =>
-        mode != Mode.Archive && version.SameDefinition(Read(version.Scope)?.Active);
+        (CanOpenBooking || mode == Mode.Snapshot) && version.SameDefinition(Read(version.Scope)?.Active);
 
     // Local control starts at publication 1. A replica loaded at an arbitrary
     // revision cannot allocate a version ID on behalf of its upstream source.
@@ -31,7 +32,8 @@ internal sealed partial class TariffSource
             plans.Add(version.Scope, new(TariffPublication.Create(version.Scope, 1, version)!, archiveCapacity));
     }
 
-    private TariffSource(Mode mode) => this.mode = mode;
+    private TariffSource(Mode mode, TariffSource? publisher = null) =>
+        (this.mode, this.publisher) = (mode, publisher);
 
     // A latest-only snapshot supports previews. It cannot certify older version IDs for D5.
     internal static TariffSource? FromPublications(IReadOnlyList<TariffPublication> publications)
@@ -82,7 +84,12 @@ internal sealed partial class TariffSource
     internal TariffPublication? Read(TariffScope scope)
     {
         lock (gate)
-            return plans.GetValueOrDefault(scope) is { Withheld: false } plan ? plan.Current : null;
+        {
+            if (plans.GetValueOrDefault(scope) is not { Withheld: false } plan) return null;
+            // A connected reader retains the exact immutable publication accepted by the writer.
+            // If delivery is late, do not release an old offer or switch it to the new price.
+            return publisher is null || ReferenceEquals(publisher.Read(scope), plan.Current) ? plan.Current : null;
+        }
     }
 
     // The trusted server selects one plan. Copy immutable references at the same instant
@@ -206,19 +213,27 @@ internal sealed partial class TariffSource
 
     // Checking and retaining the exact price must be one operation relative to
     // publication. The returned guard can be released on a different thread.
-    internal IDisposable? TryPin(TariffVersion version)
+    internal IDisposable? TryPin(TariffVersion version) => TryPin(version, null);
+
+    // Lock order is always book -> replica -> local publisher. Publishers never call back.
+    // A pin, not a held lock, spans the database commit.
+    private IDisposable? TryPin(TariffVersion version, TariffPublication? expected)
     {
         lock (gate)
         {
-            if (mode == Mode.Archive || !plans.TryGetValue(version.Scope, out var plan) || plan.Withheld ||
+            if (mode == Mode.Archive || (mode == Mode.Replica && publisher is null) ||
+                !plans.TryGetValue(version.Scope, out var plan) || plan.Withheld ||
+                (expected is not null && !ReferenceEquals(expected, plan.Current)) ||
                 !version.SameDefinition(plan.Current.Active))
                 return null;
+            var upstream = publisher?.TryPin(version, plan.Current);
+            if (publisher is not null && upstream is null) return null;
             plan.Committing++;
-            return new Pin(this, plan);
+            return new Pin(this, plan, upstream);
         }
     }
 
-    private sealed class Pin(TariffSource source, Plan plan) : IDisposable
+    private sealed class Pin(TariffSource source, Plan plan, IDisposable? upstream) : IDisposable
     {
         private bool disposed;
 
@@ -229,6 +244,7 @@ internal sealed partial class TariffSource
                 if (disposed) return;
                 disposed = true;
                 plan.Committing--;
+                upstream?.Dispose();
             }
         }
     }

@@ -220,7 +220,7 @@ internal sealed class ServiceBookingProof
         var issuer = currentOffers.CreateSource(a, b, archiveCapacity: 2);
         var scope = update.Scope;
         var foreign = scope with { TenantId = b.Session.Scope.TenantId };
-        var replica = TariffSource.Replica.Create([scope, foreign])!;
+        var replica = TariffSource.Replica.Create([scope, foreign], issuer)!;
         var original = issuer.Capture(scope)!;
         var neighbor = issuer.Capture(foreign)!;
         if (!replica.Announce(scope, original.Manifest) || !replica.Install(scope, original.Contents) ||

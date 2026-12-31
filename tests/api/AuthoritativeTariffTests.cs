@@ -7,13 +7,13 @@ namespace MiGO.Api.Tests;
 public sealed partial class PricedServiceStartsTests
 {
     [Fact]
-    public async Task UndeliveredPublicationLeavesAPreparedSelectionOnTheOldPrice()
+    public async Task UndeliveredPublicationStopsAPreparedSelectionEvenAtAnEqualPrice()
     {
         var terms = Terms();
         var scope = terms.Scope.Tariff;
         var writer = new TariffSource([terms.Version], 2);
         var original = writer.Capture(scope)!;
-        var replica = TariffSource.Replica.Create([scope])!;
+        var replica = TariffSource.Replica.Create([scope], writer)!;
         Assert.True(replica.Announce(scope, original.Manifest));
         Assert.True(replica.Install(scope, original.Contents));
         var book = ServiceOfferBook.FromSource(calendar, source, source, clock, replica.Reader);
@@ -21,11 +21,123 @@ public sealed partial class PricedServiceStartsTests
         using var waiting = ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source,
             Context, request, PriceKey, prepared);
         Assert.NotNull(waiting);
+        Assert.True(waiting.Current());
         var replacement = TariffVersion.Create(scope, Guid.NewGuid(), terms.Version.Currency, terms.Version.Rates)!;
         Assert.True(writer.TryPublish(scope, 1, replacement));
         // No announcement, same amount and different version. The writer has moved on.
         Assert.Equal(2, writer.Read(scope)!.Revision);
-        Assert.True(waiting.Current());
-        Assert.True(waiting.Seal());
+        Assert.Null(replica.Reader.Read(scope));
+        Assert.Null(replica.Reader.TryPin(terms.Version));
+        Assert.False(waiting.Current());
+        Assert.False(waiting.Seal());
+        Assert.False(replica.Install(scope, original.Contents));
+        var revised = terms with { Version = replacement };
+        Assert.Null(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
+        Assert.Null(await book.SearchAsync(Context, First, 3, 30, revised, Deadline, default));
+        var fresh = writer.Capture(scope)!;
+        Assert.True(replica.Announce(scope, fresh.Manifest));
+        Assert.True(replica.Install(scope, fresh.Contents));
+        var (_, _, selected) = await ReadyAsync(revised, book);
+        Assert.Equal(prepared.Source.Offer.Price.MinorUnits, selected.Source.Offer.Price.MinorUnits);
+        Assert.NotEqual(prepared.Source.Offer.Price.Id, selected.Source.Offer.Price.Id);
+        Assert.False(waiting.Seal());
+    }
+
+    [Fact]
+    public async Task DetachedReadersCannotConfirmOrSupplyAuthorityForEachOther()
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var writer = new TariffSource([terms.Version], 2);
+        var archive = writer.Capture(scope)!;
+        var detached = TariffSource.Replica.Create([scope])!;
+        Assert.True(detached.Announce(scope, archive.Manifest));
+        Assert.True(detached.Install(scope, archive.Contents));
+        Assert.True(terms.Version.SameDefinition(detached.Reader.Read(scope)!.Active));
+        Assert.Null(detached.Reader.TryPin(terms.Version));
+        using var offline = Npgsql.NpgsqlDataSource.Create("Host=localhost");
+        var app = new ServiceBooking(calendar, offline, offline);
+        Assert.Null(app.OpenOfferBook(clock, detached.Reader));
+        var book = ServiceOfferBook.FromSource(calendar, source, source, clock, detached.Reader);
+        Assert.Null(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
+        var connected = TariffSource.Replica.Create([scope], writer)!;
+        Assert.NotNull(app.OpenOfferBook(clock, connected.Reader));
+        Assert.Null(TariffSource.Replica.Create([scope], connected.Reader));
+        Assert.Null(TariffSource.Replica.Create([scope], detached.Reader));
+        Assert.Null(TariffSource.Replica.Create([scope], new TariffSource([terms.Version])));
+        Assert.Null(TariffSource.Replica.Create([scope with { TenantId = Guid.NewGuid() }], writer));
+        Assert.Null(TariffSource.Replica.Create([scope with { VenueId = Guid.NewGuid() }], writer));
+        Assert.Null(TariffSource.Replica.Create([scope with { PlanId = Guid.NewGuid() }], writer));
+    }
+
+    [Fact]
+    public void ConnectedReaderChecksTheWholeHistoryOnFirstInstall()
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var writer = new TariffSource([terms.Version], 2);
+        var other = TariffVersion.Create(scope, terms.Version.Id, terms.Version.Currency, [terms.Version.Rates[0]])!;
+        var fork = new TariffSource([other], 2);
+        var latest = TariffVersion.Create(scope, Guid.NewGuid(), terms.Version.Currency, terms.Version.Rates)!;
+        Assert.True(writer.TryPublish(scope, 1, latest));
+        Assert.True(fork.TryPublish(scope, 1, latest));
+        var archive = fork.Capture(scope)!;
+        var receiver = TariffSource.Replica.Create([scope], writer)!;
+        Assert.True(receiver.Announce(scope, archive.Manifest));
+        Assert.False(receiver.Install(scope, archive.Contents));
+        Assert.Null(receiver.Reader.Read(scope));
+        Assert.Null(receiver.Reader.TryPin(latest));
+    }
+
+    [Fact]
+    public async Task TwoReplicasKeepThePublisherOnOnePriceUntilBothCommitsReturn()
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var other = scope with { TenantId = Guid.NewGuid() };
+        var neighbor = TariffVersion.Create(other, terms.Version.Id, terms.Version.Currency, terms.Version.Rates)!;
+        var writer = new TariffSource([terms.Version, neighbor], 2);
+        var data = writer.Capture(scope)!;
+        async Task<ServiceOfferBook.PriceConfirmation> Prepare()
+        {
+            var replica = TariffSource.Replica.Create([scope], writer)!;
+            Assert.True(replica.Announce(scope, data.Manifest));
+            Assert.True(replica.Install(scope, data.Contents));
+            var book = ServiceOfferBook.FromSource(calendar, source, source, clock, replica.Reader);
+            var (_, request, prepared) = await ReadyAsync(terms, book);
+            return ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source,
+                Context, request, PriceKey, prepared)!;
+        }
+        using var left = await Prepare();
+        using var right = await Prepare();
+        Assert.True(left.Seal());
+        Assert.True(right.Seal());
+        Assert.False(writer.TryPublish(scope, 1, null));
+        Assert.True(writer.TryPublish(other, 1, null));
+        await Task.Run(left.Dispose);
+        left.Dispose();
+        Assert.False(writer.TryPublish(scope, 1, null));
+        await Task.Run(right.Dispose);
+        Assert.True(writer.TryPublish(scope, 1, null));
+        Assert.Equal(2, writer.Read(scope)!.Revision);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UndeliveredChangeDuringTheAvailabilityReadStopsAnOldAnswer(bool empty)
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var writer = new TariffSource([terms.Version], 2);
+        var archive = writer.Capture(scope)!;
+        var replica = TariffSource.Replica.Create([scope], writer)!;
+        Assert.True(replica.Announce(scope, archive.Manifest));
+        Assert.True(replica.Install(scope, archive.Contents));
+        var book = ServiceOfferBook.FromSource(calendar, source, source, clock, replica.Reader);
+        if (empty) source.Indices = [];
+        source.Wait = () => Assert.True(writer.TryPublish(scope, 1, null));
+        Assert.Null(await book.SearchAsync(Context, First, 3, 30, terms, Deadline, default));
+        Assert.Equal(2, writer.Read(scope)!.Revision);
     }
 }
