@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using MiGO.Api.Modules.Access;
 
@@ -42,8 +43,19 @@ internal sealed class ServiceHistoryDirectory
         });
     }
 
-    private static Guid Key(VerifiedVenueCalendarContext actor, HistoryVenue venue) =>
-        CalendarPartition.For(venue.Assignment(actor.Session.Scope));
+    // This is a public selection, not an authorization token. Bind each displayed court
+    // number to its resource so a previously opened form can never target a new mapping.
+    // Keep the independent calendar partition stable for pending booking documents.
+    private static Guid Key(VerifiedVenueCalendarContext actor, HistoryVenue venue)
+    {
+        var selection = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Format = "migo.history.site.v1",
+            Assignment = CalendarPartition.For(venue.Assignment(actor.Session.Scope)),
+            venue.Name, venue.Zone, venue.Courts
+        });
+        return new Guid(SHA256.HashData(selection).AsSpan(0, 16), bigEndian: true);
+    }
 
     // Empty = no eligible sites. A failed or inconsistent directory cannot be displayed as complete.
     internal async ValueTask<Site[]?> ListAsync(VerifiedVenueCalendarContext actor, CancellationToken ct)
