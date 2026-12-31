@@ -61,6 +61,23 @@ public sealed class HistoryStaffSessionsTests
     }
 
     [Fact]
+    public async Task RecheckTheAssignmentBeforeReturningAnAwaitedReceipt()
+    {
+        var revoked = false;
+        var sessions = Sessions((staff, _) => ValueTask.FromResult(revoked && staff.Name == "fixture-a"
+            ? SessionVerification.Unconfirmed : SessionVerification.Current));
+        var first = await sessions.LoginAsync(a, default, default);
+        var other = await sessions.LoginAsync(b, default, default);
+        var pending = await sessions.CurrentAsync(first.Handle, first.View, default);
+        revoked = true;
+        Assert.Throws<ClubFailure>(() => sessions.RequireOpen(pending));
+        sessions.RequireOpen(other);
+        revoked = false;
+        await Assert.ThrowsAsync<ClubFailure>(() => sessions.CurrentAsync(first.Handle, null, default).AsTask());
+        Assert.Equal(other, await sessions.CurrentAsync(other.Handle, other.View, default));
+    }
+
+    [Fact]
     public async Task ATransientFailureRetainsTheDeviceButRevocationIsFinal()
     {
         var status = SessionVerification.Unconfirmed;
