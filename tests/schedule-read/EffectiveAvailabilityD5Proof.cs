@@ -40,6 +40,7 @@ internal static class EffectiveAvailabilityD5Proof
             var writerPid=await CleanAsync(writer,socket.Run,ct);
             Require(new[] {observe.ProcessID,publisher.ProcessID,writerPid}.Distinct().Count()==3,"Нужны отдельные fixture backend.");
             var confirm=new PostgresBookingConfirm(resolver,writer);
+            IServiceBookingHistory history = new PostgresServiceBookingHistory(resolver, writer);
             var a=new VerifiedVenueCalendarContext("fixture-a",new(ASession,new(A,Account)));
             var b=new VerifiedVenueCalendarContext("fixture-b",new(BSession,new(B,Account)));
             var siteA1=await DayAsync(observe,A,Venue1,ct);
@@ -340,6 +341,8 @@ internal static class EffectiveAvailabilityD5Proof
             IServiceSelectionLookup selections = new PostgresBookingConfirm(resolver, writer);
             var beforeRetirement = await selections.LookupSelectionAsync(another, services.Submitted, ct);
             var replacementTab = Partition(another, Venue1);
+            Require(await history.FindAsync(another, ServiceBookingHistoryProof.Time, ct) is { } own &&
+                    own.Booking == existing.Booking, "The new D2 session could not find the original court time.");
             Require(tabA == replacementTab &&
                     await ServiceChoiceDocument.CheckAsync(selections, another, tabChoice, ct) is not null,
                 "The pending choice was lost after a new D2 session for the same assignment.");
@@ -375,6 +378,12 @@ internal static class EffectiveAvailabilityD5Proof
                         migo_d5_availability.service_price IN SHARE MODE
                     """,publisher,locked);
                 await fence.ExecuteNonQueryAsync(ct);
+                stage = "D5 history without tab or key";
+                Require(await ServiceBookingHistoryProof.FindAsync(history, a, b, another, ct) == existing.Booking,
+                    "History returned a different booking from the original.");
+                await ServiceBookingHistoryProof.CheckPlansAsync(writer, a, existing.Booking, ct);
+                Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B and revoked denied.");
+                stage = "D5 recovery with writes blocked";
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
                 var bySelection = await ServiceBookingProof.CheckSelectionRecoveryAsync(selections,
                     services.Submitted, services.AlternativeQuote, a, b, another, ct);

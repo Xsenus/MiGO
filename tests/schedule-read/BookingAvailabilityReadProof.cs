@@ -92,15 +92,17 @@ internal static class BookingAvailabilityReadProof
     }
 
     // New process. No live book, price bytes, checksum, generated receipt IDs or publisher connection.
-    private static async Task ReadOriginalPriceAsync(PostgresBookingConfirm service, CancellationToken ct)
+    private static async Task ReadOriginalPriceAsync(PostgresBookingConfirm service, IServiceBookingHistory history,
+        CancellationToken ct)
     {
+        var revoked = A with { Session = A.Session with { SessionId = RevokedLookup } };
+        var booking = await ServiceBookingHistoryProof.FindAsync(history, A, B, revoked, ct);
         IServicePriceLookup prices = service;
         var original = new ConfirmBookingCommand(Venue, new(Court,300,600), new(Coach.Id,120,180),
             Day.AddHours(8).AddMinutes(5),Day.AddHours(8).AddMinutes(50),"fixture-d5-confirmed")
         {
             Service = new BookingServiceVersion(Id(4,21), Id(4,22)), ExpectedPublication = 1
         };
-        var revoked = A with { Session = A.Session with { SessionId = RevokedLookup } };
         var price = await prices.ReadStoredPriceAsync(A, original, ct);
         var edge = Day.AddHours(8).AddMinutes(30);
         if (price is not { MinorUnits: 1100, BaseMinorUnits: 1100, DiscountMinorUnits: null,
@@ -129,7 +131,7 @@ internal static class BookingAvailabilityReadProof
         var shifted = claim with { Window = new(claim.Window.Start, original.End) };
         var first = await prices.LookupPricedAsync(A, original, claim, ct);
         if (first is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt, Price: { } found } ||
-            !found.Slices.SequenceEqual(price.Slices) || found with { Slices = price.Slices } != price ||
+            receipt.Booking != booking || !found.Slices.SequenceEqual(price.Slices) || found with { Slices = price.Slices } != price ||
             await prices.LookupPricedAsync(A, original, claim with { MinorUnits = 1101 }, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
             await prices.LookupPricedAsync(A, original, shifted, ct) is not
@@ -171,6 +173,7 @@ internal static class BookingAvailabilityReadProof
         Console.WriteLine("D5 tab evidence: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tab)));
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
+        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only.");
     }
 
     internal static async Task<int> RestoredAsync(string path)
@@ -193,7 +196,8 @@ internal static class BookingAvailabilityReadProof
             await VerifyAsync(reader, "migo_d4_writer");
             await CompareAsync(resolver, reader, socket.Run, ct);
             var pid = await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct);
-            await ReadOriginalPriceAsync(new PostgresBookingConfirm(resolver, reader), ct);
+            await ReadOriginalPriceAsync(new PostgresBookingConfirm(resolver, reader),
+                new PostgresServiceBookingHistory(resolver, reader), ct);
             if (await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct) != pid)
                 throw new ProofFailure("D5 reader backend changed after price lookup.");
             await VerifyAsync(resolver, "migo_probe_resolver");

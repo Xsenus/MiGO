@@ -359,6 +359,7 @@ class PriceSelectionEvidenceTest(TestCase):
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
     choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
     left = "41000000-0000-0000-0000-000000000001"
+    booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B and revoked denied."
     right = "41000000-0000-0000-0000-000000000002"
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
@@ -367,14 +368,14 @@ class PriceSelectionEvidenceTest(TestCase):
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
                   transfer=(transfer,), comparison=(comparison,), replica=(replica,),
                   publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error="",
-                  tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error=""):
+                  tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error="", searches=(booking_history,)):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, *comparison, *replica, *publisher, *choice, *tab, "ignored fixture detail",
+            *transfer, *comparison, *replica, *publisher, *choice, *tab, *searches, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -419,6 +420,13 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertNotIn('{"booking":"match"}', log.call_args.args[0])
         self.assertNotIn("YWJj", log.call_args.args[0])
         return log.call_args.args[0].splitlines()
+
+    def test_require_one_exact_history_result_without_the_tab(self):
+        self.assertEqual(self.check_run(self.selection).count(self.booking_history), 1)
+        for case in ((), (self.booking_history,) * 2, (self.booking_history.replace("1100", "1800"),),
+                     (self.booking_history, "D5 booking history: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, searches=case)
 
     def test_require_one_bounded_pair_after_role_cleanup(self):
         for case in ((), (self.tab, self.tab), (self.tab, "D5 tab transfer altered"),
@@ -630,7 +638,8 @@ class RestoredAvailabilityReadTest(TestCase):
             return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
                                          f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
-                                         "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n",
+                                         "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
+                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -728,7 +737,18 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_restored_selection_cannot_skip_the_read_without_configuration(self):
         prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
         for suffix in ("", d5.RESTORED_CHOICE.replace("without", "with"), (d5.RESTORED_CHOICE + "\n") * 2):
-            with self.subTest(suffix=suffix), patch.object(self.run.return_value, "stdout", prefix + suffix):
+            output = prefix + suffix + "\n" + d5.RESTORED_HISTORY + "\n"
+            with self.subTest(suffix=suffix), patch.object(self.run.return_value, "stdout", output):
+                with self.assertRaises(RuntimeError):
+                    d5.read_restored(self.db, "dotnet", self.expected)
+                self.assert_closed()
+        self.logged.assert_not_called()
+
+    def test_restore_cannot_skip_or_repeat_the_search_without_a_key(self):
+        marker = d5.RESTORED_HISTORY
+        for replacement in ("", marker + "\n" + marker, marker.replace("before", "after")):
+            output = self.run.return_value.stdout.replace(marker + "\n", replacement + "\n" if replacement else "")
+            with self.subTest(replacement=replacement), patch.object(self.run.return_value, "stdout", output):
                 with self.assertRaises(RuntimeError):
                     d5.read_restored(self.db, "dotnet", self.expected)
                 self.assert_closed()

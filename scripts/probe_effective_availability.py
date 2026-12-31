@@ -40,6 +40,8 @@ STORED_PRICE = "D5 stored price: lost response recovered with exact receipt and 
 CHOICE_RESULT = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
 TAB_RESULT = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 TAB_PROBE = ROOT / "tests/schedule-read/choice-roundtrip.mjs"
+BOOKING_HISTORY = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B and revoked denied."
+RESTORED_HISTORY = "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only."
 TAB_ID = r"\t([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
 TAB_TRANSFER = re.compile(r"D5 tab transfer: (\{[ -~]{1,638}\})\t(\{[ -~]{1,718}\})" + TAB_ID * 3)
 RESTORED_CHOICE = "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only."
@@ -254,7 +256,7 @@ def run(db,dotnet,contract,d4):
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT,
                    SHARED_TARIFF_RESULT, TARIFF_HISTORY_RESULT, FUTURE_RATE_RESULT, BATCH_RATE_RESULT,
                    REPLICA_RESULT, PUBLISHER_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT,
-                   STORED_PRICE, CHOICE_RESULT, DECISIONS)
+                   STORED_PRICE, CHOICE_RESULT, BOOKING_HISTORY, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
                 and all(lines.count(marker) == 1 for marker in results)
@@ -263,6 +265,7 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("D5 price history:") for line in lines) == 1
                 and sum(line.startswith("D5 stored price:") for line in lines) == 1
                 and sum(line.startswith("D5 choice recovery:") for line in lines) == 1
+                and sum(line.startswith("D5 booking history:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff:") for line in lines) == 1
                 and sum(line.startswith("D5 shared tariff:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff history:") for line in lines) == 1
@@ -390,7 +393,8 @@ def read_restored(db, dotnet, evidence):
         got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
                              cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                              text=True, capture_output=True, timeout=20)
-        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, *evidence, RESTORED_PRICE, RESTORED_CHOICE]
+        require(got.returncode == 0 and got.stdout.splitlines() ==
+                [DECISIONS, *evidence, RESTORED_PRICE, RESTORED_CHOICE, RESTORED_HISTORY]
                 and not got.stderr, "D5: restored availability or receipt not confirmed.")
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
@@ -416,7 +420,8 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         confirmation.restore_closed(source, roles, d2, inspect,
                                     read_copy=lambda target: read_restored(target, dotnet, evidence))
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
-                  "Receipt and displayed offer matched the source. D2 partition and full tab reply matched independently. "
+                  f"{RESTORED_HISTORY} Receipt and displayed offer matched the source. "
+                  "D2 partition and full tab reply matched independently. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
     else:
         confirmation.restore_closed(source, roles, d2, inspect)
