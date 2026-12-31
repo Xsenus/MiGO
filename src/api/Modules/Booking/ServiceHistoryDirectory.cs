@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using MiGO.Api.Modules.Access;
@@ -26,12 +27,13 @@ internal sealed class ServiceHistoryDirectory
 {
     internal sealed record Site(Guid Key, Guid Context, string Name, string Zone, int Courts);
     private readonly IServiceHistoryAccess history;
-    private readonly Dictionary<Guid, HistoryVenue[]> venues;
+    private sealed record Edition(long Revision, HistoryVenue[] Sites);
+    private readonly ConcurrentDictionary<Guid, Edition> clubs;
 
     internal ServiceHistoryDirectory(IServiceHistoryAccess history, IEnumerable<HistoryVenue> configured)
     {
         this.history = history;
-        venues = configured.GroupBy(v => v.Tenant).ToDictionary(g => g.Key, g =>
+        clubs = new(configured.GroupBy(v => v.Tenant).ToDictionary(g => g.Key, g =>
         {
             var sites = g.ToArray();
             if (sites.Length > 32 || sites.Any(v => !v.Valid) ||
@@ -39,8 +41,30 @@ internal sealed class ServiceHistoryDirectory
                 sites.DistinctBy(v => v.Name.Trim(), StringComparer.OrdinalIgnoreCase).Count() != sites.Length ||
                 sites.SelectMany(v => v.Courts).Distinct().Count() != sites.Sum(v => v.Courts.Length))
                 throw new ArgumentException("Expected unambiguous venue and court assignments.", nameof(configured));
-            return sites.Select(v => v with { Courts = [.. v.Courts] }).ToArray();
-        });
+            return new Edition(1, sites.Select(v => v with { Courts = [.. v.Courts] }).ToArray());
+        }));
+    }
+
+    internal long Revision(Guid tenant) => clubs.TryGetValue(tenant, out var current) ? current.Revision : 0;
+
+    // Trusted server input only. A complete single-club file may change the display order
+    // of existing courts. It cannot move courts, create venues or change D2/D4 access.
+    internal bool TryReload(Guid tenant, long expectedRevision, Stream source)
+    {
+        if (!clubs.TryGetValue(tenant, out var current) || current.Revision != expectedRevision) return false;
+        var parsed = ServiceHistoryCatalog.Load(history, source);
+        if (parsed.clubs.Count != 1 || !parsed.clubs.TryGetValue(tenant, out var next) ||
+            next.Sites.Length != current.Sites.Length) return false;
+        var changed = false;
+        for (var i = 0; i < current.Sites.Length; i++)
+        {
+            var before = current.Sites[i];
+            var after = next.Sites[i];
+            if (before.Venue != after.Venue || before.Name != after.Name || before.Zone != after.Zone ||
+                !before.Courts.ToHashSet().SetEquals(after.Courts)) return false;
+            changed |= !before.Courts.SequenceEqual(after.Courts);
+        }
+        return changed && clubs.TryUpdate(tenant, new(checked(current.Revision + 1), next.Sites), current);
     }
 
     // This is a public selection, not an authorization token. Bind each displayed court
@@ -75,7 +99,8 @@ internal sealed class ServiceHistoryDirectory
     {
         ct.ThrowIfCancellationRequested();
         if (!PostgresVenueAuthority.ValidContext(actor) ||
-            !venues.TryGetValue(actor.Session.Scope.TenantId, out var sites)) return [];
+            !clubs.TryGetValue(actor.Session.Scope.TenantId, out var edition)) return [];
+        var sites = edition.Sites;
         var ids = await history.AllowedAsync(actor, sites, ct);
         ct.ThrowIfCancellationRequested();
         if (ids is null || ids.Distinct().Count() != ids.Length) return null;
@@ -89,8 +114,8 @@ internal sealed class ServiceHistoryDirectory
     {
         ct.ThrowIfCancellationRequested();
         if (!PostgresVenueAuthority.ValidContext(actor) || key == Guid.Empty ||
-            !venues.TryGetValue(actor.Session.Scope.TenantId, out var sites) ||
-            sites.SingleOrDefault(v => Key(actor, v) == key) is not { } site)
+            !clubs.TryGetValue(actor.Session.Scope.TenantId, out var edition) ||
+            edition.Sites.SingleOrDefault(v => Key(actor, v) == key) is not { } site)
             return ValueTask.FromResult<ServiceHistoryRead.Reply?>(new(null));
         // A public key selects a candidate only. No cached authorization from the list.
         return new ServiceHistoryRead(history, site).FindAsync(actor, body, ct);

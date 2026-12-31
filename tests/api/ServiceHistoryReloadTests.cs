@@ -1,0 +1,154 @@
+using System.Text.Json;
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Booking;
+using Xunit;
+
+namespace MiGO.Api.Tests;
+
+public sealed class ServiceHistoryReloadTests
+{
+    private static readonly Guid A = Guid.NewGuid(), B = Guid.NewGuid(), Venue = Guid.NewGuid();
+    private static readonly Guid Court = Guid.NewGuid(), Other = Guid.NewGuid(), Number = Guid.NewGuid();
+    private static readonly DateTimeOffset Start = new(2044, 1, 15, 9, 5, 0, TimeSpan.FromHours(1));
+    private static readonly HistoryVenue Berlin = new(A, Venue, "Берлин", "Europe/Berlin", [Court, Other]);
+    private static readonly HistoryVenue Swapped = Berlin with { Courts = [Other, Court] };
+    private static readonly HistoryVenue West = Berlin with { Tenant = B };
+    private static readonly VerifiedVenueCalendarContext Staff = new("fixture-a",
+        new(Guid.NewGuid(), new(A, Guid.NewGuid())));
+    private static readonly VerifiedVenueCalendarContext Colleague = new("fixture-b",
+        new(Guid.NewGuid(), new(B, Staff.Session.Scope.AccountId)));
+    private static JsonElement When(int court) => JsonSerializer.SerializeToElement(
+        new object[] { court, "2044-01-15T09:05:00.000000+01:00" });
+    private static JsonElement ByNumber => JsonSerializer.SerializeToElement(new[] { Number });
+
+    private sealed class Reader : IServiceHistoryAccess
+    {
+        internal readonly TaskCompletionSource Block = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Calls;
+        internal bool Pause;
+
+        public async ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext actor,
+            HistoryVenue[] candidates, CancellationToken ct)
+        {
+            Assert.Equal(actor.Session.Scope.TenantId, Assert.Single(candidates).Tenant);
+            if (Pause) await Block.Task.WaitAsync(ct);
+            return [Venue];
+        }
+
+        public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext actor,
+            ServiceHistoryQuery query, CancellationToken ct)
+        {
+            Assert.Equal(actor.Session.Scope.TenantId, query.Site!.Tenant);
+            Calls++;
+            if (Pause) await Block.Task.WaitAsync(ct);
+            return new(Venue, Number, Court, null, Start, Start.AddMinutes(45), Berlin.Zone, "XXX",
+                actor == Staff ? 1100 : 1800);
+        }
+    }
+
+    private static MemoryStream FileFor(params HistoryVenue[] venues) =>
+        new(JsonSerializer.SerializeToUtf8Bytes(new { version = 1, venues }, JsonSerializerOptions.Web));
+
+    private static bool Publish(ServiceHistoryDirectory directory, long expected, params HistoryVenue[] venues)
+    {
+        using var source = FileFor(venues);
+        return directory.TryReload(A, expected, source);
+    }
+
+    private static async Task<ServiceHistoryDirectory.Site> SiteAsync(ServiceHistoryDirectory directory,
+        VerifiedVenueCalendarContext actor) => Assert.Single((await directory.ListAsync(actor, default))!);
+
+    [Fact]
+    public async Task ReloadDiscardsPendingListAndReceiptButKeepsOtherClubAndOriginalPrice()
+    {
+        var reader = new Reader();
+        var directory = new ServiceHistoryDirectory(reader, [Berlin, West]);
+        var old = await SiteAsync(directory, Staff);
+        var other = await SiteAsync(directory, Colleague);
+        var original = Assert.IsType<ServiceHistoryRead.Summary>(
+            (await directory.FindAsync(Staff, old.Key, When(1), default))?.Receipt);
+        Assert.Equal("1100", original.MinorUnits);
+        reader.Pause = true;
+        var list = directory.ListAsync(Staff, default);
+        var pending = directory.FindAsync(Staff, old.Key, ByNumber, default);
+        var unrelated = directory.FindAsync(Colleague, other.Key, When(1), default);
+        Assert.False(list.IsCompleted);
+        Assert.False(pending.IsCompleted);
+        Assert.False(unrelated.IsCompleted);
+        Assert.True(Publish(directory, 1, Swapped));
+        reader.Block.SetResult();
+
+        Assert.Null(await list);
+        Assert.Null((await pending)!.Receipt);
+        Assert.Equal("1800", (await unrelated)!.Receipt!.MinorUnits);
+        Assert.Equal(other, await SiteAsync(directory, Colleague));
+        Assert.Null((await directory.FindAsync(Staff, old.Key, ByNumber, default))!.Receipt);
+        Assert.Null((await directory.FindAsync(Staff, old.Key, When(1), default))!.Receipt);
+        Assert.Equal(3, reader.Calls);
+        var current = await SiteAsync(directory, Staff);
+        Assert.Equal(old.Context, current.Context);
+        Assert.NotEqual(old.Key, current.Key);
+        Assert.Null((await directory.FindAsync(Staff, current.Key, When(1), default))!.Receipt);
+        var expected = original with { Court = 2 };
+        Assert.Equal(expected, (await directory.FindAsync(Staff, current.Key, When(2), default))?.Receipt);
+        Assert.Equal(expected, (await directory.FindAsync(Staff, current.Key, ByNumber, default))?.Receipt);
+    }
+
+    [Fact]
+    public async Task AnInFlightReplyCannotSurviveAChangeAndReturnToTheSameOrder()
+    {
+        var reader = new Reader();
+        var directory = new ServiceHistoryDirectory(reader, [Berlin]);
+        var first = await SiteAsync(directory, Staff);
+        reader.Pause = true;
+        var pending = directory.FindAsync(Staff, first.Key, ByNumber, default);
+        Assert.True(Publish(directory, 1, Swapped));
+        Assert.True(Publish(directory, 2, Berlin));
+        reader.Block.SetResult();
+        Assert.Null((await pending)!.Receipt);
+        Assert.Equal(first, await SiteAsync(directory, Staff));
+        Assert.Equal("1100", (await directory.FindAsync(Staff, first.Key, ByNumber, default))!.Receipt!.MinorUnits);
+    }
+
+    [Fact]
+    public async Task ReloadRequiresTheCompleteClubAndOnlyPermutesExistingCourts()
+    {
+        var reader = new Reader();
+        var east = new HistoryVenue(A, Guid.NewGuid(), "Восток", "UTC", [Guid.NewGuid()]);
+        var directory = new ServiceHistoryDirectory(reader, [Berlin, east, West]);
+        Assert.False(Publish(directory, 1, Swapped));
+        Assert.False(Publish(directory, 1, Swapped, east, West));
+        Assert.False(Publish(directory, 1, West));
+        Assert.False(Publish(directory, 1, Berlin, east));
+        foreach (var invalid in new[] { Swapped with { Name = "Новый зал" }, Swapped with { Zone = "UTC" },
+            Swapped with { Venue = Guid.NewGuid() }, Swapped with { Courts = [Court] },
+            Swapped with { Courts = [Other, Guid.NewGuid()] }, Swapped with { Courts = [Court, Other, Guid.NewGuid()] } })
+            Assert.False(Publish(directory, 1, invalid, east));
+        Assert.False(Publish(directory, 1, Swapped with { Courts = [Other, east.Courts[0]] },
+            east with { Courts = [Court] }));
+        using var broken = new MemoryStream("{"u8.ToArray());
+        Assert.Throws<InvalidDataException>(() => directory.TryReload(A, 1, broken));
+        Assert.Equal(1, directory.Revision(A));
+        Assert.Equal(0, directory.Revision(Guid.NewGuid()));
+        Assert.True(Publish(directory, 1, Swapped, east));
+        Assert.False(Publish(directory, 1, Berlin, east));
+        Assert.Equal(2, directory.Revision(A));
+        Assert.Equal(1, directory.Revision(B));
+        Assert.Equal("1800", (await directory.FindAsync(Colleague, (await SiteAsync(directory, Colleague)).Key,
+            When(1), default))!.Receipt!.MinorUnits);
+    }
+
+    [Fact]
+    public async Task OnlyOneConcurrentPublisherCanReplaceARevision()
+    {
+        var extra = Guid.NewGuid();
+        var directory = new ServiceHistoryDirectory(new Reader(), [Berlin with { Courts = [Court, Other, extra] }]);
+        var left = Task.Run(() => Publish(directory, 1, Berlin with { Courts = [Other, Court, extra] }));
+        var right = Task.Run(() => Publish(directory, 1, Berlin with { Courts = [extra, Other, Court] }));
+        var results = await Task.WhenAll(left, right);
+        Assert.NotEqual(results[0], results[1]);
+        Assert.Equal(2, directory.Revision(A));
+        var site = await SiteAsync(directory, Staff);
+        Assert.Equal(results[0] ? 2 : 3, (await directory.FindAsync(Staff, site.Key, ByNumber, default))!.Receipt!.Court);
+    }
+}

@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace MiGO.Api.Modules.Booking;
 
-// A versioned server-side input. A complete snapshot is loaded once per startup.
+// A complete server-side input for initial load or a single-club reorder.
 // Never derive a path, tenant scope or a grant from a browser request.
 internal static class ServiceHistoryCatalog
 {
@@ -26,7 +26,7 @@ internal static class ServiceHistoryCatalog
             throw new InvalidDataException("Expected a complete venue directory.");
         var bytes = new byte[(int)length];
         source.ReadExactly(bytes);
-        if (source.ReadByte() != -1) throw new InvalidDataException("Venue directory changed during startup.");
+        if (source.ReadByte() != -1) throw new InvalidDataException("Venue directory changed during loading.");
         try
         {
             var data = JsonSerializer.Deserialize<Document>(bytes, Format);
