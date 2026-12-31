@@ -227,6 +227,30 @@ public sealed class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public void RestoredOrdersRequireTheOriginalNameZoneAndCourtCountForTheSecondClub()
+    {
+        using var files = new ClubFiles();
+        using var vault = new OrderVault();
+        var editor = files.Provision();
+        Assert.True(Publish(editor, 1, Swapped));
+        var digest = Assert.IsType<string>(editor.BackupOrders(vault.Copy));
+        foreach (var changed in new[]
+        {
+            West with { Name = "Запад" }, West with { Zone = "UTC" }, West with { Courts = [Court] }
+        })
+        {
+            using var seed = FileFor(Berlin, changed);
+            var catalog = ServiceHistoryCatalog.Load(new Reader(), seed);
+            Assert.False(catalog.RestoreOrders(vault.Copy, digest, vault.Target));
+            Assert.False(Path.Exists(vault.Target.FullName));
+            Assert.Equal(digest, vault.Digest());
+        }
+        Assert.True(vault.Restore(digest));
+        using var recovered = new ClubFiles(vault.Target);
+        Assert.True(recovered.Open(new Reader()).MatchesOrderBackup(digest));
+    }
+
+    [Fact]
     public void InvalidLastClubCannotPublishAPartialArchiveOrLeaveStagedOrders()
     {
         using var files = new ClubFiles();

@@ -34,7 +34,8 @@ internal static class ServiceHistoryCatalogProof
     }
 
     internal sealed record Snapshot(Guid[] Keys, Guid[] Contexts, Guid ReorderedKey, string Evidence, ServiceHistoryDirectory.Site[] Sites,
-        ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber, ServiceHistoryRead.Summary West);
+        ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber,
+        ServiceHistoryDirectory.Site WestSite, ServiceHistoryRead.Summary West);
 
     internal static async Task CheckPublishedAsync(ServiceHistoryDirectory fresh, Snapshot snapshot,
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
@@ -46,8 +47,8 @@ internal static class ServiceHistoryCatalogProof
         if (fresh.Revision(a.Session.Scope.TenantId) != 4 || fresh.Revision(b.Session.Scope.TenantId) != 1 ||
             await fresh.ListAsync(a, ct) is not [var berlin, var east] ||
             berlin != (snapshot.Sites[0] with { Key = snapshot.ReorderedKey }) || east != snapshot.Sites[1] ||
-            await fresh.ListAsync(b, ct) is not [var west] || west.Key != snapshot.Keys[2] ||
-            west.Context != snapshot.Contexts[2] || await CheckWestAsync(fresh, b, west.Key, ct) != snapshot.West ||
+            await fresh.ListAsync(b, ct) is not [var west] || west != snapshot.WestSite ||
+            await CheckWestAsync(fresh, b, west.Key, ct) != snapshot.West ||
             (await fresh.FindAsync(a, berlin.Key, time, ct))?.Receipt != card ||
             (await fresh.FindAsync(a, berlin.Key, snapshot.ByNumber, ct))?.Receipt != card ||
             await fresh.FindAsync(a, berlin.Key, snapshot.ByTime, ct) is not { Receipt: null } ||
@@ -139,7 +140,7 @@ internal static class ServiceHistoryCatalogProof
             Format = "D5/directory/v3", own, other, receipt, westReceipt, next, reordered = byNewTime.Receipt
         });
         return new(keys, contexts, berlin.Key, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)),
-            own, byTime, local, number, westReceipt);
+            own, byTime, local, number, other[0], westReceipt);
     }
 
     // Restored database, existing read-only logins, no HTTP. Rotate the first operation
