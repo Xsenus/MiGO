@@ -58,17 +58,42 @@ public sealed class ServiceHistoryReloadTests
     private static async Task<ServiceHistoryDirectory.Site> SiteAsync(ServiceHistoryDirectory directory,
         VerifiedVenueCalendarContext actor) => Assert.Single((await directory.ListAsync(actor, default))!);
 
-    private static ServiceHistoryDirectory Open(Reader reader)
+    private sealed class ClubFiles : IDisposable
     {
-        using var source = FileFor(Berlin, West);
-        return ServiceHistoryCatalog.Load(reader, source);
+        internal readonly DirectoryInfo Root = Directory.CreateTempSubdirectory("migo-court-order-");
+        internal string PathFor(Guid tenant) => Path.Combine(Root.FullName, $"{tenant:N}.courts.json");
+
+        internal ServiceHistoryDirectory Open(Reader reader, HistoryVenue? first = null)
+        {
+            using var source = FileFor(first ?? Berlin, West);
+            return ServiceHistoryCatalog.Load(reader, source, Root);
+        }
+
+        internal ServiceHistoryDirectory Provision()
+        {
+            var editor = Open(new Reader());
+            Assert.True(editor.InitializeOrder(A));
+            Assert.True(editor.InitializeOrder(B));
+            return editor;
+        }
+
+        public void Dispose()
+        {
+            foreach (var tenant in new[] { A, B })
+            {
+                File.Delete(PathFor(tenant));
+                File.Delete(PathFor(tenant) + ".lock");
+            }
+            Root.Delete();
+        }
     }
 
     [Fact]
     public async Task SecondInstanceAndRestartUseThePublishedClubOrder()
     {
-        var editor = Open(new Reader());
-        var desk = Open(new Reader());
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var desk = files.Open(new Reader());
         var first = await SiteAsync(desk, Staff);
         var other = await SiteAsync(desk, Colleague);
         var original = (await desk.FindAsync(Staff, first.Key, When(1), default))!.Receipt!;
@@ -76,7 +101,7 @@ public sealed class ServiceHistoryReloadTests
         Assert.True(Publish(editor, 1, Swapped));
         var current = await SiteAsync(editor, Staff);
         Assert.NotEqual(first.Key, current.Key);
-        foreach (var reader in new[] { desk, Open(new Reader()) })
+        foreach (var reader in new[] { desk, files.Open(new Reader()) })
         {
             Assert.Equal(2, reader.Revision(A));
             Assert.Equal(current, await SiteAsync(reader, Staff));
@@ -94,8 +119,9 @@ public sealed class ServiceHistoryReloadTests
     public async Task AnotherInstanceCanInvalidatePendingRepliesEvenIfTheOrderIsRestored()
     {
         var reader = new Reader();
-        var desk = Open(reader);
-        var editor = Open(new Reader());
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var desk = files.Open(reader);
         var site = await SiteAsync(desk, Staff);
         var other = await SiteAsync(desk, Colleague);
         reader.Pause = true;
@@ -112,6 +138,77 @@ public sealed class ServiceHistoryReloadTests
         Assert.Equal(site, await SiteAsync(desk, Staff));
         Assert.False(Publish(desk, 1, Swapped));
         Assert.Equal("1100", (await desk.FindAsync(Staff, site.Key, ByNumber, default))!.Receipt!.MinorUnits);
+    }
+
+    [Fact]
+    public async Task MissingInvalidOrRolledBackOrdersDoNotFallBackToAStaleDesk()
+    {
+        using var files = new ClubFiles();
+        var reader = new Reader();
+        var desk = files.Open(reader);
+        Assert.Null(await desk.ListAsync(Staff, default));
+        Assert.False(Publish(desk, 1, Swapped));
+        var editor = files.Provision();
+        var west = await SiteAsync(desk, Colleague);
+        var path = files.PathFor(A);
+        var first = File.ReadAllBytes(path);
+        Assert.True(Publish(editor, 1, Swapped));
+        var current = File.ReadAllBytes(path);
+        var key = (await SiteAsync(desk, Staff)).Key;
+        var damaged = (byte[])current.Clone();
+        damaged[^3] = damaged[^3] == '0' ? (byte)'1' : (byte)'0';
+        foreach (var bad in new[] { first, File.ReadAllBytes(files.PathFor(B)), damaged,
+            current[..^1], new byte[128 * 1024 + 1], "{}"u8.ToArray() })
+        {
+            File.WriteAllBytes(path, bad);
+            Assert.Equal(0, desk.Revision(A));
+            Assert.Null(await desk.ListAsync(Staff, default));
+            Assert.Null((await desk.FindAsync(Staff, key, ByNumber, default))!.Receipt);
+            Assert.False(Publish(desk, 2, Berlin));
+            Assert.Equal(west, await SiteAsync(desk, Colleague));
+        }
+        File.Delete(path);
+        Assert.False(desk.InitializeOrder(A));
+        Assert.Null(await files.Open(new Reader()).ListAsync(Staff, default));
+        Assert.Equal(0, reader.Calls);
+        File.WriteAllBytes(path, current);
+        Assert.Equal(2, desk.Revision(A));
+        Assert.Equal(2, (await desk.FindAsync(Staff, key, ByNumber, default))!.Receipt!.Court);
+        foreach (var different in new[] { Swapped, Berlin with { Name = "Зал" },
+            Berlin with { Zone = "UTC" }, Berlin with { Courts = [Court, Guid.NewGuid()] } })
+        {
+            var incompatible = files.Open(new Reader(), different);
+            Assert.Null(await incompatible.ListAsync(Staff, default));
+            Assert.False(Publish(incompatible, 2, Berlin));
+            Assert.Equal(west, await SiteAsync(incompatible, Colleague));
+        }
+    }
+
+    [Fact]
+    public async Task PublisherChecksOnDiskAgainAfterReadingAndNeverWaitsForAnotherEditor()
+    {
+        using var files = new ClubFiles();
+        var first = files.Provision();
+        var second = files.Open(new Reader());
+        Assert.False(second.InitializeOrder(A));
+        Assert.False(second.InitializeOrder(Guid.NewGuid()));
+        using (File.Open(files.PathFor(A) + ".lock", FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            Assert.False(Publish(first, 1, Swapped));
+            Assert.Equal(1, first.Revision(A));
+        }
+        using var candidate = FileFor(Swapped);
+        using var delayed = new DuringRead(candidate.ToArray(), () =>
+        {
+            Assert.True(Publish(second, 1, Swapped));
+            Assert.True(Publish(second, 2, Berlin));
+        });
+        Assert.False(first.TryReload(A, 1, delayed));
+        Assert.Equal(3, first.Revision(A));
+        Assert.True(Publish(first, 3, Swapped));
+        var site = await SiteAsync(second, Staff);
+        Assert.Equal(2, (await second.FindAsync(Staff, site.Key, ByNumber, default))!.Receipt!.Court);
+        Assert.Equal(1, second.Revision(B));
     }
 
     [Fact]

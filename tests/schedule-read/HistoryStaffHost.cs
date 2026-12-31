@@ -79,7 +79,7 @@ internal static class HistoryStaffHost
             {
                 var sites = await directory.ListAsync(actor, token);
                 await sessions.RequireOpenAsync(ticket, token);
-                return sites is null || directory.Revision(tenant) != revision
+                return sites is null || revision == 0 || directory.Revision(tenant) != revision
                     ? Results.StatusCode(503) : Results.Json(new { sites });
             }
             var value = headers["X-MiGO-Site"].ToString();
@@ -90,7 +90,7 @@ internal static class HistoryStaffHost
             if (result is null) return Results.BadRequest();
             // The final D2 verification is asynchronous. A live reorder can also finish
             // during that wait, even if the original receipt was read successfully.
-            return Results.Json(directory.Revision(tenant) == revision ? result : new ServiceHistoryRead.Reply(null));
+            return Results.Json(revision > 0 && directory.Revision(tenant) == revision ? result : new ServiceHistoryRead.Reply(null));
         });
     }
 }

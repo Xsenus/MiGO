@@ -19,7 +19,8 @@ internal static class ServiceHistoryCatalog
         MaxDepth = 5
     };
 
-    internal static ServiceHistoryDirectory Load(IServiceHistoryAccess history, Stream source)
+    internal static ServiceHistoryDirectory Load(IServiceHistoryAccess history, Stream source,
+        DirectoryInfo? sharedOrders = null)
     {
         var length = source.CanRead && source.CanSeek && source.Position == 0 ? source.Length : 0;
         if (length is not (> 0 and <= MaxBytes))
@@ -34,7 +35,7 @@ internal static class ServiceHistoryCatalog
                 data.Venues.Any(v => v is null || !v.Valid || v.Name != v.Name.Trim() ||
                     v.Zone is not ("Europe/Berlin" or "Asia/Novosibirsk" or "UTC")))
                 throw new InvalidDataException("Expected a supported v1 venue directory.");
-            return new ServiceHistoryDirectory(history, data.Venues);
+            return new ServiceHistoryDirectory(history, data.Venues, sharedOrders);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {

@@ -27,10 +27,12 @@ internal sealed class ServiceHistoryDirectory
 {
     internal sealed record Site(Guid Key, Guid Context, string Name, string Zone, int Courts);
     private readonly IServiceHistoryAccess history;
-    private sealed record Edition(long Revision, HistoryVenue[] Sites);
+    internal sealed record Edition(long Revision, HistoryVenue[] Sites);
     private readonly ConcurrentDictionary<Guid, Edition> clubs;
+    private readonly Dictionary<Guid, HistoryOrderFile>? files;
 
-    internal ServiceHistoryDirectory(IServiceHistoryAccess history, IEnumerable<HistoryVenue> configured)
+    internal ServiceHistoryDirectory(IServiceHistoryAccess history, IEnumerable<HistoryVenue> configured,
+        DirectoryInfo? sharedOrders = null)
     {
         this.history = history;
         clubs = new(configured.GroupBy(v => v.Tenant).ToDictionary(g => g.Key, g =>
@@ -43,15 +45,25 @@ internal sealed class ServiceHistoryDirectory
                 throw new ArgumentException("Expected unambiguous venue and court assignments.", nameof(configured));
             return new Edition(1, sites.Select(v => v with { Courts = [.. v.Courts] }).ToArray());
         }));
+        if (sharedOrders is not null)
+            files = clubs.ToDictionary(c => c.Key, c => new HistoryOrderFile(sharedOrders, c.Value.Sites));
     }
 
-    internal long Revision(Guid tenant) => clubs.TryGetValue(tenant, out var current) ? current.Revision : 0;
+    internal bool InitializeOrder(Guid tenant) =>
+        files is not null && files.TryGetValue(tenant, out var file) && file.Initialize();
+
+    // Missing shared state must never fall back to the initial order.
+    private Edition? Current(Guid tenant) => files is null
+        ? clubs.GetValueOrDefault(tenant) : files.GetValueOrDefault(tenant)?.Read();
+
+    internal long Revision(Guid tenant) => Current(tenant)?.Revision ?? 0;
 
     // Trusted server input only. A complete single-club file may change the display order
     // of existing courts. It cannot move courts, create venues or change D2/D4 access.
     internal bool TryReload(Guid tenant, long expectedRevision, Stream source)
     {
-        if (!clubs.TryGetValue(tenant, out var current) || current.Revision != expectedRevision) return false;
+        if (Current(tenant) is not { } current || current.Revision != expectedRevision ||
+            expectedRevision == long.MaxValue) return false;
         var parsed = ServiceHistoryCatalog.Load(history, source);
         if (parsed.clubs.Count != 1 || !parsed.clubs.TryGetValue(tenant, out var next) ||
             next.Sites.Length != current.Sites.Length) return false;
@@ -64,7 +76,9 @@ internal sealed class ServiceHistoryDirectory
                 !before.Courts.ToHashSet().SetEquals(after.Courts)) return false;
             changed |= !before.Courts.SequenceEqual(after.Courts);
         }
-        return changed && clubs.TryUpdate(tenant, new(checked(current.Revision + 1), next.Sites), current);
+        if (!changed) return false;
+        var update = new Edition(current.Revision + 1, next.Sites);
+        return files is null ? clubs.TryUpdate(tenant, update, current) : files[tenant].Replace(current, update);
     }
 
     // This is a public selection, not an authorization token. Bind each displayed court
@@ -98,8 +112,8 @@ internal sealed class ServiceHistoryDirectory
     internal async ValueTask<Site[]?> ListAsync(VerifiedVenueCalendarContext actor, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!PostgresVenueAuthority.ValidContext(actor) ||
-            !clubs.TryGetValue(actor.Session.Scope.TenantId, out var edition)) return [];
+        if (!PostgresVenueAuthority.ValidContext(actor) || !clubs.ContainsKey(actor.Session.Scope.TenantId)) return [];
+        if (Current(actor.Session.Scope.TenantId) is not { } edition) return null;
         var sites = edition.Sites;
         var ids = await history.AllowedAsync(actor, sites, ct);
         ct.ThrowIfCancellationRequested();
@@ -115,7 +129,7 @@ internal sealed class ServiceHistoryDirectory
     {
         ct.ThrowIfCancellationRequested();
         if (!PostgresVenueAuthority.ValidContext(actor) || key == Guid.Empty ||
-            !clubs.TryGetValue(actor.Session.Scope.TenantId, out var edition) ||
+            Current(actor.Session.Scope.TenantId) is not { } edition ||
             edition.Sites.SingleOrDefault(v => Key(actor, v) == key) is not { } site)
             return new(null);
         // A public key selects a candidate only. No cached authorization from the list.
