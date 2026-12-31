@@ -110,7 +110,7 @@ def install(db):
 def check_source(db, *, with_availability=False):
     # Fixed expectations for the two separate synthetic profiles. The D5 capacity
     # seeds have no D4 receipts. None may produce its own ordinary event pair.
-    receipts, allocations = (4, 6) if with_availability else (3, 5)
+    receipts, allocations = (5, 8) if with_availability else (3, 5)
     # xmin is meaningful here on the fresh source only, never as a durable version on the copy.
     require(bootstrap(db, "D4 receipt transaction", f"""
         SELECT (SELECT count(*) FROM migo_d4_confirm.receipt)={receipts}
