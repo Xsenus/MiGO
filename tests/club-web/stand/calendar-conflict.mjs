@@ -1,7 +1,7 @@
 // Last phase of scripts/check_notice_web.py, after the read-only comparisons.
-// Each browser has a separate profile. No intercepts, synthetic actors only.
+// Each browser has a separate profile. Only the final tariff response is dropped after commit.
 import assert from "node:assert/strict";
-import { button, exercise, focused, press } from "./club.mjs";
+import { button, exercise, focused, loseReply, press } from "./club.mjs";
 
 await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => {
   const rates = await signIn(owner, 1440, "Тарифы кортов", "/club/tariffs", "main#rates [data-rates-ready]");
@@ -214,4 +214,46 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   assert.match(await booking.innerText(), /2\s?200,5\s?₽/);
   assert.equal(commandLog.length, 5);
   console.log("D2 move conflict: both hours shown, new price reviewed, one unpaid booking at its original price after reload.");
+
+  step("owner reviews two evening rates in one draft");
+  await add.locator("[name=court]").selectOption("2");
+  await add.locator("[name=from]").fill(day);
+  await add.locator("[name=through]").fill(day);
+  await add.locator("[name=start]").selectOption("17");
+  await add.locator("[name=end]").selectOption("19");
+  await add.locator("[name=amount]").fill("1750,25");
+  await add.locator("[name=coach]").fill("0");
+  await press(add, "Добавить интервал");
+  const second = add.getByRole("group", { name: "Интервал 2", exact: true });
+  await focused(second.locator("[name=start]"));
+  assert.equal(await second.locator("[name=start]").inputValue(), "19");
+  assert.equal(await second.locator("[name=end]").inputValue(), "21");
+  await second.locator("[name=amount]").fill("2150");
+  await second.locator("[name=coach]").fill("625");
+  await press(add, "Проверить тарифы");
+  await focused(add.getByRole("heading", { name: "Проверьте интервалы" }));
+  const path = origin + "/club/tariffs/data";
+  const writes = [];
+  rates.on("request", r => {
+    if (r.url() === path && r.method() === "POST") writes.push(r.postDataJSON());
+  });
+  step("lose grouped tariff response after commit");
+  const verify = await loseReply(rates, path, "add", data =>
+    data.saved === 11 && data.revision === 11 && data.history[0].added.length === 2);
+  await press(add, "Сохранить тарифы");
+  await focused(status(rates, "Ответ не получен"));
+  verify();
+  await rates.unroute(path);
+  step("same grouped request restores original receipt");
+  await press(rates, "Повторить");
+  await focused(status(rates, "Тарифы добавлены · версия 11"));
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
+  assert.ok(writes[0].key && writes[0].revision === 10);
+  await rates.locator("summary").press("Enter");
+  const latest = rates.locator("details li").first();
+  assert.match(await latest.innerText(), /Добавлено интервалов · 2/);
+  assert.match(await latest.innerText(), /17:00–19:00/);
+  assert.match(await latest.innerText(), /19:00–21:00/);
+  console.log("D2 grouped tariffs: two evening intervals, lost response, identical retry, one version.");
 });

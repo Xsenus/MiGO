@@ -68,6 +68,26 @@ def check_booking_conflict(folder, clean, codes, day):
                 "Calendar disagrees with maintenance or the replacement booking")
 
     run(folder, clean, conflict)
+
+    def verify_group(api_port, key):
+        api = Club(api_port, key)
+        post, login = staff_client(api, codes)
+        plan = post("/tariffs", dict(actor="owner", action="read"), login(1))
+        latest = plan["history"][0]
+        require(plan["revision"] == latest["revision"] == 11 and len(plan["history"]) == 10
+                and latest["author"] == STAFF[0][2] and latest["added"] == plan["rules"][-2:]
+                and len({r["id"] for r in latest["added"]}) == 2, "Grouped tariff receipt changed after restart")
+        calendar = api.read("player")
+        for hour, expected in (("16:00", (157550, 200050)), ("17:00", (175025, 175025)),
+                               ("18:00", (175025, 175025)), ("19:00", (215000, 277500)),
+                               ("20:00", (215000, 277500))):
+            current = slot(calendar, day, hour, 2)
+            require((current["price"], current["coachedPrice"]) == expected, "Wrong grouped price at " + hour)
+        require(len(calendar["bookings"]) == 1 and calendar["bookings"][0]["price"] == 220050,
+                "Grouped rates changed the original quotation")
+        print("D2 grouped tariffs: restored both prices after restart, original booking preserved.", flush=True)
+
+    run(folder, clean, verify_group)
     result = offline(folder, clean, b"""BEGIN READ ONLY;
         SELECT count(*) AS total_entries FROM club.entry;
         SELECT count(*) AS total_receipts FROM club.receipt;

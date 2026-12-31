@@ -11,8 +11,12 @@ type Review = { revision: number; today: string; bands: Band[] };
 function availableInterval(rows: Interval[]) {
   // Suggest a continuous free range. Never adjust an amount the user already typed.
   const taken = (h: number) => rows.some(row=>row.start<=h && h<row.end);
-  let start=9;
+  let start=rows[rows.length-1].end;
   while (start<21 && taken(start)) start++;
+  if (start===21) {
+    start=9;
+    while (start<21 && taken(start)) start++;
+  }
   if (start===21) return;
   let end=start+1;
   while (end<21 && !taken(end)) end++;
