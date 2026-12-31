@@ -11,8 +11,8 @@ import s from "./tariffs.module.css";
 
 import { AddRate } from "./add-rate";
 import { Amounts, RateSummary } from "./rate-fields";
-import { amount, courtName, earliest, hour, weekdays, when,
-  type Actor, type Band, type Plan, type Write } from "./rate-model";
+import { amount, courtName, earliest, hour, previewResult, weekdays, when,
+  type Actor, type Band, type Plan, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
 
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
 type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean; compare?: boolean };
@@ -171,7 +171,7 @@ export default function Tariffs() {
     requestAnimationFrame(()=>message.current?.focus());
   }
 
-  async function send(request: Request, signal?: AbortSignal) {
+  async function send(request: Request | PreviewRequest, signal?: AbortSignal): Promise<PreviewResult | undefined> {
     const id = ++sequence.current;
     // Keep keyboard focus on a persistent element when the retry button disappears.
     // Initial reads and role changes must not take focus from the user.
@@ -193,7 +193,7 @@ export default function Tariffs() {
         if ("bands" in request && error==="stale") {
           notify({ text:"Тарифы изменились. Ваши интервалы не сохранены. Черновик остался в форме.",
             error:true, refresh:true, compare:true });
-          return;
+          return "stale";
         }
         if (error==="denied" || error==="reset") {
           setPlan(undefined);
@@ -201,6 +201,16 @@ export default function Tariffs() {
         }
         notify({ text:issues[error], error:true, refresh:["denied","stale","reset"].includes(error) });
         return;
+      }
+      if (request.action==="preview") {
+        if (value.actor!==request.actor || value.run!==request.run || value.revision!==request.revision ||
+            typeof value.today!=="string" || "saved" in value) throw new Error("invalid preview");
+        if (value.today!==plan?.today) {
+          notify({ text:"В клубе начался новый день. Обновите тарифы и проверьте даты черновика.",
+            error:true, refresh:true, compare:true });
+          return "stale";
+        }
+        return previewResult(request.bands,value.conflict);
       }
       if (value.actor!==request.actor || !Array.isArray(value.rules) || (request.action!=="read" &&
         (value.run!==request.run || value.saved!==request.revision+1))) throw new Error("unavailable");
@@ -219,7 +229,12 @@ export default function Tariffs() {
         notify(fresh.note);
       }
     } catch {
-      if (sequence.current===id && !signal?.aborted) notify({ error:true,retry:request,
+      if (sequence.current!==id || signal?.aborted) return;
+      if (request.action==="preview") {
+        notify({error:true,text:"Не удалось проверить интервалы. Ничего не сохранено. Повторите проверку."});
+        return;
+      }
+      notify({ error:true,retry:request,
         text:request.action==="read" ? "Не удалось загрузить тарифы." :
           "Ответ не получен. Повторите запрос с тем же номером, чтобы проверить сохранение." });
     } finally {
@@ -279,6 +294,7 @@ export default function Tariffs() {
           </dl>
         </section>
         {plan.canEdit && <AddRate key={added} plan={plan} busy={blocked} save={save}
+          check={bands=>send({action:"preview",actor,run:plan.run,revision:plan.revision,bands})}
           warn={text=>notify({text,error:true})}/>}
         <div className={s.column}>
           <Rates plan={plan} busy={blocked} save={save} panel={panel} show={next=>{

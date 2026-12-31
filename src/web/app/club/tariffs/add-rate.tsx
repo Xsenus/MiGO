@@ -3,10 +3,11 @@ import { price } from "../club-schedule";
 import c from "../club.module.css";
 import s from "./tariffs.module.css";
 import { Amounts, RateSummary } from "./rate-fields";
-import { amount, courtName, earliest, hour, weekdays, when, type Band, type Plan, type Write } from "./rate-model";
+import { amount, courtName, earliest, hour, weekdays, when,
+  type Band, type Plan, type PreviewResult, type Write } from "./rate-model";
 
 type Interval = { id: number; start: number; end: number; evening: boolean };
-type Review = { revision: number; today: string; bands: Band[] };
+type Review = { revision: number; today: string; bands: Band[]; stale: boolean };
 
 function availableInterval(rows: Interval[]) {
   // Suggest a continuous free range. Never adjust an amount the user already typed.
@@ -56,13 +57,14 @@ function Preview({ review, plan }: { review: Review; plan: Plan }) {
       <p>Корт <span>{price(row.price)}/ч</span></p>
       <p>Тренер <span>+{price(row.coach)}</span></p>
     </li>)}</ol>
-    <p>{changed ? "Вернитесь к правке и проверьте интервалы заново." :
+    <p>{changed || review.stale ? "Вернитесь к правке и проверьте интервалы заново." :
       "Все интервалы сохранятся вместе в одной версии."} Существующие брони сохранят свою цену.</p>
   </>;
 }
 
-export function AddRate({ plan, busy, save, warn }: {
+export function AddRate({ plan, busy, save, warn, check }: {
   plan: Plan; busy: boolean; save: (write: Write) => void; warn: (text: string) => void;
+  check: (bands: Band[]) => Promise<PreviewResult | undefined>;
 }) {
   const first = earliest(plan);
   const [draft,setDraft] = useState<{from:string; through:string; defaults:Plan["defaults"]}>();
@@ -73,7 +75,8 @@ export function AddRate({ plan, busy, save, warn }: {
   const form = useRef<HTMLFormElement>(null);
   const [rows,setRows] = useState<Interval[]>([{id:0,start:9,end:17,evening:false}]);
   const [review,setReview] = useState<Review>();
-  const [error,setError] = useState<{ row:number; text:string }>();
+  const [issue,setError] = useState<{ row:number; text:string; revision:number; today:string }>();
+  const error = issue?.revision===plan.revision && issue.today===plan.today ? issue : undefined;
   const changed = review && outdated(review,plan);
   const next = availableInterval(rows);
   const multiple = rows.length>1;
@@ -91,7 +94,7 @@ export function AddRate({ plan, busy, save, warn }: {
   }
   return <form ref={form} className={s.editor} onChange={keepDraft}
     onKeyDown={event=>{ if (event.key==="Escape" && review) back(); }}
-    onSubmit={event => {
+    onSubmit={async event => {
       event.preventDefault();
       if (busy || review) return;
       if (expired) return firstDate.current?.focus();
@@ -101,14 +104,16 @@ export function AddRate({ plan, busy, save, warn }: {
       const bands = rows.map(({start,end},i)=>({from,through,days,start,end,court:Number(values.get("court")),
         price:amount(values,"amount",i),coach:amount(values,"coach",i)}));
       if (!multiple) return save({action:"add",band:bands[0]});
-      const overlap = firstOverlap(bands);
-      if (overlap) {
-        setError(overlap);
+      setError(undefined);
+      const result = firstOverlap(bands) ?? await check(bands);
+      if (!result) return;
+      if (typeof result==="object") {
+        setError({...result,revision:plan.revision,today:plan.today});
         focus("#rate-overlap");
         return;
       }
-      setReview({bands,revision:plan.revision,today:plan.today});
-      focus("#rate-preview");
+      setReview({bands,revision:plan.revision,today:plan.today,stale:result==="stale"});
+      if (result==="ready") focus("#rate-preview");
     }}>
     <h2>Новый тариф</h2>
     <div hidden={!!review}>
@@ -175,7 +180,7 @@ export function AddRate({ plan, busy, save, warn }: {
     {review && <div className={s.review}>
       <Preview review={review} plan={plan}/>
       <button type="button" disabled={busy} onClick={back}>Вернуться к правке</button>
-      {!changed && <button type="button" className={c.primary} disabled={busy}
+      {!changed && !review.stale && <button type="button" className={c.primary} disabled={busy}
         onClick={()=>save({action:"add",bands:review.bands})}>Сохранить тарифы</button>}
     </div>}
   </form>;

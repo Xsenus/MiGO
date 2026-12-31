@@ -23,6 +23,9 @@ export async function prepare(page) {
       state.reads++;
       return route.fulfill({json:state.plan});
     }
+    if (incoming.action==="preview") return route.fulfill({
+      json:{run,actor,revision:state.plan.revision,today:state.plan.today,conflict:null}
+    });
     state.writes.push(incoming);
     if (state.writes.length===1) {
       state.plan.revision=2;

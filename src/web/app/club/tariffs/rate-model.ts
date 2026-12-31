@@ -20,6 +20,25 @@ const shortDate = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "sho
 export const when = (date: string) => shortDate.format(new Date(date));
 export const hour = (value: number) => String(value).padStart(2,"0") + ":00";
 export const courtName = (court: number) => court ? "Корт " + court : "Все корты";
+
+export type PreviewRequest = { action:"preview"; actor:Actor; run:string; revision:number; bands:Band[] };
+export type PreviewResult = "ready" | "stale" | { row:number; text:string };
+type Conflict = { row:number; date:string; court:number; start:number; end:number; ruleStart:number; ruleEnd:number };
+
+export function previewResult(bands: Band[], conflict: Conflict | null): PreviewResult {
+  if (conflict===null) return "ready";
+  const {row,date,court,start,end,ruleStart,ruleEnd}=conflict;
+  const band=bands[row-1];
+  if (!band || ![row,court,start,end,ruleStart,ruleEnd].every(Number.isInteger) ||
+      typeof date!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date<band.from || date>band.through ||
+      court<0 || court>3 || (band.court && court && court!==band.court) || ruleStart<9 || ruleEnd>21 ||
+      start!==Math.max(band.start,ruleStart) || end!==Math.min(band.end,ruleEnd) || start>=end)
+    throw new Error("invalid preview");
+  return {row:row-1,text:"Интервал "+row+" · пересечение "+hour(start)+"–"+hour(end)+
+    ". "+when(date)+" уже действует тариф «"+courtName(court)+"» с "+hour(ruleStart)+" до "+hour(ruleEnd)+
+    ". Измените время. Ничего не сохранено."};
+}
+
 export function earliest(plan: Plan) {
   const d = new Date(plan.today);
   if (!plan.policy.sameDay) d.setUTCDate(d.getUTCDate() + 1);

@@ -18,6 +18,9 @@ export async function prepare(page) {
   await page.route("**/club/tariffs/data",async route=>{
     const incoming=route.request().postDataJSON();
     if (incoming.action==="read") return route.fulfill({json:base});
+    if (incoming.action==="preview") return route.fulfill({
+      json:{run,actor,revision:base.revision,today:base.today,conflict:null}
+    });
     writes.push(incoming);
     if (writes.length===1) return route.fulfill({status:503,json:{error:"unavailable"}});
     const added=writes[0].bands.map((band,i)=>({band,id:"10000000-0000-0000-0000-00000000000"+i}));

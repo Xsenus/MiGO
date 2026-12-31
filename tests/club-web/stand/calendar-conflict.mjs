@@ -230,13 +230,39 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   assert.equal(await second.locator("[name=end]").inputValue(), "21");
   await second.locator("[name=amount]").fill("2150");
   await second.locator("[name=coach]").fill("625");
-  await press(add, "Проверить тарифы");
-  await focused(add.getByRole("heading", { name: "Проверьте интервалы" }));
+  step("preview identifies an existing court rate without publishing");
   const path = origin + "/club/tariffs/data";
   const writes = [];
   rates.on("request", r => {
     if (r.url() === path && r.method() === "POST") writes.push(r.postDataJSON());
   });
+  async function checkGroup(expected) {
+    const pending = rates.waitForResponse(r => r.url() === path && r.request().postDataJSON().action === "preview");
+    await press(add, "Проверить тарифы");
+    const response = await pending;
+    assert.equal(response.status(), 200);
+    const result = await response.json();
+    assert.equal(result.revision, 10);
+    assert.deepEqual(result.conflict, expected);
+    assert.ok(!("saved" in result));
+  }
+  await second.locator("[name=start]").selectOption("16");
+  await second.locator("[name=end]").selectOption("17");
+  await checkGroup({ row: 2, date: day, court: 2, start: 16, end: 17, ruleStart: 9, ruleEnd: 17 });
+  await focused(second.getByRole("alert").filter({ hasText: /Интервал 2.*16:00–17:00.*Корт 2/ }));
+  assert.equal(await button(add, "Сохранить тарифы").count(), 0);
+  await press(second, "К интервалу 2");
+  await focused(second.locator("[name=start]"));
+  await second.locator("[name=start]").selectOption("19");
+  await second.locator("[name=end]").selectOption("21");
+  await checkGroup(null);
+  await focused(add.getByRole("heading", { name: "Проверьте интервалы" }));
+  assert.deepEqual(writes.map(r => r.action), ["preview", "preview"]);
+  assert.ok(writes.every(r => !("key" in r)));
+  assert.deepEqual(writes[0].bands[0], writes[1].bands[0]);
+  assert.deepEqual({ ...writes[0].bands[1], start: 19, end: 21 }, writes[1].bands[1]);
+  writes.length = 0;
+  console.log("D2 tariff preview: only row two overlaps, corrected without a write, still version 10.");
   step("lose grouped tariff response after commit");
   const verify = await loseReply(rates, path, "add", data =>
     data.saved === 11 && data.revision === 11 && data.history[0].added.length === 2);
