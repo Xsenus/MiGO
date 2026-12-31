@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using Xunit;
@@ -58,9 +60,9 @@ public sealed class ServiceHistoryReloadTests
     private static async Task<ServiceHistoryDirectory.Site> SiteAsync(ServiceHistoryDirectory directory,
         VerifiedVenueCalendarContext actor) => Assert.Single((await directory.ListAsync(actor, default))!);
 
-    private sealed class ClubFiles : IDisposable
+    private sealed class ClubFiles(DirectoryInfo? existing = null) : IDisposable
     {
-        internal readonly DirectoryInfo Root = Directory.CreateTempSubdirectory("migo-court-order-");
+        internal readonly DirectoryInfo Root = existing ?? Directory.CreateTempSubdirectory("migo-court-order-");
         internal string PathFor(Guid tenant, int revision = 1) =>
             Path.Combine(Root.FullName, $"{tenant:N}.courts.json") + (revision % 2 == 0 ? ".alternate" : "");
 
@@ -94,6 +96,144 @@ public sealed class ServiceHistoryReloadTests
                 File.Delete(PathFor(tenant) + ".current");
                 File.Delete(PathFor(tenant) + ".lock");
             }
+            Root.Delete();
+        }
+    }
+
+    [Fact]
+    public async Task ArchiveRebuildsThePublishedCourtOrderAfterAllWorkingFilesDisappear()
+    {
+        using var vault = new OrderVault();
+        string digest;
+        ServiceHistoryDirectory.Site original, changed, west;
+        IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint> confirmed;
+        using (var files = new ClubFiles())
+        {
+            var editor = files.Provision();
+            original = await SiteAsync(editor, Staff);
+            west = await SiteAsync(editor, Colleague);
+            Assert.True(Publish(editor, 1, Swapped));
+            changed = await SiteAsync(editor, Staff);
+            confirmed = editor.CaptureOrdersForHandover()!;
+            digest = Assert.IsType<string>(editor.BackupOrders(vault.Copy));
+            Assert.Equal(64, digest.Length);
+            Assert.True(Publish(editor, 2, Berlin));
+            Assert.Null(editor.BackupOrders(vault.Copy));
+            Assert.Equal(digest, vault.Digest());
+            Assert.False(editor.RestoreOrders(vault.Copy, digest, vault.Target));
+        }
+        var archive = File.ReadAllText(vault.Copy.FullName);
+        Assert.DoesNotContain("\"name\"", archive);
+        Assert.DoesNotContain("\"zone\"", archive);
+        Assert.DoesNotContain(Staff.Session.Scope.AccountId.ToString(), archive);
+        Assert.DoesNotContain(Number.ToString(), archive);
+        Assert.DoesNotContain(changed.Key.ToString(), archive);
+        Assert.True(vault.Restore(digest));
+        using var restored = new ClubFiles(vault.Target);
+        var cold = restored.Open(new Reader());
+        Assert.True(cold.MatchesHandover(confirmed));
+        Assert.Equal(changed, await SiteAsync(cold, Staff));
+        Assert.Equal(west, await SiteAsync(cold, Colleague));
+        Assert.Null((await cold.FindAsync(Staff, original.Key, ByNumber, default))!.Receipt);
+        Assert.Equal(2, (await cold.FindAsync(Staff, changed.Key, When(2), default))!.Receipt!.Court);
+        Assert.Equal("1800", (await cold.FindAsync(Colleague, west.Key, ByNumber, default))!.Receipt!.MinorUnits);
+        Assert.True(Publish(cold, 2, Berlin));
+        Assert.False(vault.Restore(digest));
+        Assert.Equal(3, restored.Open(new Reader()).Revision(A));
+        Assert.Equal(1, cold.Revision(B));
+        Assert.Equal(digest, vault.Digest());
+    }
+
+    [Fact]
+    public void BackupRejectsAnIncompleteOrBusySourceAndAnUntrustedOrOccupiedDestination()
+    {
+        using var files = new ClubFiles();
+        using var vault = new OrderVault();
+        var editor = files.Provision();
+        var partial = files.Resume(new Reader(), new Dictionary<Guid, HistoryOrderFile.Checkpoint>
+            { [A] = editor.LastSeenOrders()[A] });
+        Assert.Null(partial.BackupOrders(vault.Copy));
+        using (File.Open(files.PathFor(B) + ".lock", FileMode.Open, FileAccess.Write, FileShare.None))
+            Assert.Null(editor.BackupOrders(vault.Copy));
+        Assert.Empty(vault.Root.EnumerateFileSystemInfos());
+        var inside = new FileInfo(Path.Combine(files.Root.FullName, "backup.json"));
+        Assert.Null(editor.BackupOrders(inside));
+        Assert.False(inside.Exists);
+        var first = Assert.IsType<string>(editor.BackupOrders(vault.Copy));
+        var original = File.ReadAllBytes(vault.Copy.FullName);
+        File.Delete(vault.Copy.FullName);
+        Assert.True(Publish(editor, 1, Swapped));
+        var second = Assert.IsType<string>(editor.BackupOrders(vault.Copy));
+        Assert.NotEqual(first, second);
+        File.WriteAllBytes(vault.Copy.FullName, original);
+        Assert.False(vault.Restore(second));
+        Assert.False(vault.Restore(first, Berlin with { Name = "Изменено" }));
+        Assert.False(Path.Exists(vault.Target.FullName));
+        vault.Target.Create();
+        Assert.False(vault.Restore(first));
+        Assert.Empty(vault.Target.EnumerateFileSystemInfos());
+        vault.Target.Delete();
+        Assert.True(editor.MatchesHandover(editor.LastSeenOrders()));
+    }
+
+    [Fact]
+    public void InvalidLastClubCannotPublishAPartialArchiveOrLeaveStagedOrders()
+    {
+        using var files = new ClubFiles();
+        using var vault = new OrderVault();
+        var editor = files.Provision();
+        var captured = editor.BackupOrders(vault.Copy);
+        Assert.NotNull(captured);
+        var bytes = File.ReadAllBytes(vault.Copy.FullName);
+        void Reject(byte[] data)
+        {
+            File.WriteAllBytes(vault.Copy.FullName, data);
+            Assert.False(vault.Restore(vault.Digest()));
+            Assert.False(Path.Exists(vault.Target.FullName));
+            Assert.Equal(vault.Copy.FullName, Assert.Single(vault.Root.EnumerateFileSystemInfos()).FullName);
+        }
+        Reject([]);
+        Reject(bytes[..^1]);
+        Reject([.. bytes, 32]);
+        Reject(new byte[2 * 1024 * 1024 + 1]);
+        foreach (Action<JsonArray> damage in new Action<JsonArray>[]
+        {
+            clubs => clubs.RemoveAt(1),
+            clubs => clubs[1] = null,
+            clubs => clubs[1] = clubs[0]!.DeepClone(),
+            clubs => clubs[1]!["proof"]!["revision"] = 0,
+            clubs => clubs[1]!["proof"]!["checksum"] = new string('A', 64),
+            clubs => clubs[1]!["courts"]![0] = null,
+            clubs => clubs[1]!["courts"]![0]![0] = Guid.NewGuid(),
+            clubs => clubs[1]!["path"] = "unused"
+        })
+        {
+            var document = JsonNode.Parse(bytes)!;
+            damage(document["clubs"]!.AsArray());
+            Reject(JsonSerializer.SerializeToUtf8Bytes(document));
+        }
+        File.WriteAllBytes(vault.Copy.FullName, bytes);
+        Assert.True(vault.Restore(captured));
+        using var ready = new ClubFiles(vault.Target);
+        Assert.True(ready.Open(new Reader()).MatchesHandover(editor.LastSeenOrders()));
+    }
+
+    private sealed class OrderVault : IDisposable
+    {
+        internal readonly DirectoryInfo Root = Directory.CreateTempSubdirectory("migo-order-vault-");
+        internal FileInfo Copy => new(Path.Combine(Root.FullName, "orders.json"));
+        internal DirectoryInfo Target => new(Path.Combine(Root.FullName, "recovered"));
+        internal string Digest() => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Copy.FullName)));
+
+        internal bool Restore(string digest, HistoryVenue? first = null)
+        {
+            using var seed = FileFor(first ?? Berlin, West);
+            return ServiceHistoryCatalog.Load(new Reader(), seed).RestoreOrders(Copy, digest, Target);
+        }
+
+        public void Dispose()
+        {
+            File.Delete(Copy.FullName);
             Root.Delete();
         }
     }

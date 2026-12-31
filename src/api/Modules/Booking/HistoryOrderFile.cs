@@ -12,6 +12,7 @@ internal sealed class HistoryOrderFile
     // Kept by a trusted server outside the order files. Never read a handover
     // from the volume being recovered or from a browser request.
     internal sealed record Checkpoint(Guid Tenant, string Catalog, long Revision, string Checksum);
+    internal sealed record Snapshot(Checkpoint Proof, Guid[][] Courts);
     private sealed record Payload(int Version, Guid Tenant, string Catalog, long Revision, Guid[][] Courts);
     private sealed record Document(Payload Order, string Checksum);
     private sealed record Publication(long Revision, string Checksum);
@@ -65,23 +66,25 @@ internal sealed class HistoryOrderFile
     // Only during planned replacement on a trusted volume. Take the normal writer
     // leases without waiting, read the whole set, release it before any caller code.
     // This cannot keep publishers stopped after returning to the operator.
-    internal static IReadOnlyDictionary<Guid, Checkpoint>? CaptureTogether(HistoryOrderFile[] files)
+    internal static Snapshot[]? CaptureTogether(HistoryOrderFile[] files)
     {
         var leases = new List<FileStream>(files.Length);
         try
         {
             foreach (var file in files)
                 leases.Add(new FileStream(file.lease, FileMode.Open, FileAccess.Write, FileShare.None));
-            var result = new Dictionary<Guid, Checkpoint>(files.Length);
+            var result = new List<Snapshot>(files.Length);
             foreach (var file in files)
             {
                 lock (file.gate)
                 {
                     if (file.ReadLocked() is not { } current || file.checksum is null) return null;
-                    result.Add(file.tenant, new(file.tenant, file.catalog, current.Revision, file.checksum));
+                    // ReadLocked deserializes a fresh order. No array is shared with the publisher.
+                    result.Add(new(new(file.tenant, file.catalog, current.Revision, file.checksum),
+                        current.Sites.Select(site => site.Courts).ToArray()));
                 }
             }
-            return result.AsReadOnly();
+            return result.ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         finally
@@ -96,6 +99,14 @@ internal sealed class HistoryOrderFile
     // Explicit, one-time provisioning. Merely opening a desk never repairs a lost file
     // with an old configuration. The lock file survives process exit and publication.
     internal bool Initialize() => Write(null, new(1, baseline));
+
+    // Called only for a new private staging directory. Never reset a shared order in place.
+    internal bool Restore(Snapshot snapshot)
+    {
+        var proof = snapshot.Proof;
+        var order = new Payload(1, proof.Tenant, proof.Catalog, proof.Revision, snapshot.Courts);
+        return proof.Revision > 0 && Validate(order, proof.Checksum) is { } edition && Write(null, edition);
+    }
 
     internal bool Replace(ServiceHistoryDirectory.Edition expected, ServiceHistoryDirectory.Edition next) =>
         Write(expected, next);
@@ -131,6 +142,8 @@ internal sealed class HistoryOrderFile
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
     }
+
+    internal static void StageNew(FileInfo target, byte[] bytes) => Stage(target.FullName, bytes, overwrite: false);
 
     private static void Stage(string target, byte[] bytes, bool overwrite)
     {
@@ -177,29 +190,33 @@ internal sealed class HistoryOrderFile
             if (Load<Publication>(publication, 256) is not { Revision: > 0 } marker ||
                 marker.Revision < observed || marker.Revision == observed && marker.Checksum != checksum ||
                 Load<Document>(Slot(marker.Revision), Limit) is not { } document) return null;
-            var order = document.Order;
-            if (order.Version != 1 || order.Tenant != tenant || order.Catalog != catalog ||
-                order.Revision != marker.Revision || order.Courts.Length != baseline.Length ||
-                document.Checksum != marker.Checksum || document.Checksum != Digest(order)) return null;
-
-            var sites = new HistoryVenue[baseline.Length];
-            for (var i = 0; i < sites.Length; i++)
-            {
-                var courts = order.Courts[i];
-                var before = baseline[i];
-                if (courts is null || courts.Length != before.Courts.Length ||
-                    !before.Courts.ToHashSet().SetEquals(courts) ||
-                    order.Revision == 1 && !before.Courts.SequenceEqual(courts)) return null;
-                sites[i] = before with { Courts = courts };
-            }
-            if (Load<Publication>(publication, 256) != marker) return null;
-            observed = order.Revision;
+            if (document.Order.Revision != marker.Revision || document.Checksum != marker.Checksum ||
+                Validate(document.Order, document.Checksum) is not { } valid ||
+                Load<Publication>(publication, 256) != marker) return null;
+            observed = valid.Revision;
             checksum = document.Checksum;
-            return new(order.Revision, sites);
+            return valid;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
         }
+    }
+
+    private ServiceHistoryDirectory.Edition? Validate(Payload order, string expected)
+    {
+        if (order.Version != 1 || order.Tenant != tenant || order.Catalog != catalog ||
+            order.Courts.Length != baseline.Length || expected != Digest(order)) return null;
+        var sites = new HistoryVenue[baseline.Length];
+        for (var i = 0; i < sites.Length; i++)
+        {
+            var courts = order.Courts[i];
+            var before = baseline[i];
+            if (courts is null || courts.Length != before.Courts.Length ||
+                !before.Courts.ToHashSet().SetEquals(courts) ||
+                order.Revision == 1 && !before.Courts.SequenceEqual(courts)) return null;
+            sites[i] = before with { Courts = courts };
+        }
+        return new(order.Revision, sites);
     }
 }

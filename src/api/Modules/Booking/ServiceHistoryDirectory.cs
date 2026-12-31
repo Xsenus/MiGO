@@ -30,6 +30,7 @@ internal sealed class ServiceHistoryDirectory
     internal sealed record Edition(long Revision, HistoryVenue[] Sites);
     private readonly ConcurrentDictionary<Guid, Edition> clubs;
     private readonly Dictionary<Guid, HistoryOrderFile>? files;
+    private readonly DirectoryInfo? orderRoot;
 
     internal ServiceHistoryDirectory(IServiceHistoryAccess history, IEnumerable<HistoryVenue> configured,
         DirectoryInfo? sharedOrders = null, IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? handover = null)
@@ -48,6 +49,7 @@ internal sealed class ServiceHistoryDirectory
         if (handover is not null && sharedOrders is null)
             throw new ArgumentException("Expected a shared order directory.", nameof(sharedOrders));
         if (sharedOrders is null) return;
+        orderRoot = sharedOrders;
         files = [];
         foreach (var (tenant, edition) in clubs)
         {
@@ -69,10 +71,21 @@ internal sealed class ServiceHistoryDirectory
 
     // Serving an independently verified club and being ready to replace every
     // club are different decisions. Never use partial observations for the latter.
-    internal IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? CaptureOrdersForHandover() =>
+    private HistoryOrderFile.Snapshot[]? CaptureOrders() =>
         files is { Count: > 0 } && files.Count == clubs.Count
             ? HistoryOrderFile.CaptureTogether(files.OrderBy(pair => pair.Key).Select(pair => pair.Value).ToArray())
             : null;
+
+    internal IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? CaptureOrdersForHandover() =>
+        CaptureOrders()?.ToDictionary(item => item.Proof.Tenant, item => item.Proof).AsReadOnly();
+
+    internal string? BackupOrders(FileInfo destination) =>
+        orderRoot is not null && CaptureOrders() is { } items
+            ? HistoryOrderBackup.Save(orderRoot, destination, items) : null;
+
+    internal bool RestoreOrders(FileInfo backup, string expectedDigest, DirectoryInfo destination) =>
+        files is null && HistoryOrderBackup.Restore(backup, expectedDigest, destination,
+            clubs.OrderBy(pair => pair.Key).Select(pair => pair.Value.Sites).ToArray());
 
     internal bool MatchesHandover(IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? expected) =>
         expected is not null && expected.Count == clubs.Count && CaptureOrdersForHandover() is { } current &&
