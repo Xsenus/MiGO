@@ -41,6 +41,8 @@ export function ReceiptSearch({ view }: { view: string }) {
   const feedback = useRef<HTMLHeadingElement>(null);
   const booking = useRef<HTMLInputElement>(null);
   const day = useRef<HTMLInputElement>(null);
+  const time = useRef<HTMLInputElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
   const nextField = useRef(false);
   const busy = result.state === "loading";
   const closed = result.state === "closed";
@@ -63,6 +65,10 @@ export function ReceiptSearch({ view }: { view: string }) {
     if (nextField.current) {
       nextField.current = false;
       (byTime ? day : booking).current?.focus();
+    } else if (result.state === "error") {
+      retry.current?.focus();
+    } else if (result.state === "cancelled" || result.state === "invalid") {
+      (byTime ? time : booking).current?.focus();
     } else if (result.state !== "idle") feedback.current?.focus();
   }, [byTime, result]);
 
@@ -117,7 +123,7 @@ export function ReceiptSearch({ view }: { view: string }) {
       <form method="post" action="/shell/receipt/read" onSubmit={submit} autoComplete="off" onChange={() => {
         if (!busy && !closed && result.state !== "idle") setResult({ state: "idle" });
       }}>
-        <fieldset disabled={busy || closed}>
+        {!closed && <fieldset disabled={busy}>
           <legend className={styles.legend}>Способ поиска</legend>
           <div className="shell-actions">
             <button type="button" className="shell-action" aria-pressed={byTime} onClick={() => switchMode(true)}>
@@ -130,7 +136,8 @@ export function ReceiptSearch({ view }: { view: string }) {
           <div className={styles.fields} hidden={!byTime}>
             <div className={styles.grid}>
               <label>Дата<input ref={day} name="date" type="date" required={byTime} /></label>
-              <label>Начало<input name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15} required={byTime} /></label>
+              <label>Начало<input ref={time} name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15}
+                aria-describedby={result.state === "invalid" && byTime ? "feedback" : undefined} required={byTime} /></label>
               <label>Корт<select name="court"><option value="1">Корт 1</option><option value="2">Корт 2</option></select></label>
               <label>Смещение от UTC<select name="offset" defaultValue="" required={byTime}>
                 <option value="" disabled>Выберите</option><option>+01:00</option><option>+02:00</option>
@@ -140,16 +147,17 @@ export function ReceiptSearch({ view }: { view: string }) {
           </div>
           <div className={styles.fields} hidden={byTime}>
             <label>Номер брони<input ref={booking} name="booking" spellCheck={false} autoCapitalize="none"
-              aria-describedby="hint" required={!byTime} /></label>
+              aria-describedby={result.state === "invalid" && !byTime ? "hint feedback" : "hint"} required={!byTime} /></label>
             <p id="hint">Скопируйте номер из календаря целиком, вместе с дефисами.</p>
           </div>
-          {!busy && !closed && result.state !== "error" &&
+          {!busy && result.state !== "error" &&
             <button className={"shell-action " + styles.submit} type="submit">Найти квитанцию</button>}
-        </fieldset>
+        </fieldset>}
         {message && <div className={styles.response}>
-          <h3 ref={feedback} tabIndex={-1} aria-live="polite">{message}</h3>
+          <h3 id="feedback" ref={feedback} tabIndex={-1} aria-live="polite">{message}</h3>
           {busy && <button type="button" className="shell-action" onClick={cancel}>Остановить поиск</button>}
-          {result.state === "error" && <button type="submit" className={"shell-action " + styles.submit}>Повторить поиск</button>}
+          {result.state === "error" && <button ref={retry} aria-describedby="feedback" type="submit"
+            className={"shell-action " + styles.submit}>Повторить поиск</button>}
           {result.state === "found" && <Summary receipt={result.receipt} />}
           {result.state === "missing" && <>
             <p>Проверьте исходные данные перед новой записью.</p>
