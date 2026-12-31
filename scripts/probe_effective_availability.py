@@ -327,6 +327,30 @@ def recovery_snapshot(db):
     return json.loads(bootstrap(db, "D5 snapshot", confirmation.snapshot_sql(RECOVERY_TABLES, graph)))
 
 
+def verify_price_fixture(payload, receipt):
+    # Independent v1 fixture, not a second pricing engine. Only the offer ID is generated
+    # at runtime. The application separately checks it against the original D4 command.
+    match = re.search(r'"quote":"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"', payload)
+    require(match and match[1] != "00000000-0000-0000-0000-000000000000", "D5: missing original offer.")
+    minute = 60 * 10_000_000  # .NET UTC ticks
+    start = 644_720_547_000_000_000  # 2044-01-15 08:05 UTC
+    edge, end = start + 25 * minute, start + 45 * minute
+    document = {
+        "format": 1, "tenant": receipt["tenant_id"], "subject": receipt["principal_id"], "venue": receipt["venue_id"],
+        "plan": "40000000-0000-0000-0000-000000000024", "tariff": "40000000-0000-0000-0000-000000000025",
+        "quote": match[1], "service": {"serviceId": "40000000-0000-0000-0000-000000000021",
+                                      "versionId": "40000000-0000-0000-0000-000000000022"},
+        "publication": 1,
+        "court": {"id": "30000000-0000-0000-0000-000000000001", "before": 300, "after": 600},
+        "coach": {"id": "30000000-0000-0000-0000-000000000003", "before": 120, "after": 180},
+        "start": start, "end": end, "zone": "Europe/Berlin", "startOffsetSeconds": 3600, "endOffsetSeconds": 3600,
+        "issued": start - 120 * minute, "checked": start - 120 * minute, "expires": start - 60 * minute,
+        "currency": "XXX", "base": 1100, "discount": None, "total": 1100,
+        "rates": [{"from": start, "to": edge, "perHour": 1200}, {"from": edge, "to": end, "perHour": 1800}],
+    }
+    require(payload == json.dumps(document, separators=(",", ":")), "D5: unexpected original price document.")
+
+
 def verify_recovery(data, expected=None):
     def uid(family, number):
         return f"{family}0000000-0000-0000-0000-{number:012}"
@@ -361,6 +385,7 @@ def verify_recovery(data, expected=None):
             and price["checksum"] == sha256(("service-price:v1\nfixture-d5-confirmed\n" + payload)
                                             .encode("utf-8")).hexdigest().upper(),
             "D5: stored price detached from its receipt or original document.")
+    verify_price_fixture(payload, original)
     if expected is not None:
         require(json.dumps(data, sort_keys=True) == json.dumps(expected, sort_keys=True),
                 "D5: restored or original values changed.")
@@ -452,7 +477,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         confirmation.restore_closed(source, roles, d2, inspect)
         result = "No application login on the restored PG18."
     print("Availability recovery D5: 22 editions, 43 resource scopes, 333 windows, 4 receipt/audit/outbox sets. "
-          f"Two revoked sessions and one released allocation preserved. {result} "
+          f"Two revoked sessions and one released allocation preserved. Full v1 price fixture matched. {result} "
           "Separate copy and archive removed.", flush=True)
 
 

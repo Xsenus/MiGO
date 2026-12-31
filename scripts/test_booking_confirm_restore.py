@@ -853,12 +853,44 @@ class AvailabilityRecoveryTest(TestCase):
                 "fixture-d5-confirmed", "fixture-d5-pause", "fixture-d5-confirmed", "fixture-d5-hold-companion"
             ), strict=True)
         ]
-        payload = '{"total":1100}'
-        checksum = sha256(b'service-price:v1\nfixture-d5-confirmed\n{"total":1100}').hexdigest().upper()
-        self.data[d5.PRICE] = [dict(rows[0], principal_id=uid(3, 6), checksum=checksum, payload=payload)]
+        self.data[d5.PRICE] = [dict(rows[0], principal_id=uid(3, 6))]
+        self.set_document(
+            '{"format":1,"tenant":"10000000-0000-0000-0000-000000000001","subject":"30000000-0000-0000-0000-000000000006",'
+            '"venue":"20000000-0000-0000-0000-000000000001","plan":"40000000-0000-0000-0000-000000000024",'
+            '"tariff":"40000000-0000-0000-0000-000000000025","quote":"41000000-0000-0000-0000-000000000006",'
+            '"service":{"serviceId":"40000000-0000-0000-0000-000000000021","versionId":"40000000-0000-0000-0000-000000000022"},'
+            '"publication":1,"court":{"id":"30000000-0000-0000-0000-000000000001","before":300,"after":600},'
+            '"coach":{"id":"30000000-0000-0000-0000-000000000003","before":120,"after":180},'
+            '"start":644720547000000000,"end":644720574000000000,"zone":"Europe/Berlin",'
+            '"startOffsetSeconds":3600,"endOffsetSeconds":3600,"issued":644720475000000000,'
+            '"checked":644720475000000000,"expires":644720511000000000,"currency":"XXX","base":1100,'
+            '"discount":null,"total":1100,"rates":[{"from":644720547000000000,"to":644720562000000000,"perHour":1200},'
+            '{"from":644720562000000000,"to":644720574000000000,"perHour":1800}]}')
         for table in (d4.confirm_effects.AUDIT, d4.confirm_effects.OUTBOX):
             self.data[table] = [{**row, "recorded_at": "2042-01-01T10:00:00+00:00",
                                  "event_kind": "booking.confirmed", "event_version": 1} for row in rows]
+
+    def set_document(self, payload):
+        digest = sha256(("service-price:v1\nfixture-d5-confirmed\n" + payload).encode()).hexdigest().upper()
+        self.data[d5.PRICE][0].update(payload=payload, checksum=digest)
+
+    def test_check_full_source_price_before_comparing_the_copy(self):
+        payload = self.data[d5.PRICE][0]["payload"]
+        for case, altered in (
+                ("total alone", '{"total":1100}'),
+                ("same total, other rates", payload.replace(":1200", ":1440").replace(":1800", ":1500")),
+                ("shift boundary", payload.replace("644720562000000000", "644720562000000010")),
+                ("different offset", payload.replace('"startOffsetSeconds":3600', '"startOffsetSeconds":7200')),
+                ("foreign tenant", payload.replace(uid(1, 1), uid(1, 2))),
+                ("empty offer", payload.replace("41000000-0000-0000-0000-000000000006", uid(0, 0))),
+                ("duplicate field", payload.replace('"total":', '"total":0,"total":')),
+                ("noncanonical", payload.replace('"total":', '"total": '))):
+            with self.subTest(case=case):
+                self.assertNotEqual(altered, payload)
+                self.set_document(altered)
+                with self.assertRaises(RuntimeError) as failure:
+                    d5.verify_recovery(self.data)
+                self.assertNotIn(altered, str(failure.exception))
 
     def test_price_is_bound_to_exact_receipt_and_source_text(self):
         for field, value in (("principal_id", uid(3, 7)), ("venue_id", uid(2, 2)), ("tenant_id", uid(1, 2)),
