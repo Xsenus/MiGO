@@ -108,6 +108,35 @@ public sealed class ServiceHistoryReadTests
     }
 
     [Fact]
+    public async Task ReloadKeepsIdenticalSelectionsButNeverReinterpretsAnOldCourtNumber()
+    {
+        var second = Guid.NewGuid();
+        var original = Site with { Courts = [Court, second] };
+        var reader = new Reader(Entry);
+        async Task<Guid> Selection(HistoryVenue site) =>
+            Assert.Single((await new ServiceHistoryDirectory(reader, [site]).ListAsync(Actor, default))!).Key;
+        var key = await Selection(original);
+        Assert.Equal(key, await Selection(original with { Courts = [Court, second] }));
+        foreach (var changed in new[] { original with { Name = "Новая площадка" }, original with { Zone = "UTC" },
+            Site, original with { Courts = [second, Court] }, original with { Courts = [Court, Guid.NewGuid()] } })
+        {
+            var reloaded = new ServiceHistoryDirectory(reader, [changed]);
+            Assert.NotEqual(key, await Selection(changed));
+            Assert.Null((await reloaded.FindAsync(Actor, key, ByTime, default))!.Receipt);
+            Assert.Null((await reloaded.FindAsync(Actor, key, ByNumber, default))!.Receipt);
+        }
+        Assert.Empty(reader.Calls);
+        var reordered = original with { Courts = [second, Court] };
+        var current = new ServiceHistoryDirectory(reader, [reordered]);
+        var currentKey = await Selection(reordered);
+        var receipt = await current.FindAsync(Actor, currentKey, ByNumber, default);
+        Assert.Equal(2, receipt!.Receipt!.Court);
+        var time = JsonSerializer.SerializeToElement(new object[] { 2, "2044-01-15T09:05:00.000001+01:00" });
+        Assert.Equal(receipt, await current.FindAsync(Actor, currentKey, time, default));
+        Assert.Equal(Court, reader.Calls[1].Court);
+    }
+
+    [Fact]
     public async Task DirectoryRejectsAmbiguousConfigurationAndInconsistentReplies()
     {
         var reader = new Reader(Entry);
