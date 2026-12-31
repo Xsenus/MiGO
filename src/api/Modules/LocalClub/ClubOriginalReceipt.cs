@@ -82,9 +82,15 @@ internal sealed partial class ClubStore
             WHERE r.tenant=1 AND r.venue=1 AND r.actor=club.actor() AND r.staff_id=club.staff_id()
               AND r.actor='admin' AND r.version=1 AND r.action IN ('book','repair')
             """;
+        // Every edit advances the version. The calendar index can narrow untouched entries.
+        // Keep ALL revisions even when another administrator moved the booking to a different
+        // court or day. Only the original receipt can establish the requested slot.
+        const string slot = """
+            AND ((e.starts=$1 AND e.court=$2) OR e.version>1)
+            AND (r.snapshot->>'starts')::timestamptz=$1 AND (r.snapshot->>'court')::int=$2 LIMIT 2
+            """;
         return time is { } start
-            ? Query(c, select + " AND (r.snapshot->>'starts')::timestamptz=$1 AND (r.snapshot->>'court')::int=$2 LIMIT 2",
-                start.UtcDateTime, court!.Value)
+            ? Query(c, select + " " + slot, start.UtcDateTime, court!.Value)
             : Query(c, select + " AND e.number=$1 LIMIT 2", number);
     }
 

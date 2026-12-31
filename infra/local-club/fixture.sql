@@ -85,6 +85,9 @@ CREATE TABLE club.entry (
         WHERE (coach AND status <> 'cancelled')
 );
 CREATE INDEX entry_calendar ON club.entry(tenant,venue,starts,id);
+-- The original number never changes. A move can change both starts and court.
+CREATE INDEX entry_receipt_number ON club.entry(tenant,venue,number);
+CREATE INDEX entry_revised ON club.entry(tenant,venue) WHERE version>1;
 ALTER TABLE club.entry ENABLE ROW LEVEL SECURITY;
 ALTER TABLE club.entry FORCE ROW LEVEL SECURITY;
 CREATE POLICY profiles ON club.entry TO club_runtime

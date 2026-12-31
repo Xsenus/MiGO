@@ -57,6 +57,43 @@ internal static class ReceiptReadProof
         await stats.ExecuteNonQueryAsync(ct);
     }
 
+    // A second employee moves every tenth booking, including the target, out of the original
+    // window. Its creator cannot read the peer's move journal to discover what changed.
+    private static async Task MoveTenth(NpgsqlConnection init, CancellationToken ct)
+    {
+        var changes = Enumerable.Range(1, 360).Select(n =>
+        {
+            var i = n * 10 - 1;
+            var t = Time(i).AddDays(105);
+            var key = Guid.Parse(FormattableString.Invariant($"50000000-0000-0000-0000-{i + 1:D12}"));
+            var cmd = new ClubCommand(key, "move", Id(i), 1, ClubRules.Date(t), ClubRules.Time(t),
+                (i + 1) % 3 + 1, false, ClubRules.Price(t), null);
+            return (Id: Id(i), Key: key, Hash: Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd))));
+        }).ToArray();
+        await using var q = new NpgsqlCommand("""
+            WITH batch AS MATERIALIZED (
+                SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[]) AS x(id,request_id,hash)
+            ), moved AS (
+                UPDATE club.entry SET starts=starts+interval '2520 hours', ends=ends+interval '2520 hours',
+                    court=court%3+1, version=2 WHERE id IN (SELECT id FROM batch) AND version=1
+                RETURNING *
+            )
+            INSERT INTO club.receipt(tenant,venue,staff_id,actor,request_id,fingerprint,action,entry_id,version,
+                                     snapshot,tariff_revision)
+            SELECT e.tenant,e.venue,4,'admin',b.request_id,decode(b.hash,'hex'),'move',e.id,2,
+                to_jsonb(e)||jsonb_build_object('pricing',jsonb_build_object('format',1,'tenant',e.tenant,
+                    'venue',e.venue,'entry',e.id,'version',2,'tariffRevision',1,'amounts',
+                    jsonb_build_object('currency','RUB','court',e.price,'coach',null,'total',e.price))),1
+            FROM moved e JOIN batch b USING(id)
+            """, init);
+        q.Parameters.AddWithValue(changes.Select(x => x.Id).ToArray());
+        q.Parameters.AddWithValue(changes.Select(x => x.Key).ToArray());
+        q.Parameters.AddWithValue(changes.Select(x => x.Hash).ToArray());
+        Require(await q.ExecuteNonQueryAsync(ct) == changes.Length * 3, "Incomplete move history");
+        await using var stats = new NpgsqlCommand("ANALYZE club.entry; ANALYZE club.receipt", init);
+        await stats.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task<long[]> Numbers(NpgsqlConnection init, int i, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand("""
@@ -79,27 +116,36 @@ internal static class ReceiptReadProof
         Require(plan.GetProperty("Actual Loops").GetDecimal() == 1m &&
             plan.GetProperty("Actual Rows").GetDecimal() == 1m, "Different receipt plan result");
         var nodes = new List<string>();
+        decimal visits = 0;
         void Visit(JsonElement node)
         {
             var name = node.TryGetProperty("Index Name", out var index) ? index : node.GetProperty("Node Type");
             nodes.Add($"{name}:{node.GetProperty("Plan Rows")}/{node.GetProperty("Actual Rows")}x{node.GetProperty("Actual Loops")}");
+            if (node.TryGetProperty("Relation Name", out var rel) && rel.GetString() == "receipt")
+            {
+                var returned = node.GetProperty("Actual Rows").GetDecimal();
+                var removed = node.TryGetProperty("Rows Removed by Filter", out var n) ? n.GetDecimal() : 0;
+                visits += Math.Max(1m, returned + removed) * node.GetProperty("Actual Loops").GetDecimal();
+            }
             if (node.TryGetProperty("Plans", out var children))
                 foreach (var child in children.EnumerateArray()) Visit(child);
         }
         Visit(plan);
         // Only plan shape and aggregate counters, no rows or filters.
-        Console.WriteLine($"D2 receipt plan {label} hits={plan.GetProperty("Shared Hit Blocks")} " +
+        Console.WriteLine($"D2 receipt plan {label} visits~{visits} hits={plan.GetProperty("Shared Hit Blocks")} " +
             $"reads={plan.GetProperty("Shared Read Blocks")} temp={plan.GetProperty("Temp Written Blocks")} " +
             $"estimated/actual x loops: {string.Join(" ", nodes)}");
+        // Reject the original 3600 probes or a full scan, without requiring a specific plan node.
+        Require(visits > 0 && visits < 1000, "Excessive receipt work");
     }
 
     private static async Task Measure(NpgsqlConnection c, string label, long number, int i, bool byTime,
-        CancellationToken ct)
+        CancellationToken ct, int version)
     {
         DateTimeOffset? time = byTime ? Time(i) : null;
         int? court = byTime ? i % 3 + 1 : null;
         var expected = new ClubOriginalReceipt(Id(i), ClubEntry.Reference(number), ClubRules.Date(Time(i)),
-            ClubRules.Time(Time(i)), i % 3 + 1, "book", new("RUB", 180000, null, 180000), 1);
+            ClubRules.Time(Time(i)), i % 3 + 1, "book", new("RUB", 180000, null, 180000), version);
         var key = byTime ? 0 : number;
         label += byTime ? " time" : " number";
         async Task<double> Read()
@@ -124,7 +170,7 @@ internal static class ReceiptReadProof
     }
 
     private static async Task ReadPhase(NpgsqlDataSource pool, NpgsqlConnection init, int rows, string label,
-        int pid, CancellationToken ct)
+        int pid, CancellationToken ct, int version = 1)
     {
         var i = rows - 1;
         var ids = await Numbers(init, i, ct);
@@ -143,8 +189,11 @@ internal static class ReceiptReadProof
         foreach (var unavailable in new[] { ids[1], ids[2], peer[0], long.MaxValue })
             Require(await ClubStore.ReadOriginalReceipt(c, unavailable, null, null, ct) is null, "Wrong scope");
         Require(await ClubStore.ReadOriginalReceipt(c, 0, First, 1, ct) is null, "Peer slot visible");
-        await Measure(c, label, ids[0], i, false, ct);
-        await Measure(c, label, ids[0], i, true, ct);
+        if (version == 2)
+            Require(await ClubStore.ReadOriginalReceipt(c, 0, Time(i).AddDays(105), 1, ct) is null,
+                "The new slot was reported as the original");
+        await Measure(c, label, ids[0], i, false, ct, version);
+        await Measure(c, label, ids[0], i, true, ct, version);
         await tx.RollbackAsync(ct);
     }
 
@@ -160,9 +209,8 @@ internal static class ReceiptReadProof
         await ReadPhase(pool, init, 360, "small", pid, ct);
         await Seed(init, 360, 3240, ct);
         await ReadPhase(pool, init, 3600, "large", pid, ct);
-        await using var index = new NpgsqlCommand("CREATE INDEX entry_receipt_number ON club.entry(tenant,venue,number)", init);
-        await index.ExecuteNonQueryAsync(ct);
-        await ReadPhase(pool, init, 3600, "indexed", pid, ct);
+        await MoveTenth(init, ct);
+        await ReadPhase(pool, init, 3600, "moved", pid, ct, 2);
         Console.WriteLine("D2 receipt profile: same application SELECT and backend, exact quote, peer, branch and other club isolated.");
     }
 }
