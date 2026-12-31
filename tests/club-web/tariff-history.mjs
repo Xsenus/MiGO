@@ -44,6 +44,7 @@ export async function prepare(page) {
     if (revision!==cmd.revision) return route.fulfill({status:409,json:{error:"stale"}});
     const history=entries(historyThrough);
     if (state.fail==="duplicate") history[1]=history[0];
+    if (state.fail==="badTerms") history[1].added=[rule,{id:rule.id,band:{...rule.band,days:null}}];
     return route.fulfill({json:{actor,run,revision,historyThrough,history}});
   });
 }
@@ -105,6 +106,10 @@ export async function inspectStates(page,capture) {
   await button("Ранее").first().press("Enter");
   await retry.waitFor();
   await check(15);
+  state.fail="badTerms";
+  await retry.press("Enter");
+  await retry.waitFor();
+  await check(15);
   state.fail="";
   await retry.press("Enter");
   await check(3);
@@ -122,7 +127,7 @@ export async function inspectStates(page,capture) {
   await capture("stale");
   await refresh.press("Enter");
   await check(28);
-  assert.deepEqual(state.requests.map(q=>q.historyThrough),[15,15,3,3,15,27]);
+  assert.deepEqual(state.requests.map(q=>q.historyThrough),[15,15,3,3,3,15,27]);
   await capture("refreshed");
 
   state.fail="denied";

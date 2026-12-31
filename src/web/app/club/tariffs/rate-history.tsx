@@ -1,28 +1,8 @@
 import { useRef } from "react";
 import { price } from "../club-schedule";
 import { RateSummary } from "./rate-fields";
-import { when, type Actor, type Plan } from "./rate-model";
+import { historyPageSize, when, type HistoryPage, type Plan } from "./rate-model";
 import s from "./tariffs.module.css";
-
-const size = 12;
-export type HistoryRequest = {
-  action:"history"; actor:Actor; run:string; revision:number; historyThrough:number;
-};
-export type HistoryPage = { rows:Plan["history"]; loading?:boolean; retry?:number };
-
-// Only replace the visible page when the server returned the exact requested range.
-export function historyRows(request: HistoryRequest, response: Pick<Plan,"run"|"actor"|"revision"|"history">
-  & { historyThrough:number }) {
-  const end = request.historyThrough;
-  const rows = response.history;
-  if (response.actor!==request.actor || response.run!==request.run || response.revision!==request.revision ||
-      response.historyThrough!==end || !Array.isArray(rows) || rows.length!==Math.min(size,end-1) ||
-      rows.some((item,i)=>item?.revision!==end-i || !["owner","admin"].includes(item.actor) ||
-        !["policy","reprice","add","stop"].includes(item.action) ||
-        typeof item.at!=="string" || !Number.isFinite(Date.parse(item.at))))
-    throw new Error("invalid history");
-  return rows;
-}
 
 export function RateHistory({ plan, page, blocked, load }: {
   plan:Plan; page?:HistoryPage; blocked:boolean; load:(through:number)=>void;
@@ -33,7 +13,7 @@ export function RateHistory({ plan, page, blocked, load }: {
   const top = rows[0]?.revision ?? 1;
   const bottom = rows.at(-1)?.revision ?? 1;
   const start = plan.revision-top+1;
-  const paged = total>size && rows.length>0;
+  const paged = total>historyPageSize && rows.length>0;
   const range = rows.length===1 ? "Запись "+start : "Записи "+start+"–"+(start+rows.length-1);
   function open(through:number) {
     if (blocked) return;
@@ -42,7 +22,7 @@ export function RateHistory({ plan, page, blocked, load }: {
   }
   const controls = <div className={s.historyActions}>
     <button type="button" disabled={blocked || top===plan.revision}
-      onClick={()=>open(Math.min(plan.revision,top+size))}>Новее</button>
+      onClick={()=>open(Math.min(plan.revision,top+historyPageSize))}>Новее</button>
     <button type="button" disabled={blocked || bottom<=2}
       onClick={()=>open(bottom-1)}>Ранее</button>
   </div>;
@@ -72,7 +52,7 @@ export function RateHistory({ plan, page, blocked, load }: {
         {item.band && <RateSummary band={item.band}/>}
       </>}
     </li>)}</ol> : <p>Изменений пока нет.</p>}
-    {paged && !page?.retry && rows.length>3 && <div className={s.pages}>
+    {paged && !page?.retry && rows.length>3 && <div className={s.pages+" "+s.pageEnd}>
       <span>{range} из {total}</span>
       {controls}
     </div>}

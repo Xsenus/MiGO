@@ -21,6 +21,46 @@ export const when = (date: string) => shortDate.format(new Date(date));
 export const hour = (value: number) => String(value).padStart(2,"0") + ":00";
 export const courtName = (court: number) => court ? "Корт " + court : "Все корты";
 
+export const historyPageSize = 12;
+export type HistoryRequest = {
+  action:"history"; actor:Actor; run:string; revision:number; historyThrough:number;
+};
+export type HistoryPage = { rows:Plan["history"]; loading?:boolean; retry?:number };
+
+function historyBand(b: Band | null) {
+  return !!b && [b.price,b.coach,b.court,b.start,b.end].every(Number.isInteger) &&
+    [b.from,b.through].every(d=>typeof d==="string" && Number.isFinite(Date.parse(d))) &&
+    Array.isArray(b.days) && b.days.length>0 && b.days.every(d=>Number.isInteger(d) && d>=1 && d<=7);
+}
+
+function historyEntry(item: Plan["history"][number]) {
+  if (typeof item.author!=="string" || !["owner","admin"].includes(item.actor) ||
+      typeof item.at!=="string" || !Number.isFinite(Date.parse(item.at)) ||
+      !Number.isFinite(Date.parse(item.at.slice(0,10)))) return false;
+  if (item.added!=null && (item.action!=="add" || !Array.isArray(item.added) || item.added.length<2 ||
+      !item.added.every(rule=>typeof rule?.id==="string" && historyBand(rule.band)))) return false;
+  if (item.previous!=null && item.action!=="reprice") return false;
+  switch (item.action) {
+    case "policy": return !item.band && typeof item.adminEdit==="boolean" && typeof item.sameDay==="boolean";
+    case "reprice": return historyBand(item.band) && historyBand(item.previous);
+    case "add":
+    case "stop": return historyBand(item.band);
+    default: return false;
+  }
+}
+
+// Only replace the visible page when the server returned the exact requested range.
+export function historyRows(request: HistoryRequest, response: Pick<Plan,"run"|"actor"|"revision"|"history">
+  & { historyThrough:number }) {
+  const end = request.historyThrough;
+  const rows = response.history;
+  if (response.actor!==request.actor || response.run!==request.run || response.revision!==request.revision ||
+      response.historyThrough!==end || !Array.isArray(rows) || rows.length!==Math.min(historyPageSize,end-1) ||
+      rows.some((item,i)=>item?.revision!==end-i || !historyEntry(item)))
+    throw new Error("invalid history");
+  return rows;
+}
+
 export type PreviewRequest = { action:"preview"; actor:Actor; run:string; revision:number; bands:Band[] };
 export type PreviewResult = "ready" | "stale" | { row?:number; text:string };
 type Conflict = { row:number; date:string; court:number; start:number; end:number; ruleStart:number; ruleEnd:number };

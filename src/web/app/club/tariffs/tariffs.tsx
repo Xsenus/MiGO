@@ -11,8 +11,9 @@ import s from "./tariffs.module.css";
 
 import { AddRate } from "./add-rate";
 import { Amounts } from "./rate-fields";
-import { RateHistory, historyRows, type HistoryPage, type HistoryRequest } from "./rate-history";
-import { amount, courtName, earliest, hour, previewResult, weekdays, when,
+import { RateHistory } from "./rate-history";
+import { amount, courtName, earliest, historyRows, hour, previewResult, weekdays, when,
+  type HistoryPage, type HistoryRequest,
   type Actor, type Band, type Plan, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
 
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
