@@ -11,6 +11,24 @@ import run_local_club as runner
 from check_club_state import check_roster
 
 
+class ReceiptReadTests(unittest.TestCase):
+    def test_receipt_plan_does_not_accept_saved_clusters_or_start_services(self):
+        args = SimpleNamespace(append_staff=None, staff_codes=None, database_only=True)
+        with TemporaryDirectory() as d, patch.object(runner.subprocess, "run") as process:
+            for other in ({"state": {"format": club_state.FORMAT}}, {"tariff_sites": True},
+                          {"verify": lambda: None}, {"finance_pressure": "quiet"}):
+                with self.assertRaisesRegex(ValueError, "Receipt timing"):
+                    runner.run(args, {}, d, receipt_read=True, **other)
+            args.database_only = False
+            with self.assertRaisesRegex(ValueError, "Receipt timing"):
+                runner.run(args, {}, d, receipt_read=True)
+            args.database_only = True
+            (Path(d) / "data").mkdir()
+            with self.assertRaisesRegex(ValueError, "Receipt timing"):
+                runner.run(args, {}, d, receipt_read=True)
+            process.assert_not_called()
+
+
 class NoticeWatchTests(unittest.TestCase):
     def test_watch_is_explicit_and_never_inherited(self):
         with patch.dict(os.environ, {"CLUB_NOTICE_WAIT_MINUTES": "55"}):

@@ -322,6 +322,15 @@ async Task ConfigureDispatch()
         """);
 }
 
+if (args is ["--receipt-read"])
+{
+    if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null ||
+        Environment.GetEnvironmentVariable("CLUB_MODE") != "demo")
+        throw new InvalidOperationException("Expected a disposable club");
+    await ReceiptReadProof.Run(pool, init);
+    return;
+}
+
 if (args is ["--finance-pressure", "quiet" or "export" or "bounded"])
 {
     if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null)

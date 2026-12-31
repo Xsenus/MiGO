@@ -1,0 +1,166 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using MiGO.Api.Modules.LocalClub;
+using Npgsql;
+
+// Only for a freshly initialized, disposable cluster. Neither the seed nor EXPLAIN
+// is part of an HTTP route. The reader is the existing single-connection application pool.
+internal static class ReceiptReadProof
+{
+    private static readonly DateTimeOffset First = ClubRules.SlotTime("2044-02-01", "09:00");
+    private static DateTimeOffset Time(int i) => First.AddDays(i / 36).AddHours(i / 3 % 12);
+    private static Guid Id(int i) => Guid.Parse(FormattableString.Invariant($"40000000-0000-0000-0000-{i + 1:D12}"));
+    private static void Require(bool ok, string message)
+    {
+        if (!ok) throw new InvalidOperationException(message);
+    }
+
+    private static async Task Seed(NpgsqlConnection init, int from, int count, CancellationToken ct)
+    {
+        var items = Enumerable.Range(from, count).Select(i =>
+        {
+            var t = Time(i);
+            var cmd = new ClubCommand(Id(i), "book", null, null, ClubRules.Date(t), ClubRules.Time(t),
+                i % 3 + 1, false, ClubRules.Price(t), "player");
+            return (Id: Id(i), Start: t.UtcDateTime, Court: cmd.Court!.Value, Price: cmd.Price!.Value,
+                Person: i % 5 == 0 ? 4 : 3,
+                Hash: Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd))));
+        }).ToArray();
+        // Reuse the same IDs, slots and staff in A1, A2 and B. Public numbers differ.
+        await using var q = new NpgsqlCommand("""
+            WITH batch AS MATERIALIZED (
+                SELECT * FROM unnest($1::uuid[], $2::timestamptz[], $3::int[], $4::bigint[], $5::int[], $6::text[])
+                    AS x(id,starts,court,price,person,hash)
+            ), added AS (
+                INSERT INTO club.entry(tenant,venue,id,customer,court,coach,starts,ends,price,status,payment,version)
+                SELECT t,v,id,'player',court,false,starts,starts+interval '1 hour',price,'confirmed','unpaid',1
+                FROM batch CROSS JOIN (VALUES (1,1),(1,2),(2,1)) site(t,v)
+                RETURNING *
+            )
+            INSERT INTO club.receipt(tenant,venue,staff_id,actor,request_id,fingerprint,action,entry_id,version,
+                                     snapshot,tariff_revision)
+            SELECT e.tenant,e.venue,b.person,'admin',e.id,decode(b.hash,'hex'),'book',e.id,1,
+                to_jsonb(e)||jsonb_build_object('pricing',jsonb_build_object('format',1,'tenant',e.tenant,
+                    'venue',e.venue,'entry',e.id,'version',1,'tariffRevision',1,'amounts',
+                    jsonb_build_object('currency','RUB','court',e.price,'coach',null,'total',e.price))),1
+            FROM added e JOIN batch b USING(id)
+            """, init);
+        q.Parameters.AddWithValue(items.Select(x => x.Id).ToArray());
+        q.Parameters.AddWithValue(items.Select(x => x.Start).ToArray());
+        q.Parameters.AddWithValue(items.Select(x => x.Court).ToArray());
+        q.Parameters.AddWithValue(items.Select(x => x.Price).ToArray());
+        q.Parameters.AddWithValue(items.Select(x => x.Person).ToArray());
+        q.Parameters.AddWithValue(items.Select(x => x.Hash).ToArray());
+        Require(await q.ExecuteNonQueryAsync(ct) == count * 3, "Incomplete receipt fixture");
+        await using var stats = new NpgsqlCommand("ANALYZE club.entry; ANALYZE club.receipt", init);
+        await stats.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<long[]> Numbers(NpgsqlConnection init, int i, CancellationToken ct)
+    {
+        await using var q = new NpgsqlCommand("""
+            SELECT array_agg(number ORDER BY tenant,venue) FROM club.entry WHERE id=$1
+            """, init);
+        q.Parameters.AddWithValue(Id(i));
+        var numbers = (long[])(await q.ExecuteScalarAsync(ct))!;
+        Require(numbers.Distinct().Count() == 3, "Expected three different public numbers");
+        return numbers;
+    }
+
+    private static async Task Explain(NpgsqlConnection c, long number, DateTimeOffset? time, int? court,
+        string label, CancellationToken ct)
+    {
+        await using var q = ClubStore.OriginalReceiptQuery(c, number, time, court);
+        q.CommandText = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, TIMING OFF, FORMAT JSON) " + q.CommandText;
+        using var doc = JsonDocument.Parse((string)(await q.ExecuteScalarAsync(ct))!);
+        var plan = doc.RootElement[0].GetProperty("Plan");
+        Require(plan.GetProperty("Actual Rows").GetInt32() == 1, "Different receipt plan result");
+        var nodes = new List<string>();
+        void Visit(JsonElement node)
+        {
+            var name = node.TryGetProperty("Index Name", out var index) ? index : node.GetProperty("Node Type");
+            nodes.Add($"{name}:{node.GetProperty("Plan Rows")}/{node.GetProperty("Actual Rows")}x{node.GetProperty("Actual Loops")}");
+            if (node.TryGetProperty("Plans", out var children))
+                foreach (var child in children.EnumerateArray()) Visit(child);
+        }
+        Visit(plan);
+        // Only plan shape and aggregate counters, no rows or filters.
+        Console.WriteLine($"D2 receipt plan {label} hits={plan.GetProperty("Shared Hit Blocks")} " +
+            $"reads={plan.GetProperty("Shared Read Blocks")} temp={plan.GetProperty("Temp Written Blocks")} " +
+            $"estimated/actual x loops: {string.Join(" ", nodes)}");
+    }
+
+    private static async Task Measure(NpgsqlConnection c, string label, long number, int i, bool byTime,
+        CancellationToken ct)
+    {
+        DateTimeOffset? time = byTime ? Time(i) : null;
+        int? court = byTime ? i % 3 + 1 : null;
+        var expected = new ClubOriginalReceipt(Id(i), ClubEntry.Reference(number), ClubRules.Date(Time(i)),
+            ClubRules.Time(Time(i)), i % 3 + 1, "book", new("RUB", 180000, null, 180000), 1);
+        var key = byTime ? 0 : number;
+        label += byTime ? " time" : " number";
+        async Task<double> Read()
+        {
+            var start = Stopwatch.GetTimestamp();
+            var actual = await ClubStore.ReadOriginalReceipt(c, key, time, court, ct);
+            var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            Require(actual == expected, "Original receipt changed");
+            return ms;
+        }
+
+        var first = await Read();
+        await Explain(c, key, time, court, label, ct);
+        var timings = new double[100];
+        for (int pass = 1; pass <= 3; pass++)
+        {
+            for (int j = 0; j < timings.Length; j++) timings[j] = await Read();
+            Array.Sort(timings);
+            Console.WriteLine(FormattableString.Invariant(
+                $"D2 receipt ms {label} pass={pass} first={first:F3} n=100 p50/p95/p99={timings[49]:F3}/{timings[94]:F3}/{timings[98]:F3}"));
+        }
+    }
+
+    private static async Task ReadPhase(NpgsqlDataSource pool, NpgsqlConnection init, int rows, string label,
+        int pid, CancellationToken ct)
+    {
+        var i = rows - 1;
+        var ids = await Numbers(init, i, ct);
+        var peer = await Numbers(init, 0, ct);
+        await using var c = await pool.OpenConnectionAsync(ct);
+        Require(c.ProcessID == pid, "Expected the original runtime backend");
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await using (var bind = new NpgsqlCommand("""
+            SET TRANSACTION READ ONLY;
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='admin';
+            SET LOCAL club.staff_id='3';
+            SELECT current_user='club_runtime' AND row_security_active('club.entry')
+                AND row_security_active('club.receipt') AND current_setting('transaction_read_only')='on'
+            """, c))
+            Require(await bind.ExecuteScalarAsync(ct) is true, "Expected the scoped application reader");
+        foreach (var unavailable in new[] { ids[1], ids[2], peer[0], long.MaxValue })
+            Require(await ClubStore.ReadOriginalReceipt(c, unavailable, null, null, ct) is null, "Wrong scope");
+        Require(await ClubStore.ReadOriginalReceipt(c, 0, First, 1, ct) is null, "Peer slot visible");
+        await Measure(c, label, ids[0], i, false, ct);
+        await Measure(c, label, ids[0], i, true, ct);
+        await tx.RollbackAsync(ct);
+    }
+
+    internal static async Task Run(NpgsqlDataSource pool, NpgsqlConnection init)
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(110));
+        var ct = budget.Token;
+        int pid;
+        await using (var c = await pool.OpenConnectionAsync(ct)) pid = c.ProcessID;
+        Console.WriteLine($"D2 receipt profile PG={init.PostgreSqlVersion} Npgsql={typeof(NpgsqlConnection).Assembly.GetName().Version} " +
+            $"cpu={Environment.ProcessorCount} readers=1 sites=3 perSite=360/3600 staff=80/20");
+        await Seed(init, 0, 360, ct);
+        await ReadPhase(pool, init, 360, "small", pid, ct);
+        await Seed(init, 360, 3240, ct);
+        await ReadPhase(pool, init, 3600, "large", pid, ct);
+        await using var index = new NpgsqlCommand("CREATE INDEX entry_receipt_number ON club.entry(tenant,venue,number)", init);
+        await index.ExecuteNonQueryAsync(ct);
+        await ReadPhase(pool, init, 3600, "indexed", pid, ct);
+        Console.WriteLine("D2 receipt profile: same application SELECT and backend, exact quote, peer, branch and other club isolated.");
+    }
+}

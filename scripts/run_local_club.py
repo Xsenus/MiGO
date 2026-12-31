@@ -177,7 +177,7 @@ def web_server(base, mode, settings, key, api_port, web_port, url):
 
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
         cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False, recovery_fixture=None,
-        recovery_restart=None, finance_pressure=None):
+        recovery_restart=None, finance_pressure=None, receipt_read=False):
     db = Path(directory).resolve() / "data"
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
@@ -201,6 +201,11 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
             or getattr(args, "state_dir", None) or directory_checks or report_limit or tariffs or tariff_sites
             or cutover or verify or verify_upgrade or recovery_fixture or recovery_restart):
         raise ValueError("Finance pressure requires a new disposable database only")
+    if receipt_read and (not args.database_only or state is not None or db.exists() or staff or adding
+                         or getattr(args, "state_dir", None) or getattr(args, "channel_links", False)
+                         or finance_pressure is not None or directory_checks or report_limit or tariffs or tariff_sites
+                         or cutover or verify or verify_upgrade or recovery_fixture or recovery_restart):
+        raise ValueError("Receipt timing requires a new disposable database only")
     if recovery_restart is not None:
         if (state is None or recovery_fixture is not None or not verify or verify_upgrade or adding
                 or private["CLUB_FORMAT"] != CHANNEL_FORMAT or getattr(args, "state_dir", None)
@@ -255,6 +260,8 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
             credentials(args.staff_codes, roster, codes, f"http://{HOST}:{args.port}/club/staff", True)
         if finance_pressure is not None:
             setup.extend(["--finance-pressure", finance_pressure])
+        if receipt_read:
+            setup.append("--receipt-read")
         if tariff_sites:
             setup.append("--tariff-sites")
         if report_limit:
@@ -404,6 +411,7 @@ if __name__ == "__main__":
     parser.add_argument("--append-staff", type=Path, help="Append synthetic staff to an existing saved club")
     parser.add_argument("--staff-check", action="store_true", help="Run the isolated staff sign-in and authorization test")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--receipt-read", action="store_true", help="Compare receipt plans on fresh synthetic history")
     parser.add_argument("--report-limit", action="store_true", help="Run the isolated mixed report limit test only")
     parser.add_argument("--tariff-sites", action="store_true", help="Run the isolated three-site tariff test only")
     parser.add_argument("--tariffs", action="store_true", help="Run the isolated tariff checks only")
@@ -417,6 +425,8 @@ if __name__ == "__main__":
     parser.add_argument("--recovery-web-check", action="store_true", help="Exercise two browsers and a separate test client")
     parser.add_argument("--recovery-client-web-check", action="store_true", help="Verify recovery after signing out")
     options = parser.parse_args()
+    if options.receipt_read and len(sys.argv) != 2:
+        parser.error("--receipt-read runs separately or as part of --check")
     try:
         notice_watch(options)
     except ValueError as error:
@@ -468,6 +478,13 @@ if __name__ == "__main__":
     if not subprocess.check_output(["initdb", "--version"], env=clean).startswith(b"initdb (PostgreSQL) 18."):
         raise RuntimeError("PostgreSQL 18 required")
     try:
+        if options.receipt_read or (options.check and not options.database_only):
+            with tempfile.TemporaryDirectory(prefix="migo-receipt-read-") as temp:
+                # Never inherit a saved installation, staff configuration or HTTP options.
+                profile = argparse.Namespace(database_only=True, staff_codes=None, staff_roster=None, append_staff=None)
+                run(profile, clean, temp, receipt_read=True)
+            if options.receipt_read:
+                raise SystemExit(0)
         if options.channel_lab:
             from channel_lab import run_lab
             run_lab(run, options, clean, ROOT, web_server, port(), staff_roster)

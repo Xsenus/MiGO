@@ -64,8 +64,9 @@ internal sealed partial class ClubStore
         }
     }
 
-    private static async Task<ClubOriginalReceipt?> ReadOriginalReceipt(NpgsqlConnection c,
-        long number, DateTimeOffset? time, int? court, CancellationToken ct)
+    // The disposable PG18 check explains this same command under club_runtime.
+    internal static NpgsqlCommand OriginalReceiptQuery(NpgsqlConnection c,
+        long number, DateTimeOffset? time, int? court)
     {
         const string select = """
             SELECT e.id,e.number,e.version,r.action,r.request_id,r.fingerprint,r.tariff_revision,
@@ -81,10 +82,16 @@ internal sealed partial class ClubStore
             WHERE r.tenant=1 AND r.venue=1 AND r.actor=club.actor() AND r.staff_id=club.staff_id()
               AND r.actor='admin' AND r.version=1 AND r.action IN ('book','repair')
             """;
-        await using var q = time is { } start
+        return time is { } start
             ? Query(c, select + " AND (r.snapshot->>'starts')::timestamptz=$1 AND (r.snapshot->>'court')::int=$2 LIMIT 2",
                 start.UtcDateTime, court!.Value)
             : Query(c, select + " AND e.number=$1 LIMIT 2", number);
+    }
+
+    internal static async Task<ClubOriginalReceipt?> ReadOriginalReceipt(NpgsqlConnection c,
+        long number, DateTimeOffset? time, int? court, CancellationToken ct)
+    {
+        await using var q = OriginalReceiptQuery(c, number, time, court);
         await using var r = await q.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct) || r.IsDBNull(14) || !r.GetBoolean(14) ||
             r.IsDBNull(7) || r.IsDBNull(8) || r.IsDBNull(9) || r.IsDBNull(11)) return null;
