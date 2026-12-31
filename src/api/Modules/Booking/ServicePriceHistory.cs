@@ -132,6 +132,31 @@ internal sealed class PreparedServicePrice
         return price;
     }
 
+    // A read with no surviving client document starts from the immutable, scoped D4 receipt.
+    // Require its independent v3 fingerprint as well as the exact keyed D5 document and rate calculation.
+    internal static ServiceHistoryEntry? FromHistory(VerifiedVenueCalendarContext context, Guid venue,
+        Guid booking, string key, byte[] fingerprint, string checksum, string payload)
+    {
+        if (!PostgresVenueAuthority.ValidContext(context) || booking == Guid.Empty ||
+            !ConfirmBookingCommand.ValidKey(key) || payload.Length is 0 or > MaxLength ||
+            Digest(payload, key) != checksum || Parse(payload) is not { } data ||
+            data.Start <= 0 || data.Start >= data.End || data.End >= DateTime.MaxValue.Ticks ||
+            (data.End - data.Start) % TimeSpan.TicksPerMinute != 0)
+            return null;
+
+        var original = new ConfirmBookingCommand(venue, data.Court, data.Coach,
+            new(data.Start, TimeSpan.Zero), new(data.End, TimeSpan.Zero), key)
+        {
+            Service = data.Service, PriceChecksum = checksum, ExpectedPublication = data.Publication
+        };
+        if (original.PaddedWindows() is null ||
+            !CryptographicOperations.FixedTimeEquals(original.Fingerprint(), fingerprint) ||
+            Decode(context, original, payload, data) is not { } price)
+            return null;
+        return new(venue, booking, original.Court.Id, original.Coach?.Id,
+            price.Start, price.End, price.Zone, price.Currency, price.MinorUnits);
+    }
+
     private static Document? Parse(string payload)
     {
         try { return JsonSerializer.Deserialize<Document>(payload, Settings); }

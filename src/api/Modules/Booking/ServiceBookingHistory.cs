@@ -1,0 +1,58 @@
+using MiGO.Api.Modules.Access;
+
+namespace MiGO.Api.Modules.Booking;
+
+// A user may know the booking from their calendar or only the original local court time.
+// Neither query accepts a subject, operation key, price or schedule version.
+internal readonly record struct ServiceHistoryQuery(Guid Venue, Guid? Booking, Guid? Court, DateTimeOffset? Start)
+{
+    internal bool Valid => Venue != Guid.Empty && (Booking is Guid id
+        ? id != Guid.Empty && Court is null && Start is null
+        : Court is Guid court && court != Guid.Empty && Start is { } time && time.UtcTicks > 0 &&
+          time.UtcTicks < DateTime.MaxValue.Ticks && time.UtcTicks % 10 == 0);
+
+    internal bool Matches(ServiceHistoryEntry entry) => entry.Booking != Guid.Empty && entry.Venue == Venue &&
+        (Booking is Guid id ? entry.Booking == id :
+            Court == entry.Court && Start is { } time && time.EqualsExact(entry.Start));
+}
+
+// Original booking facts only. Never represents current occupancy, a payment or permission to write.
+internal sealed record ServiceHistoryEntry(Guid Venue, Guid Booking, Guid Court, Guid? Coach,
+    DateTimeOffset Start, DateTimeOffset End, string Zone, string Currency, long MinorUnits);
+
+internal interface IServiceBookingHistory
+{
+    ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context, ServiceHistoryQuery query,
+        CancellationToken cancellation);
+}
+
+// Keep the operation key and internal price data inside the database reader.
+internal sealed class ServiceHistoryMatch(VerifiedVenueCalendarContext context, ServiceHistoryQuery query)
+{
+    internal const int Limit = 16;
+    private int count;
+    private ServiceHistoryEntry? found;
+    private bool incomplete;
+
+    // A requirement includes buffers. It selects candidates only. Never accept a first or nearest match.
+    internal bool Inspect(Guid booking, string key, byte[] fingerprint, string checksum, string payload)
+    {
+        if (incomplete || ++count > Limit || !query.Valid || booking == Guid.Empty ||
+            PreparedServicePrice.FromHistory(context, query.Venue, booking, key, fingerprint, checksum, payload)
+                is not { } entry)
+        {
+            incomplete = true;
+            return false;
+        }
+        if (!query.Matches(entry)) return true;
+        if (found is not null)
+        {
+            incomplete = true;
+            return false;
+        }
+        found = entry;
+        return true;
+    }
+
+    internal ServiceHistoryEntry? Result => incomplete ? null : found;
+}
