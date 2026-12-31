@@ -15,7 +15,7 @@ import tempfile
 
 import confirm_effects
 import probe_booking_confirm as confirmation
-from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
+from check_catalog import A, A1, MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures, owner_sql
 from persistent_move_restore_proof import cluster_marker, quoted_roles
 from probe_booking_confirm import MANIFEST as D4_CONTRACT, WRITER, check_manifest, migrate as verify_confirm_profile, setup_d4_writer, verify_migrations
 from probe_booking_hold import migrate as apply_hold
@@ -40,9 +40,9 @@ STORED_PRICE = "D5 stored price: lost response recovered with exact receipt and 
 CHOICE_RESULT = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
 TAB_RESULT = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 TAB_PROBE = ROOT / "tests/schedule-read/choice-roundtrip.mjs"
-WEB_HISTORY = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied."
+WEB_HISTORY = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged."
 BOOKING_HISTORY = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
-RESTORED_HISTORY = "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only."
+RESTORED_HISTORY = "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, read only."
 TAB_ID = r"\t([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
 TAB_TRANSFER = re.compile(r"D5 tab transfer: (\{[ -~]{1,638}\})\t(\{[ -~]{1,718}\})" + TAB_ID * 3)
 RESTORED_CHOICE = "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only."
@@ -511,6 +511,15 @@ def main():
                 db.migrate(args.dotnet,MIGRATOR,prove_failure=False)
                 apply_catalog(db,args.dotnet)
                 fixtures(db)
+                # Only this disposable D5 fixture has a second Berlin court. No availability
+                # or booking is allocated to it. The shared catalog and D6 fixtures stay intact.
+                extra_court = "30000000-0000-0000-0000-000000000005"
+                owner_sql(db, "второй корт для смены порядка в D5", f"""
+                    INSERT INTO migo_catalog.resource (tenant_id,id,kind,court_venue_id)
+                        VALUES ('{A}','{extra_court}','court','{A1}');
+                    INSERT INTO migo_catalog.resource_venue (tenant_id,venue_id,resource_id,kind)
+                        VALUES ('{A}','{A1}','{extra_court}','court');
+                """, tenant=A)
                 migrate(db,args.dotnet,reject=True)
                 require(bootstrap(db,"отказ без D4","SELECT to_regnamespace('migo_d5_availability') IS NULL;")=="t",
                         "D5 создала схему до prerequisite.")

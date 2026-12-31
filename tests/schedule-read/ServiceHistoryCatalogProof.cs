@@ -14,18 +14,26 @@ internal static class ServiceHistoryCatalogProof
         return ServiceHistoryCatalog.Load(history, source);
     }
 
-    internal sealed record Snapshot(Guid[] Keys, Guid[] Contexts, string Evidence, ServiceHistoryDirectory.Site[] Sites,
+    internal static void Reorder(ServiceHistoryDirectory directory, Guid tenant)
+    {
+        using var order = File.OpenRead(Path.Combine("infra", "stand", "d5-history-order-a.json"));
+        if (!directory.TryReload(tenant, 1, order) || directory.Revision(tenant) != 2)
+            throw new ProofFailure("D5 could not publish the second Berlin court order.");
+    }
+
+    internal sealed record Snapshot(Guid[] Keys, Guid[] Contexts, Guid ReorderedKey, string Evidence, ServiceHistoryDirectory.Site[] Sites,
         ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber);
 
     // The source and restored processes independently read the server configuration and the
     // scoped PG18 catalog. Only the parent compares their results, after the processes exit.
-    internal static async Task<Snapshot> CaptureAsync(ServiceHistoryDirectory directory,
+    internal static async Task<Snapshot> CaptureAsync(IServiceHistoryAccess history,
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, Guid booking, CancellationToken ct)
     {
+        var directory = Open(history);
         var own = await directory.ListAsync(a, ct);
         var other = await directory.ListAsync(b, ct);
-        if (own is not [{ Name: "Берлин", Zone: "Europe/Berlin", Courts: 1 },
+        if (own is not [{ Name: "Берлин", Zone: "Europe/Berlin", Courts: 2 },
                 { Name: "Новосибирск", Zone: "Asia/Novosibirsk", Courts: 1 }] ||
             other is not [{ Name: "Запад", Zone: "UTC", Courts: 1 }] ||
             await directory.ListAsync(revoked, ct) is not { Length: 0 } ||
@@ -51,8 +59,27 @@ internal static class ServiceHistoryCatalogProof
             await directory.FindAsync(revoked, keys[0], number, ct) is not { Receipt: null })
             throw new ProofFailure("History directory crossed a venue, club or session boundary.");
 
-        var payload = JsonSerializer.SerializeToUtf8Bytes(new { Format = "D5/directory/v1", own, other, receipt });
-        return new(keys, contexts, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)),
+        Reorder(directory, a.Session.Scope.TenantId);
+        var next = await directory.ListAsync(a, ct);
+        if (next is not [var berlin, var east] || handles.Contains(berlin.Key) || berlin.Key == Guid.Empty ||
+            berlin != (own[0] with { Key = berlin.Key }) || east != own[1] ||
+            await directory.ListAsync(b, ct) is not [var west] || west != other[0] ||
+            directory.Revision(b.Session.Scope.TenantId) != 1)
+            throw new ProofFailure("A court reorder changed another club, venue or form context.");
+        var newTime = JsonSerializer.SerializeToElement(new object[] { 2, receipt.Start });
+        var byNewTime = await directory.FindAsync(a, berlin.Key, newTime, ct);
+        if (byNewTime?.Receipt != (receipt with { Court = 2 }) ||
+            await directory.FindAsync(a, berlin.Key, number, ct) != byNewTime ||
+            await directory.FindAsync(a, berlin.Key, local, ct) is not { Receipt: null } ||
+            await directory.FindAsync(a, keys[0], number, ct) is not { Receipt: null } ||
+            await directory.FindAsync(b, berlin.Key, number, ct) is not { Receipt: null } ||
+            await directory.FindAsync(revoked, berlin.Key, number, ct) is not { Receipt: null })
+            throw new ProofFailure("The live directory changed the receipt or accepted the old court number.");
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Format = "D5/directory/v2", own, other, receipt, next, reordered = byNewTime.Receipt
+        });
+        return new(keys, contexts, berlin.Key, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)),
             own, byTime, local, number);
     }
 

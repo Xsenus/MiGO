@@ -9,19 +9,51 @@ namespace MiGO.Schedule.ReadProbe;
 
 internal static class ServiceHistoryWebProof
 {
-    internal static async Task CheckAsync(ServiceHistoryDirectory directory, PostgresServiceBookingHistory history,
+    // The test server controls the interleaving. The browser has no publication endpoint.
+    // Wait for a successful D4/D5 lookup by number, then publish inside the final D2 check.
+    private sealed class ReorderAtReply(PostgresServiceBookingHistory history,
+        VerifiedVenueCalendarContext actor, Guid booking) : IServiceHistoryAccess
+    {
+        private int phase;
+
+        public ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext context, HistoryVenue[] candidates,
+            CancellationToken ct) => history.AllowedAsync(context, candidates, ct);
+
+        public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
+            ServiceHistoryQuery query, CancellationToken ct)
+        {
+            var entry = await history.FindAsync(context, query, ct);
+            if (context == actor && query.Booking == booking && entry?.Booking == booking && entry.MinorUnits == 1100)
+                Interlocked.CompareExchange(ref phase, 1, 0);
+            return entry;
+        }
+
+        internal async ValueTask<HistoryStaffSessions.Access> CheckAsync(HistoryStaffSessions.Assignment staff,
+            ServiceHistoryDirectory directory, CancellationToken ct)
+        {
+            var result = await history.CheckStaffAsync(staff, ct);
+            if (staff.Actor == actor && result.Status == SessionVerification.Current &&
+                Interlocked.CompareExchange(ref phase, 2, 1) == 1)
+                ServiceHistoryCatalogProof.Reorder(directory, actor.Session.Scope.TenantId);
+            return result;
+        }
+    }
+
+    internal static async Task CheckAsync(PostgresServiceBookingHistory history,
         Guid venue, Guid booking,
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, CancellationToken ct)
     {
-        var snapshot = await ServiceHistoryCatalogProof.CaptureAsync(directory, a, b, revoked, booking, ct);
+        var snapshot = await ServiceHistoryCatalogProof.CaptureAsync(history, a, b, revoked, booking, ct);
+        var interleaving = new ReorderAtReply(history, a, booking);
+        var directory = ServiceHistoryCatalogProof.Open(interleaving);
         var actors = new[] { a, b, revoked };
         var codes = actors.Select(_ => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12))).ToArray();
         var assigned = actors.Select((actor, index) => new HistoryStaffSessions.Assignment(actor, venue,
             index == 1 ? "Администратор запада" : "Администратор площадок")).ToArray();
         var profiles = Enumerable.Range(0, actors.Length).ToDictionary(i => StaffCodeVerifier.Digest(codes[i]), i => assigned[i]);
         var sessions = new HistoryStaffSessions(TimeProvider.System, digest => profiles.GetValueOrDefault(digest),
-            history.CheckStaffAsync);
+            (staff, token) => interleaving.CheckAsync(staff, directory, token));
         var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         await using var app = StandReceiptHost.CreateReceiptProofHost();
         HistoryStaffHost.Map(app, key, sessions, directory, ct);
@@ -31,8 +63,11 @@ internal static class ServiceHistoryWebProof
             var api = StandReceiptHost.ReceiptProofAddress(app).Port;
             await RunWebAsync(JsonSerializer.Serialize(new
             {
-                api, key, codes, booking, keys = snapshot.Keys, contexts = snapshot.Contexts
+                api, key, codes, booking, keys = snapshot.Keys, contexts = snapshot.Contexts,
+                reorderedKey = snapshot.ReorderedKey
             }), ct);
+            if (directory.Revision(a.Session.Scope.TenantId) != 2 || directory.Revision(b.Session.Scope.TenantId) != 1)
+                throw new ProofFailure("D5 web did not refresh exactly one club.");
             Console.WriteLine(snapshot.Evidence);
         }
         finally

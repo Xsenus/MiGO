@@ -56,7 +56,7 @@ internal static class EffectiveAvailabilityD5Proof
             Require(await directory.ListAsync(a, ct) is { Length: 0 },
                 "A D2 admission alone exposed a confirmation venue.");
             await GrantAsync(publisher,siteA1,ct);
-            Require(await directory.ListAsync(a, ct) is [{ Name: "Берлин", Courts: 1 }] &&
+            Require(await directory.ListAsync(a, ct) is [{ Name: "Берлин", Courts: 2 }] &&
                 await directory.ListAsync(b, ct) is { Length: 0 }, "A single grant exposed another venue or club.");
             foreach (var invalid in new[] { berlin with { Zone = siteB.Zone }, berlin with { Courts = [Resource2] },
                 berlin with { Courts = [Coach] } })
@@ -401,8 +401,8 @@ internal static class EffectiveAvailabilityD5Proof
                     "History returned a different booking from the original.");
                 await ServiceBookingHistoryProof.CheckPlansAsync(writer, a, existing.Booking, ct);
                 stage = "D5 web history";
-                await ServiceHistoryWebProof.CheckAsync(directory, history, Venue1, existing.Booking, a, b, another, ct);
-                Console.WriteLine("D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied.");
+                await ServiceHistoryWebProof.CheckAsync(history, Venue1, existing.Booking, a, b, another, ct);
+                Console.WriteLine("D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged.");
                 Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend.");
                 stage = "D5 recovery with writes blocked";
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
