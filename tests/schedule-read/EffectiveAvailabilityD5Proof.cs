@@ -344,6 +344,7 @@ internal static class EffectiveAvailabilityD5Proof
                     """,publisher,locked);
                 await fence.ExecuteNonQueryAsync(ct);
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
+                await services.CheckTariffComparisonAsync(a, b, another, tariffHistory, ct);
                 Require(await confirm.ConfirmObservedAsync(a,alternative,ct) is
                             { Phase:ConfirmBookingPhase.ReceiptMismatch, Result.Receipt:null } &&
                         await confirm.ConfirmObservedAsync(a,first,ct) is

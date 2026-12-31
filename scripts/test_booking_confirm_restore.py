@@ -282,6 +282,7 @@ class PriceSelectionEvidenceTest(TestCase):
     future = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
     batch = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
     transfer = "D5 tariff transfer: YWJj"
+    comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied."
     offline = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
 
     history = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
@@ -292,14 +293,14 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
-                  transfer=(transfer,), reader_output=offline, reader_code=0, reader_error=""):
+                  transfer=(transfer,), comparison=(comparison,), reader_output=offline, reader_code=0, reader_error=""):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, "ignored fixture detail",
+            *transfer, *comparison, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -341,6 +342,13 @@ class PriceSelectionEvidenceTest(TestCase):
             with self.subTest(options=options), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, **options)
 
+    def test_require_exact_tariff_comparison_under_no_write_locks(self):
+        for case in ((), (self.comparison, self.comparison), (self.comparison.replace("1100", "1400"),),
+                     (self.comparison.replace("writes blocked", "writes allowed"),),
+                     (self.comparison, "D5 tariff comparison: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, comparison=case)
+
     def test_require_atomic_rate_changes_and_original_receipt(self):
         for case in ((), (self.batch, self.batch), (self.batch.replace("1400", "1300"),),
                      (self.batch.replace("one additional", "two additional"),), (self.batch.replace("1100", "1400"),),
@@ -376,6 +384,7 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.future), 1)
         self.assertEqual(logged.count(self.batch), 1)
         self.assertEqual(logged.count(self.offline), 1)
+        self.assertEqual(logged.count(self.comparison), 1)
         self.assertEqual(logged.count(self.history), 1)
         self.assertEqual(logged.count(self.priced), 1)
         self.assertEqual(logged.count(self.stored), 1)

@@ -312,6 +312,27 @@ internal sealed class ServiceBookingProof
     internal ValueTask<PricedConfirmationResult> RecoverAsync(VerifiedVenueCalendarContext context, CancellationToken ct) =>
         recovery.LookupPricedAsync(context, choice, Key, Offers.DisplayedClaim, ct);
 
+    // Same no-write locks as the receipt lookup. No plan rows are needed from PostgreSQL.
+    internal async Task CheckTariffComparisonAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        VerifiedVenueCalendarContext revoked, TariffArchiveProof.Transfer data, CancellationToken ct)
+    {
+        ValueTask<ServiceTariffComparison?> Read(VerifiedVenueCalendarContext context, TariffArchive archive) =>
+            ServiceTariffComparison.ReadAsync(recovery, context, choice, Key, Offers.DisplayedClaim,
+                archive.Manifest, archive.Contents, ct);
+        if (await Read(a, data.Stopped) is not
+            {
+                BookedRevision: 1, Currency: "XXX", BaseMinorUnits: 1100, DiscountMinorUnits: null,
+                BookedMinorUnits: 1100, Later: [
+                    { Revision: 2, State: LaterRateState.Priced, Currency: "XXX", BaseMinorUnits: 1300 },
+                    { Revision: 3, State: LaterRateState.Priced, Currency: "XXX", BaseMinorUnits: 1400 },
+                    { Revision: 4, State: LaterRateState.Paused, Currency: null, BaseMinorUnits: null }]
+            } ||
+            await Read(b, data.Stopped) is not null || await Read(b, data.Neighbor) is not null ||
+            await Read(a, data.Neighbor) is not null || await Read(revoked, data.Stopped) is not null)
+            throw new ProofFailure("A comparison lost the original price or crossed a session or club boundary.");
+        Console.WriteLine("D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied.");
+    }
+
     // Captured by the test controller only. Never pass the source receipt or claim into the restored process.
     internal static string ReceiptEvidence(ConfirmBookingReceipt receipt, QuoteClaim claim)
     {
