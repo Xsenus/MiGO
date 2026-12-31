@@ -5,7 +5,7 @@ import { searchReceipt, validLookup, type Receipt } from "../../../lib/receipt-h
 import styles from "./receipt.module.css";
 
 type Result = Awaited<ReturnType<typeof searchReceipt>> |
-  { state: "idle" | "loading" | "cancelled" | "error" | "invalid" };
+  { state: "idle" | "editing" | "loading" | "cancelled" | "error" | "invalid" };
 
 function local(value: string) {
   const [day, time] = value.split("T");
@@ -43,7 +43,6 @@ export function ReceiptSearch({ view }: { view: string }) {
   const day = useRef<HTMLInputElement>(null);
   const time = useRef<HTMLInputElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
-  const nextField = useRef(false);
   const busy = result.state === "loading";
   const closed = result.state === "closed";
 
@@ -62,8 +61,7 @@ export function ReceiptSearch({ view }: { view: string }) {
   }, []);
 
   useEffect(() => {
-    if (nextField.current) {
-      nextField.current = false;
+    if (result.state === "editing") {
       (byTime ? day : booking).current?.focus();
     } else if (result.state === "error") {
       retry.current?.focus();
@@ -73,9 +71,10 @@ export function ReceiptSearch({ view }: { view: string }) {
   }, [byTime, result]);
 
   function switchMode(time: boolean) {
-    nextField.current = true;
+    // Keep focus intent in the same render as the new fields. A pending effect
+    // for the previous response must never consume the next mode's focus.
     setByTime(time);
-    setResult({ state: "idle" });
+    setResult({ state: "editing" });
   }
 
   function cancel() {
@@ -156,7 +155,7 @@ function SearchFeedback({ result, byTime, feedback, retry, cancel, refine }: {
   cancel: () => void; refine: () => void;
 }) {
   const message = {
-    idle: "", loading: "Ищем квитанцию…", cancelled: "Поиск остановлен. Данные сохранены в форме.",
+    idle: "", editing: "", loading: "Ищем квитанцию…", cancelled: "Поиск остановлен. Данные сохранены в форме.",
     error: "Не удалось получить ответ. Проверьте соединение и повторите поиск.",
     invalid: byTime ? "Проверьте дату и время. Введите часы и минуты, например 09:05." :
       "Проверьте номер. Скопируйте все 36 знаков вместе с дефисами.",
