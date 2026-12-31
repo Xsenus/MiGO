@@ -198,9 +198,12 @@ static async Task Run(NpgsqlConnection connection, string sql) =>
 
 using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("fixture.sql")!;
 using var fixture = new StreamReader(stream);
+using var receiptIndexes = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("receipt-indexes.sql")!);
 await using (var setup = await init.BeginTransactionAsync())
 {
     await Run(init, await fixture.ReadToEndAsync());
+    // Measure both layouts on the very same rows in the disposable profile only.
+    if (args is not ["--receipt-read"]) await Run(init, await receiptIndexes.ReadToEndAsync());
     using var paymentSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("payments.sql")!);
     await Run(init, await paymentSql.ReadToEndAsync());
     using var refundSql = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("refunds.sql")!);
@@ -327,7 +330,7 @@ if (args is ["--receipt-read"])
     if (Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null ||
         Environment.GetEnvironmentVariable("CLUB_MODE") != "demo")
         throw new InvalidOperationException("Expected a disposable club");
-    await ReceiptReadProof.Run(pool, init);
+    await ReceiptReadProof.Run(pool, init, await receiptIndexes.ReadToEndAsync());
     return;
 }
 

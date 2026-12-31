@@ -197,7 +197,7 @@ internal static class ReceiptReadProof
         await tx.RollbackAsync(ct);
     }
 
-    internal static async Task Run(NpgsqlDataSource pool, NpgsqlConnection init)
+    internal static async Task Run(NpgsqlDataSource pool, NpgsqlConnection init, string indexes)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(110));
         var ct = budget.Token;
@@ -208,6 +208,10 @@ internal static class ReceiptReadProof
         await Seed(init, 0, 360, ct);
         await ReadPhase(pool, init, 360, "small", pid, ct);
         await Seed(init, 360, 3240, ct);
+        await ReadPhase(pool, init, 3600, "previous", pid, ct);
+        // Same assembly, query, data, statistics and app backend. Only bootstrap creates the indexes.
+        await using (var install = new NpgsqlCommand(indexes, init))
+            await install.ExecuteNonQueryAsync(ct);
         await ReadPhase(pool, init, 3600, "large", pid, ct);
         await MoveTenth(init, ct);
         await ReadPhase(pool, init, 3600, "moved", pid, ct, 2);
