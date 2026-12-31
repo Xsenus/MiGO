@@ -167,6 +167,29 @@ public sealed class ServiceHistoryReadTests
     }
 
     [Fact]
+    public async Task RenumberingChangesOnlyTheDisplayedCourtOfTheOriginalPricedReceipt()
+    {
+        var second = Guid.NewGuid();
+        var reader = new Reader(Entry with { MinorUnits = 1100 });
+        var original = new ServiceHistoryDirectory(reader, [Site with { Courts = [Court, second] }]);
+        var firstKey = Assert.Single((await original.ListAsync(Actor, default))!).Key;
+        var before = Assert.IsType<ServiceHistoryRead.Summary>(
+            (await original.FindAsync(Actor, firstKey, ByTime, default))?.Receipt);
+        Assert.Equal(1, before.Court);
+        Assert.Equal("1100", before.MinorUnits);
+        Assert.Equal("XXX", before.Currency);
+
+        var current = new ServiceHistoryDirectory(reader, [Site with { Courts = [second, Court] }]);
+        var key = Assert.Single((await current.ListAsync(Actor, default))!).Key;
+        Assert.NotEqual(firstKey, key);
+        Assert.Null((await current.FindAsync(Actor, key, ByTime, default))!.Receipt);
+        var expected = before with { Court = 2 };
+        var time = JsonSerializer.SerializeToElement(new object[] { 2, before.Start });
+        Assert.Equal(expected, (await current.FindAsync(Actor, key, ByNumber, default))?.Receipt);
+        Assert.Equal(expected, (await current.FindAsync(Actor, key, time, default))?.Receipt);
+    }
+
+    [Fact]
     public async Task ServerCatalogSurvivesRestartWithoutGivingTheFileAuthority()
     {
         var reader = new Reader(Entry);
