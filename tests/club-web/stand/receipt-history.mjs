@@ -94,6 +94,16 @@ const api = createServer((req, res) => {
 const nextKey = "bb000000-0000-0000-0000-000000000003";
 const lastKey = "bb000000-0000-0000-0000-000000000004";
 
+async function visibleFocus(target) {
+  await focused(target);
+  assert.equal(await target.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+    return ring > 0 && bounds.top >= ring && bounds.bottom + ring <= innerHeight;
+  }), true, "The complete message or action and its focus ring must be visible");
+}
+
 async function remap(page, day, court, number) {
   const original = sites[0].key;
   const time = page.locator("input[name=time]");
@@ -105,7 +115,7 @@ async function remap(page, day, court, number) {
   await time.fill("02:30");
   await second.press("Space");
   await press(page, "Найти квитанцию");
-  await focused(changed);
+  await visibleFocus(changed);
   assert.equal(await court.inputValue(), "");
   assert.equal(await day.inputValue(), "2044-10-30");
   assert.equal(await time.inputValue(), "02:30");
@@ -118,10 +128,13 @@ async function remap(page, day, court, number) {
   await court.selectOption("2");
   await press(page, "Найти квитанцию");
   await current.waitFor();
+  await visibleFocus(page.locator("#feedback"));
   await press(page, "По номеру");
   await number.fill(booking);
+  // At 320 x 820 the number is visible while the two-line result crosses the fold.
+  await page.evaluate(() => window.scrollTo(0, 0));
   await number.press("Enter");
-  await focused(changed);
+  await visibleFocus(changed);
   assert.equal(await page.locator("dd").count(), 0);
   assert.equal(await number.inputValue(), booking);
   assert.equal(remapReads.length, 3);
@@ -129,6 +142,7 @@ async function remap(page, day, court, number) {
   await focused(button(page, "Повторить поиск по номеру"));
   await page.keyboard.press("Enter");
   await current.waitFor();
+  await visibleFocus(page.locator("#feedback"));
   assert.deepEqual(remapReads.slice(1), [
     [nextKey, [2, fold + "+01:00"]], [nextKey, [booking]], [lastKey, [booking]],
   ]);
@@ -240,7 +254,7 @@ async function keyboard({ home, url }) {
     }
     await number.fill(booking);
     await number.press("Enter");
-    await focused(button(page, "Повторить поиск"));
+    await visibleFocus(button(page, "Повторить поиск"));
     assert.equal(await number.inputValue(), booking);
     await page.keyboard.press("Enter");
     await focused(page.getByRole("heading", { name: "Квитанция при оформлении" }));

@@ -59,6 +59,8 @@
 .facts dd { font-weight: 600; }
 .response { margin-block-start: 1.5rem; scroll-margin-block: 1.5rem; }
 .response h3 { margin: 0 0 1rem; font-size: 1.125rem; line-height: 1.35; }
+.response :is(h3, button) { scroll-margin-block: .75rem; }
+.response h3:has(+ dl) { scroll-margin-block-end: min(40vh, 21rem); }
 @media (max-width: 28rem) {
   .panel button { flex: 1 1 100%; width: 100%; }
 }

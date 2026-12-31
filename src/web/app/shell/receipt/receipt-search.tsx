@@ -114,11 +114,15 @@ export function ReceiptSearch({ view, site, onClose, onRefresh }: {
       if (!byTime) booking.current?.focus();
       else if (!court.current?.value) court.current?.focus();
       else day.current?.focus();
-    } else if (result.state === "error") {
-      retry.current?.focus();
     } else if (result.state === "cancelled" || result.state === "invalid") {
       (byTime ? time : booking).current?.focus();
-    } else if (result.state !== "idle") feedback.current?.focus();
+    } else if (result.state !== "idle") {
+      // The focused loading heading can move when the submit button returns.
+      // Focusing the same element again does not reveal the rest of its text.
+      const target = result.state === "error" ? retry.current : feedback.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
   }, [byTime, result]);
 
   function switchMode(time: boolean) {
