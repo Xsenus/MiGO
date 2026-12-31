@@ -2,21 +2,24 @@ namespace MiGO.Api.Modules.Pricing;
 
 // One instance per trusted publication stream in this process. It never keeps
 // a reference to an offer book, account, session or pending database operation.
-internal sealed class TariffSource
+internal sealed partial class TariffSource
 {
     private sealed class Plan(TariffPublication initial, int capacity = 0)
     {
         internal TariffPublication Current = initial;
         internal int Committing;
+        internal bool Withheld;
         internal readonly HashSet<Guid> Seen = initial.Active is { } version ? [version.Id] : [];
         internal readonly List<TariffPublication>? Journal = capacity == 0 ? null : new(capacity) { initial };
     }
 
-    private enum Mode { Local, Snapshot, History }
+    private enum Mode { Local, Snapshot, History, Archive, Replica }
     private readonly Dictionary<TariffScope, Plan> plans = [];
     private readonly Mode mode;
     private readonly Lock gate = new();
-    internal bool HasCompleteHistory => mode != Mode.Snapshot;
+    internal bool CanOpenBooking => mode is Mode.Local or Mode.History or Mode.Replica;
+    internal bool MatchesOffer(TariffVersion version) =>
+        mode != Mode.Archive && version.SameDefinition(Read(version.Scope)?.Active);
 
     // Local control starts at publication 1. A replica loaded at an arbitrary
     // revision cannot allocate a version ID on behalf of its upstream source.
@@ -43,9 +46,15 @@ internal sealed class TariffSource
     // The source supplies each latest publication separately from its predecessors.
     // A truncated stream must not turn its last surviving price into the current one.
     internal static TariffSource? FromHistory(IReadOnlyList<TariffPublication> heads,
-        IReadOnlyList<TariffPublication> previous)
+        IReadOnlyList<TariffPublication> previous) => Load(heads, previous, Mode.History);
+
+    internal static TariffSource? FromArchive(TariffPublication head, TariffPublication[] previous) =>
+        Load([head], previous, Mode.Archive);
+
+    private static TariffSource? Load(IReadOnlyList<TariffPublication> heads,
+        IReadOnlyList<TariffPublication> previous, Mode mode)
     {
-        var source = new TariffSource(Mode.History);
+        var source = new TariffSource(mode);
         var expected = new Dictionary<TariffScope, TariffPublication>();
         foreach (var head in heads)
             if (head is null || !expected.TryAdd(head.Scope, head))
@@ -73,7 +82,7 @@ internal sealed class TariffSource
     internal TariffPublication? Read(TariffScope scope)
     {
         lock (gate)
-            return plans.GetValueOrDefault(scope)?.Current;
+            return plans.GetValueOrDefault(scope) is { Withheld: false } plan ? plan.Current : null;
     }
 
     // The trusted server selects one plan. Copy immutable references at the same instant
@@ -132,7 +141,7 @@ internal sealed class TariffSource
     {
         lock (gate)
         {
-            if (mode == Mode.Local || !plans.TryGetValue(publication.Scope, out var plan) ||
+            if (mode is Mode.Local or Mode.Replica || !plans.TryGetValue(publication.Scope, out var plan) ||
                 publication.Revision < plan.Current.Revision)
                 return false;
             if (publication.Revision == plan.Current.Revision)
@@ -147,7 +156,7 @@ internal sealed class TariffSource
     // any IDs on failure. Only the final compare and installation need the plan lock.
     internal bool TryCatchUp(TariffPublication head, IReadOnlyList<TariffPublication> missed)
     {
-        if (mode != Mode.History || head is null)
+        if (mode is not (Mode.History or Mode.Archive) || head is null)
             return false;
         if (missed.Count == 0)
             return TrySynchronize(head);
@@ -201,7 +210,7 @@ internal sealed class TariffSource
     {
         lock (gate)
         {
-            if (!plans.TryGetValue(version.Scope, out var plan) ||
+            if (mode == Mode.Archive || !plans.TryGetValue(version.Scope, out var plan) || plan.Withheld ||
                 !version.SameDefinition(plan.Current.Active))
                 return null;
             plan.Committing++;

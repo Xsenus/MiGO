@@ -12,6 +12,12 @@ internal sealed record TariffArchive(TariffManifest Manifest, byte[] Contents)
 {
     internal const int MaxRevisions = 256;
     private const int MaxBytes = MaxRevisions * 65536;
+
+    internal static bool ValidManifest(TariffManifest expected) =>
+        expected is { Scope.Valid: true, Revision: >= 1 and <= MaxRevisions,
+            Length: > 0 and <= MaxBytes, Sha256.Length: 64 } &&
+        expected.Version != Guid.Empty && (expected.Revision != 1 || expected.Version is not null) &&
+        expected.Sha256.All(char.IsAsciiHexDigitUpper);
     private sealed record Entry(Guid? Version, string Document);
     private sealed record Snapshot(int Format, Entry[] Entries);
     private static readonly JsonSerializerOptions Settings = new()
@@ -36,8 +42,7 @@ internal sealed record TariffArchive(TariffManifest Manifest, byte[] Contents)
     // recovered from the archive. Historical rates are never installed as the current price.
     internal static TariffHistory? Restore(TariffScope? authorized, TariffManifest? expected, ReadOnlySpan<byte> contents)
     {
-        if (authorized is not { Valid: true } scope || expected is not
-            { Revision: >= 1 and <= MaxRevisions, Length: > 0 and <= MaxBytes, Sha256.Length: 64 } ||
+        if (authorized is not { Valid: true } scope || expected is null || !ValidManifest(expected) ||
             expected.Scope != scope || contents.Length != expected.Length)
             return null;
         var bytes = contents.ToArray();
@@ -58,7 +63,7 @@ internal sealed record TariffArchive(TariffManifest Manifest, byte[] Contents)
         }
         var head = history[^1];
         if (head.Active?.Id != expected.Version ||
-            TariffSource.FromHistory([head], history[..^1]) is not { } reader)
+            TariffSource.FromArchive(head, history[..^1]) is not { } reader)
             return null;
         return new(reader, Array.AsReadOnly(history));
     }

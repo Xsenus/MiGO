@@ -68,7 +68,7 @@ internal sealed partial class ServiceOfferBook
         ownsTariffs && tariffs.TryCatchUp(head, missed);
 
     private bool CurrentTariff(ServicePriceTerms? terms) =>
-        terms?.Version is { } version && version.SameDefinition(tariffs.Read(terms.Scope.Tariff)?.Active);
+        terms?.Version is { } version && version.Scope == terms.Scope.Tariff && tariffs.MatchesOffer(version);
 
     internal async ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,
@@ -159,7 +159,7 @@ internal sealed partial class ServiceOfferBook
     private bool Published(Key key, ServicePriceOffer offer) =>
         offer.Window.ExpectedPublication is long expected &&
         calendar.Publication(key.Context.Session.Scope.TenantId, key.Venue, offer.Service.ServiceId) == expected &&
-        offer.Tariff.SameDefinition(tariffs.Read(offer.Tariff.Scope)?.Active);
+        tariffs.MatchesOffer(offer.Tariff);
 
     private bool Fits(StandAccountScope scope, int count) =>
         offers.Count + count <= MaxOffers &&
