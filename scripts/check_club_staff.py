@@ -221,7 +221,24 @@ def check_staff(port, key, codes, roster, change_access):
     another = post("", dict(body, command=dict(book, court=2)), bob)["result"]
     require(original != another and post("", lookup, alice)["result"] == original, "Conflicting receipts")
 
+    receipt_path = "/staff/receipt"
+    by_id = dict(run=api.run, number=original["number"])
+    by_time = dict(run=api.run, date=book["date"], start=book["start"], court=book["court"])
+    receipt = dict(id=original["id"], number=original["number"], date=book["date"], start=book["start"],
+                   court=book["court"], kind="book", currentVersion=1,
+                   price=dict(currency="RUB", total=book["price"], court=book["price"], coach=None))
+    for query in (by_id, by_time):
+        require(post(receipt_path, query, alice) == dict(run=api.run, receipt=receipt), "Lost original quote")
+        require(post(receipt_path, query, bob) == dict(run=api.run, receipt=None), "Peer saw another receipt")
+    require(post(receipt_path, dict(by_time, court=2), bob)["receipt"]["id"] == another["id"],
+            "Same time on another court returned the wrong booking")
+    for invalid in (dict(by_id, court=1), dict(by_id, actor="admin"), dict(by_time, command=book)):
+        post(receipt_path, invalid, alice, 400)
+    post(receipt_path, dict(by_id, run=str(uuid4())), alice, 409)
+    post(receipt_path, by_id, first, 403)
+
     device = login(2)
+    require(post(receipt_path, by_time, device)["receipt"] == receipt, "New session lost original receipt")
     require(device != alice, "Shared session")
     require(post("/staff", dict(action="current"), device)["calendarPartition"] == partitions[alice]
             and post("", lookup, device)["result"] == original, "New page lost the same employee's receipt")
@@ -237,6 +254,7 @@ def check_staff(port, key, codes, roster, change_access):
     post("/staff", change, second, 409)
     login(2, 403)
     for former in (alice, extra):
+        post(receipt_path, by_id, former, 403)
         post("/staff", dict(action="current"), former, 403)
         post("", lookup, former, 403)
         post("/tariffs", add, former, 403)
@@ -247,12 +265,16 @@ def check_staff(port, key, codes, roster, change_access):
     require(post("/staff", dict(action="current"), fresh)["calendarPartition"] == partitions[alice]
             and post("", lookup, fresh)["result"] == original, "Restored employee lost the pending receipt")
     require(post("/tariffs", add, fresh)["history"] == changes, "Changed audit after restoration")
+    require(post(receipt_path, by_id, fresh)["receipt"] == receipt, "Reinstatement lost original receipt")
     rotated = login(3, previous=fresh)
     require(post("/staff", dict(action="current"), rotated)["calendarPartition"] == partitions[bob],
             "The active employee must select a different calendar partition")
     post("", lookup, fresh, 403)
     require(post("", dict(lookup, lookup=dict(book, court=2)), rotated)["result"] == another,
             "Same operation key in a different partition lost its own receipt")
+    post(receipt_path, by_id, fresh, 403)
+    require(post(receipt_path, by_id, rotated)["receipt"] is None, "A new administrator inherited a receipt")
+    print("D2 original receipt: number and court time, new device, reinstatement, peer and revoked isolation OK.")
     print("D2 calendar: same profile recovered after new login and reinstatement, peer isolated, revoked denied.")
     post("/tariffs", add, fresh, 403)
     post("/tariffs", other, (rotated[0], fresh[1]), 403)
