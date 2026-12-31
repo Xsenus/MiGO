@@ -43,8 +43,12 @@ internal sealed partial class TariffSource
                     ReferenceEquals(plan.Current, writer.Read(scope)))
                     return true;
 
-            var data = writer.Capture(scope);
-            return data is not null && Announce(scope, data.Manifest) && Install(scope, data.Contents);
+            // All prior installations were checked against this same append-only writer.
+            // A direct pull has no incoming bytes to decode or history to reconstruct.
+            if (writer.Describe(scope) is not { } view || !Announce(scope, view.Manifest)) return false;
+            TariffManifest? prior;
+            lock (Reader.gate) prior = state.Installed;
+            return Accept(scope, state, view.Manifest, prior, view.Head);
         }
 
         // Announcements come from the trusted publication service, separately from the bytes.
@@ -95,11 +99,17 @@ internal sealed partial class TariffSource
             {
                 // Compare the entire journal once on install. Recheck the identity under the
                 // reader lock in case the publisher advanced while the archive was encoded.
-                if (publisher.Read(scope) is not { } current || current.Revision != expected.Revision ||
-                    publisher.Capture(scope)?.Manifest != expected)
+                if (publisher.Describe(scope) is not { } view || view.Head.Revision != expected.Revision ||
+                    view.Manifest != expected)
                     return false;
-                head = current;
+                head = view.Head;
             }
+            return Accept(scope, state, expected, prior, head);
+        }
+
+        private bool Accept(TariffScope scope, State state, TariffManifest expected, TariffManifest? prior,
+            TariffPublication head)
+        {
             lock (Reader.gate)
             {
                 if (state.Conflict || state.Expected != expected ||

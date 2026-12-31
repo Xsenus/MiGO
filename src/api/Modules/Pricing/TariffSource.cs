@@ -9,11 +9,22 @@ internal sealed partial class TariffSource
         internal TariffPublication Current = initial;
         internal int Committing;
         internal bool Withheld;
+        internal JournalView? View;
         internal readonly HashSet<Guid> Seen = initial.Active is { } version ? [version.Id] : [];
         internal readonly List<TariffPublication>? Journal = capacity == 0 ? null : new(capacity) { initial };
     }
 
     private enum Mode { Local, Snapshot, History, Archive, Replica }
+
+    // Each publisher has one immutable history per plan revision. Only the small manifest
+    // is shared. Never cache or expose the mutable bytes handed out by Capture.
+    private sealed class JournalView(TariffPublication[] entries)
+    {
+        internal TariffPublication Head { get; } = entries[^1];
+        private readonly Lazy<TariffManifest> manifest = new(() => TariffArchive.Encode(entries).Manifest);
+        internal TariffManifest Manifest => manifest.Value;
+    }
+
     private readonly Dictionary<TariffScope, Plan> plans = [];
     private readonly Mode mode;
     private readonly TariffSource? publisher;
@@ -104,6 +115,19 @@ internal sealed partial class TariffSource
             entries = [.. journal];
         }
         return TariffArchive.Encode(entries);
+    }
+
+    // Take the immutable references under the gate. The first reader computes the manifest
+    // outside all publication and booking locks. Concurrent readers share that computation.
+    private JournalView? Describe(TariffScope scope)
+    {
+        lock (gate)
+        {
+            if (plans.GetValueOrDefault(scope) is not { Journal: { } journal } plan) return null;
+            if (!ReferenceEquals(plan.View?.Head, plan.Current))
+                plan.View = new([.. journal]);
+            return plan.View;
+        }
     }
 
     internal FutureTariff? PreviewRate(TariffScope? authorized, RateChange request, TimeProvider clock) =>

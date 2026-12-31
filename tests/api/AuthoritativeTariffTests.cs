@@ -125,6 +125,69 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task ConcurrentPullsShareTheCurrentPublicationWithoutSharingCapturedBytes()
+    {
+        var first = Terms().Version;
+        var scope = first.Scope;
+        var writer = new TariffSource([first], 3);
+        var readers = Enumerable.Range(0, 8).Select(_ => TariffSource.Replica.Create([scope], writer)!).ToArray();
+        async Task PullAsync()
+        {
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var updates = readers.Select(async replica =>
+            {
+                await start.Task;
+                Assert.True(replica.Refresh(scope));
+                Assert.Same(writer.Read(scope), replica.Reader.Read(scope));
+            }).ToArray();
+            start.SetResult();
+            await Task.WhenAll(updates);
+        }
+        await PullAsync();
+        var initial = writer.Capture(scope)!;
+        initial.Contents[0] ^= 1;
+        Assert.False(readers[0].Install(scope, initial.Contents));
+        Assert.True(readers[0].Install(scope, writer.Capture(scope)!.Contents));
+        Assert.True(writer.TryPublish(scope, 1, null));
+        await PullAsync();
+        Assert.All(readers, reader => Assert.Null(reader.Reader.Read(scope)!.Active));
+        var next = TariffVersion.Create(scope, Guid.NewGuid(), first.Currency, first.Rates)!;
+        Assert.True(writer.TryPublish(scope, 2, next));
+        await PullAsync();
+        var latest = writer.Capture(scope)!;
+        foreach (var reader in readers)
+        {
+            Assert.False(reader.Announce(scope, initial.Manifest));
+            Assert.True(reader.Announce(scope, latest.Manifest));
+            Assert.True(reader.Install(scope, latest.Contents));
+            Assert.Same(next, reader.Reader.Read(scope)!.Active);
+        }
+    }
+
+    [Fact]
+    public void DirectPullCannotOverrideAConflictingOrNewerAnnouncement()
+    {
+        var first = Terms().Version;
+        var scope = first.Scope;
+        var writer = new TariffSource([first], 3);
+        var replica = TariffSource.Replica.Create([scope], writer)!;
+        Assert.True(replica.Refresh(scope));
+        var next = TariffVersion.Create(scope, Guid.NewGuid(), first.Currency, first.Rates)!;
+        var notice = TariffArchive.Encode([writer.Read(scope)!, TariffPublication.Create(scope, 2, next)!]);
+        Assert.True(replica.Announce(scope, notice.Manifest));
+        Assert.False(replica.Refresh(scope));
+        Assert.Null(replica.Reader.Read(scope));
+        Assert.True(writer.TryPublish(scope, 1, null));
+        Assert.False(replica.Refresh(scope));
+        Assert.False(replica.Install(scope, notice.Contents));
+        Assert.Null(replica.Reader.Read(scope));
+        Assert.True(writer.TryPublish(scope, 2, next));
+        Assert.True(replica.Refresh(scope));
+        Assert.Same(next, replica.Reader.Read(scope)!.Active);
+        Assert.False(replica.Announce(scope, notice.Manifest));
+    }
+
+    [Fact]
     public async Task TwoReplicasKeepThePublisherOnOnePriceUntilBothCommitsReturn()
     {
         var terms = Terms();
