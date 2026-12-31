@@ -17,7 +17,7 @@ function Summary({ receipt: r }: { receipt: Receipt }) {
   return (
     <>
       <dl className={"shell-facts " + styles.facts}>
-        <div><dt>Номер брони</dt><dd>{r.booking}</dd></div>
+        <div className={styles.number}><dt>Номер брони</dt><dd>{r.booking}</dd></div>
         <div><dt>Занятие</dt><dd>Корт {r.court} · {r.withCoach ? "с тренером" : "без тренера"}</dd></div>
         <div><dt>Сумма при оформлении</dt><dd>{r.minorUnits} уч. ед.</dd></div>
         <div><dt>Начало</dt><dd>{local(r.start)}</dd></div>
@@ -114,27 +114,31 @@ export function ReceiptSearch({ view }: { view: string }) {
   return (
     <section className={"shell-screen " + styles.panel} aria-labelledby="search-title">
       <h2 id="search-title">Поиск брони</h2>
-      <form onSubmit={submit} autoComplete="off" onChange={() => {
+      <form method="post" action="/shell/receipt/read" onSubmit={submit} autoComplete="off" onChange={() => {
         if (!busy && !closed && result.state !== "idle") setResult({ state: "idle" });
       }}>
         <fieldset disabled={busy || closed}>
           <legend className={styles.legend}>Способ поиска</legend>
           <div className="shell-actions">
-            <button type="button" className="shell-action" aria-pressed={byTime} onClick={() => switchMode(true)}>По времени</button>
-            <button type="button" className="shell-action" aria-pressed={!byTime} onClick={() => switchMode(false)}>По номеру</button>
+            <button type="button" className="shell-action" aria-pressed={byTime} onClick={() => switchMode(true)}>
+              {byTime && <span aria-hidden="true" className="shell-choice-mark">✓</span>}По времени
+            </button>
+            <button type="button" className="shell-action" aria-pressed={!byTime} onClick={() => switchMode(false)}>
+              {!byTime && <span aria-hidden="true" className="shell-choice-mark">✓</span>}По номеру
+            </button>
           </div>
-          <div hidden={!byTime}>
+          <div className={styles.fields} hidden={!byTime}>
             <div className={styles.grid}>
               <label>Дата<input ref={day} name="date" type="date" required={byTime} /></label>
               <label>Начало<input name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15} required={byTime} /></label>
               <label>Корт<select name="court"><option value="1">Корт 1</option><option value="2">Корт 2</option></select></label>
-              <label>Время Берлина<select name="offset" defaultValue="" required={byTime}>
+              <label>Смещение от UTC<select name="offset" defaultValue="" required={byTime}>
                 <option value="" disabled>Выберите</option><option>+01:00</option><option>+02:00</option>
               </select></label>
             </div>
-            <p>Укажите смещение от UTC на дату занятия. Зимой в Берлине обычно +01:00, летом +02:00.</p>
+            <p>Выберите смещение на дату занятия. Зимой в Берлине обычно +01:00, летом +02:00.</p>
           </div>
-          <div hidden={byTime}>
+          <div className={styles.fields} hidden={byTime}>
             <label>Номер брони<input ref={booking} name="booking" spellCheck={false} autoCapitalize="none"
               aria-describedby="hint" required={!byTime} /></label>
             <p id="hint">Скопируйте номер из календаря целиком, вместе с дефисами.</p>

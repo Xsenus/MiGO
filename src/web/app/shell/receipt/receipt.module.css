@@ -26,18 +26,17 @@
   border: 1px solid var(--frame);
   border-radius: .5rem;
 }
-.panel input::placeholder { color: var(--muted); opacity: 1; }
-.panel form :focus-visible, .response h3:focus { outline: 3px solid var(--ring); outline-offset: 3px; }
-.panel form :disabled { cursor: default; }
-.panel button[aria-pressed="true"]::before { content: "✓"; margin-inline-end: .375rem; }
-.panel p { color: var(--muted); margin-block: .75rem 1rem; }
-.panel p:last-child { margin-bottom: 0; }
-.panel fieldset > div + div { margin-block-start: 1.25rem; }
+.panel ::placeholder { color: var(--muted); opacity: 1; }
+.panel :focus-visible, .response :focus { outline: 3px solid var(--ring); outline-offset: 3px; }
+.panel :disabled { cursor: default; }
+.panel p { color: var(--muted); margin-block: .75rem 0; }
+.fields { margin-block: 1.25rem 1rem; }
+.response p { margin-bottom: 1rem; }
 .panel .submit { background: var(--strong); color: var(--surface); border-color: var(--strong); }
-.panel .submit:hover { background: var(--ring); }
+.submit:hover { background: var(--ring); }
 .grid, .panel .facts { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
-.panel .facts div:first-child { grid-column: 1 / -1; }
-.panel .facts dd { font-weight: 600; }
+.number { grid-column: 1 / -1; }
+.facts dd { font-weight: 600; }
 .response { margin-block-start: 1.5rem; scroll-margin-block: 1.5rem; }
 .response h3 { margin: 0 0 1rem; font-size: 1.125rem; line-height: 1.35; }
 @media (max-width: 28rem) {
