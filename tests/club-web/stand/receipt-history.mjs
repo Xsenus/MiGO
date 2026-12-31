@@ -96,12 +96,39 @@ const lastKey = "bb000000-0000-0000-0000-000000000004";
 
 async function visibleFocus(target) {
   await focused(target);
-  assert.equal(await target.evaluate(node => {
-    const bounds = node.getBoundingClientRect();
+  // Capture the viewport in memory. An element screenshot could scroll the message
+  // back into view and hide the very regression this check is meant to detect.
+  const png = await target.page().screenshot({ scale: "css" });
+  assert.equal(await target.evaluate(async (node, image) => {
+    const { left, right, top, bottom, width, height } = node.getBoundingClientRect();
     const style = getComputedStyle(node);
-    const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-    return ring > 0 && bounds.top >= ring && bounds.bottom + ring <= innerHeight;
-  }), true, "The complete message or action and its focus ring must be visible");
+    const stroke = parseFloat(style.outlineWidth);
+    const ring = stroke + parseFloat(style.outlineOffset);
+    if (node !== document.activeElement || stroke <= 0 || ring <= 0 ||
+        left < ring || right + ring > document.documentElement.clientWidth ||
+        top < ring || bottom + ring > innerHeight || width <= 0 || height <= 0) return false;
+    const x = left + width / 2, y = top + height / 2;
+    for (const row of [top + 2, y, bottom - 2])
+      if (!node.contains(document.elementFromPoint(x, row))) return false;
+
+    // Sample the actual outline on all four sides. A style alone cannot prove
+    // the ring was painted outside the box or escaped clipping by an ancestor.
+    const bytes = Uint8Array.from(atob(image), ch => ch.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const pixel = (u, v) => ctx.getImageData(Math.floor(u), Math.floor(v), 1, 1).data;
+    ctx.fillStyle = style.outlineColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const color = pixel(0, 0);
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const d = ring - stroke / 2;
+    return color[3] > 0 && [[x, top - d], [x, bottom + d], [left - d, y], [right + d, y]]
+      .every(([u, v]) => pixel(u, v).every((value, i) => Math.abs(value - color[i]) <= 3));
+  }, png.toString("base64")), true, "Expected visible focus and a painted outline on all four sides");
 }
 
 async function remap(page, day, court, number) {
@@ -252,15 +279,22 @@ async function keyboard({ home, url }) {
       await focused(number);
       assert.equal(requests[n], JSON.stringify([1, start]));
     }
+    // Enlarge the text before the failed lookup. Keep the 320px viewport, so
+    // the heading can wrap when the submit button returns after the retry.
+    await page.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize), "24px");
     await number.fill(booking);
     await number.press("Enter");
     await visibleFocus(button(page, "Повторить поиск"));
     assert.equal(await number.inputValue(), booking);
     await page.keyboard.press("Enter");
-    await focused(page.getByRole("heading", { name: "Квитанция при оформлении" }));
+    await visibleFocus(page.getByRole("heading", { name: "Квитанция при оформлении" }));
     await page.getByText("1100 уч. ед.").waitFor();
     await page.getByText("Берлин · сейчас корт №1 · с тренером").waitFor();
+    assert.equal(await number.inputValue(), booking);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(requests.slice(10), Array(2).fill(JSON.stringify([booking])));
+    await page.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
     await select.focus();
     await select.selectOption(sites[1].key);
     await focused(select);
