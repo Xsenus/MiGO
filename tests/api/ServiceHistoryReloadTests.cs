@@ -185,6 +185,39 @@ public sealed class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public async Task SameNumberFromDifferentOrderIsRejectedUntilTheOriginalFileReturns()
+    {
+        var third = Guid.NewGuid();
+        var seed = Berlin with { Courts = [Court, Other, third] };
+        using var files = new ClubFiles();
+        using var competing = new ClubFiles();
+        var publisher = files.Open(new Reader(), seed);
+        var rival = competing.Open(new Reader(), seed);
+        Assert.True(publisher.InitializeOrder(A));
+        Assert.True(publisher.InitializeOrder(B));
+        Assert.True(rival.InitializeOrder(A));
+        Assert.True(Publish(publisher, 1, seed with { Courts = [Other, Court, third] }));
+        Assert.True(Publish(rival, 1, seed with { Courts = [third, Other, Court] }));
+        var history = new Reader();
+        var desk = files.Open(history, seed);
+        var original = await SiteAsync(desk, Staff);
+        var west = await SiteAsync(desk, Colleague);
+        Assert.Equal(2, desk.Revision(A));
+        Assert.Equal(2, rival.Revision(A));
+        var backup = File.ReadAllBytes(files.PathFor(A));
+        File.Copy(competing.PathFor(A), files.PathFor(A), overwrite: true);
+        Assert.Equal(0, desk.Revision(A));
+        Assert.Null(await desk.ListAsync(Staff, default));
+        Assert.False(Publish(desk, 2, seed));
+        Assert.Null((await desk.FindAsync(Staff, original.Key, ByNumber, default))!.Receipt);
+        Assert.Equal(0, history.Calls);
+        Assert.Equal(west, await SiteAsync(desk, Colleague));
+        File.WriteAllBytes(files.PathFor(A), backup);
+        Assert.Equal(original, await SiteAsync(desk, Staff));
+        Assert.Equal(2, (await desk.FindAsync(Staff, original.Key, ByNumber, default))!.Receipt!.Court);
+    }
+
+    [Fact]
     public async Task PublisherChecksOnDiskAgainAfterReadingAndNeverWaitsForAnotherEditor()
     {
         using var files = new ClubFiles();

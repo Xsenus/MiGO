@@ -28,8 +28,14 @@ internal static class HistoryOrderProcess
         {
             var editor = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
             if (!editor.InitializeOrder(A) || !editor.InitializeOrder(B)) return 1;
-            Console.WriteLine(root.Name);
-            if (Console.Read() != '3') return 1;
+            // Hold the real interprocess lease across the reader's first list.
+            // The peer must be able to read, but its own publication must fail.
+            using (File.Open(Path.Combine(root.FullName, $"{A:N}.courts.json.lock"),
+                FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                Console.WriteLine(root.Name);
+                if (Console.Read() != '3') return 1;
+            }
             ServiceHistoryCatalogProof.Reorder(editor, A);
             using var seed = JsonDocument.Parse(File.ReadAllBytes("infra/stand/d5-history-directory.json"));
             var venues = seed.RootElement.GetProperty("venues").EnumerateArray()
@@ -80,6 +86,10 @@ internal static class HistoryOrderProcess
                 if (reader.Revision(A) != revision || reader.Revision(B) != 1)
                     throw new ProofFailure("Unexpected D5 club order.");
             }
+            Expect(1);
+            using (var candidate = File.OpenRead("infra/stand/d5-history-order-a.json"))
+                if (reader.TryReload(A, 1, candidate))
+                    throw new ProofFailure("D5 overwrote the other process's locked order.");
             Expect(1);
             var expected = 3;
             async Task PublishNext()
