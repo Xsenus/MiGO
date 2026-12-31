@@ -1,8 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
+using MiGO.Api.Modules.LocalClub;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 
@@ -10,7 +9,8 @@ namespace MiGO.Schedule.ReadProbe;
 
 internal static class ServiceHistoryWebProof
 {
-    internal static async Task CheckAsync(ServiceHistoryDirectory directory, Guid booking,
+    internal static async Task CheckAsync(ServiceHistoryDirectory directory, PostgresServiceBookingHistory history,
+        Guid venue, Guid booking,
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, CancellationToken ct)
     {
@@ -25,44 +25,21 @@ internal static class ServiceHistoryWebProof
         var keys = new[] { own[0].Key, own[1].Key, other[0].Key };
         if (keys.Contains(Guid.Empty) || keys.Distinct().Count() != 3)
             throw new ProofFailure("Shared venue selection across assignments.");
-        // Only this disposable process can bind a ticket to a pre-existing, verified D2 context.
         var actors = new[] { a, b, revoked };
-        var proofs = actors.Select(_ => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32))).ToArray();
+        var codes = actors.Select(_ => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12))).ToArray();
+        var assigned = actors.Select((actor, index) => new HistoryStaffSessions.Assignment(actor, venue,
+            index == 1 ? "Администратор запада" : "Администратор площадок")).ToArray();
+        var profiles = Enumerable.Range(0, actors.Length).ToDictionary(i => StaffCodeVerifier.Digest(codes[i]), i => assigned[i]);
+        var sessions = new HistoryStaffSessions(TimeProvider.System, digest => profiles.GetValueOrDefault(digest),
+            history.CheckStaffAsync);
+        var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         await using var app = StandReceiptHost.CreateReceiptProofHost();
-        app.MapPost("/_proof/history", async (HttpContext http) =>
-        {
-            var request = http.Request;
-            var index = Array.IndexOf(proofs, request.Headers[StandReceiptHost.ProofHeader].ToString());
-            if (index < 0 || request.QueryString.HasValue || request.ContentType != "application/json" ||
-                request.ContentLength is not (> 0 and <= 192))
-                return Results.NotFound();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, http.RequestAborted);
-            try
-            {
-                using var body = await JsonDocument.ParseAsync(request.Body,
-                    new JsonDocumentOptions { MaxDepth = 2 }, timeout.Token);
-                var selection = request.Headers["X-MiGO-Site"].ToString();
-                if (!request.Headers.ContainsKey("X-MiGO-Site") && body.RootElement is { ValueKind: JsonValueKind.Array }
-                    && body.RootElement.GetArrayLength() == 0)
-                {
-                    var sites = await directory.ListAsync(actors[index], timeout.Token);
-                    return sites is null ? Results.StatusCode(503) : Results.Json(new { sites });
-                }
-                if (!Guid.TryParseExact(selection, "D", out var key) || key.ToString("D") != selection)
-                    return Results.BadRequest();
-                var result = await directory.FindAsync(actors[index], key, body.RootElement, timeout.Token);
-                return result is null ? Results.BadRequest() : Results.Json(result);
-            }
-            catch (JsonException)
-            {
-                return Results.BadRequest();
-            }
-        });
+        HistoryStaffHost.Map(app, key, sessions, directory, ct);
         await app.StartAsync(ct);
         try
         {
             var api = StandReceiptHost.ReceiptProofAddress(app).Port;
-            await RunWebAsync(JsonSerializer.Serialize(new { api, proofs, booking, keys }), ct);
+            await RunWebAsync(JsonSerializer.Serialize(new { api, key, codes, booking, keys }), ct);
         }
         finally
         {
