@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { offsets, searchReceipt, validLookup, type Receipt, type Site } from "../../../lib/receipt-history";
 import styles from "./receipt.module.css";
 
@@ -75,7 +75,9 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
     };
   }, []);
 
-  useEffect(() => {
+  // Loading and the answer share a heading. Finish focus before the next Tab can
+  // reach the newly visible action, or a late focus would take Enter away from it.
+  useLayoutEffect(() => {
     if (result.state === "editing") {
       (byTime ? day : booking).current?.focus();
     } else if (result.state === "error") {

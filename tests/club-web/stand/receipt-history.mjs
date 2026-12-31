@@ -29,6 +29,8 @@ const api = createServer((req, res) => {
       return res.writeHead(400).end();
     requests.push(body);
     if (requests.length === 11) return res.writeHead(503).end();
+    // Leave the last request pending until the browser changes the venue.
+    if (requests.length === 14) return;
     const receipt = requests.length === 12 ? { booking, start, end: "2044-01-15T09:50:00.000000+01:00",
       court: 1, withCoach: true, zone: "Europe/Berlin", currency: "XXX", minorUnits: "1100" } : null;
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ receipt }));
@@ -93,6 +95,22 @@ async function keyboard({ origin, url, cookie }) {
     await focused(page.locator("h3").filter({ hasText: "однозначно" }));
     assert.equal(requests[12], JSON.stringify([1, start.replace("+01", "+07")]));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    const readUrl = url + "/read";
+    const [pending] = await Promise.all([
+      page.waitForRequest(readUrl),
+      press(page, "Найти квитанцию"),
+    ]);
+    await focused(page.locator("h3").filter({ hasText: "Ищем" }));
+    await select.focus();
+    await Promise.all([
+      page.waitForEvent("requestfailed", request => request === pending),
+      select.selectOption(sites[0].key),
+    ]);
+    await focused(select);
+    assert.equal(await day.inputValue(), "");
+    assert.equal(await page.locator("select[name=offset]").inputValue(), "");
+    assert.equal(await page.locator("#feedback, dd").count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -102,7 +120,13 @@ async function keyboard({ origin, url, cookie }) {
 await new Promise((ok, fail) => api.once("error", fail).listen(0, "127.0.0.1", ok));
 try {
   await withReceiptStand(api.address().port, proofs, keyboard);
-  console.log("D5 keyboard passed", name, "10 refinements, retry and switch to another venue");
+  console.log("D5 keyboard passed", name, "10 refinements, retry, switch and cancellation");
+} catch (error) {
+  // The programmatic Next host can intercept an uncaught top-level rejection.
+  // Keep the failure visible to the caller without logging the page or bindings.
+  process.exitCode = 1;
+  console.error("D5 keyboard failed", name, "after", requests.length, "requests",
+    error instanceof Error ? error.name : "unknown");
 } finally {
   api.closeAllConnections();
   api.close();
