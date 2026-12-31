@@ -76,6 +76,41 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task OverflowInALaterNinetyMinuteRateCannotReplaceTheReceiptOrHideTheNextPrice()
+    {
+        var times = BookingServiceTimes.Parse(Manifest.Replace("[60]", "[90]"))!;
+        var request = First with { Minutes = 90 };
+        source.Indices = [0];
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var book = new ServiceOfferBook(times, source, source, clock, [terms.Version]);
+        var view = Assert.Single((await book.SearchAsync(Context, request, 1, 1, terms, Deadline, default))!);
+        var claim = Claim(view);
+        var stored = await book.PreparePriceAsync(Context, request with { Start = view.Start }, terms,
+            claim, PriceKey, default);
+        Assert.NotNull(stored);
+        var command = ServiceBooking.Command(stored.Source.Offer.Window, request.Service, PriceKey);
+        var fingerprint = (command with { PriceChecksum = stored.Checksum }).Fingerprint();
+        var price = PreparedServicePrice.FromReceipt(Context, command, fingerprint, stored.Checksum, stored.Payload);
+        Assert.NotNull(price);
+        var recovery = new ServiceConfirmationLookup(times, new RecoveryReader(Context, command, price));
+        var issuer = new TariffSource([terms.Version], 3);
+        Assert.True(issuer.TryPublish(scope, 1,
+            TariffVersion.Create(scope, Guid.NewGuid(), "XXX", [new(claim.Window, long.MaxValue)])));
+        Assert.True(issuer.TryPublish(scope, 2,
+            TariffVersion.Create(scope, Guid.NewGuid(), "XXX", [new(claim.Window, 1111)])));
+        var archive = issuer.Capture(scope)!;
+        var compare = await ServiceTariffComparison.ReadAsync(recovery, Context, request, PriceKey, claim,
+            archive.Manifest, archive.Contents, default);
+        Assert.NotNull(compare);
+        Assert.Equal(2300, compare.BookedMinorUnits);
+        Assert.Equal(new LaterRate[] {
+            new(2, LaterRateState.AmountOverflow, "XXX", null),
+            new(3, LaterRateState.Priced, "XXX", 1667)
+        }, compare.Later);
+    }
+
+    [Fact]
     public async Task ComparisonRequiresAuthorizedReceiptAndMatchingPlanInEveryClub()
     {
         var (reader, claim, price) = await StoredAsync();

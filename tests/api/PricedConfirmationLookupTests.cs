@@ -99,6 +99,12 @@ public sealed partial class PricedServiceStartsTests
         var price = PreparedServicePrice.FromReceipt(Context, command, fingerprint, stored.Checksum, stored.Payload);
         Assert.NotNull(price);
         var recovery = new ServiceConfirmationLookup(calendar, new RecoveryReader(Context, command, price));
+        var issuer = new TariffSource([terms.Version], 2);
+        Assert.True(issuer.TryPublish(terms.Scope.Tariff, 1,
+            TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX", [new(claim.Window, 2400)])));
+        var archive = issuer.Capture(terms.Scope.Tariff)!;
+        ValueTask<ServiceTariffComparison?> Compare(QuoteClaim displayed) => ServiceTariffComparison.ReadAsync(
+            recovery, Context, request, PriceKey, displayed, archive.Manifest, archive.Contents, default);
         QuoteClaim[] normalized =
         [
             claim with { Window = new(view.Start.ToOffset(view.End.Offset), view.End) },
@@ -110,7 +116,10 @@ public sealed partial class PricedServiceStartsTests
             Assert.Equal(claim.Window, other.Window);
             Assert.Null(await book.CheckAsync(Context, selected, terms, other, default));
             AssertNoPair(await recovery.LookupPricedAsync(Context, request, PriceKey, other, default));
+            Assert.Null(await Compare(other));
         }
+        Assert.True(await Compare(claim) is { BaseMinorUnits: 1800, BookedMinorUnits: 1700,
+            Later: [{ State: LaterRateState.Priced, BaseMinorUnits: 2400 }] });
         var result = await recovery.LookupPricedAsync(Context, request, PriceKey, claim, default);
         Assert.Equal(Receipt, result.Receipt);
         Assert.Same(price, result.Price);
