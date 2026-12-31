@@ -526,8 +526,9 @@ internal static class TariffSiteProof
         Require(JsonElement.DeepEquals((await Send(a2,read)).GetProperty("history"),changedHistory),"A2 journal changed");
         Console.WriteLine("Equal amounts: A1/B v3, same key, 147777 on courts 2 and 3. Swapped courts rejected, exact replay and A2 history verified.");
         var groupedKey=Guid.NewGuid();
-        object Group(string ticket,int court,int end) => new {
-            actor="owner",action="add",run=assignments[ticket].Run,revision=3,key=groupedKey,
+        object Group(string ticket,int court,int end,bool preview=false) => new {
+            actor="owner",action=preview ? "preview" : "add",run=assignments[ticket].Run,revision=3,
+            key=preview ? (Guid?)null : groupedKey,
             bands=new[] {
                 new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=9,end=12,court,price=92000,coach=0 },
                 new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=12,end,court,price=115500,coach=30000 }
@@ -537,10 +538,21 @@ internal static class TariffSiteProof
         foreach (var (ticket,court) in new[]{(a1,2),(b,3)})
         {
             // Only the second interval collides with that venue's 16–18 tariff.
+            await Send(ticket,Group(ticket==a1 ? b : a1,court,17,true),409,"reset");
+            var check=await Send(ticket,Group(ticket,court,17,true));
+            Require(JsonElement.DeepEquals(check,JsonSerializer.SerializeToElement(new {
+                run=assignments[ticket].Run,actor="owner",revision=3,today=first.GetProperty("today"),
+                conflict=new {row=2,date=day,court,start=16,end=17,ruleStart=16,ruleEnd=18} })),
+                "wrong conflict for this venue");
+            Require((await Send(ticket,Group(ticket,5-court,17,true))).GetProperty("conflict").ValueKind
+                ==JsonValueKind.Null,"conflict from another club");
+            Require(JsonElement.DeepEquals((await Send(ticket,read)).GetProperty("history"),
+                accepted[ticket].GetProperty("history")),"preview changed history");
             await Send(ticket,Group(ticket,court,17),409,"overlap");
             Require(JsonElement.DeepEquals((await Send(ticket,read)).GetProperty("rules"),
                 accepted[ticket].GetProperty("rules")),"first interval escaped a refusal");
             var result=await Send(ticket,Group(ticket,court,16));
+            await Send(ticket,Group(ticket,court,16,true),409,"stale");
             var additions=result.GetProperty("history")[0].GetProperty("added");
             Require(result.GetProperty("saved").GetInt32()==4 && additions.GetArrayLength()==2 &&
                 additions.EnumerateArray().All(r=>r.GetProperty("band").GetProperty("court").GetInt32()==court) &&
@@ -555,7 +567,7 @@ internal static class TariffSiteProof
                 "grouped reply crossed clubs");
         }
         Require(JsonElement.DeepEquals((await Send(a2,read)).GetProperty("history"),changedHistory),"group crossed venues");
-        Console.WriteLine("D2 grouped rates: same key in two clubs, last conflict rolls back both, A2 unchanged.");
+        Console.WriteLine("D2 grouped rates: preview isolated by club, same key in two clubs, last conflict rolls back both, A2 unchanged.");
         // After the HTTP writer has staged a new revision, a D2-only revoke
         // must wait for that exact transaction even though it ignores the local gate.
         var last=Policy(7,false);

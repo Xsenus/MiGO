@@ -47,6 +47,60 @@ public sealed class ClubTariffTests
     }
 
     [Fact]
+    public void PreviewIdentifiesFirstCommonLocalDateAndTheAffectedRowWithoutPublishing()
+    {
+        var today = Monday.AddDays(-1);
+        var request = TuesdayGroup with { Action="preview",Key=null };
+        Assert.Equal(new RateConflict(2,Monday.AddDays(1),0,18,19,18,20),Tuesdays.Preview(request,today));
+        Assert.Null(Tuesdays.Preview(request with { Bands=[Afternoon,Late with { Start=20,End=21 }] },today));
+        Assert.Null(Tuesdays.Preview(request with {
+            Bands=request.Bands!.Select(b=>b with { From=Monday.AddDays(2) }).ToArray() },today));
+        Assert.Single(Tuesdays.Sheet.Rules);
+        Assert.Equal(2,Tuesdays.Sheet.Revision);
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Tuesdays.Change(request,today)).Code);
+    }
+
+    [Fact]
+    public void PreviewPicksFirstRowThenEarliestCollisionRegardlessOfRuleOrder()
+    {
+        var today = Monday.AddDays(-1);
+        var request = Group with { Action="preview",Key=null,
+            Bands=[Evening with { Court=0 },Work with { Court=0 }] };
+        var rules = new[] { Work, Evening with { Days=[4] }, Evening with { Start=19,Days=[2] },
+            Evening with { Court=2,Start=18,Days=[2] }, Evening with { Court=3,Start=18,Days=[2] } };
+        var plan = Initial with { Sheet=new(1,rules.Select(r=>new ClubRate(Guid.NewGuid(),r)).ToArray()) };
+        var expected = new RateConflict(1,Monday.AddDays(1),2,18,21,18,21);
+        Assert.Equal(expected,plan.Preview(request,today));
+        Array.Reverse(plan.Sheet.Rules);
+        Assert.Equal(expected,plan.Preview(request,today));
+        Assert.Null(plan.Preview(request with { Bands=[Afternoon with { Start=9,End=12 },Afternoon] },today));
+    }
+
+    [Fact]
+    public void PreviewRequiresCurrentEditorAndAValidGroupWithoutAWriteKey()
+    {
+        var today = Monday.AddDays(-1);
+        var preview = Group with { Action="preview",Key=null };
+        void Refuse(string code,TariffRequest request) =>
+            Assert.Equal(code,Assert.Throws<ClubFailure>(()=>Initial.Preview(request,today)).Code);
+        Refuse("denied",preview with { Actor="admin" });
+        Refuse("denied",preview with { Actor="coach" });
+        Refuse("invalid",preview with { Key=Group.Key });
+        Refuse("invalid",preview with { Band=Work });
+        Refuse("invalid",preview with { Bands=[Work] });
+        Refuse("invalid",preview with { Bands=[Work,null!] });
+        Refuse("invalid",preview with { Bands=[Work,Evening with { Court=2 }] });
+        Refuse("invalid",preview with { Revision=null });
+        Refuse("overlap",preview with { Bands=[Work,Evening with { Start=16 }] });
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Initial.Preview(preview,Monday)).Code);
+        var admin = Initial with { Policy=new(true,false) };
+        Assert.Null(admin.Preview(preview with { Actor="admin" },today));
+        var changed = admin.Change(Group,today);
+        Assert.Equal("stale",Assert.Throws<ClubFailure>(()=>changed.Preview(preview,today)).Code);
+        Assert.Equal("stale",Assert.Throws<ClubFailure>(()=>changed.Change(Group,today)).Code);
+    }
+
+    [Fact]
     public void AdjacentHoursGetIndependentIdsAndOneRevision()
     {
         var days = Work.Days.ToArray();
@@ -102,6 +156,7 @@ public sealed class ClubTariffTests
             From=Monday.AddDays(7*n),Through=Monday.AddDays(7*n+6) })).ToArray();
         var full = Initial with { Sheet=new(1,rates) };
         Assert.Equal("limit",Assert.Throws<ClubFailure>(()=>full.Change(Group,today)).Code);
+        Assert.Equal("limit",Assert.Throws<ClubFailure>(()=>full.Preview(Group with { Action="preview",Key=null },today)).Code);
         Assert.Equal(31,full.Sheet.Rules.Length);
         var hours = Enumerable.Range(9,12).Select(h=>Work with { Start=h,End=h+1 }).ToArray();
         Assert.Equal(12,Initial.Change(Group with { Bands=hours },today).Sheet.Rules.Length);

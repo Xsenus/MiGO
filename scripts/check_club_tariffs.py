@@ -202,8 +202,16 @@ def check_tariffs(port, key, *, cutover=False):
     send(dict(group, band=morning), (400,))
     require(send(dict(group, bands=[morning, dict(lunch, start=11)]), (409,))["error"] == "overlap",
             "Overlapping group accepted")
+    preview = dict(group, action="preview")
+    send(preview, (400,))
+    del preview["key"]
+    send(dict(preview, actor="admin"), (403,))
+    before_check = send(read)
+    require(send(preview) == dict(run=api.run, actor="owner", revision=10, today=today, conflict=None)
+            and before_check == send(read), "Preview changed a tariff or returned extra data")
     competitor = write(10, bands=[dict(morning, price=90000), dict(lunch, price=140000)])
     answers = race([group, competitor])
+    require(send(preview, (409,))["error"] == "stale", "Preview accepted the previous version")
     require(sum(a.get("saved") == 11 for a in answers) == sum(a.get("error") == "stale" for a in answers) == 1,
             "Expected one complete tariff revision")
     winner = group if answers[0].get("saved") else competitor

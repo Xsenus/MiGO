@@ -13,28 +13,36 @@ internal sealed record RateBand(DateOnly From, DateOnly Through, int[] Days, int
         if (From < earliest || Through < From || Through > last || Start < 9 || End > 21 || End <= Start ||
             Court is < 0 or > 3 || Price is < 1 or > 100_000_000 || Coach is < 0 or > 100_000_000 ||
             Days is not { Length: >= 1 and <= 7 } || Days.Any(d => d is < 1 or > 7) ||
-            Days.Distinct().Count() != Days.Length || !HasDay(From,Through,Days))
+            Days.Distinct().Count() != Days.Length || FirstDay(From,Through,Days) is null)
             throw new ClubFailure("invalid");
     }
 
     private static int Weekday(DateOnly date) => ((int)date.DayOfWeek+6)%7+1;
 
-    private static bool HasDay(DateOnly first, DateOnly last, int[] days)
+    private static DateOnly? FirstDay(DateOnly first, DateOnly last, int[] days)
     {
         // At most a week, even for an annual rule. Shared dates alone do not imply a collision.
         int span = last.DayNumber-first.DayNumber;
         for (int i=0; i<=span && i<7; i++)
-            if (days.Contains(Weekday(first.AddDays(i)))) return true;
-        return false;
+        {
+            var day = first.AddDays(i);
+            if (days.Contains(Weekday(day))) return day;
+        }
+        return null;
     }
 
     internal bool AppliesBetween(DateOnly first, DateOnly last) =>
-        HasDay(From>first ? From : first, Through<last ? Through : last, Days);
+        FirstDay(From>first ? From : first, Through<last ? Through : last, Days) is not null;
 
-    internal bool Overlaps(RateBand other) =>
-        (Court==0 || other.Court==0 || Court==other.Court) && Start<other.End && other.Start<End &&
-        HasDay(From>other.From ? From : other.From, Through<other.Through ? Through : other.Through,
+    internal bool Overlaps(RateBand other) => FirstOverlap(other) is not null;
+
+    internal DateOnly? FirstOverlap(RateBand other)
+    {
+        if ((Court!=0 && other.Court!=0 && Court!=other.Court) || Start>=other.End || other.Start>=End)
+            return null;
+        return FirstDay(From>other.From ? From : other.From, Through<other.Through ? Through : other.Through,
             Days.Intersect(other.Days).ToArray());
+    }
 
     internal bool Matches(DateOnly date, int hour, int court) =>
         (Court==0 || Court==court) && date>=From && date<=Through && hour>=Start && hour<End &&
@@ -42,6 +50,7 @@ internal sealed record RateBand(DateOnly From, DateOnly Through, int[] Days, int
 }
 
 internal sealed record ClubRate(Guid Id, RateBand Band);
+internal sealed record RateConflict(int Row, DateOnly Date, int Court, int Start, int End, int RuleStart, int RuleEnd);
 internal sealed record TariffBaseline(long Day,long Evening,int EveningFrom,long Coach);
 internal sealed record TariffSheet(int Revision, ClubRate[] Rules)
 {
@@ -80,6 +89,46 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
 {
     internal bool CanEdit(string actor) => actor=="owner" || actor=="admin" && Policy.AdminEdit;
 
+    private List<ClubRate> ActiveRules(DateOnly today) =>
+        Sheet.Rules.Where(r=>r.Band.AppliesBetween(today,r.Band.Through)).ToList();
+
+    internal RateConflict? Preview(TariffRequest cmd, DateOnly today)
+    {
+        if (!CanEdit(cmd.Actor)) throw new ClubFailure("denied");
+        if (cmd is not { Action:"preview", Key:null, Policy:null, Band:null, Id:null, Revision: >0,
+            Bands: { Length: >=2 and <=12 } group }) throw new ClubFailure("invalid");
+        if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
+        return CheckAdditions(ActiveRules(today),group,today);
+    }
+
+    // Both paths check the current sheet. A preview never allocates rule IDs or reserves a revision.
+    private RateConflict? CheckAdditions(List<ClubRate> rules, RateBand[] additions, DateOnly today)
+    {
+        var first = Policy.SameDay ? today : today.AddDays(1);
+        var scope = additions[0];
+        for (int i=0; i<additions.Length; i++)
+        {
+            var band = additions[i] ?? throw new ClubFailure("invalid");
+            band.Validate(first,today.AddDays(365));
+            if (band.From!=scope.From || band.Through!=scope.Through || band.Court!=scope.Court ||
+                !band.Days.SequenceEqual(scope.Days)) throw new ClubFailure("invalid");
+            if (additions.Take(i).Any(band.Overlaps)) throw new ClubFailure("overlap");
+        }
+        for (int i=0; i<additions.Length; i++)
+        {
+            var band = additions[i];
+            var hit = rules.Select(r=>r.Band)
+                .Select(rule=>(rule,date:band.FirstOverlap(rule))).Where(x=>x.date.HasValue)
+                .OrderBy(x=>x.date).ThenBy(x=>Math.Max(band.Start,x.rule.Start)).ThenBy(x=>x.rule.Court)
+                .FirstOrDefault();
+            if (hit.date is DateOnly date)
+                return new(i+1,date,hit.rule.Court,Math.Max(band.Start,hit.rule.Start),
+                    Math.Min(band.End,hit.rule.End),hit.rule.Start,hit.rule.End);
+        }
+        if (rules.Count+additions.Length>32) throw new ClubFailure("limit");
+        return null;
+    }
+
     internal TariffPlan Change(TariffRequest cmd, DateOnly today)
     {
         if (!CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
@@ -87,7 +136,7 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
         if (cmd.Bands is not null && (cmd.Action!="add" || cmd.Band is not null))
             throw new ClubFailure("invalid");
         var first = Policy.SameDay ? today : today.AddDays(1);
-        var rules = Sheet.Rules.Where(r=>r.Band.AppliesBetween(today,r.Band.Through)).ToList();
+        var rules = ActiveRules(today);
         var policy = Policy;
         switch (cmd)
         {
@@ -95,21 +144,11 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
                 policy = cmd.Policy;
                 break;
             case { Action:"add", Policy:null, Id:null }:
-                // There are twelve hourly slots in the club day. Append in request order
-                // to a private copy so a later conflict discards the entire proposal.
                 RateBand[] additions = cmd.Band is { } one ? [one] :
                     cmd.Bands is { Length: >=2 and <=12 } group ? group : throw new ClubFailure("invalid");
+                if (CheckAdditions(rules,additions,today) is not null) throw new ClubFailure("overlap");
                 foreach (var band in additions)
-                {
-                    if (band is null) throw new ClubFailure("invalid");
-                    band.Validate(first,today.AddDays(365));
-                    var scope = additions[0];
-                    if (band.From!=scope.From || band.Through!=scope.Through || band.Court!=scope.Court ||
-                        !band.Days.SequenceEqual(scope.Days)) throw new ClubFailure("invalid");
-                    if (rules.Any(r=>r.Band.Overlaps(band))) throw new ClubFailure("overlap");
-                    if (rules.Count>=32) throw new ClubFailure("limit");
                     rules.Add(new(Guid.NewGuid(),band with { Days = [.. band.Days] }));
-                }
                 break;
             case { Action:"reprice", Id: not null, Policy:null, Band: not null }:
                 var existing = rules.SingleOrDefault(r=>r.Id==cmd.Id);

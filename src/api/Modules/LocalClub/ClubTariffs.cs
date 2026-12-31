@@ -93,9 +93,11 @@ internal sealed partial class ClubStore
                 access.Site.Tenant<=0 || access.Site.Venue<=0) throw new ClubFailure("denied");
             var site = access.Site;
             var run = access.Run;
-            bool write = cmd.Action!="read";
-            if (!write && cmd.Bands is not null) throw new ClubFailure("invalid");
-            if ((write || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
+            bool preview = cmd.Action=="preview";
+            bool editor = cmd.Action!="read";
+            bool write = editor && !preview;
+            if (!editor && cmd.Bands is not null) throw new ClubFailure("invalid");
+            if ((editor || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             await Bind(c,site,access.Actor,ct);
@@ -109,10 +111,17 @@ internal sealed partial class ClubStore
                 await using var bind = Query(c,"SELECT set_config('club.tariff_session',$1,true)",access.Session.ToString("D"));
                 await bind.ExecuteNonQueryAsync(ct);
             }
-            await RequireStaff(c,write,ct);
+            await RequireStaff(c,editor,ct);
             var plan = await PlanAtVenue(c,site,ct);
             var day = ClubRules.Midnight(await Now(c,ct));
             var today = DateOnly.FromDateTime(day.Date);
+            if (preview)
+            {
+                var conflict = plan.Preview(cmd,today);
+                if (admission is null) await RequireStaff(c,true,ct);
+                await CommitWeb(tx,admission,ct,true);
+                return Results.Json(new { run, actor=cmd.Actor, plan.Sheet.Revision, today, conflict });
+            }
             int? saved = null;
             if (write)
             {
