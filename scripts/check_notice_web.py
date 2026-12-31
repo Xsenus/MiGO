@@ -119,7 +119,7 @@ def check_history_pages(folder, clean, codes):
         policy = plan["policy"]
         for revision in range(11, 23):
             policy = dict(policy, sameDay=not policy["sameDay"])
-            result = post("/tariffs", dict(actor="owner", action="policy", run=api.run, key=str(uuid4()),
+            result = post("/tariffs", dict(actor="owner", action="policy", run=plan["run"], key=str(uuid4()),
                                            revision=revision, policy=policy), owner)
             require(result["saved"] == revision + 1, "Missing policy change")
         require(result["policy"] == plan["policy"] and result["rules"] == plan["rules"]
@@ -130,8 +130,13 @@ def check_history_pages(folder, clean, codes):
         api = Club(api_port, key)
         post, login = staff_client(api, codes)
         for role, index in (("owner", 1), ("admin", 3)):
-            reply = post("/tariffs", dict(actor=role, action="history", revision=23, run=api.run,
-                                          historyThrough=11), login(index))
+            staff = login(index)
+            plan = post("/tariffs", dict(actor=role, action="read"), staff)
+            require(plan["revision"] == 23 and plan["canEdit"] == (role == "owner")
+                    and [row["revision"] for row in plan["history"]] == list(range(23, 11, -1)),
+                    "Wrong access or starting page on restart")
+            reply = post("/tariffs", dict(actor=role, action="history", revision=23, run=plan["run"],
+                                          historyThrough=11), staff)
             require(reply["history"] == earlier, "Original staff, times or grouped terms changed on restart")
         web = port()
         with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
