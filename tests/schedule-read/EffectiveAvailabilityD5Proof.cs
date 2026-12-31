@@ -273,11 +273,17 @@ internal static class EffectiveAvailabilityD5Proof
             await DenyAsync(b,first with { Key="d5-coach-as-court", Court=new(Coach,0,0), Coach=null },
                 AvailabilityDecision.Unavailable);
             await DenyAsync(a,first with { Key="d5-unplaced", Venue=Venue2 }, AvailabilityDecision.Unavailable);
-            await VerifyBoundedBridgeAsync(writer,publisher,siteA2,gameStart,a2Permit,ct);
-            await services.CheckRevokedSlotAsync(a with
+            var bridgeActor = a with
             {
                 Session = a.Session with { SessionId = BookingAvailabilityReadProof.RevokedBridge }
-            }, ct);
+            };
+            await StartBridgeSessionAsync(publisher,A,bridgeActor.Session.SessionId,ct);
+            await VerifyBoundedBridgeAsync(writer,siteA2,gameStart,a2Permit,revoked:false,ct);
+            stage = "D5 history cancellation and revocation during tenant wait";
+            await CheckHistoryDuringRevocationAsync();
+            stage = "D5 typed placement after revocation";
+            await VerifyBoundedBridgeAsync(writer,siteA2,gameStart,a2Permit,revoked:true,ct);
+            await services.CheckRevokedSlotAsync(bridgeActor, ct);
             await BookingAvailabilityReadProof.CheckSharedCoachAsync(new PostgresBookingAvailability(resolver,writer),ct);
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Отказ по политике/общему тренеру оставил книгу или receipt.");
 
@@ -332,7 +338,7 @@ internal static class EffectiveAvailabilityD5Proof
             IBookingConfirmationLookup lookup=confirm;
             var anotherSession=BookingAvailabilityReadProof.RevokedLookup;
             var another=new VerifiedVenueCalendarContext("fixture-a",new(anotherSession,new(A,Account)));
-            await BridgeSessionAsync(publisher,A,anotherSession,false,ct);
+            await StartBridgeSessionAsync(publisher,A,anotherSession,ct);
             var active=await lookup.LookupAsync(another,priced,ct);
             Require(active is {Status:ConfirmationLookupStatus.Confirmed} && active.Receipt==existing,
                 "Новый действующий сеанс того же сотрудника должен увидеть исходное подтверждение.");
@@ -382,7 +388,7 @@ internal static class EffectiveAvailabilityD5Proof
                 Require(await ServiceBookingHistoryProof.FindAsync(history, a, b, another, ct) == existing.Booking,
                     "History returned a different booking from the original.");
                 await ServiceBookingHistoryProof.CheckPlansAsync(writer, a, existing.Booking, ct);
-                Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B and revoked denied.");
+                Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend.");
                 stage = "D5 recovery with writes blocked";
                 await services.CheckReceiptsAsync(a,b,another,existing,other.Result.Receipt!.Value,ct);
                 var bySelection = await ServiceBookingProof.CheckSelectionRecoveryAsync(selections,
@@ -537,6 +543,40 @@ internal static class EffectiveAvailabilityD5Proof
             stage="D5 advisory before archive";
             await BookingAvailabilityReadProof.CompareAsync(resolver,writer,socket.Run,ct);
             return 0;
+
+            // Reuse the bridge session and the one-connection D4 pool. No additional login or fixture row.
+            async Task CheckHistoryDuringRevocationAsync()
+            {
+                var byId = new ServiceHistoryQuery(Venue1, existing.Booking, null, null);
+                var time = ServiceBookingHistoryProof.Time;
+                var original = await history.FindAsync(bridgeActor, byId, ct);
+                Require(original is { MinorUnits: 1100 } && original.Booking == existing.Booking &&
+                        await history.FindAsync(bridgeActor, time, ct) == original,
+                    "The bridge session could not read the exact booking before revocation.");
+                await using var tx = await publisher.BeginTransactionAsync(ct);
+                await WriteBridgeSessionAsync(publisher, tx, A, bridgeActor.Session.SessionId, true, ct);
+                using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    var cancelled = history.FindAsync(bridgeActor, byId, stop.Token).AsTask();
+                    await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, cancelled, ct);
+                    await stop.CancelAsync();
+                    try
+                    {
+                        await cancelled;
+                        throw new ProofFailure("A cancelled history search returned an answer.");
+                    }
+                    catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && ex.CancellationToken == stop.Token) { }
+                }
+                Require(await CleanAsync(writer, socket.Run, ct) == writerPid,
+                    "Cancellation lost the D4 connection or left a scope on it.");
+                var waiting = history.FindAsync(bridgeActor, time, ct).AsTask();
+                await ObserveTenantWaitAsync(observe, writerPid, publisher.ProcessID, waiting, ct);
+                await tx.CommitAsync(ct);
+                Require(await waiting is null && await CleanAsync(writer, socket.Run, ct) == writerPid &&
+                        await history.FindAsync(a, time, ct) == original &&
+                        await CleanAsync(writer, socket.Run, ct) == writerPid,
+                    "Revoked history survived the wait or affected the active session on the same connection.");
+            }
 
             async Task DenyAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,AvailabilityDecision expected)
             {
@@ -773,15 +813,21 @@ internal static class EffectiveAvailabilityD5Proof
         throw new ProofFailure("Нельзя дозаполнить опубликованную версию.");
     }
 
-    private static async Task VerifyBoundedBridgeAsync(NpgsqlDataSource writer,NpgsqlConnection publisher,LocalDay day,DateTimeOffset start,
-        Guid permit,CancellationToken ct)
+    private static async Task VerifyBoundedBridgeAsync(NpgsqlDataSource writer,LocalDay day,DateTimeOffset start,
+        Guid permit,bool revoked,CancellationToken ct)
     {
         // Доверенные тестовые реквизиты. Проверяем только урезанный интерфейс, не внешний прямой SQL доступ.
         var session=BookingAvailabilityReadProof.RevokedBridge;
-        await BridgeSessionAsync(publisher,day.Tenant,session,false,ct);
         var lo=start.AddMinutes(10);
         var hi=start.AddMinutes(20);
         await using var c=await writer.OpenConnectionAsync(ct);
+        if (revoked)
+        {
+            // The same scope, resource, grant and existing occupancy must now be unavailable.
+            await ExpectBridgeDeniedAsync(Coach,permit);
+            await VerifyPlacementAsync(false, Resource2, Coach, Original, permit);
+            return;
+        }
         await using(var tx=await c.BeginTransactionAsync(ct))
         {
             await BindBridgeAsync(c,tx,day,ct);
@@ -803,10 +849,6 @@ internal static class EffectiveAvailabilityD5Proof
         await VerifyPlacementAsync(false, Resource2, BOnly, Original, permit);
         await ExpectBridgeDeniedAsync(BOnly,permit);
         await ExpectBridgeDeniedAsync(Coach,Guid.NewGuid());
-        await BridgeSessionAsync(publisher,day.Tenant,session,true,ct);
-        // Тот же разрешённый venue/resource/grant и существующая строка занятости, меняется только D1 revoke.
-        await ExpectBridgeDeniedAsync(Coach,permit);
-        await VerifyPlacementAsync(false, Resource2, Coach, Original, permit);
 
         async Task VerifyPlacementAsync(bool expected,Guid court,Guid? coach,Guid admission,Guid permission)
         {
@@ -846,10 +888,10 @@ internal static class EffectiveAvailabilityD5Proof
         return q;
     }
 
-    private static async Task BridgeSessionAsync(NpgsqlConnection c,Guid tenant,Guid session,bool revoke,CancellationToken ct)
+    private static async Task StartBridgeSessionAsync(NpgsqlConnection c,Guid tenant,Guid session,CancellationToken ct)
     {
         await using var tx=await c.BeginTransactionAsync(ct);
-        await WriteBridgeSessionAsync(c, tx, tenant, session, revoke, ct);
+        await WriteBridgeSessionAsync(c, tx, tenant, session, false, ct);
         await tx.CommitAsync(ct);
     }
 
