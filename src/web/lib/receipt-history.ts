@@ -45,6 +45,59 @@ function instant(value: unknown, zone?: Site["zone"]): value is string {
   return Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day + "T");
 }
 
+export type LocalStart =
+  | { state: "incomplete" | "gap" | "unavailable" }
+  | { state: "single"; local: string; offset: string }
+  | { state: "fold"; local: string; first: string; second: string };
+
+const formatters = new Map<Site["zone"], Intl.DateTimeFormat>();
+
+// Compare whole local seconds in the venue's IANA zone. Preserve all six fractional
+// digits separately, since a JavaScript Date would lose the final three.
+function project(zone: Site["zone"], instantMs: number) {
+  let formatter = formatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone, calendar: "iso8601", numberingSystem: "latn", hourCycle: "h23",
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    formatters.set(zone, formatter);
+  }
+  const parts = Object.fromEntries(formatter.formatToParts(instantMs).map(part => [part.type, part.value]));
+  return parts.year.padStart(4, "0") + "-" + parts.month + "-" + parts.day +
+    "T" + parts.hour + ":" + parts.minute + ":" + parts.second;
+}
+
+export function localStart(day: string, time: string, zone: Site["zone"]): LocalStart {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.(\d{1,6}))?)?$/.exec(time.trim());
+  if (!match) return { state: "incomplete" };
+  const whole = day + "T" + match[1] + ":" + match[2] + ":" + (match[3] ?? "00");
+  const local = whole + "." + (match[4] ?? "").padEnd(6, "0");
+  if (!instant(local + "+00:00")) return { state: "incomplete" };
+
+  try {
+    const candidates = offsets[zone].map(offset => {
+      const ms = Date.parse(whole + offset);
+      return { offset, ms, projected: project(zone, ms) };
+    }).sort((a, b) => a.ms - b.ms);
+    const valid = candidates.filter(option => option.projected === whole);
+    if (valid.length === 1) return { state: "single", local, offset: valid[0].offset };
+    if (valid.length === 2) return { state: "fold", local, first: valid[0].offset, second: valid[1].offset };
+    if (candidates.length === 2 && candidates[0].projected < whole && candidates[1].projected > whole)
+      return { state: "gap" };
+  } catch {
+    // The device may lack the venue's zone data. Never fall back to its own zone.
+  }
+  return { state: "unavailable" };
+}
+
+export function exactStart(start: LocalStart, choice: string): string {
+  if (start.state === "single") return start.local + start.offset;
+  if (start.state === "fold" && (choice === start.first || choice === start.second))
+    return start.local + choice;
+  return "";
+}
+
 export function validLookup(value: unknown, site?: Site): value is Lookup {
   return Array.isArray(value) && (value.length === 1 ? validId(value[0]) :
     value.length === 2 && court(value[0], site?.courts ?? 64) && instant(value[1], site?.zone));
