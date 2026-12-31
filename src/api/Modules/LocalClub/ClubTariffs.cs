@@ -94,10 +94,12 @@ internal sealed partial class ClubStore
             var site = access.Site;
             var run = access.Run;
             bool preview = cmd.Action=="preview";
-            bool editor = cmd.Action!="read";
+            bool paging = cmd.Action=="history";
+            bool editor = cmd.Action!="read" && !paging;
             bool write = editor && !preview;
+            if (!paging && cmd.HistoryThrough.HasValue) throw new ClubFailure("invalid");
             if (!editor && cmd.Bands is not null) throw new ClubFailure("invalid");
-            if ((editor || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
+            if ((editor || paging || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             await Bind(c,site,access.Actor,ct);
@@ -128,7 +130,10 @@ internal sealed partial class ClubStore
                 saved = await WriteRate(c,site,cmd,plan,today,ct);
                 plan = await PlanAtVenue(c,site,ct);
             }
-            var history = new List<object>();
+            var through = paging ? cmd.HistoryEnd(plan.Sheet.Revision) : plan.Sheet.Revision;
+            const int pageSize = 12;
+            var after = Math.Max(1,through-pageSize);
+            var history = new List<object>(through-after);
             await using (var q = Query(c,"""
                 SELECT h.revision,h.actor,h.action,h.rule_id,h.recorded_at,h.admin_edit,h.same_day,
                     (SELECT item->'Band' FROM jsonb_array_elements(
@@ -140,8 +145,9 @@ internal sealed partial class ClubStore
                 FROM club.tariff_log h
                 LEFT JOIN club.tariff_log prev ON h.action IN ('stop','reprice') AND
                     (prev.tenant,prev.venue,prev.revision)=(h.tenant,h.venue,h.revision-1)
-                WHERE h.tenant=$1 AND h.venue=$2 AND h.revision>1 ORDER BY h.revision DESC LIMIT 12
-                """,site.Tenant,site.Venue))
+                WHERE h.tenant=$1 AND h.venue=$2 AND h.revision>$3 AND h.revision<=$4
+                ORDER BY h.revision DESC
+                """,site.Tenant,site.Venue,after,through))
             await using (var r = await q.ExecuteReaderAsync(ct))
                 while (await r.ReadAsync(ct))
                     history.Add(new { author=r.GetString(9), revision=r.GetInt32(0), actor=r.GetString(1), action=r.GetString(2),
@@ -150,6 +156,13 @@ internal sealed partial class ClubStore
                         band=r.IsDBNull(7) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(7)),
                         previous=r.IsDBNull(8) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(8)),
                         added=AddedRates(r) });
+            if (paging)
+            {
+                if (history.Count!=through-after) throw new ClubFailure("stale");
+                if (admission is null) await RequireStaff(c,false,ct);
+                await CommitWeb(tx,admission,ct,false);
+                return Results.Json(new { run, actor=cmd.Actor, plan.Sheet.Revision, historyThrough=through, history });
+            }
             // Recheck the deadline after all reads and possible writes, including receipt replay.
             bool mayEdit=plan.CanEdit(cmd.Actor);
             if (!write && mayEdit)

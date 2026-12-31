@@ -83,6 +83,20 @@ internal sealed record TariffRequest(string Actor, string Action, Guid? Run, int
     // Keep the serialized bytes of existing request fingerprints unchanged.
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public RateBand[]? Bands { get; init; }
+
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public int? HistoryThrough { get; init; }
+
+    // Revision pins the visible plan. HistoryThrough selects an inclusive upper
+    // bound inside that plan's immutable log. Revision 1 is the initial seed.
+    internal int HistoryEnd(int current)
+    {
+        if (this is not { Action:"history", Revision: >1, HistoryThrough: >=2,
+            Key:null, Id:null, Policy:null, Band:null, Bands:null } || HistoryThrough>Revision)
+            throw new ClubFailure("invalid");
+        if (Revision!=current) throw new ClubFailure("stale");
+        return HistoryThrough.Value;
+    }
 }
 
 internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)

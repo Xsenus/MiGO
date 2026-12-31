@@ -11,6 +11,21 @@ public sealed class ClubTariffTests
     private static readonly TariffPlan Initial = new(new(1,[]),new(false,false));
 
     [Fact]
+    public void HistoryRequiresAPinnedRevisionAndNeverAcceptsAMutation()
+    {
+        var page = new TariffRequest("admin","history",Guid.NewGuid(),15,null,null,null,null) { HistoryThrough=3 };
+        Assert.Equal(3,page.HistoryEnd(15));
+        Assert.Equal(2,(page with { HistoryThrough=2 }).HistoryEnd(15));
+        Assert.Equal(15,(page with { HistoryThrough=15 }).HistoryEnd(15));
+        Assert.Equal("stale",Assert.Throws<ClubFailure>(()=>page.HistoryEnd(16)).Code);
+        foreach (var invalid in new[] { page with { HistoryThrough=null }, page with { HistoryThrough=1 },
+            page with { HistoryThrough=16 }, page with { Revision=null }, page with { Action="read" },
+            page with { Key=Guid.NewGuid() }, page with { Id=Guid.NewGuid() }, page with { Band=Work },
+            page with { Bands=[Work] }, page with { Policy=new(false,false) } })
+            Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>invalid.HistoryEnd(15)).Code);
+    }
+
+    [Fact]
     public void SeparateAddsCannotPublishTwoRatesFromOneRevision()
     {
         var day = new TariffRequest("owner","add",null,1,Guid.NewGuid(),null,Work,null);

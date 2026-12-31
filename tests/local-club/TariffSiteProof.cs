@@ -156,10 +156,18 @@ internal static class TariffSiteProof
             ids[ticket]=changed.GetProperty("rules")[0].GetProperty("id").GetGuid();
         }
         Require(ids.Values.Distinct().Count()==3,"separate rule identities");
+        object History(string ticket,int revision,int through) => new {
+            actor=assignments[ticket].Actor, action="history", run=assignments[ticket].Run,
+            revision,historyThrough=through
+        };
         foreach (var (ticket,price) in offers.Reverse())
         {
             var view=await Send(ticket,Add(ticket,1,price));
             var item=view.GetProperty("history").EnumerateArray().Single();
+            var history=await Send(ticket,History(ticket,2,2));
+            Require(JsonElement.DeepEquals(history.GetProperty("history"),view.GetProperty("history")) &&
+                history.GetProperty("historyThrough").GetInt32()==2 && history.EnumerateObject().Count()==5,
+                "history crossed sites or returned unrelated plan fields");
             Require(view.GetProperty("saved").GetInt32()==2 && view.GetProperty("revision").GetInt32()==2 &&
                 item.GetProperty("author").GetString()==$"Сотрудник {assignments[ticket].Tenant}/{assignments[ticket].Venue}" &&
                 item.GetProperty("id").GetGuid()==ids[ticket] &&
@@ -177,6 +185,7 @@ internal static class TariffSiteProof
         await Send(a2,new { actor="owner",action="stop",run=assignments[a2].Run,revision=2,
             tenant=1,venue=1,key=Guid.NewGuid(),id=ids[a1] },400,"invalid");
         await Send(a2,Add(a1,1,offers[a1]),409,"reset");
+        await Send(a2,History(b,2,2),409,"reset");
         await Send(a2,new { actor="owner",action="read",run=assignments[b].Run },409,"reset");
         await Send(a2,Add(a2,1,offers[b]),400,"invalid");
         foreach (string foreign in new[] {a1,b})
@@ -205,6 +214,9 @@ internal static class TariffSiteProof
         await Send(neighbor,Add(neighbor,2,119900,2),403,"denied");
         await Send(clerk,Policy(4,true),403,"denied");
         await Send(a2,Policy(4,false));
+        await Send(clerk,History(clerk,4,2),409,"stale");
+        Require((await Send(clerk,History(clerk,5,2))).GetProperty("history")[0]
+            .GetProperty("id").GetGuid()==ids[a2],"read-only admin could not inspect original price");
         await Send(clerk,Group(clerk,1,17,true,5),403,"denied");
         await Send(clerk,adminAdd,403,"denied");
         await Send(a2,Policy(5,true));
@@ -223,6 +235,7 @@ internal static class TariffSiteProof
             Require(await disable.ExecuteNonQueryAsync(ct)==1,"one revoked membership");
         await Send(clerk,adminAdd,403,"denied");
         await Send(clerk,new { actor="admin",action="read" },403,"denied");
+        await Send(clerk,History(clerk,6,2),403,"denied");
         await Send(neighbor,new { actor="admin",action="read" });
 
         // A2 is held. A1 and B must make progress. Then prove A2 itself waits for this
@@ -322,6 +335,7 @@ internal static class TariffSiteProof
             Require(JsonElement.DeepEquals(await pending,original),"other device changed replay");
         }
         await Send(secondDevice,change,403,"denied");
+        await Send(secondDevice,History(secondDevice,7,2),403,"denied");
         await using(var check=new NpgsqlCommand("""
             SELECT a.account_id=b.account_id AND a.admission_id=b.admission_id AND a.session_id<>b.session_id
               AND a.revoked_at IS NULL AND b.revoked_at IS NOT NULL

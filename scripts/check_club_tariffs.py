@@ -87,7 +87,25 @@ def check_tariffs(port, key, *, cutover=False):
             page = send(write(revision,"policy",policy=dict(adminEdit=revision%2==1,sameDay=False)))
         require([value["revision"] for value in page["history"]]==list(range(14,2,-1)) and
                 page["history"][-1]==split["history"][0],"Truncated history changed the first visible event")
+        query = dict(actor="owner",action="history",revision=14,historyThrough=2)
+        require(send(query)["history"]==saved["history"], "Missing original addition at the page boundary")
         stop = send(write(14,"stop",id=rule_id))
+        require(send(query,(409,))=={"error":"stale"}, "Mixed history before and after the stop")
+        older = dict(query,revision=15,historyThrough=3)
+        for actor in ("admin","owner"):
+            result = send(dict(older,actor=actor))
+            require(result==dict(run=api.run,actor=actor,revision=15,historyThrough=3,history=split["history"]),
+                    "Wrong author, old price or new price")
+            newest = send(dict(older,actor=actor,historyThrough=15))
+            require(newest["history"]==stop["history"] and
+                    [h["revision"] for h in newest["history"]+result["history"]]==list(range(15,1,-1)),
+                    "History skipped or repeated an event")
+        for bad in (dict(older,historyThrough=1),dict(older,historyThrough=16),dict(older,key=str(uuid4())),
+                    dict(older,band=rule),dict(older,action="read"),dict(change,historyThrough=3)):
+            send(bad,(400,))
+        send(dict(older,actor="player"),(403,))
+        send(dict(older,run=str(uuid4())),(409,))
+        print("D2 tariff pages: 15 to 2, both roles, original cutover, stale page denied, no duplicate.")
         require(stop["history"][0]["band"]==revised and stop["history"][1:]==page["history"][:-1]
                 and stop["rules"]==prefix,"Stopping new period altered the audit or original period")
         replay = send(change)
