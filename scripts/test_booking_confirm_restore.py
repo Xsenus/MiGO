@@ -361,7 +361,7 @@ class PriceSelectionEvidenceTest(TestCase):
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
     choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
     left = "41000000-0000-0000-0000-000000000001"
-    web_history = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged."
+    web_history = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices."
     booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
     right = "41000000-0000-0000-0000-000000000002"
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
@@ -437,6 +437,8 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(self.check_run(self.selection).count(self.web_history), 1)
         for case in ((), (self.web_history,) * 2, (self.web_history.replace("1100", "1800"),),
                      (self.web_history.replace("court 2", "court 1"),),
+                     (self.web_history.split(", initial list")[0] + ".",),
+                     (self.web_history.replace("503 then retry", "200 then retry"),),
                      (self.web_history.split(", live A reorder")[0] + ".",),
                      (self.web_history, "D5 web history: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):

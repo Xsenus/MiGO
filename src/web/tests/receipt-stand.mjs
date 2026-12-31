@@ -69,9 +69,13 @@ async function run({ api, key, codes, booking, keys, contexts, reorderedKey }) {
       { key: keys[0], context: contexts[0], name: "Берлин", zone: "Europe/Berlin", courts: 2 },
       { key: keys[1], context: contexts[1], name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
     ] };
-    assert.deepEqual(await directory(0), a);
     const west = { sites: [{ key: keys[2], context: contexts[2], name: "Запад", zone: "UTC", courts: 1 }] };
+    // The order changes twice during the last D2 check. No stale list, even if its keys
+    // match again. Both existing devices can retry and the other club is unaffected.
+    assert.deepEqual(await directory(0, 503), {});
     assert.deepEqual(await directory(1), west);
+    assert.deepEqual(await directory(0), a);
+    assert.deepEqual(await directory(2), a);
     await request(url + "/read", [], { ...auth(0), cookie: devices[1].cookie }, 404);
     await request(url + "/read", [], { cookie: devices[0].cookie }, 404);
     await request(url + "/read", [], {}, 404);
@@ -99,6 +103,7 @@ async function run({ api, key, codes, booking, keys, contexts, reorderedKey }) {
     const expected = { receipt: { ...original.receipt, court: 2 } };
     assert.deepEqual(await read(0, first), { receipt: null });
     assert.deepEqual(await read(0, time), expected);
+    assert.deepEqual(await read(2, time), expected);
     assert.deepEqual(await read(0, [found.receipt.booking]), expected);
     assert.deepEqual(await read(0, [2, start.replace("+01", "+02")]), { receipt: null });
     await read(0, [3, start], 400);

@@ -10,21 +10,28 @@ namespace MiGO.Schedule.ReadProbe;
 internal static class ServiceHistoryWebProof
 {
     // The test server controls the interleaving. The browser has no publication endpoint.
-    // Wait for a successful D4/D5 lookup by number, then publish inside the final D2 check.
+    // Interleave with the final D2 check, first on the list and later on the receipt.
     private sealed class ReorderAtReply(PostgresServiceBookingHistory history,
         VerifiedVenueCalendarContext actor, Guid booking) : IServiceHistoryAccess
     {
+        private HistoryVenue[]? original;
         private int phase;
 
-        public ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext context, HistoryVenue[] candidates,
-            CancellationToken ct) => history.AllowedAsync(context, candidates, ct);
+        public async ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext context, HistoryVenue[] candidates,
+            CancellationToken ct)
+        {
+            var allowed = await history.AllowedAsync(context, candidates, ct);
+            if (context == actor && allowed is { Length: 2 })
+                Interlocked.CompareExchange(ref original, candidates, null);
+            return allowed;
+        }
 
         public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
             ServiceHistoryQuery query, CancellationToken ct)
         {
             var entry = await history.FindAsync(context, query, ct);
             if (context == actor && query.Booking == booking && entry?.Booking == booking && entry.MinorUnits == 1100)
-                Interlocked.CompareExchange(ref phase, 1, 0);
+                Interlocked.CompareExchange(ref phase, 2, 1);
             return entry;
         }
 
@@ -32,9 +39,20 @@ internal static class ServiceHistoryWebProof
             ServiceHistoryDirectory directory, CancellationToken ct)
         {
             var result = await history.CheckStaffAsync(staff, ct);
-            if (staff.Actor == actor && result.Status == SessionVerification.Current &&
-                Interlocked.CompareExchange(ref phase, 2, 1) == 1)
-                ServiceHistoryCatalogProof.Reorder(directory, actor.Session.Scope.TenantId);
+            if (staff.Actor != actor || result.Status != SessionVerification.Current) return result;
+            var tenant = actor.Session.Scope.TenantId;
+            if (Volatile.Read(ref original) is { } venues && Interlocked.CompareExchange(ref phase, 1, 0) == 0)
+            {
+                // A fresh list will have the exact same keys. Comparing keys alone would
+                // incorrectly return HTTP 200 on the request spanning both publications.
+                ServiceHistoryCatalogProof.Reorder(directory, tenant);
+                using var first = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(
+                    new { version = 1, venues }, JsonSerializerOptions.Web));
+                if (!directory.TryReload(tenant, 2, first))
+                    throw new ProofFailure("D5 could not return to the original order during listing.");
+            }
+            else if (Interlocked.CompareExchange(ref phase, 3, 2) == 2)
+                ServiceHistoryCatalogProof.Reorder(directory, tenant, 3);
             return result;
         }
     }
@@ -66,7 +84,7 @@ internal static class ServiceHistoryWebProof
                 api, key, codes, booking, keys = snapshot.Keys, contexts = snapshot.Contexts,
                 reorderedKey = snapshot.ReorderedKey
             }), ct);
-            if (directory.Revision(a.Session.Scope.TenantId) != 2 || directory.Revision(b.Session.Scope.TenantId) != 1)
+            if (directory.Revision(a.Session.Scope.TenantId) != 4 || directory.Revision(b.Session.Scope.TenantId) != 1)
                 throw new ProofFailure("D5 web did not refresh exactly one club.");
             Console.WriteLine(snapshot.Evidence);
         }

@@ -14,10 +14,10 @@ internal static class ServiceHistoryCatalogProof
         return ServiceHistoryCatalog.Load(history, source);
     }
 
-    internal static void Reorder(ServiceHistoryDirectory directory, Guid tenant)
+    internal static void Reorder(ServiceHistoryDirectory directory, Guid tenant, long from = 1)
     {
         using var order = File.OpenRead(Path.Combine("infra", "stand", "d5-history-order-a.json"));
-        if (!directory.TryReload(tenant, 1, order) || directory.Revision(tenant) != 2)
+        if (!directory.TryReload(tenant, from, order) || directory.Revision(tenant) != from + 1)
             throw new ProofFailure("D5 could not publish the second Berlin court order.");
     }
 
