@@ -10,7 +10,7 @@ from check_club_staff import staff_client
 from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
-from check_local_club import Club, require, slot
+from check_local_club import Club, command, require, slot
 from check_notice_history import seed_review
 from inspect_notice_history import Recovery, inspect_history
 from run_local_club import HOST, ROOT, STAFF, clean_environment, port, web_server
@@ -159,6 +159,55 @@ def check_history_pages(folder, clean, codes):
     print("D2 tariff archive: 22 decisions, four staff, exact old terms after restart, 12 tables unchanged.", flush=True)
 
 
+def check_original_cost(folder, clean, codes, day):
+    """After the archive checks, move an unpaid lesson through a peer's staff profile."""
+    saved = {}
+    original = dict(currency="RUB", court=187654, coach=43210, total=230864)
+
+    def transfer(api_port, key):
+        api = Club(api_port, key)
+        calendar = api.read("player")
+        post, login = staff_client(api, codes)
+        author, peer = login(2), login(3)
+
+        def lesson(start, court):
+            offer = slot(calendar, day, start, court)
+            require(5 in offer["availableCoaches"], "Need a free coach on the selected court")
+            return dict(date=day, start=start, court=court, coach=True, coachId=5,
+                        price=offer["coachedPrice"], expectedCourtPrice=offer["price"])
+
+        book = command("book", customer="player", **lesson("14:00", 1))
+        reply = post("", dict(actor="admin", run=api.run, command=book), author)
+        require(reply["receiptPrice"] == original, "Missing original lesson breakdown")
+        saved.update(reply["result"])
+        move = command("move", saved, **lesson("16:00", 3))
+        moved = post("", dict(actor="admin", run=api.run, command=move), peer)
+        require(moved["result"] == dict(saved, version=2) and
+                moved["receiptPrice"] == dict(currency="RUB", court=160000, coach=50000, total=210000),
+                "Peer did not move the original lesson to the second price")
+
+    def read(api_port, key):
+        api = Club(api_port, key)
+        api.read("player")
+        post, login = staff_client(api, codes)
+        peer = login(3)
+        query = dict(run=api.run, number=saved["number"])
+        require(post("/staff/receipt", query, peer) == dict(run=api.run, receipt=None),
+                "Move author gained access to the first receipt")
+        web = port()
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
+            subprocess.run(["node", "tests/club-web/stand/original-cost.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(dict(web=web, admin=codes[2], day=day, number=saved["number"])),
+                           text=True, encoding="utf-8", check=True)
+
+    run(folder, clean, transfer)
+    pinned = evidence(folder, clean, ("outbox",))
+    run(folder, clean, read)
+    require(pinned == evidence(folder, clean, ("outbox",)), "Receipt lookup changed protected data")
+    print("D2 original cost: 187654 + 43210 preserved after peer move to 210000 and restart, "
+          "peer denied, 12 tables unchanged.", flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -251,6 +300,7 @@ def check():
               "original queue unchanged, two clubs and a branch OK.", flush=True)
         check_booking_conflict(folder, clean, codes, days[2])
         check_history_pages(folder, clean, codes)
+        check_original_cost(folder, clean, codes, days[2])
 
 
 if __name__ == "__main__":
