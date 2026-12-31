@@ -1,4 +1,4 @@
-// Run on the loopback /club/tariffs page. Only the authenticated shell and tariff reads are simulated.
+// Run on the loopback /club/tariffs page. Simulate staff profiles, dashboard options and tariff reads.
 import assert from "node:assert/strict";
 import { paintedFocus } from "./stand/painted-focus.mjs";
 
@@ -28,6 +28,14 @@ export async function prepare(page) {
   sessions.set(page,state);
   await page.route("**/club/staff/data",route=>route.fulfill({json:{
     actor:state.actor,name:author,view:(state.actor==="owner" ? "a" : "b").repeat(32)}}));
+  await page.route("**/club/staff/history",route=>{
+    const body=route.request().postDataJSON();
+    if (body.action!=="options" || body.actor!=="admin" || state.actor!=="admin") {
+      state.writes.push(body);
+      return route.fulfill({status:400,json:{error:"invalid"}});
+    }
+    return route.fulfill({json:{run,revision:1,personal:false,adminShifts:false,coaches:[]}});
+  });
   await page.route("**/club/tariffs/data",async route=>{
     const cmd=route.request().postDataJSON();
     const {actor,action,historyThrough}=cmd;
@@ -168,9 +176,12 @@ export async function inspectStates(page,capture) {
   await tabTo(button("Ранее").first());
 
   // A different confirmed staff view replaces the page. No previous draft or range survives.
+  const options=page.waitForResponse("**/club/staff/history");
   state.actor="admin";
   await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForURL(new URL("/club/staff",page.url()).href);
+  assert.equal((await options).status(),200);
+  await page.evaluate(async()=>{ await document.fonts.ready; });
   await page.getByRole("link",{name:"Тарифы кортов",exact:true}).press("Enter");
   await main.locator("[data-rates-ready]").waitFor();
   await summary.press("Enter");

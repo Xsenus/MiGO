@@ -108,6 +108,7 @@ def check_booking_conflict(folder, clean, codes, day):
 def check_history_pages(folder, clean, codes):
     """Keep the original group and both reprices behind a full page, then restart."""
     earlier = []
+    newest = []
 
     def extend(api_port, key):
         api = Club(api_port, key)
@@ -116,6 +117,7 @@ def check_history_pages(folder, clean, codes):
         plan = post("/tariffs", dict(actor="owner", action="read"), owner)
         require(plan["revision"] == 11 and not plan["policy"]["adminEdit"], "Unexpected initial policy")
         earlier.extend(plan["history"])
+        require([row["revision"] for row in earlier] == list(range(11, 1, -1)), "Missing original decisions")
         policy = plan["policy"]
         for revision in range(11, 23):
             policy = dict(policy, sameDay=not policy["sameDay"])
@@ -125,6 +127,7 @@ def check_history_pages(folder, clean, codes):
         require(result["policy"] == plan["policy"] and result["rules"] == plan["rules"]
                 and [item["revision"] for item in result["history"]] == list(range(23, 11, -1)),
                 "The first page must contain only the twelve new decisions")
+        newest.extend(result["history"])
 
     def reopen(api_port, key):
         api = Club(api_port, key)
@@ -132,12 +135,15 @@ def check_history_pages(folder, clean, codes):
         for role, index in (("owner", 1), ("admin", 3)):
             staff = login(index)
             plan = post("/tariffs", dict(actor=role, action="read"), staff)
-            require(plan["revision"] == 23 and plan["canEdit"] == (role == "owner")
-                    and [row["revision"] for row in plan["history"]] == list(range(23, 11, -1)),
+            require(plan["actor"] == role and plan["revision"] == 23 and plan["canEdit"] == (role == "owner")
+                    and plan["history"] == newest,
                     "Wrong access or starting page on restart")
             reply = post("/tariffs", dict(actor=role, action="history", revision=23, run=plan["run"],
                                           historyThrough=11), staff)
-            require(reply["history"] == earlier, "Original staff, times or grouped terms changed on restart")
+            require(reply == dict(run=plan["run"], actor=role, revision=23, historyThrough=11, history=earlier),
+                    "Wrong page, staff, times or grouped terms on restart")
+            require([row["revision"] for row in plan["history"] + reply["history"]] == list(range(23, 1, -1)),
+                    "Missing or repeated revision across pages")
         web = port()
         with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
             subprocess.run(["node", "tests/club-web/stand/tariff-history.mjs"], cwd=ROOT, env=clean,
