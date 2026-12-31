@@ -852,15 +852,16 @@ class AvailabilityRecoveryTest(TestCase):
             for tenant, site, last in ((1, 1, 7), (1, 2, 12), (2, 1, 3)) for revision in range(1, last+1)
         ]
         rows = [
-            {"tenant_id": uid(1, i//2+1), "venue_id": uid(2, 1), "booking_id": uid(4, i), "snapshot_id": uid(5, i)}
-            for i in range(4)
+            {"tenant_id": uid(1, tenant), "venue_id": uid(2, 1), "booking_id": uid(4, i), "snapshot_id": uid(5, i)}
+            for i, tenant in enumerate((1, 1, 2, 2, 2))
         ]
         self.data["migo_d4_confirm.receipt"] = [
             {**row, "operation": "confirm_booking", "principal_id": uid(3, 6), "command_key": key} for row, key in zip(rows, (
-                "fixture-d5-confirmed", "fixture-d5-pause", "fixture-d5-confirmed", "fixture-d5-hold-companion"
+                "fixture-d5-confirmed", "fixture-d5-pause", "fixture-d5-confirmed", "fixture-d5-hold-companion",
+                "fixture-d5-west"
             ), strict=True)
         ]
-        self.data[d5.PRICE] = [dict(rows[0], principal_id=uid(3, 6))]
+        self.data[d5.PRICE] = [dict(rows[i], principal_id=uid(3, 6)) for i in (0, 4)]
         self.set_document(
             '{"format":1,"tenant":"10000000-0000-0000-0000-000000000001","subject":"30000000-0000-0000-0000-000000000006",'
             '"venue":"20000000-0000-0000-0000-000000000001","plan":"40000000-0000-0000-0000-000000000024",'
@@ -873,13 +874,47 @@ class AvailabilityRecoveryTest(TestCase):
             '"checked":644720475000000000,"expires":644720511000000000,"currency":"XXX","base":1100,'
             '"discount":null,"total":1100,"rates":[{"from":644720547000000000,"to":644720562000000000,"perHour":1200},'
             '{"from":644720562000000000,"to":644720574000000000,"perHour":1800}]}')
+        self.set_document(
+            '{"format":1,"tenant":"10000000-0000-0000-0000-000000000002","subject":"30000000-0000-0000-0000-000000000006",'
+            '"venue":"20000000-0000-0000-0000-000000000001","plan":"40000000-0000-0000-0000-000000000026",'
+            '"tariff":"40000000-0000-0000-0000-000000000025","quote":"41000000-0000-0000-0000-000000000007",'
+            '"service":{"serviceId":"40000000-0000-0000-0000-000000000021","versionId":"40000000-0000-0000-0000-000000000022"},'
+            '"publication":1,"court":{"id":"30000000-0000-0000-0000-000000000001","before":300,"after":600},'
+            '"coach":{"id":"30000000-0000-0000-0000-000000000003","before":120,"after":180},'
+            '"start":644720763000000000,"end":644720790000000000,"zone":"UTC",'
+            '"startOffsetSeconds":0,"endOffsetSeconds":0,"issued":644720691000000000,'
+            '"checked":644720691000000000,"expires":644720727000000000,"currency":"XXX","base":1800,'
+            '"discount":null,"total":1800,"rates":[{"from":644720763000000000,"to":644720790000000000,"perHour":2400}]}',
+            index=1)
         for table in (d4.confirm_effects.AUDIT, d4.confirm_effects.OUTBOX):
             self.data[table] = [{**row, "recorded_at": "2042-01-01T10:00:00+00:00",
                                  "event_kind": "booking.confirmed", "event_version": 1} for row in rows]
 
-    def set_document(self, payload):
-        digest = sha256(("service-price:v1\nfixture-d5-confirmed\n" + payload).encode()).hexdigest().upper()
-        self.data[d5.PRICE][0].update(payload=payload, checksum=digest)
+    def set_document(self, payload, index=0):
+        key = ("fixture-d5-confirmed", "fixture-d5-west")[index]
+        digest = sha256((f"service-price:v1\n{key}\n" + payload).encode()).hexdigest().upper()
+        self.data[d5.PRICE][index].update(payload=payload, checksum=digest)
+
+    def test_west_price_requires_its_own_receipt_not_legacy_or_neighbor(self):
+        self.data[d5.PRICE].reverse()
+        d5.verify_recovery(self.data)
+        for index in (0, 2, 3):
+            data = deepcopy(self.data)
+            for key in d4.confirm_effects.IDENTITY:
+                data[d5.PRICE][0][key] = data["migo_d4_confirm.receipt"][index][key]
+            with self.subTest(wrong_receipt=index), self.assertRaises(RuntimeError):
+                d5.verify_recovery(data)
+
+    def test_west_price_requires_the_original_utc_window_rate_and_distinct_quote(self):
+        payload = self.data[d5.PRICE][1]["payload"]
+        for before, after in (("2400", "1200"), ("UTC", "Europe/Berlin"), ('Seconds":0', 'Seconds":3600'),
+                              ("644720763000000000", "644720763000000010"), ("1800", "1100"),
+                              ("41000000-0000-0000-0000-000000000007", "41000000-0000-0000-0000-000000000006")):
+            altered = payload.replace(before, after)
+            self.assertNotEqual(altered, payload)
+            self.set_document(altered, index=1)
+            with self.subTest(field=before), self.assertRaises(RuntimeError):
+                d5.verify_recovery(self.data)
 
     def test_check_full_source_price_before_comparing_the_copy(self):
         payload = self.data[d5.PRICE][0]["payload"]
