@@ -16,6 +16,8 @@ let revokeOnList = false;
 const booking = "41000000-0000-0000-0000-000000000001";
 const start = "2044-01-15T09:05:00.000000+01:00";
 const requests = [];
+const clockReads = [];
+const fold = "2044-10-30T02:30:00.000000";
 const sites = [
   { key: "bb000000-0000-0000-0000-000000000001", name: "Берлин", zone: "Europe/Berlin", courts: 1 },
   { key: "bb000000-0000-0000-0000-000000000002", name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
@@ -55,6 +57,15 @@ const api = createServer((req, res) => {
     }
     if (req.headers["x-migo-site"] !== sites[requests.length < 12 ? 0 : 1].key)
       return res.writeHead(400).end();
+    const query = JSON.parse(body);
+    if (query[1]?.startsWith(fold)) {
+      clockReads.push(query);
+      return reply({ receipt: {
+        booking: query[1].endsWith("+02:00") ? booking : "41000000-0000-0000-0000-000000000002",
+        start: query[1], end: query[1].replace("02:30:", "02:45:"),
+        court: 1, withCoach: false, zone: "Europe/Berlin", currency: "XXX", minorUnits: "1100",
+      } });
+    }
     requests.push(body);
     if (requests.length === 11) return res.writeHead(503).end();
     // Leave the last request pending until the browser changes the venue.
@@ -64,6 +75,57 @@ const api = createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ receipt }));
   });
 });
+
+async function localTime(page, day) {
+  const time = page.locator("input[name=time]");
+  const first = page.getByRole("radio", { name: "Первое 02:30 (UTC+02:00)" });
+  const second = page.getByRole("radio", { name: "Второе 02:30 (UTC+01:00)" });
+  const submit = button(page, "Найти квитанцию");
+  await day.fill("2044-03-27");
+  await time.fill("02:30");
+  await page.getByText(/местного времени 02:30 нет/).waitFor();
+  assert.equal(await submit.getAttribute("aria-disabled"), "true");
+  await time.press("Enter");
+  await focused(time);
+  assert.equal(await time.inputValue(), "02:30");
+  assert.equal(await page.locator("[name=offset]").count(), 0);
+
+  await day.fill("2044-10-30");
+  await first.waitFor();
+  await second.waitFor();
+  assert.equal(await page.locator("[name=offset]:checked").count(), 0);
+  assert.equal(await submit.getAttribute("aria-disabled"), "true");
+  assert.deepEqual(clockReads, []);
+  assert.deepEqual(requests, []);
+  await time.press("Tab");
+  await focused(first);
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Tab");
+  await focused(submit);
+  await page.keyboard.press("Enter");
+  await focused(page.getByRole("heading", { name: "Квитанция при оформлении" }));
+  await page.getByText("30.10.2044 · 02:30 UTC+02:00").waitFor();
+  await first.press("ArrowDown");
+  await focused(second);
+  assert.equal(await page.locator("dd").count(), 0);
+  await press(page, "Найти квитанцию");
+  await focused(page.getByRole("heading", { name: "Квитанция при оформлении" }));
+  await page.getByText("30.10.2044 · 02:30 UTC+01:00").waitFor();
+  assert.deepEqual(clockReads, ["+02:00", "+01:00"].map(offset => [1, fold + offset]));
+
+  await day.focus();
+  await day.fill("2044-07-15");
+  await page.getByText("Местное время 02:30 · UTC+02:00").waitFor();
+  await focused(day);
+  assert.equal(await page.locator("dd, [name=offset]").count(), 0);
+  await day.fill("2044-10-30");
+  await first.waitFor();
+  assert.equal(await page.locator("[name=offset]:checked").count(), 0);
+  await second.press("Space");
+  await time.fill("02:31");
+  assert.equal(await page.locator("[name=offset]:checked").count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+}
 
 async function keyboard({ home, url }) {
   const browser = await engines[name].launch(name === "chrome" ? { channel: "chrome" } : {});
@@ -94,9 +156,10 @@ async function keyboard({ home, url }) {
     await select.selectOption(sites[0].key);
     assert.equal(await court.inputValue(), "");
     await page.getByLabel("Корт · Берлин").selectOption("1");
+    await localTime(page, day);
     await day.fill("2044-01-15");
     await page.locator("input[name=time]").fill("09:05");
-    await page.locator("select[name=offset]").selectOption("+01:00");
+    await page.getByText("Местное время 09:05 · UTC+01:00").waitFor();
 
     for (let n = 0; n < 10; n++) {
       if (n > 0) {
@@ -128,11 +191,12 @@ async function keyboard({ home, url }) {
     assert.equal(await day.inputValue(), "");
     assert.equal(await number.inputValue(), "");
     assert.equal(await page.locator("input[name=time]").inputValue(), "");
-    assert.equal(await page.locator("select[name=offset]").inputValue(), "+07:00");
+    assert.equal(await page.locator("[name=offset]").count(), 0);
     assert.equal(await page.locator("dd").count(), 0);
     await page.getByLabel("Корт · Новосибирск").selectOption("1");
     await day.fill("2044-01-15");
     await page.locator("input[name=time]").fill("09:05");
+    await page.getByText("Местное время 09:05 · UTC+07:00").waitFor();
     await press(page, "Найти квитанцию");
     await focused(page.locator("h3").filter({ hasText: "однозначно" }));
     assert.equal(requests[12], JSON.stringify([1, start.replace("+01", "+07")]));
@@ -151,7 +215,7 @@ async function keyboard({ home, url }) {
     ]);
     await focused(select);
     assert.equal(await day.inputValue(), "");
-    assert.equal(await page.locator("select[name=offset]").inputValue(), "");
+    assert.equal(await page.locator("[name=offset]").count(), 0);
     assert.equal(await court.inputValue(), "");
     assert.equal(await page.locator("#feedback, dd").count(), 0);
     await page.getByRole("link", { name: "В кабинет" }).press("Enter");
@@ -184,12 +248,13 @@ async function keyboard({ home, url }) {
 await new Promise((ok, fail) => api.once("error", fail).listen(0, "127.0.0.1", ok));
 try {
   await withReceiptStand(api.address().port, key, keyboard);
-  console.log("D5 keyboard passed", name, "staff login, 10 refinements, retry, switch, cancellation and logout");
+  console.log("D5 keyboard passed", name, "gap, both repeated hours, staff login, 10 refinements, retry, switch, cancellation and logout");
 } catch (error) {
   // The programmatic Next host can intercept an uncaught top-level rejection.
   // Keep the failure visible to the caller without logging the page or bindings.
   process.exitCode = 1;
-  console.error("D5 keyboard failed", name, "after", requests.length, "requests",
+  const line = error instanceof Error ? error.stack?.match(/receipt-history\.mjs:(\d+):/)?.[1] : undefined;
+  console.error("D5 keyboard failed", name, "line", line ?? "unknown", "clock reads", clockReads.length, "after", requests.length, "requests",
     error instanceof Error ? error.name : "unknown");
 } finally {
   api.closeAllConnections();

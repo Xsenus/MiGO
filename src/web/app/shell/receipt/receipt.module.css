@@ -37,7 +37,24 @@
 .panel .submit { background: var(--strong); color: var(--surface); border-color: var(--strong); }
 .submit:hover { background: var(--ring); }
 .grid, .panel .facts { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
-.number { grid-column: 1 / -1; }
+.number, .fullRow, .clock { grid-column: 1 / -1; }
+.clock p { margin: 0; }
+.clock .problem { color: #8a301f; font-weight: 600; }
+.panel .choices { display: grid; gap: .5rem; margin-block-start: .75rem; }
+.choices label {
+  grid-template-columns: 1.125rem minmax(0, 1fr);
+  align-items: center;
+  min-height: 44px;
+  padding: .5rem .75rem;
+  gap: .625rem;
+  border: 1px solid var(--frame);
+  border-radius: .5rem;
+  cursor: pointer;
+}
+.choices input { min-height: 0; width: 1.125rem; height: 1.125rem; margin: 0; padding: 0; accent-color: var(--strong); }
+.choices label:has(:checked) { border-color: var(--strong); background: #f3f5ef; }
+.choices label:has(:focus-visible) { outline: 3px solid var(--ring); outline-offset: 3px; }
+.panel .submit[aria-disabled="true"] { color: var(--muted); background: #f3f5ef; border-color: var(--frame); cursor: default; }
 .facts dd { font-weight: 600; }
 .response { margin-block-start: 1.5rem; scroll-margin-block: 1.5rem; }
 .response h3 { margin: 0 0 1rem; font-size: 1.125rem; line-height: 1.35; }

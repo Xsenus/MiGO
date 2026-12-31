@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
-import { offsets, searchReceipt, validLookup, type Receipt, type Site } from "../../../lib/receipt-history";
+import { exactStart, localStart, searchReceipt, validLookup, type Receipt, type Site } from "../../../lib/receipt-history";
 import styles from "./receipt.module.css";
 
 type Result = Exclude<Awaited<ReturnType<typeof searchReceipt>>, { state: "closed" }> |
@@ -28,23 +28,56 @@ function Summary({ receipt: r, venue }: { receipt: Receipt; venue: string }) {
   );
 }
 
-function stamp(date: string, time: string, offset: string) {
-  const [clock, micros = ""] = time.trim().split(".", 2);
-  if (!/^\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?$/.test(time.trim())) return "";
-  return date + "T" + clock + (clock.length === 5 ? ":00" : "") + "." + micros.padEnd(6, "0") + offset;
+type Draft = { day: string; time: string; choice: string };
+
+function useVenueTime(zone: Site["zone"]) {
+  const [draft, setDraft] = useState<Draft>({ day: "", time: "", choice: "" });
+  const start = localStart(draft.day, draft.time, zone);
+  const stamp = exactStart(start, draft.choice);
+  const blocked = start.state !== "incomplete" && !stamp;
+  return { draft, setDraft, start, stamp, blocked };
 }
 
-function LocalOffset({ site, required }: { site: Site; required: boolean }) {
-  const values = offsets[site.zone];
-  return (
-    <label>Смещение от UTC<select name="offset" defaultValue={values.length === 1 ? values[0] : ""} required={required}>
-      {values.length > 1 && <option value="" disabled>Выберите</option>}
-      {values.map(value => <option key={value}>{value}</option>)}
-    </select></label>
-  );
+function VenueTime({ clock, day, time, required, invalid }: {
+  clock: ReturnType<typeof useVenueTime>; day: Ref<HTMLInputElement>; time: Ref<HTMLInputElement>;
+  required: boolean; invalid: boolean;
+}) {
+  const { draft, setDraft, start } = clock;
+  const display = draft.time.trim();
+  const problem = start.state === "gap" || start.state === "unavailable";
+  const note = {
+    gap: "В эту дату местного времени " + display + " нет. Выберите другое время.",
+    unavailable: "Не удалось определить местное время. Найдите квитанцию по номеру.",
+    incomplete: "Укажите время по часам площадки, например 09:05.",
+    single: start.state === "single" ? "Местное время " + display + " · UTC" + start.offset : "",
+    fold: display + " встречается дважды. Выберите подходящее время.",
+  }[start.state];
+
+  return <>
+    <label>Дата<input ref={day} name="date" type="date" required={required} value={draft.day}
+      onChange={event => setDraft({ ...draft, day: event.target.value, choice: "" })} /></label>
+    <label>Местное время начала<input ref={time} name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15}
+      spellCheck={false} required={required} value={draft.time}
+      onChange={event => setDraft({ ...draft, time: event.target.value, choice: "" })}
+      aria-invalid={invalid || problem} aria-describedby={invalid ? "feedback" : "clock-note"} /></label>
+    <div className={styles.clock}>
+      <p id="clock-note" aria-live="polite" aria-atomic="true" className={problem ? styles.problem : undefined}>{note}</p>
+      {start.state === "fold" && <fieldset className={styles.choices} aria-describedby="clock-note">
+        <legend className={styles.legend}>Какое время начала указано в брони?</legend>
+        {[start.first, start.second].map((offset, index) => (
+          <label key={offset}>
+            <input type="radio" name="offset" value={offset} checked={draft.choice === offset} required={required}
+              onChange={() => setDraft({ ...draft, choice: offset })} />
+            <span>{index === 0 ? "Первое" : "Второе"} {display} (UTC{offset})</span>
+          </label>
+        ))}
+      </fieldset>}
+    </div>
+  </>;
 }
 
 export function ReceiptSearch({ view, site, onClose }: { view: string; site: Site; onClose: () => void }) {
+  const clock = useVenueTime(site.zone);
   const [byTime, setByTime] = useState(true);
   const [result, setResult] = useState<Result>({ state: "idle" });
   const active = useRef<AbortController | null>(null);
@@ -103,7 +136,11 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
     if (active.current) return;
     const data = new FormData(event.currentTarget);
     const field = (name: string) => String(data.get(name) ?? "");
-    const lookup = byTime ? [Number(field("court")), stamp(field("date"), field("time"), field("offset"))]
+    if (byTime && clock.blocked) {
+      time.current?.focus();
+      return;
+    }
+    const lookup = byTime ? [Number(field("court")), clock.stamp]
       : [field("booking").trim().toLowerCase()];
     if (!validLookup(lookup, site)) {
       setResult({ state: "invalid" });
@@ -140,18 +177,14 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
         </div>
         <div className={styles.fields} hidden={!byTime}>
           <div className={styles.grid}>
-            <label>Корт · {site.name}
+            <label className={styles.fullRow}>Корт · {site.name}
               <select ref={court} name="court" required={byTime} defaultValue="">
                 <option value="" disabled>Выберите корт</option>
                 {courts.map(number => <option value={number} key={number}>Корт {number}</option>)}
               </select>
             </label>
-            <label>Дата<input ref={day} name="date" type="date" required={byTime} /></label>
-            <label>Местное время начала<input ref={time} name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15}
-              aria-describedby={result.state === "invalid" && byTime ? "feedback" : undefined} required={byTime} /></label>
-            <LocalOffset site={site} required={byTime} />
+            <VenueTime clock={clock} day={day} time={time} required={byTime} invalid={byTime && result.state === "invalid"} />
           </div>
-          {site.zone === "Europe/Berlin" && <p>Выберите смещение на дату занятия. Зимой в Берлине обычно +01:00, летом +02:00.</p>}
         </div>
         <div className={styles.fields} hidden={byTime}>
           <label>Номер брони<input ref={booking} name="booking" spellCheck={false} autoCapitalize="none"
@@ -159,7 +192,9 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
           <p id="hint">Скопируйте номер из календаря целиком, вместе с дефисами.</p>
         </div>
         {!busy && result.state !== "error" &&
-          <button className={"shell-action " + styles.submit} type="submit">Найти квитанцию</button>}
+          <button className={"shell-action " + styles.submit} type="submit" aria-disabled={byTime && clock.blocked}>
+            Найти квитанцию
+          </button>}
       </fieldset>
       <SearchFeedback result={result} venue={site.name} byTime={byTime} feedback={feedback} retry={retry}
         cancel={cancel} refine={() => switchMode(false)} />
