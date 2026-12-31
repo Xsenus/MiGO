@@ -1,0 +1,169 @@
+import { useRef, useState } from "react";
+import { price } from "../club-schedule";
+import c from "../club.module.css";
+import s from "./tariffs.module.css";
+import { amount, Amounts, courtName, earliest, hour, RateSummary, weekdays, when,
+  type Band, type Plan, type Write } from "./rate-fields";
+
+type Interval = { id: number; start: number; end: number; evening: boolean };
+type Review = { revision: number; today: string; bands: Band[] };
+
+function availableInterval(rows: Interval[]) {
+  // Suggest a continuous free range. Never adjust an amount the user already typed.
+  const taken = (h: number) => rows.some(row=>row.start<=h && h<row.end);
+  let start=9;
+  while (start<21 && taken(start)) start++;
+  if (start===21) return;
+  let end=start+1;
+  while (end<21 && !taken(end)) end++;
+  return {start,end,evening:start>=17};
+}
+
+function Preview({ review, plan }: { review: Review; plan: Plan }) {
+  const b = review.bands[0];
+  const changed = review.revision!==plan.revision || review.today!==plan.today;
+  const current = changed ? plan.rules.filter(({band:r})=>
+    (!b.court || !r.court || r.court===b.court) && r.from<=b.through && r.through>=b.from) : [];
+  return <>
+    <h3 id="rate-preview" tabIndex={-1}>{changed ? "Сравните тарифы" : "Проверьте интервалы"}</h3>
+    {changed && <div className={s.comparison}>
+      <strong>Сейчас · версия {plan.revision}</strong>
+      <p>Можно назначить тариф с {when(earliest(plan))}.</p>
+      {current.length ? current.map(r=><RateSummary key={r.id} band={r.band}/>) :
+        <p>Для выбранных дат и корта действуют базовые цены.</p>}
+      <strong>Ваш черновик · версия {review.revision}</strong>
+    </div>}
+    <p>{courtName(b.court)} · {when(b.from)}{b.from!==b.through && " — "+when(b.through)}
+      <br/>{b.days.length===7 ? "Каждый день" : b.days.map(n=>weekdays[n-1]).join(", ")}</p>
+    <ol className={s.preview}>{review.bands.map((row,i)=><li key={row.start}>
+      <strong>{i+1}. {hour(row.start)}–{hour(row.end)}</strong>
+      <p>Корт <span>{price(row.price)}/ч</span></p>
+      <p>Тренер <span>+{price(row.coach)}</span></p>
+    </li>)}</ol>
+    <p>{changed ? "Вернитесь к правке и проверьте интервалы заново." :
+      "Все интервалы сохранятся вместе в одной версии."} Существующие брони сохранят свою цену.</p>
+  </>;
+}
+
+export function AddRate({ plan, busy, save, warn }: {
+  plan: Plan; busy: boolean; save: (write: Write) => void; warn: (text: string) => void;
+}) {
+  const first = earliest(plan);
+  const [draft,setDraft] = useState<{from:string; through:string; defaults:Plan["defaults"]}>();
+  const {from,through,defaults} = draft ?? {from:first,through:first,defaults:plan.defaults};
+  const expired = !!from && from<first;
+  const firstDate = useRef<HTMLInputElement>(null);
+  const uid = useRef(1);
+  const form = useRef<HTMLFormElement>(null);
+  const [rows,setRows] = useState<Interval[]>([{id:0,start:9,end:17,evening:false}]);
+  const [review,setReview] = useState<Review>();
+  const [error,setError] = useState<{ row:number; text:string }>();
+  const changed = review && (review.revision!==plan.revision || review.today!==plan.today);
+  const next = availableInterval(rows);
+  const multiple = rows.length>1;
+  function focus(selector: string) {
+    requestAnimationFrame(()=>form.current?.querySelector<HTMLElement>(selector)?.focus());
+  }
+  function keepDraft() {
+    setDraft(current=>current ?? {from,through,defaults});
+    setError(undefined);
+  }
+  function back() {
+    if (busy) return;
+    setReview(undefined);
+    focus(expired ? "[name=from]" : changed ? "[name=start]" : "button[type=submit]");
+  }
+  return <form ref={form} className={s.editor} onChange={keepDraft}
+    onKeyDown={event=>{ if (event.key==="Escape" && review) back(); }}
+    onSubmit={event => {
+      event.preventDefault();
+      if (busy || review) return;
+      if (expired) return firstDate.current?.focus();
+      const values = new FormData(event.currentTarget);
+      const days = values.getAll("day").map(Number);
+      if (!days.length) return warn("Выберите хотя бы один день недели.");
+      const bands = rows.map(({start,end},i)=>({from,through,days,start,end,court:Number(values.get("court")),
+        price:amount(values,"amount",i),coach:amount(values,"coach",i)}));
+      if (!multiple) return save({action:"add",band:bands[0]});
+      for (const [i,row] of bands.entries()) {
+        const j = bands.findIndex(other=>other.start<row.end && row.start<other.end);
+        if (j<i) {
+          setError({row:i,text:"Интервал "+(i+1)+" ("+hour(row.start)+"–"+hour(row.end)+
+            ") пересекается с интервалом "+(j+1)+" ("+hour(bands[j].start)+"–"+hour(bands[j].end)+"). Измените время."});
+          focus("#rate-overlap");
+          return;
+        }
+      }
+      setReview({bands,revision:plan.revision,today:plan.today});
+      focus("#rate-preview");
+    }}>
+    <h2>Новый тариф</h2>
+    <div hidden={!!review}>
+      {expired ? <p id="rate-start-warning" className={c.warning}>
+        Дата начала в черновике больше недоступна. Выберите {when(first)} или более позднюю дату.
+      </p> : <p>{plan.policy.sameDay ? "Можно начать сегодня со свободных часов." : "Первый доступный день — завтра."}</p>}
+      <fieldset disabled={busy || !!review} className={s.inputs}>
+        <legend className={s.sr}>Условия тарифа</legend>
+        <label className={s.wide}>Корт
+          <select name="court">{[0,1,2,3].map(n => <option value={n} key={n}>{courtName(n)}</option>)}</select>
+        </label>
+        <label>С какой даты<input ref={firstDate} type="date" name="from" min={first} max={plan.last} required value={from}
+          aria-invalid={expired || undefined} aria-describedby={expired ? "rate-start-warning" : undefined}
+          onChange={event => {
+            const value = event.target.value;
+            setDraft({from:value,through:value>through || through===from ? value : through,defaults});
+          }}/></label>
+        <label>По какую включительно<input type="date" name="through" min={from || first} max={plan.last} required
+          value={through} onChange={event => setDraft({from,through:event.target.value,defaults})}/></label>
+        <fieldset className={s.days}>
+          <legend>Дни недели</legend>
+          <div>{weekdays.map((day,i) => <label key={day}>
+            <input type="checkbox" name="day" value={i+1} defaultChecked/><span><i aria-hidden="true">✓</i>{day}</span>
+          </label>)}</div>
+        </fieldset>
+        {rows.map(({id,start,end,evening},i)=><fieldset key={id} className={s.interval}>
+          <legend className={multiple ? undefined : s.sr}>Интервал {i+1}</legend>
+          {error?.row===i && <div className={s.wide}>
+            <p id="rate-overlap" role="alert" tabIndex={-1} className={c.warning}>{error.text}</p>
+            <button type="button" onClick={()=>focus("#start-"+id)}>К интервалу {i+1}</button>
+          </div>}
+          <label>Начало<select id={"start-"+id} name="start" value={start}
+            aria-invalid={error?.row===i || undefined} aria-describedby={error?.row===i ? "rate-overlap" : undefined}
+            onChange={event=>{
+              const value = Number(event.target.value);
+              setRows(rows.map(r=>r.id===id ? {...r,start:value,end:Math.max(value+1,r.end)} : r));
+            }}>{Array.from({ length:12 },(_,n)=><option key={n} value={9+n}>{hour(9+n)}</option>)}</select></label>
+          <label>Окончание<select name="end" value={end} onChange={event=>{
+            const value = Number(event.target.value);
+            setRows(rows.map(r=>r.id===id ? {...r,end:value} : r));
+          }}>{Array.from({ length:21-start },(_,n)=><option key={n} value={start+1+n}>{hour(start+1+n)}</option>)}</select></label>
+          <Amounts key={defaults.day+"-"+defaults.evening+"-"+defaults.coach}
+            court={evening ? defaults.evening : defaults.day} coach={defaults.coach}/>
+          {multiple && <button className={s.wide} type="button" onClick={()=>{
+            keepDraft();
+            const remaining = rows.filter(r=>r.id!==id);
+            setRows(remaining);
+            focus("#start-"+(remaining[i] ?? remaining[i-1]).id);
+          }}>Убрать интервал {i+1}</button>}
+        </fieldset>)}
+        {next && <button className={s.wide} type="button" onClick={()=>{
+          keepDraft();
+          const id=uid.current++;
+          setRows([...rows,{...next,id}]);
+          focus("#start-"+id);
+        }}>Добавить интервал</button>}
+      </fieldset>
+      <button className={c.primary} aria-disabled={busy} type={expired ? "button" : "submit"} disabled={!!review}
+        onClick={expired && !busy ? ()=>firstDate.current?.focus() : undefined}>
+        {multiple ? "Проверить тарифы" : "Добавить тариф"}
+      </button>
+      <p>Уже созданные брони сохранят свою цену.</p>
+    </div>
+    {review && <div className={s.review}>
+      <Preview review={review} plan={plan}/>
+      <button type="button" disabled={busy} onClick={back}>Вернуться к правке</button>
+      {!changed && <button type="button" className={c.primary} disabled={busy}
+        onClick={()=>save({action:"add",bands:review.bands})}>Сохранить тарифы</button>}
+    </div>}
+  </form>;
+}

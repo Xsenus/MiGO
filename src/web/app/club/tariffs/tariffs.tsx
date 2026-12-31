@@ -9,124 +9,23 @@ import { price } from "../club-schedule";
 import c from "../club.module.css";
 import s from "./tariffs.module.css";
 
-type Actor = "owner" | "admin";
-type Band = {
-  from: string; through: string; days: number[]; start: number; end: number;
-  court: number; price: number; coach: number;
-};
-type Policy = { adminEdit: boolean; sameDay: boolean };
-type Write = { action: "add"; band: Band } | { action: "reprice"; band: Band; id: string }
-  | { action: "stop"; id: string } | { action: "policy"; policy: Policy };
-type Plan = {
-  run: string; actor: Actor; revision: number; canEdit: boolean; today: string; last: string;
-  policy: Policy; defaults: { day: number; evening: number; coach: number };
-  rules: { id: string; band: Band }[];
-  history: (Policy & { author: string; revision: number; actor: Actor; action: Write["action"]; at: string; band: Band | null; previous: Band | null; id: string | null })[];
-};
+import { AddRate } from "./add-rate";
+import { amount, Amounts, courtName, earliest, hour, RateSummary, weekdays, when,
+  type Actor, type Band, type Plan, type Write } from "./rate-fields";
+
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
-type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean };
+type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean; compare?: boolean };
 type Panel = { kind:"stop"; id:string } |
   { kind:"edit"; id:string; initial:Band; since:string; review:boolean };
 
-const weekdays = ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
 const issues: Record<string,string> = {
   stale: "Список изменился. Обновите тарифы и проверьте условия перед сохранением.",
   reset: "Клуб перезапущен. Загрузите текущие тарифы.",
   overlap: "В это время уже действует другой тариф. Измените корт, дни или часы.",
   invalid: "Проверьте даты, дни недели и цены. В период должен попадать выбранный день. При смене цены укажите новую сумму.",
-  limit: "Уже назначено 32 тарифа. Завершите ненужный тариф перед добавлением.",
+  limit: "Можно назначить до 32 тарифов. Уберите лишние интервалы или завершите ненужный тариф.",
   denied: "Доступ изменился. Обновите тарифы, чтобы проверить свои права.",
 };
-const shortDate = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const when = (date: string) => shortDate.format(new Date(date));
-const hour = (value: number) => String(value).padStart(2,"0") + ":00";
-const courtName = (court: number) => court ? "Корт " + court : "Все корты";
-function earliest(plan: Plan) {
-  const d = new Date(plan.today);
-  if (!plan.policy.sameDay) d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString().slice(0,10);
-}
-
-function amount(values: FormData, name: string) {
-  return Math.round(Number(String(values.get(name)).replace(",", ".")) * 100);
-}
-
-function Amounts({ court, coach }: { court: number; coach: number }) {
-  return <>
-    <label>Корт, ₽/час<input name="amount" inputMode="decimal" autoComplete="off" required
-      pattern="[0-9]{1,7}([.,][0-9]{1,2})?" title="Рубли и до двух знаков копеек" defaultValue={court/100}/></label>
-    <label>Доплата за тренера, ₽<input name="coach" inputMode="decimal" autoComplete="off" required
-      pattern="[0-9]{1,7}([.,][0-9]{1,2})?" title="Рубли и до двух знаков копеек" defaultValue={coach/100}/></label>
-  </>;
-}
-
-function AddRate({ plan, busy, save, warn }: {
-  plan: Plan; busy: boolean; save: (write: Write) => void; warn: (text: string) => void;
-}) {
-  const first = earliest(plan);
-  const [draft,setDraft] = useState<{from:string; through:string; defaults:Plan["defaults"]}>();
-  const {from,through,defaults} = draft ?? {from:first,through:first,defaults:plan.defaults};
-  const expired = !!from && from<first;
-  const firstDate = useRef<HTMLInputElement>(null);
-  const [start,setStart] = useState(9);
-  const [end,setEnd] = useState(17);
-  // Follow the club clock until the first input, including a court or weekday selection.
-  // From then on a refresh must not silently move the rate or replace either amount.
-  return <form className={s.editor} onChange={()=>setDraft(current=>current ?? {from,through,defaults})}
-    onSubmit={event => {
-      event.preventDefault();
-      if (busy) return;
-      if (expired) return firstDate.current?.focus();
-      const values = new FormData(event.currentTarget);
-      const days = values.getAll("day").map(Number);
-      if (!days.length) return warn("Выберите хотя бы один день недели.");
-      save({ action:"add", band:{ from, through, start, end, days, court:Number(values.get("court")),
-        price:amount(values,"amount"), coach:amount(values,"coach") } });
-    }}>
-    <h2>Новый тариф</h2>
-    {expired ? <p id="rate-start-warning" className={c.warning}>
-      Дата начала в черновике больше недоступна. Выберите {when(first)} или более позднюю дату.
-    </p> : <p>{plan.policy.sameDay ? "Можно начать сегодня со свободных часов." : "Первый доступный день — завтра."}</p>}
-    <fieldset disabled={busy} className={s.inputs}>
-      <legend className={s.sr}>Условия тарифа</legend>
-      <label className={s.wide}>Корт
-        <select name="court">{[0,1,2,3].map(n => <option value={n} key={n}>{courtName(n)}</option>)}</select>
-      </label>
-      <label>С какой даты<input ref={firstDate} type="date" name="from" min={first} max={plan.last} required value={from}
-        aria-invalid={expired || undefined} aria-describedby={expired ? "rate-start-warning" : undefined}
-        onChange={event => {
-          const value = event.target.value;
-          setDraft({from:value,through:value>through || through===from ? value : through,defaults});
-        }}/></label>
-      <label>По какую включительно<input type="date" name="through" min={from || first} max={plan.last} required
-        value={through} onChange={event => setDraft({from,through:event.target.value,defaults})}/></label>
-      <fieldset className={s.days}>
-        <legend>Дни недели</legend>
-        <div>{weekdays.map((day,i) => <label key={day}>
-          <input type="checkbox" name="day" value={i+1} defaultChecked/><span><i aria-hidden="true">✓</i>{day}</span>
-        </label>)}</div>
-      </fieldset>
-      <label>Начало<select name="start" value={start} onChange={event => {
-        const value = Number(event.target.value);
-        setStart(value);
-        if (value >= end) setEnd(value+1);
-      }}>{Array.from({ length:12 },(_,i) => <option key={i} value={9+i}>{hour(9+i)}</option>)}</select></label>
-      <label>Окончание<select name="end" value={end} onChange={event => setEnd(Number(event.target.value))}>
-        {Array.from({ length:21-start },(_,i) => <option key={i} value={start+1+i}>{hour(start+1+i)}</option>)}
-      </select></label>
-      <Amounts key={defaults.day+"-"+defaults.coach} court={defaults.day} coach={defaults.coach}/>
-    </fieldset>
-    <button className={c.primary} aria-disabled={busy} type={expired ? "button" : "submit"}
-      onClick={expired && !busy ? ()=>firstDate.current?.focus() : undefined}>Добавить тариф</button>
-    <p>Уже созданные брони сохранят свою цену.</p>
-  </form>;
-}
-
-function RateSummary({ band: b }: { band: Band }) {
-  return <p>{courtName(b.court)} · {hour(b.start)}–{hour(b.end)} · {price(b.price)}/ч · тренер +{price(b.coach)}
-    <br/>{when(b.from)}{b.from!==b.through && " — "+when(b.through)} · {" "}
-    {b.days.length===7 ? "Каждый день" : b.days.map(n=>weekdays[n-1]).join(", ")}</p>;
-}
 
 function sameBand(a: Band, b: Band) {
   return a.court===b.court && a.from===b.from && a.through===b.through &&
@@ -156,9 +55,11 @@ function afterRefresh(previous: Plan | undefined, next: Plan, panel?: Panel): {p
   return {panel,note:normal};
 }
 
-function afterSave(previous: Plan | undefined, next: Plan, panel: Panel | undefined, action: Write["action"], saved: number) {
-  const text = { policy:"Настройки сохранены",add:"Тариф добавлен",reprice:"Цена изменена",stop:"Тариф завершён" }[action]
-    + " · версия " + saved;
+function afterSave(previous: Plan | undefined, next: Plan, panel: Panel | undefined, request: Write, saved: number) {
+  const { action } = request;
+  const text = { policy:"Настройки сохранены",add:"bands" in request ? "Тарифы добавлены" : "Тариф добавлен",
+    reprice:"Цена изменена",stop:"Тариф завершён" }[action] + " · версия " + saved +
+    (saved<next.revision ? ". Сейчас действует версия "+next.revision+"." : "");
   // Only the form that submitted its draft can consume it.
   if (panel?.kind==="edit" && (action==="add" || action==="policy")) {
     const fresh = afterRefresh(previous,next,panel);
@@ -247,7 +148,7 @@ function Feedback({busy,loaded,note,repeat}:{
       К черновику
     </button>}
     {(note.retry || note.refresh) && <button type="button" onClick={()=>repeat(note.retry)}>
-      {note.retry ? "Повторить" : "Обновить тарифы"}
+      {note.retry ? "Повторить" : note.compare ? "Сравнить с текущей версией" : "Обновить тарифы"}
     </button>}
   </div>;
 }
@@ -287,6 +188,11 @@ export default function Tariffs() {
       if (!res.ok) {
         const error = value?.error;
         if (!Object.hasOwn(issues,error)) throw new Error("unavailable");
+        if ("bands" in request && error==="stale") {
+          notify({ text:"Тарифы изменились. Ваши интервалы не сохранены. Черновик остался в форме.",
+            error:true, refresh:true, compare:true });
+          return;
+        }
         if (error==="denied" || error==="reset") {
           setPlan(undefined);
           setPanel(undefined);
@@ -301,10 +207,11 @@ export default function Tariffs() {
         const fresh = afterRefresh(plan,value,panel);
         setPanel(fresh.panel);
         setNote(fresh.note);
+        if (note?.compare) requestAnimationFrame(()=>document.getElementById("rate-preview")?.focus());
       }
       setPlan(value);
       if (request.action!=="read") {
-        const fresh = afterSave(plan,value,panel,request.action,value.saved);
+        const fresh = afterSave(plan,value,panel,request,value.saved);
         setPanel(fresh.panel);
         if (request.action==="add") setAdded(n=>n+1);
         notify(fresh.note);
@@ -395,11 +302,13 @@ export default function Tariffs() {
             {plan.history.length ? <ol>{plan.history.map(item=><li key={item.revision}>
               <b>№ {item.revision} · {item.author && item.author+" · "}{item.actor==="owner" ? "Владелец" : "Администратор"}</b>
               <time dateTime={item.at}>{when(item.at.slice(0,10))} · {item.at.slice(11,16)}</time>
-              <p>{item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
+              <p>{item.added ? "Добавлено интервалов · "+item.added.length :
+                item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
                 (item.adminEdit ? "Владелец и администратор" : "Только владелец") +
                 (item.sameDay ? " · с сегодняшнего дня" : " · со следующего дня")}</p>
               {item.previous && <p>Было {price(item.previous.price)}/ч · тренер +{price(item.previous.coach)}</p>}
-              {item.band && <RateSummary band={item.band}/>}
+              {item.added ? item.added.map(r=><RateSummary key={r.id} band={r.band}/>) :
+                item.band && <RateSummary band={item.band}/>}
             </li>)}</ol> : <p>Изменений пока нет.</p>}
           </details>
         </div>
