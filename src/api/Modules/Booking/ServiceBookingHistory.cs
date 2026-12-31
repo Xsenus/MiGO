@@ -6,6 +6,8 @@ namespace MiGO.Api.Modules.Booking;
 // Neither query accepts a subject, operation key, price or schedule version.
 internal readonly record struct ServiceHistoryQuery(Guid Venue, Guid? Booking, Guid? Court, DateTimeOffset? Start)
 {
+    internal HistoryVenue? Site { get; init; }
+
     internal bool Valid => Venue != Guid.Empty && (Booking is Guid id
         ? id != Guid.Empty && Court is null && Start is null
         : Court is Guid court && court != Guid.Empty && Start is { } time && time.UtcTicks > 0 &&

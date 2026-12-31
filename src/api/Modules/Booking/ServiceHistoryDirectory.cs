@@ -1,0 +1,73 @@
+using System.Text.Json;
+using MiGO.Api.Modules.Access;
+
+namespace MiGO.Api.Modules.Booking;
+
+// Labels and court order belong to the server's site configuration. Both the directory and
+// each receipt read must check them against the live D2 assignment and the D5 catalogue.
+internal sealed record HistoryVenue(Guid Tenant, Guid Venue, string Name, string Zone, Guid[] Courts)
+{
+    internal BookingSelection Assignment(StandAccountScope account) =>
+        new(new(Tenant, RoleScopeKind.Venue, Venue), account.AccountId);
+
+    internal bool Valid => Tenant != Guid.Empty && Venue != Guid.Empty &&
+        !string.IsNullOrWhiteSpace(Name) && Name.Length <= 80 && !Name.Any(char.IsControl) &&
+        !string.IsNullOrWhiteSpace(Zone) && Zone.Length <= 80 &&
+        Courts is { Length: > 0 and <= 64 } && !Courts.Contains(Guid.Empty) && Courts.Distinct().Count() == Courts.Length;
+}
+
+internal interface IServiceHistoryAccess : IServiceBookingHistory
+{
+    ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext actor, HistoryVenue[] candidates, CancellationToken ct);
+}
+
+internal sealed class ServiceHistoryDirectory
+{
+    internal sealed record Site(Guid Key, string Name, string Zone, int Courts);
+    private readonly IServiceHistoryAccess history;
+    private readonly Dictionary<Guid, HistoryVenue[]> venues;
+
+    internal ServiceHistoryDirectory(IServiceHistoryAccess history, IEnumerable<HistoryVenue> configured)
+    {
+        this.history = history;
+        venues = configured.GroupBy(v => v.Tenant).ToDictionary(g => g.Key, g =>
+        {
+            var sites = g.ToArray();
+            if (sites.Length > 32 || sites.Any(v => !v.Valid) ||
+                sites.DistinctBy(v => v.Venue).Count() != sites.Length ||
+                sites.DistinctBy(v => v.Name.Trim(), StringComparer.OrdinalIgnoreCase).Count() != sites.Length ||
+                sites.SelectMany(v => v.Courts).Distinct().Count() != sites.Sum(v => v.Courts.Length))
+                throw new ArgumentException("Expected unambiguous venue and court assignments.", nameof(configured));
+            return sites.Select(v => v with { Courts = [.. v.Courts] }).ToArray();
+        });
+    }
+
+    private static Guid Key(VerifiedVenueCalendarContext actor, HistoryVenue venue) =>
+        CalendarPartition.For(venue.Assignment(actor.Session.Scope));
+
+    // Empty = no eligible sites. A failed or inconsistent directory cannot be displayed as complete.
+    internal async ValueTask<Site[]?> ListAsync(VerifiedVenueCalendarContext actor, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!PostgresVenueAuthority.ValidContext(actor) ||
+            !venues.TryGetValue(actor.Session.Scope.TenantId, out var sites)) return [];
+        var ids = await history.AllowedAsync(actor, sites, ct);
+        ct.ThrowIfCancellationRequested();
+        if (ids is null || ids.Distinct().Count() != ids.Length) return null;
+        var result = sites.Where(site => ids.Contains(site.Venue))
+            .Select(site => new Site(Key(actor, site), site.Name, site.Zone, site.Courts.Length)).ToArray();
+        return result.Length == ids.Length ? result : null;
+    }
+
+    internal ValueTask<ServiceHistoryRead.Reply?> FindAsync(VerifiedVenueCalendarContext actor,
+        Guid key, JsonElement body, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!PostgresVenueAuthority.ValidContext(actor) || key == Guid.Empty ||
+            !venues.TryGetValue(actor.Session.Scope.TenantId, out var sites) ||
+            sites.SingleOrDefault(v => Key(actor, v) == key) is not { } site)
+            return ValueTask.FromResult<ServiceHistoryRead.Reply?>(new(null));
+        // A public key selects a candidate only. No cached authorization from the list.
+        return new ServiceHistoryRead(history, site).FindAsync(actor, body, ct);
+    }
+}

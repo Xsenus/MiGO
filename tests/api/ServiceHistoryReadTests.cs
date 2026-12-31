@@ -11,14 +11,21 @@ public sealed class ServiceHistoryReadTests
     private const string Zone = "Europe/Berlin";
     private static readonly VerifiedVenueCalendarContext Actor = new("fixture-a",
         new(Guid.NewGuid(), new(Guid.NewGuid(), Guid.NewGuid())));
+    private static readonly HistoryVenue Site = new(Actor.Session.Scope.TenantId, Venue, "Берлин", Zone, [Court]);
     private static readonly DateTimeOffset Start = new DateTimeOffset(2044, 1, 15, 9, 5, 0,
         TimeSpan.FromHours(1)).AddTicks(10);
     private static readonly ServiceHistoryEntry Entry = new(Venue, Number, Court, Guid.NewGuid(), Start,
         Start.AddMinutes(45), Zone, "XXX", long.MaxValue);
 
-    private sealed class Reader(ServiceHistoryEntry? entry) : IServiceBookingHistory
+    private sealed class Reader(ServiceHistoryEntry? entry) : IServiceHistoryAccess
     {
         internal readonly List<ServiceHistoryQuery> Calls = [];
+        internal Guid[]? Allowed = [Venue];
+        public ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext actor, HistoryVenue[] candidates, CancellationToken ct)
+        {
+            Assert.All(candidates, v => Assert.Equal(actor.Session.Scope.TenantId, v.Tenant));
+            return ValueTask.FromResult(Allowed);
+        }
         public ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext actor, ServiceHistoryQuery query,
             CancellationToken ct)
         {
@@ -35,20 +42,20 @@ public sealed class ServiceHistoryReadTests
     public async Task MapsOnlyTheOriginalReceiptAndPreservesPrecision()
     {
         var reader = new Reader(Entry);
-        var read = new ServiceHistoryRead(reader, Venue, [Court], Zone);
+        var read = new ServiceHistoryRead(reader, Site);
         var result = await read.FindAsync(Actor, ByTime, default);
         Assert.Equal(new ServiceHistoryRead.Summary(Number, 1, true, "2044-01-15T09:05:00.000001+01:00",
             "2044-01-15T09:50:00.000001+01:00", Zone, "XXX", "9223372036854775807"), result?.Receipt);
         Assert.Equal(result, await read.FindAsync(Actor, ByNumber, default));
-        Assert.Equal(new ServiceHistoryQuery(Venue, null, Court, Start), reader.Calls[0]);
-        Assert.Equal(new ServiceHistoryQuery(Venue, Number, null, null), reader.Calls[1]);
+        Assert.Equal(new ServiceHistoryQuery(Venue, null, Court, Start) { Site = Site }, reader.Calls[0]);
+        Assert.Equal(new ServiceHistoryQuery(Venue, Number, null, null) { Site = Site }, reader.Calls[1]);
     }
 
     [Fact]
     public async Task NoImplicitIdentityOrTimeNormalization()
     {
         var reader = new Reader(Entry);
-        var read = new ServiceHistoryRead(reader, Venue, [Court], Zone);
+        var read = new ServiceHistoryRead(reader, Site);
         object[] cases = [new { venue = Venue, booking = Number }, new[] { Guid.Empty }, new[] { Number, Venue },
             new object[] { 1, "2044-01-15T09:05:00.000001Z" }, new object[] { 1, "2044-01-15T09:05:00.000001-00:00" },
             new object[] { 2, "2044-01-15T09:05:00.000001+01:00" }, new object[] { 1, "09:05", Venue }];
@@ -67,10 +74,56 @@ public sealed class ServiceHistoryReadTests
             Entry with { Start = Start.ToUniversalTime() }, Entry with { MinorUnits = -1 }];
         foreach (var value in cases)
         {
-            var read = new ServiceHistoryRead(new Reader(value), Venue, [Court], Zone);
+            var read = new ServiceHistoryRead(new Reader(value), Site);
             Assert.Equal(new ServiceHistoryRead.Reply(null), await read.FindAsync(Actor, ByTime, default));
         }
-        var other = new ServiceHistoryRead(new Reader(Entry with { Booking = Guid.NewGuid() }), Venue, [Court], Zone);
+        var other = new ServiceHistoryRead(new Reader(Entry with { Booking = Guid.NewGuid() }), Site);
         Assert.Equal(new ServiceHistoryRead.Reply(null), await other.FindAsync(Actor, ByNumber, default));
+    }
+
+    [Fact]
+    public async Task DirectoryKeepsIdenticalVenueAndCourtIdsSeparateAcrossClubsAndPeople()
+    {
+        var reader = new Reader(Entry);
+        var other = Actor with { Session = Actor.Session with { Scope = new(Guid.NewGuid(), Actor.Session.Scope.AccountId) } };
+        var staff = Actor with { Session = Actor.Session with { Scope = new(Site.Tenant, Guid.NewGuid()) } };
+        var otherSite = Site with { Tenant = other.Session.Scope.TenantId, Name = "Другой клуб", Zone = "UTC" };
+        var second = Site with { Venue = Guid.NewGuid(), Name = "Новосибирск", Courts = [Guid.NewGuid()] };
+        var directory = new ServiceHistoryDirectory(reader, [Site, otherSite, second]);
+        var first = Assert.Single((await directory.ListAsync(Actor, default))!);
+        var b = Assert.Single((await directory.ListAsync(other, default))!);
+        var colleague = Assert.Single((await directory.ListAsync(staff, default))!);
+        Assert.NotEqual(first.Key, b.Key);
+        Assert.NotEqual(first.Key, colleague.Key);
+        Assert.Equal("Другой клуб", b.Name);
+        Assert.Equal(1, first.Courts);
+        Assert.Null((await directory.FindAsync(other, first.Key, ByNumber, default))!.Receipt);
+        Assert.Null((await directory.FindAsync(staff, first.Key, ByTime, default))!.Receipt);
+        Assert.Empty(reader.Calls);
+        reader.Allowed = [second.Venue, Venue];
+        Assert.Equal(new[] { Site.Name, second.Name }, (await directory.ListAsync(Actor, default))!.Select(s => s.Name));
+        Assert.Equal(Number, (await directory.FindAsync(Actor, first.Key, ByTime, default))!.Receipt!.Booking);
+        Assert.Equal(Venue, Assert.Single(reader.Calls).Site!.Venue);
+        Assert.Empty((await directory.ListAsync(default, default))!);
+    }
+
+    [Fact]
+    public async Task DirectoryRejectsAmbiguousConfigurationAndInconsistentReplies()
+    {
+        var reader = new Reader(Entry);
+        var other = Site with { Venue = Guid.NewGuid(), Courts = [Guid.NewGuid()] };
+        foreach (var duplicate in new[] { Site, other, other with { Name = "2", Courts = [Court] },
+            other with { Name = "2", Courts = [Guid.Empty] }, other with { Name = "" } })
+            Assert.Throws<ArgumentException>(() => new ServiceHistoryDirectory(reader, [Site, duplicate]));
+        var directory = new ServiceHistoryDirectory(reader, [Site]);
+        foreach (var result in new Guid[]?[] { null, [Venue, Venue], [Guid.NewGuid()] })
+        {
+            reader.Allowed = result;
+            Assert.Null(await directory.ListAsync(Actor, default));
+        }
+        reader.Allowed = [];
+        Assert.Empty((await directory.ListAsync(Actor, default))!);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            directory.ListAsync(Actor, new CancellationToken(true)).AsTask());
     }
 }

@@ -4,8 +4,8 @@ using Npgsql;
 namespace MiGO.Api.Modules.Booking;
 
 // D5 history only. No operation key, saved document, price book or write method is required.
-internal sealed class PostgresServiceBookingHistory(NpgsqlDataSource resolver, NpgsqlDataSource reader)
-    : IServiceBookingHistory
+internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource resolver, NpgsqlDataSource reader)
+    : IServiceHistoryAccess
 {
     public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
         ServiceHistoryQuery query, CancellationToken cancellation)
@@ -33,6 +33,9 @@ internal sealed class PostgresServiceBookingHistory(NpgsqlDataSource resolver, N
                 return null;
             var authority = await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct);
             if (authority is null || !await ConfirmationAccess.BindVenueAsync(c, tx, query.Venue, ct))
+                return null;
+            if (query.Site is { } site && (site.Tenant != session.Scope.TenantId || site.Venue != query.Venue ||
+                !site.Valid || !await MatchesSiteAsync(c, tx, site, authority, session.SessionId, ct)))
                 return null;
 
             var match = new ServiceHistoryMatch(context, query);

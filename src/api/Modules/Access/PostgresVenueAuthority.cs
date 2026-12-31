@@ -193,16 +193,45 @@ internal static class PostgresVenueAuthority
 
     internal sealed record ConfirmStamp(long TenantRevision, long VenueGrantRevision, Guid Admission, Guid Permission);
 
+    // Both the selector and an individual read require this exact D2 session, admission,
+    // active venue grant and D4 action permission. The Move permission is independent.
+    private const string ConfirmFacts = DurableVenueFacts + """
+        JOIN migo_d4_confirm.venue_permission p ON (p.tenant_id,p.principal_id,p.admission_id,p.venue_id)=
+            (a.tenant_id,a.account_id,a.admission_id,a.venue_id)
+        WHERE t.enabled AND g.active AND p.revoked_at IS NULL
+        """;
+
+    internal sealed record ConfirmVenue(Guid Venue, ConfirmStamp Authority);
+
+    internal static async Task<ConfirmVenue[]?> ConfirmVenuesAsync(NpgsqlTransaction tx,
+        StandSessionSelection session, Guid[] venues, CancellationToken ct)
+    {
+        if (!session.Scope.Valid || session.SessionId == Guid.Empty || venues.Length is 0 or > 32) return null;
+        await using var q = new NpgsqlCommand(CurrentSessionCte +
+            "SELECT a.venue_id,t.revision,g.revision,s.admission_id,p.permission_id " + ConfirmFacts +
+            " AND a.venue_id=ANY(@venues) ORDER BY a.venue_id LIMIT 33", tx.Connection, tx);
+        q.Parameters.AddWithValue("tenant", session.Scope.TenantId);
+        q.Parameters.AddWithValue("subject", session.Scope.AccountId);
+        q.Parameters.AddWithValue("session", session.SessionId);
+        q.Parameters.AddWithValue("venues", venues);
+        var result = new List<ConfirmVenue>();
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        while (await rows.ReadAsync(ct))
+        {
+            var venue = rows.GetGuid(0);
+            if (result.Count >= venues.Length || result.LastOrDefault()?.Venue == venue) return null;
+            result.Add(new(venue, new(rows.GetInt64(1), rows.GetInt64(2), rows.GetGuid(3), rows.GetGuid(4))));
+        }
+        return result.ToArray();
+    }
+
     internal static async Task<ConfirmStamp?> ObserveConfirmAsync(NpgsqlConnection c, NpgsqlTransaction tx,
         BookingSelection scope, Guid session, CancellationToken ct)
     {
         // Та же D2 сессия/площадка, но отдельный token разрешения действия; move_allowed не участвует.
         await using var q = new NpgsqlCommand(CurrentSessionCte +
-            "SELECT t.revision,g.revision,s.admission_id,p.permission_id " + DurableVenueFacts + """
-            JOIN migo_d4_confirm.venue_permission p ON (p.tenant_id,p.principal_id,p.admission_id,p.venue_id)=
-                (a.tenant_id,a.account_id,a.admission_id,a.venue_id)
-            WHERE a.venue_id=@venue AND t.enabled AND g.active AND p.revoked_at IS NULL
-            """, c, tx);
+            "SELECT t.revision,g.revision,s.admission_id,p.permission_id " + ConfirmFacts +
+            " AND a.venue_id=@venue", c, tx);
         AddScope(q, scope);
         q.Parameters.AddWithValue("session", session);
         q.Parameters.AddWithValue("subject", scope.SubjectId);

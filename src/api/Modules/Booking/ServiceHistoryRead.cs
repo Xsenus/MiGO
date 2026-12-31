@@ -5,7 +5,7 @@ using MiGO.Api.Modules.Access;
 namespace MiGO.Api.Modules.Booking;
 
 // A server-selected synthetic venue. Court numbers refer to this immutable stand directory only.
-internal sealed class ServiceHistoryRead(IServiceBookingHistory history, Guid venue, Guid[] courts, string zone)
+internal sealed class ServiceHistoryRead(IServiceBookingHistory history, HistoryVenue site)
 {
     private const string Format = "yyyy-MM-dd'T'HH:mm:ss.ffffffzzz";
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
@@ -22,13 +22,13 @@ internal sealed class ServiceHistoryRead(IServiceBookingHistory history, Guid ve
         if (body.GetArrayLength() == 1 && body[0].ValueKind == JsonValueKind.String &&
             body[0].GetString() is string number && Guid.TryParseExact(number, "D", out var booking) &&
             number == booking.ToString("D"))
-            return new(venue, booking, null, null);
+            return new(site.Venue, booking, null, null) { Site = site };
         if (body.GetArrayLength() == 2 && body[0].ValueKind == JsonValueKind.Number &&
-            body[0].TryGetInt32(out int court) && court > 0 && court <= courts.Length &&
+            body[0].TryGetInt32(out int court) && court > 0 && court <= site.Courts.Length &&
             body[1].ValueKind == JsonValueKind.String && body[1].GetString() is string local &&
             DateTimeOffset.TryParseExact(local, Format, Culture, DateTimeStyles.None, out var time) &&
             local == Local(time))
-            return new(venue, null, courts[court - 1], time);
+            return new(site.Venue, null, site.Courts[court - 1], time) { Site = site };
         return null;
     }
 
@@ -37,14 +37,15 @@ internal sealed class ServiceHistoryRead(IServiceBookingHistory history, Guid ve
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (!site.Valid || actor.Session.Scope.TenantId != site.Tenant) return new(null);
         if (Parse(body) is not { Valid: true } query) return null;
         var entry = await history.FindAsync(actor, query, ct);
         ct.ThrowIfCancellationRequested();
         if (entry is not { Currency: "XXX", MinorUnits: >= 0 } || !query.Matches(entry) ||
-            entry.Zone != zone || entry.End <= entry.Start || entry.Start.Ticks % 10 != 0 ||
+            entry.Zone != site.Zone || entry.End <= entry.Start || entry.Start.Ticks % 10 != 0 ||
             entry.End.Ticks % 10 != 0 || entry.Court == Guid.Empty || entry.Coach == Guid.Empty)
             return new(null);
-        int index = Array.IndexOf(courts, entry.Court);
+        int index = Array.IndexOf(site.Courts, entry.Court);
         if (index < 0) return new(null);
         return new(new Summary(entry.Booking, index + 1, entry.Coach.HasValue, Local(entry.Start),
             Local(entry.End), entry.Zone, entry.Currency, entry.MinorUnits.ToString(Culture)));

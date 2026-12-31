@@ -40,7 +40,7 @@ internal static class EffectiveAvailabilityD5Proof
             var writerPid=await CleanAsync(writer,socket.Run,ct);
             Require(new[] {observe.ProcessID,publisher.ProcessID,writerPid}.Distinct().Count()==3,"Нужны отдельные fixture backend.");
             var confirm=new PostgresBookingConfirm(resolver,writer);
-            IServiceBookingHistory history = new PostgresServiceBookingHistory(resolver, writer);
+            var history = new PostgresServiceBookingHistory(resolver, writer);
             var a=new VerifiedVenueCalendarContext("fixture-a",new(ASession,new(A,Account)));
             var b=new VerifiedVenueCalendarContext("fixture-b",new(BSession,new(B,Account)));
             var siteA1=await DayAsync(observe,A,Venue1,ct);
@@ -50,7 +50,20 @@ internal static class EffectiveAvailabilityD5Proof
                     siteA1.Start!=siteA2.Start && siteA1.Start!=siteB.Start &&
                     siteB.Start==new DateTimeOffset(2044,1,15,0,0,0,TimeSpan.Zero),
                 "Local midnight обязан исходить из IANA каталога, не timezone подключения или клиента.");
+            stage = "D5 history directory";
+            var berlin = new HistoryVenue(A, Venue1, "Берлин", siteA1.Zone, [Resource1]);
+            var novosibirsk = new HistoryVenue(A, Venue2, "Новосибирск", siteA2.Zone, [Resource2]);
+            var directory = new ServiceHistoryDirectory(history,
+                [berlin, novosibirsk, new(B, Venue1, "Запад", siteB.Zone, [Resource1])]);
+            Require(await directory.ListAsync(a, ct) is { Length: 0 },
+                "A D2 admission alone exposed a confirmation venue.");
             await GrantAsync(publisher,siteA1,ct);
+            Require(await directory.ListAsync(a, ct) is [{ Name: "Берлин", Courts: 1 }] &&
+                await directory.ListAsync(b, ct) is { Length: 0 }, "A single grant exposed another venue or club.");
+            foreach (var invalid in new[] { berlin with { Zone = siteB.Zone }, berlin with { Courts = [Resource2] },
+                berlin with { Courts = [Coach] } })
+                Require(await new ServiceHistoryDirectory(history, [invalid]).ListAsync(a, ct) is null,
+                    "The catalogue did not reject a wrong zone, court or coach.");
             var a2Permit=await GrantAsync(publisher,siteA2,ct);
             await GrantAsync(publisher,siteB,ct);
 
@@ -389,8 +402,7 @@ internal static class EffectiveAvailabilityD5Proof
                     "History returned a different booking from the original.");
                 await ServiceBookingHistoryProof.CheckPlansAsync(writer, a, existing.Booking, ct);
                 stage = "D5 web history";
-                await ServiceHistoryWebProof.CheckAsync(new ServiceHistoryRead(history, Venue1,
-                    [Resource1, Resource2], siteA1.Zone), existing.Booking, a, b, another, ct);
+                await ServiceHistoryWebProof.CheckAsync(directory, existing.Booking, a, b, another, ct);
                 Console.WriteLine("D5 web history: Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, B, revoked and stale view denied.");
                 Console.WriteLine("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend.");
                 stage = "D5 recovery with writes blocked";
