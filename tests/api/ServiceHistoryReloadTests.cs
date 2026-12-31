@@ -7,7 +7,7 @@ using Xunit;
 
 namespace MiGO.Api.Tests;
 
-public sealed class ServiceHistoryReloadTests
+public sealed partial class ServiceHistoryReloadTests
 {
     private static readonly Guid A = Guid.NewGuid(), B = Guid.NewGuid(), Venue = Guid.NewGuid();
     private static readonly Guid Court = Guid.NewGuid(), Other = Guid.NewGuid(), Number = Guid.NewGuid();

@@ -9,7 +9,7 @@ namespace MiGO.Api.Modules.Booking;
 // catalog and the accepted digest from outside the recovered directory.
 internal static class HistoryOrderBackup
 {
-    private sealed record Archive(int Version, HistoryOrderFile.Snapshot[] Clubs);
+    internal sealed record Archive(int Version, HistoryOrderFile.Snapshot[] Clubs);
     private const int Limit = 2 * 1024 * 1024;
     private static readonly JsonSerializerOptions Format = new(JsonSerializerDefaults.Web)
     {
@@ -20,12 +20,14 @@ internal static class HistoryOrderBackup
         MaxDepth = 7
     };
 
-    internal static bool Matches(HistoryOrderFile.Snapshot[] items, string digest)
+    internal static byte[]? Encode(HistoryOrderFile.Snapshot[] items)
     {
-        if (digest is not { Length: 64 }) return false;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new Archive(1, items), Format);
-        return bytes.Length <= Limit && Convert.ToHexString(SHA256.HashData(bytes)) == digest;
+        return bytes.Length <= Limit ? bytes : null;
     }
+
+    internal static bool Matches(HistoryOrderFile.Snapshot[] items, string digest) =>
+        digest is { Length: 64 } && Encode(items) is { } bytes && Convert.ToHexString(SHA256.HashData(bytes)) == digest;
 
     internal static string? Save(DirectoryInfo source, FileInfo destination, HistoryOrderFile.Snapshot[] items)
     {
@@ -34,8 +36,7 @@ internal static class HistoryOrderBackup
                 StringComparison.Ordinal)) return null;
         try
         {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Archive(1, items), Format);
-            if (bytes.Length > Limit) return null;
+            if (Encode(items) is not { } bytes) return null;
             var digest = Convert.ToHexString(SHA256.HashData(bytes));
             HistoryOrderFile.StageNew(destination, bytes);
             return digest;
@@ -43,7 +44,7 @@ internal static class HistoryOrderBackup
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private static Archive? Read(FileInfo source, string digest)
+    internal static Archive? Read(FileInfo source, string digest)
     {
         if (digest is not { Length: 64 }) return null;
         using var input = new FileStream(source.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);

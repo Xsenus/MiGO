@@ -101,11 +101,15 @@ internal sealed class HistoryOrderFile
     internal bool Initialize() => Write(null, new(1, baseline));
 
     // Called only for a new private staging directory. Never reset a shared order in place.
-    internal bool Restore(Snapshot snapshot)
+    internal bool Restore(Snapshot snapshot) =>
+        ValidateSnapshot(snapshot) is { } edition && Write(null, edition);
+
+    internal ServiceHistoryDirectory.Edition? ValidateSnapshot(Snapshot snapshot)
     {
+        if (snapshot is not { Proof.Revision: > 0, Courts: not null }) return null;
         var proof = snapshot.Proof;
         var order = new Payload(1, proof.Tenant, proof.Catalog, proof.Revision, snapshot.Courts);
-        return proof.Revision > 0 && Validate(order, proof.Checksum) is { } edition && Write(null, edition);
+        return Validate(order, proof.Checksum);
     }
 
     internal bool Replace(ServiceHistoryDirectory.Edition expected, ServiceHistoryDirectory.Edition next) =>
@@ -144,6 +148,9 @@ internal sealed class HistoryOrderFile
     }
 
     internal static void StageNew(FileInfo target, byte[] bytes) => Stage(target.FullName, bytes, overwrite: false);
+
+    internal static void PublishAccepted(DirectoryInfo register, byte[] bytes, bool enroll) =>
+        Stage(Path.Combine(register.FullName, "accepted.sha256"), bytes, overwrite: !enroll);
 
     private static void Stage(string target, byte[] bytes, bool overwrite)
     {

@@ -71,13 +71,18 @@ internal sealed class ServiceHistoryDirectory
 
     // Serving an independently verified club and being ready to replace every
     // club are different decisions. Never use partial observations for the latter.
-    private HistoryOrderFile.Snapshot[]? CaptureOrders() =>
+    internal DirectoryInfo? OrderRoot => orderRoot;
+
+    internal HistoryOrderFile.Snapshot[]? CaptureOrders() =>
         files is { Count: > 0 } && files.Count == clubs.Count
             ? HistoryOrderFile.CaptureTogether(files.OrderBy(pair => pair.Key).Select(pair => pair.Value).ToArray())
             : null;
 
     internal IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? CaptureOrdersForHandover() =>
         CaptureOrders()?.ToDictionary(item => item.Proof.Tenant, item => item.Proof).AsReadOnly();
+
+    internal bool ValidOrder(HistoryOrderFile.Snapshot snapshot) =>
+        snapshot is { Proof: { } proof } && files?.GetValueOrDefault(proof.Tenant)?.ValidateSnapshot(snapshot) is not null;
 
     internal string? BackupOrders(FileInfo destination) =>
         orderRoot is not null && CaptureOrders() is { } items
