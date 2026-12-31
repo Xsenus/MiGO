@@ -1,0 +1,75 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MiGO.Api.Modules.Access;
+
+namespace MiGO.Api.Modules.Booking;
+
+// A tab may keep the displayed choice for a read. Identity and authority always come from D2.
+internal static class ServiceChoiceDocument
+{
+    private sealed record Choice(int Format, string Key, Guid Venue, Guid Service, Guid Edition, Guid Court,
+        Guid? Coach, string Start, string End, int Minutes, Guid Quote, string Currency, string MinorUnits);
+    private sealed record Confirmation(Guid Booking, Choice Choice);
+
+    private static readonly JsonSerializerOptions Settings = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 2
+    };
+
+    // Match JSON.stringify for the literal plus in positive offsets. Only validated ASCII fields are emitted.
+    private static string Write<T>(T value) => JsonSerializer.Serialize(value, Settings)
+        .Replace("\\u002B", "+", StringComparison.Ordinal);
+
+    internal static string? Encode(SubmittedServiceChoice submitted)
+    {
+        if (!submitted.Valid)
+            return null;
+        var selection = submitted.Selection;
+        var shown = submitted.Displayed;
+        return Write(new Choice(1, submitted.Key, selection.Venue, selection.Service.ServiceId,
+            selection.Service.VersionId, selection.Court, selection.Coach,
+            shown.Window.Start.ToString("O", CultureInfo.InvariantCulture),
+            shown.Window.End.ToString("O", CultureInfo.InvariantCulture), selection.Minutes, shown.QuoteId,
+            shown.Currency!, shown.MinorUnits.ToString(CultureInfo.InvariantCulture)));
+    }
+
+    private static Choice? Parse(string? input)
+    {
+        if (input is not { Length: > 0 and <= 640 })
+            return null;
+        try { return JsonSerializer.Deserialize<Choice>(input, Settings); }
+        catch (JsonException) { return null; }
+    }
+
+    // Only a positive match returns data. The echo binds the reply to the entire pending selection.
+    internal static async ValueTask<string?> CheckAsync(IServiceSelectionLookup reader,
+        VerifiedVenueCalendarContext context, string? document, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Parse(document) is not { Format: 1 } data ||
+            !DateTimeOffset.TryParseExact(data.Start, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start) ||
+            !DateTimeOffset.TryParseExact(data.End, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end) ||
+            !long.TryParse(data.MinorUnits, NumberStyles.None, CultureInfo.InvariantCulture, out var amount))
+            return null;
+
+        var submitted = new SubmittedServiceChoice(
+            new(data.Venue, new(data.Service, data.Edition), data.Court, data.Coach, start, data.Minutes),
+            data.Key, new(data.Quote, new(start, end), data.Currency, amount));
+        if (Encode(submitted) != document)
+            return null;
+
+        var result = await reader.LookupSelectionAsync(context, submitted, ct);
+        ct.ThrowIfCancellationRequested();
+        if (result is not { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } receipt, Price: { } price } ||
+            receipt.Venue != data.Venue || price.QuoteId != data.Quote || price.MinorUnits != amount ||
+            price.Currency != data.Currency || !submitted.Displayed.MatchesDisplay(price.Start, price.End))
+            return null;
+        return Write(new Confirmation(receipt.Booking, data));
+    }
+}
