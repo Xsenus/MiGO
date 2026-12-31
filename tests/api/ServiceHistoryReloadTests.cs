@@ -138,6 +138,42 @@ public sealed class ServiceHistoryReloadTests
             When(1), default))!.Receipt!.MinorUnits);
     }
 
+    // Let another publication finish after the first revision check but before parsing
+    // finishes. Two tasks alone can run sequentially and miss this interleaving.
+    private sealed class DuringRead(byte[] bytes, Action publish) : MemoryStream(bytes, writable: false)
+    {
+        public override int Read(Span<byte> buffer)
+        {
+            if (Position == 0) publish();
+            return base.Read(buffer);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SlowPublicationCannotOverwriteANewerRevisionEvenAfterReturningToTheSameOrder(bool restore)
+    {
+        var extra = Guid.NewGuid();
+        var original = Berlin with { Courts = [Court, Other, extra] };
+        var directory = new ServiceHistoryDirectory(new Reader(), [original, West]);
+        var other = await SiteAsync(directory, Colleague);
+        using var candidate = FileFor(original with { Courts = [Other, Court, extra] });
+        using var delayed = new DuringRead(candidate.ToArray(), () =>
+        {
+            Assert.True(Publish(directory, 1, original with { Courts = [extra, Other, Court] }));
+            if (restore) Assert.True(Publish(directory, 2, original));
+        });
+        Assert.False(directory.TryReload(A, 1, delayed));
+        Assert.Equal(restore ? 3 : 2, directory.Revision(A));
+        var site = await SiteAsync(directory, Staff);
+        var receipt = (await directory.FindAsync(Staff, site.Key, ByNumber, default))!.Receipt!;
+        Assert.Equal(restore ? 1 : 3, receipt.Court);
+        Assert.Equal("1100", receipt.MinorUnits);
+        Assert.Equal(1, directory.Revision(B));
+        Assert.Equal(other, await SiteAsync(directory, Colleague));
+    }
+
     [Fact]
     public async Task OnlyOneConcurrentPublisherCanReplaceARevision()
     {
