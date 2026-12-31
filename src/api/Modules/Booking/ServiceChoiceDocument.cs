@@ -19,7 +19,7 @@ internal static class ServiceChoiceDocument
         RespectRequiredConstructorParameters = true,
         RespectNullableAnnotations = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        MaxDepth = 2
+        MaxDepth = 3
     };
 
     // Match JSON.stringify for the literal plus in positive offsets. Only validated ASCII fields are emitted.

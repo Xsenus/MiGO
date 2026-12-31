@@ -10,11 +10,13 @@ public sealed partial class PricedServiceStartsTests
     {
         internal Action? Wait;
         internal int Calls;
+        internal SubmittedServiceChoice Read;
 
         public ValueTask<PricedConfirmationResult> LookupSelectionAsync(VerifiedVenueCalendarContext context,
             SubmittedServiceChoice choice, CancellationToken ct)
         {
             Calls++;
+            Read = choice;
             Wait?.Invoke();
             return ValueTask.FromResult(context == Context && choice == expected &&
                 choice.Displayed.MatchesDisplay(expected.Selection.Start, expected.Displayed.Window.End) ? result : default);
@@ -70,6 +72,8 @@ public sealed partial class PricedServiceStartsTests
         var reader = new TabReader(request, default);
         Assert.Null(await ServiceChoiceDocument.CheckAsync(reader, Context, document, default));
         Assert.Equal(1, reader.Calls);
+        Assert.Equal(request, reader.Read);
+        Assert.True(reader.Read.Displayed.MatchesDisplay(start, end));
         Assert.Null(ServiceChoiceDocument.Encode(default));
         Assert.Null(ServiceChoiceDocument.Encode(request with { Key = " " }));
     }
