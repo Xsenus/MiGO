@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
@@ -22,20 +23,74 @@ internal static class HistoryOrderProcess
 
     // Operator-only commands for trusted stand files. No database or network
     // settings are needed. Do not output paths, catalog entries or receipts.
+    internal static async Task<int> WatchAsync(string[] args, TextWriter output)
+    {
+        var cycles = 0;
+        if (args.Length is not (7 or 8) ||
+            !int.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ||
+            seconds is < 1 or > 86400 ||
+            args.Length == 8 && (!int.TryParse(args[7], NumberStyles.None, CultureInfo.InvariantCulture, out cycles)
+                || cycles < 1))
+        {
+            output.WriteLine("Expected --history-orders watch <catalog> <orders> <vault> <register> <seconds> [cycles]");
+            return 2;
+        }
+        using var stop = new CancellationTokenSource();
+        void Cancel(object? sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = true;
+            stop.Cancel();
+        }
+        Console.CancelKeyPress += Cancel;
+        try
+        {
+            // Read the catalog afresh for every scan, never overlap scans or
+            // silently enroll a lost register. The first refusal stops the loop.
+            string[] sync = [args[0], "sync", .. args[2..6]];
+            while (!stop.IsCancellationRequested)
+            {
+                var result = Offline(sync, output);
+                if (result != 0 || cycles > 0 && --cycles == 0) return result;
+                await Task.Delay(TimeSpan.FromSeconds(seconds), stop.Token);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { Console.CancelKeyPress -= Cancel; }
+        return 0;
+    }
+
     internal static int Offline(string[] args, TextWriter output)
     {
         if (args is not (["--history-orders", "save" or "verify", _, _, _] or
-                         ["--history-orders", "restore", _, _, _, _]) ||
+                         ["--history-orders", "restore" or "enroll" or "sync" or "current" or "recover", _, _, _, _]) ||
             args.Any(string.IsNullOrWhiteSpace))
         {
-            output.WriteLine("Expected --history-orders save <catalog> <orders> <backup> | verify <catalog> <orders> <digest> | restore <catalog> <new-directory> <backup> <digest>");
+            output.WriteLine("Expected --history-orders save <catalog> <orders> <backup> | verify <catalog> <orders> <digest> | restore <catalog> <new-directory> <backup> <digest> | enroll/sync/current/recover <catalog> <orders> <vault> <register>");
             return 2;
         }
         try
         {
             using var seed = File.OpenRead(args[2]);
             var target = new DirectoryInfo(args[3]);
-            var directory = ServiceHistoryCatalog.Load(new NoDatabase(), seed, args[1] == "restore" ? null : target);
+            var directory = ServiceHistoryCatalog.Load(new NoDatabase(), seed,
+                args[1] is "restore" or "recover" ? null : target);
+            if (args[1] is "enroll" or "sync" or "current" or "recover")
+            {
+                var journal = new HistoryOrderJournal(new DirectoryInfo(args[4]), new DirectoryInfo(args[5]));
+                var ok = args[1] switch
+                {
+                    "enroll" => journal.Run(directory, HistoryOrderJournal.Action.Enroll),
+                    "sync" => journal.Run(directory, HistoryOrderJournal.Action.Sync),
+                    "current" => journal.Run(directory, HistoryOrderJournal.Action.Check),
+                    "recover" => journal.Recover(directory, target),
+                    _ => false
+                };
+                if (ok)
+                {
+                    output.WriteLine("D5 order " + args[1] + " OK.");
+                    return 0;
+                }
+            }
             if (args[1] == "save" && directory.BackupOrders(new FileInfo(args[4])) is { } saved)
             {
                 output.WriteLine(saved);

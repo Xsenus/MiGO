@@ -878,11 +878,26 @@ class RestoredAvailabilityReadTest(TestCase):
             if action == "save" and not args[-1].exists():
                 args[-1].write_bytes(ORDER_BYTES)
                 code, output = 0, ORDER_HASH
+            if action in ("enroll", "current", "watch", "recover"):
+                vault, register = args[6:8]
+                archive, marker = vault / f"orders-{ORDER_HASH}.json", register / "accepted.sha256"
+                if action == "enroll" and not marker.exists():
+                    archive.write_bytes(ORDER_BYTES)
+                    marker.write_bytes(ORDER_HASH.encode("ascii"))
+                    code, output = 0, "D5 order enroll OK."
+                elif action == "watch" and archive.exists():
+                    self.assertEqual(args[8:], ["1", "2"])
+                    code, output = 0, "D5 order sync OK.\nD5 order sync OK."
+                elif action == "recover" and archive.exists():
+                    target.mkdir()
+                    code, output = 0, "D5 order recover OK."
+                elif action == "current" and target.is_dir() and archive.exists():
+                    code, output = 0, "D5 order current OK."
             return SimpleNamespace(returncode=code, stdout=output + "\n", stderr="")
 
         self.run.side_effect = invoke
         d5.check_order_tool("dotnet", self.expected[3])
-        self.assertEqual(self.run.call_count, 7)
+        self.assertEqual(self.run.call_count, 16)
         self.assertFalse(any(path.exists() for path in created))
         self.assertNotIn(ORDER_HASH, str(self.logged.call_args))
         self.logged.reset_mock()

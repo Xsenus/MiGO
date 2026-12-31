@@ -8,6 +8,9 @@ if (args is ["--publish-history-order"])
 if (args is ["--check-history-orders"])
     return await HistoryOrderProcess.CheckAsync();
 
+if (args is ["--history-orders", "watch", ..])
+    return await HistoryOrderProcess.WatchAsync(args, Console.Out);
+
 if (args is ["--history-orders", ..])
     return HistoryOrderProcess.Offline(args, Console.Out);
 

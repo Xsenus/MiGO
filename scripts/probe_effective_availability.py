@@ -270,9 +270,9 @@ def check_order_tool(dotnet, orders):
         parent = Path(directory)
         target, second = parent / "restored", parent / "roundtrip.json"
 
-        def invoke(action, *args, expected, code=0):
+        def invoke(action, *args, expected, code=0, destination=target):
             try:
-                result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--history-orders", action, catalog, target, *args],
+                result = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--history-orders", action, catalog, destination, *args],
                                         cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                         text=True, timeout=10)
             except (OSError, subprocess.SubprocessError) as error:
@@ -292,9 +292,30 @@ def check_order_tool(dotnet, orders):
         invoke("save", second, expected=orders.digest)
         invoke("save", second, expected=denied, code=1)
         require(second.is_file() and second.read_bytes() == original.read_bytes(), "D5: order archive changed.")
+        vault, register, recovered = parent / "copies", parent / "register", parent / "recovered"
+        vault.mkdir()
+        register.mkdir()
+        invoke("sync", vault, register, expected=denied, code=1)
+        invoke("enroll", vault, register, expected="D5 order enroll OK.")
+        invoke("enroll", vault, register, expected=denied, code=1)
+        invoke("watch", vault, register, "1", "2", expected="D5 order sync OK.\nD5 order sync OK.")
+        archive = vault / f"orders-{orders.digest}.json"
+        marker = register / "accepted.sha256"
+        require(list(vault.iterdir()) == [archive] and archive.read_bytes() == original.read_bytes()
+                and marker.read_bytes() == orders.digest.encode("ascii"), "D5: incorrect accepted order archive.")
+        invoke("recover", vault, register, destination=recovered, expected="D5 order recover OK.")
+        invoke("current", vault, register, destination=recovered, expected="D5 order current OK.")
+        invoke("verify", orders.digest, destination=recovered, expected="D5 orders match.")
+        # A missing approved copy must stop the watcher and cold recovery.
+        archive.rename(vault / "unaccepted.json")
+        invoke("watch", vault, register, "1", "2", expected=denied, code=1)
+        invoke("recover", vault, register, destination=parent / "unused", expected=denied, code=1)
+        require(not (parent / "unused").exists() and not archive.exists()
+                and marker.read_bytes() == orders.digest.encode("ascii"), "D5: accepted orders reset after copy loss.")
         orders.verify()
     require(not parent.exists(), "D5: leftover offline files.")
     print("D5 offline orders: new directory only, wrong digest and replacement denied, identical archive.", flush=True)
+    print("D5 journal: two scans, one copy, independent recovery verified, missing copy stopped watch and recovery.", flush=True)
 
 
 def run(db,dotnet,contract,d4,vault):
