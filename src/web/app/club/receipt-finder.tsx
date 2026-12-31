@@ -17,16 +17,22 @@ const unavailable = "Не удалось получить ответ. Прове
 
 export function ReceiptFinder(props: Props) {
   const [open, setOpen] = useState(false);
-  return <details className={s.finder} data-receipt-finder="" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>Мои квитанции</summary>
+  // Native toggle events may coalesce when an operator closes and immediately reopens.
+  return <details className={s.finder} data-receipt-finder="" open={open}>
+    <summary tabIndex={0} onClick={event => {
+      event.preventDefault();
+      setOpen(value => !value);
+    }}>Мои квитанции</summary>
     {open && <Search {...props}/>}
   </details>;
 }
 
-function Search({ view, run, bookings, statuses, locked, chosenDay, reveal, refresh }: Props) {
+function Search(props: Props) {
+  const { view, run, locked } = props;
   const [slot, setSlot] = useState(false);
-  const [answer, setAnswer] = useState<Answer>();
-  const [loading, setLoading] = useState(false);
+  const [state, setState] = useState<Answer | "loading">();
+  const loading = state === "loading";
+  const answer = state === "loading" ? undefined : state;
   const current = useRef<AbortController | null>(null);
   const result = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -35,8 +41,7 @@ function Search({ view, run, bookings, statuses, locked, chosenDay, reveal, refr
   function clear() {
     current.current?.abort();
     current.current = null;
-    setLoading(false);
-    setAnswer(undefined);
+    setState(undefined);
   }
   useEffect(() => {
     window.addEventListener("pagehide", clear);
@@ -57,7 +62,7 @@ function Search({ view, run, bookings, statuses, locked, chosenDay, reveal, refr
     const number = receiptNumber(String(fields.get("reference") ?? ""));
     if (!slot && !number) {
       focusReply.current = true;
-      setAnswer({ error: "Введите полный номер, например MG-0042 или 0042." });
+      setState({ error: "Введите полный номер, например MG-0042 или 0042." });
       return;
     }
     const query: ReceiptQuery = slot
@@ -65,40 +70,20 @@ function Search({ view, run, bookings, statuses, locked, chosenDay, reveal, refr
       : { number: number! };
     const controller = new AbortController();
     current.current = controller;
-    setAnswer(undefined);
-    setLoading(true);
-    let next: Answer;
-    try {
-      const response = await clubFetch("/club/staff/receipt", {
-        method: "POST", cache: "no-store", redirect: "error",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run, ...query }),
-      });
-      if (response.status === 200) next = { run, receipt: checkedOriginal(await response.json(), run, query) };
-      else if (response.status === 403 || response.status === 409)
-        next = { error: "Не удалось подтвердить доступ. Откройте кабинет и войдите снова." };
-      else if (response.status === 400) next = { error: "Проверьте данные для поиска и попробуйте ещё раз." };
-      else next = { error: unavailable };
-    } catch {
-      next = { error: unavailable };
-    } finally {
-      if (current.current === controller) {
-        current.current = null;
-        setLoading(false);
-      }
+    setState("loading");
+    const next = await requestOriginal(run, query, controller.signal);
+    if (current.current !== controller) return;
+    current.current = null;
+    if (staffView() !== view || !form.current?.closest("details")?.open) {
+      setState(undefined);
+      return;
     }
-    if (controller.signal.aborted || staffView() !== view ||
-        !form.current?.closest("details")?.open) return;
     focusReply.current = form.current.contains(document.activeElement);
-    setAnswer(next);
+    setState(next);
   }
 
   const original = answer && "receipt" in answer && answer.run === run ? answer.receipt : undefined;
-  const row = original && bookings.find(b => b.id === original.id && b.number === original.number &&
-    b.version >= original.currentVersion && !b.game);
-  const changed = row && original &&
-    (row.date !== original.date || row.start !== original.start || row.court !== original.court);
-  return <form ref={form} role="search" aria-label="Поиск своей квитанции" className={r.search} onSubmit={find}>
+  return <form ref={form} autoComplete="off" role="search" aria-label="Поиск своей квитанции" className={r.search} onSubmit={find}>
     <p>Только брони и ремонт, которые вы оформили в этом клубе.</p>
     <div role="group" aria-label="Способ поиска" className={r.modes}>
       <button type="button" aria-pressed={!slot} onClick={() => { if (slot) { clear(); setSlot(false); } }}>По номеру</button>
@@ -107,7 +92,7 @@ function Search({ view, run, bookings, statuses, locked, chosenDay, reveal, refr
     <div hidden={slot}>
       <label htmlFor="receipt-ref">Номер на квитанции</label>
       <input id="receipt-ref" name="reference" type="search" autoComplete="off" disabled={slot} required
-        onChange={clear} maxLength={32} placeholder="MG-0042" spellCheck={false}/>
+        onChange={clear} maxLength={32} placeholder="Например, MG-0042…" spellCheck={false}/>
     </div>
     <div hidden={!slot}>
       <label htmlFor="receipt-date">Дата при оформлении</label>
@@ -138,31 +123,58 @@ function Search({ view, run, bookings, statuses, locked, chosenDay, reveal, refr
     {answer && <div className={r.result} tabIndex={-1} ref={result} role="status">
       {"error" in answer ? <p className={r.problem}>{answer.error}</p> :
         original === null ? <p>Однозначного совпадения нет. Проверьте номер или исходные дату, время и корт.</p> :
-        original && <>
-          <strong>{original.kind === "repair" ? "Ремонт" : "Бронь"} № {original.number}</strong>
-          <div>
-            <b>При оформлении</b>
-            <p>{dateLabel.format(new Date(original.date))}</p>
-            <p>{period(original.start)} · Корт {original.court}</p>
-          </div>
-          {original.price && <div>
-            <b>Стоимость по квитанции · {price(original.price.total)}</b>
-            <p>Оплату проверяйте отдельно.</p>
-          </div>}
-          {row ? <>
-            <div className={r.now}>
-              <b>В расписании · {statuses[row.status]}</b>
-              {changed && <p>Время или корт изменились.</p>}
-              <p>{dateLabel.format(new Date(row.date))}</p>
-              <p>{period(row.start)} · Корт {row.court}</p>
-            </div>
-            {chosenDay && chosenDay !== row.date && <p>Откроется другой день. Время нужно будет выбрать заново.</p>}
-            {!locked && <a href={"#booking-" + row.id} onClick={() => reveal(row)}>Открыть текущую запись</a>}
-          </> : <>
-            <p>Карточка недоступна в загруженном расписании.</p>
-            <button type="button" disabled={locked} onClick={refresh}>Обновить расписание</button>
-          </>}
+        original && <ReceiptCard {...props} original={original}/>}
         </>}
     </div>}
   </form>;
+}
+
+async function requestOriginal(run: string, query: ReceiptQuery, signal: AbortSignal): Promise<Answer> {
+  try {
+    const response = await clubFetch("/club/staff/receipt", {
+      method: "POST", cache: "no-store", redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run, ...query }),
+    });
+    if (response.status === 200) return { run, receipt: checkedOriginal(await response.json(), run, query) };
+    if (response.status === 403 || response.status === 409)
+      return { error: "Не удалось подтвердить доступ. Откройте кабинет и войдите снова." };
+    if (response.status === 400) return { error: "Проверьте данные для поиска и попробуйте ещё раз." };
+    return { error: unavailable };
+  } catch {
+    return { error: unavailable };
+  }
+}
+
+function ReceiptCard({ original, bookings, statuses, locked, chosenDay, reveal, refresh }: Props & { original: OriginalReceipt }) {
+  const row = bookings.find(b => b.id === original.id && b.number === original.number &&
+    b.version >= original.currentVersion && !b.game);
+  const changed = row &&
+    (row.date !== original.date || row.start !== original.start || row.court !== original.court);
+  return <>
+    <strong>{original.kind === "repair" ? "Ремонт" : "Бронь"} № <span translate="no">{original.number}</span></strong>
+    <div>
+      <b>При оформлении</b>
+      <p>{dateLabel.format(new Date(original.date))}</p>
+      <p>{period(original.start)} · Корт {original.court}</p>
+    </div>
+    {original.price && <div>
+      <p>Стоимость по квитанции</p>
+      <strong>{price(original.price.total)}</strong>
+      <p>Оплату проверяйте отдельно.</p>
+    </div>}
+    {row ? <>
+      <div className={r.now}>
+        <b>В расписании · {statuses[row.status]}</b>
+        {changed && <p>Запись перенесли.</p>}
+        <p>{dateLabel.format(new Date(row.date))}</p>
+        <p>{period(row.start)} · Корт {row.court}</p>
+      </div>
+      {chosenDay && chosenDay !== row.date && <p>Откроется другой день. Время нужно будет выбрать заново.</p>}
+      {!locked && <a href={"#booking-" + row.id} onClick={() => reveal(row)}>Открыть текущую запись</a>}
+    </> : <>
+      <p>Карточка недоступна в загруженном расписании.</p>
+      <button type="button" disabled={locked} onClick={refresh}>Обновить расписание</button>
+    </>}
+  </>;
 }

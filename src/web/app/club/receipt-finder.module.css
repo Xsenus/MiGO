@@ -14,8 +14,7 @@
   margin-top: 6px;
 }
 .search input[type="date"] { min-inline-size: 0; appearance: none; }
-.search input::-webkit-date-and-time-value { text-align: left; }
-.search select + p, .pair + p { margin-top: 8px; }
+.pair + p { margin-top: 8px; }
 .pair, .modes {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -23,7 +22,7 @@
 }
 .pair { margin-top: 12px; }
 .modes button { padding: 8px 4px; font-size: .9375rem; }
-.search .modes [aria-pressed="true"] {
+.modes [aria-pressed="true"] {
   color: var(--strong-ink);
   background: var(--strong);
   border-color: var(--strong);
@@ -46,5 +45,5 @@
   .pair, .modes { grid-template-columns: minmax(0, 1fr); }
 }
 @media (forced-colors: active) {
-  .search .modes [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -5px; }
+  .modes [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -5px; }
 }

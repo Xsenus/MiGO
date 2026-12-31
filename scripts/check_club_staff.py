@@ -279,6 +279,21 @@ def check_staff(port, key, codes, roster, change_access):
     post("/tariffs", add, fresh, 403)
     post("/tariffs", other, (rotated[0], fresh[1]), 403)
     require(post("/tariffs", other, rotated)["saved"] == 5, "Rotated login failed")
+    # Move the second administrator's own booking, then refill its original court and hour.
+    # The first number still identifies one historical price. The hour alone is now ambiguous.
+    selected = choice(post("", dict(actor="admin"), rotated)["calendar"], days[1], "14:00", 2)
+    move = dict(action="move", key=str(uuid4()), id=another["id"], version=1, **selected)
+    updated = post("", dict(body, command=move), rotated)
+    original_slot = dict(by_time, court=2)
+    before = post(receipt_path, original_slot, rotated)["receipt"]
+    require(before["number"] == another["number"] and before["currentVersion"] == 2
+            and before["price"] == receipt["price"] and selected["price"] != book["price"]
+            and updated["receiptPrice"]["total"] == selected["price"], "Move replaced the initial price")
+    replacement = post("", dict(body, command=dict(book, key=str(uuid4()), court=2)), rotated)["result"]
+    require(replacement["id"] != another["id"] and post(receipt_path, original_slot, rotated)["receipt"] is None
+            and post(receipt_path, dict(by_id, number=another["number"]), rotated)["receipt"] == before,
+            "Ambiguous court hour selected one original or lost the exact reference")
+    print("D2 original receipt: after a move the old price held, rebooked time ambiguous, exact number retained.")
     print("Staff: eight identities, four roles, all routes, stale tabs, two devices, suspension, audit and replay OK.")
     from check_coach_pay import check_coach_pay
     customer_login(clients[0][1], clients[0][2], "player")

@@ -152,6 +152,11 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
       { run: repairRequest.run, date: day, start: "14:00", court: 2 }]);
     await result.getByRole("link", { name: "Открыть текущую запись" }).press("Enter");
     await focused(separate.getByRole("article").filter({ hasText: number }));
+    await panel.locator("summary").press("Enter");
+    await panel.locator("summary").press("Enter");
+    await byNumber.waitFor();
+    assert.equal(await byNumber.inputValue(), "");
+    assert.equal(await panel.getByRole("status").count(), 0);
     console.log("D2 original receipt browser: separate page, number and original court time, one card, no commands.");
   } finally { await separate.close(); }
   await submit(2, "14:00", 157550, 220050, "busy");
