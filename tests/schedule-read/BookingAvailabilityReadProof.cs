@@ -144,6 +144,15 @@ internal static class BookingAvailabilityReadProof
             await prices.LookupPricedAsync(B, west, westClaim with { QuoteId = price.QuoteId }, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })
             throw new ProofFailure("D5 restored West receipt or quote mismatch.");
+        // A missing price alone does not prove that the older v2 booking survived.
+        // Recover its own receipt through D4, then search the priced directory by that ID.
+        IBookingConfirmationLookup lookup = service;
+        if (await lookup.LookupAsync(B, original, ct) is not
+                { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } legacy } ||
+            legacy.Booking == Guid.Empty || legacy.Booking == booking || legacy.Booking == westReceipt.Booking ||
+            await history.FindAsync(B, new ServiceHistoryQuery(Venue, legacy.Booking, null, null), ct) is not null ||
+            await history.FindAsync(A, new ServiceHistoryQuery(Venue, legacy.Booking, null, null), ct) is not null)
+            throw new ProofFailure("D5 restored legacy booking missing or assigned a price.");
         // No ID is passed to the restored process. Exercise repeatability with the recovered ID.
         // The independent comparison with the actual displayed claim runs on the source database.
         var local = TimeSpan.FromHours(1);
@@ -195,7 +204,7 @@ internal static class BookingAvailabilityReadProof
         Console.WriteLine(catalog.Evidence);
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
-        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, read only.");
+        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, read only.");
         Console.WriteLine(await ServiceHistoryCatalogProof.MeasureAsync(directory, A, catalog, ct));
     }
 

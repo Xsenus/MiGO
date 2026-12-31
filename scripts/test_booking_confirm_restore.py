@@ -669,7 +669,7 @@ class RestoredAvailabilityReadTest(TestCase):
                                          f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
-                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, read only.\n"
+                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, read only.\n"
                                          f"{DIRECTORY_TIMES}\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
@@ -818,6 +818,7 @@ class RestoredAvailabilityReadTest(TestCase):
         marker = d5.RESTORED_HISTORY
         for replacement in ("", marker + "\n" + marker, marker.replace("before", "after"),
                             marker.replace(", B at 1800 with one exact UTC window", ""),
+                            marker.replace(", distinct B v2 receipt without price", ""),
                             marker.replace("1800", "1100")):
             output = self.run.return_value.stdout.replace(marker + "\n", replacement + "\n" if replacement else "")
             with self.subTest(replacement=replacement), patch.object(self.run.return_value, "stdout", output):
