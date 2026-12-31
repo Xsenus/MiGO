@@ -55,7 +55,10 @@ SHARED_TARIFF_RESULT = "D5 shared tariff: repriced after inserts, all effects ro
 TARIFF_HISTORY_RESULT = "D5 tariff history: restart from pause and live catch-up agree, old version IDs rejected, B unchanged, no ledger writes."
 FUTURE_RATE_RESULT = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
 BATCH_RATE_RESULT = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
-STAFF_DRAFT_RESULT = "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
+STAFF_DRAFT_RESULT = (
+    "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
+    " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
+)
 TARIFF_COMPARISON = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
 REPLICA_RESULT = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
 PUBLISHER_RESULT = "D5 publisher: revision changed after inserts without notice, A rolled back, two readers refreshed at 1100, B stayed 1800, original booking retained."

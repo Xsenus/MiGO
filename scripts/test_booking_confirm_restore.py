@@ -352,7 +352,10 @@ class PriceSelectionEvidenceTest(TestCase):
     revisions = "D5 tariff history: restart from pause and live catch-up agree, old version IDs rejected, B unchanged, no ledger writes."
     future = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
     batch = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
-    preview = "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
+    preview = (
+        "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
+        " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
+    )
     transfer = "D5 tariff transfer: YWJj"
     comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
     replica = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
@@ -550,6 +553,8 @@ class PriceSelectionEvidenceTest(TestCase):
     def test_require_one_authorized_draft_comparison_for_both_real_plans(self):
         for case in ((), (self.preview, self.preview), (self.preview.replace("1300", "1100"),),
                      (self.preview.replace("1500", "1800"),), (self.preview.replace("denied", "accepted"),),
+                     (self.preview.split(" Without tab:")[0],), (self.preview.replace("and ID", "only"),),
+                     (self.preview.replace("unpriced denied", "unpriced accepted"),),
                      (self.preview, "D5 staff draft: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, preview=case)

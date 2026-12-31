@@ -130,7 +130,8 @@ internal static class EffectiveAvailabilityD5Proof
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
 
             stage="D5 future tariff after booking";
-            var tariffHistory = await services.Offers.CheckFutureRateAsync(a, b, confirm, services.Submitted, ct);
+            var draftHistory = new ServiceDraftHistoryProof(history, existing.Booking);
+            var tariffHistory = await services.Offers.CheckFutureRateAsync(a, b, confirm, services.Submitted, draftHistory, ct);
             var originalPrice = await services.RecoverAsync(a, ct);
             Require(originalPrice is { Status: ConfirmationLookupStatus.Confirmed, Price: { MinorUnits: 1100,
                         Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } } &&
@@ -311,7 +312,7 @@ internal static class EffectiveAvailabilityD5Proof
             var baseline=new Counts(3,3,5,5,3);
             Require(await AuditedSnapshotAsync(observe,ct)==baseline,"Неверное число подтверждений/квитанций.");
             stage = "D5 West priced booking after the legacy same-key pair";
-            var westPrice = await services.ConfirmWestAsync(a, b, confirm, ct);
+            var westPrice = await services.ConfirmWestAsync(a, b, confirm, draftHistory, ct);
             var west = westPrice.Receipt;
             baseline = new Counts(4,4,7,7,4);
             Require(west.Booking != existing.Booking && west.Booking != other.Result.Receipt!.Value.Booking &&
@@ -319,7 +320,8 @@ internal static class EffectiveAvailabilityD5Proof
                     await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible &&
                     await AuditedSnapshotAsync(observe, ct) == baseline,
                 "The additional priced booking must affect only the West afternoon.");
-            Console.WriteLine("D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes.");
+            Console.WriteLine("D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes." +
+                " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied.");
             Console.WriteLine("Availability D5: catalog IANA midnight/UTC horizons, Current empty D3 permits one pair; exact buffer adjacency " +
                 "accepted, 1 us coach break and malformed A/B pairs denied before receipt, closed/outside bounds and shared coach A1/A2 isolated.");
 

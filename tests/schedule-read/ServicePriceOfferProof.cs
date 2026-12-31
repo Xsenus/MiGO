@@ -103,7 +103,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal ServiceOfferBook ActiveBook => book ?? throw new ProofFailure("No operator book.");
 
     internal async Task<TariffArchiveProof.Transfer> CheckFutureRateAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
-        IServiceSelectionLookup lookup, SubmittedServiceChoice submitted, CancellationToken ct)
+        IServiceSelectionLookup lookup, SubmittedServiceChoice submitted, ServiceDraftHistoryProof history,
+        CancellationToken ct)
     {
         var terms = Terms(a, true);
         var scope = terms.Scope.Tariff;
@@ -142,8 +143,10 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, batch, ct) is not
                 { History: { BookedRevision: 1, BookedMinorUnits: 1100 },
                   CurrentRevision: 2, Current.Amount.MinorUnits: 1300,
-                  Proposed.Amount: { MinorUnits: 1400, Slices.Count: 5 } } ||
-            batch.Before != edit.After || publisher.Read(scope) != edit.After || Rows(journal, scope).Length != 1 ||
+                  Proposed.Amount: { MinorUnits: 1400, Slices.Count: 5 } } preview)
+            throw new ProofFailure("The owner could not compare the two-window draft with its original receipt.");
+        await history.CheckAsync(a, editor, owner, batch, submitted, preview, ct);
+        if (batch.Before != edit.After || publisher.Read(scope) != edit.After || Rows(journal, scope).Length != 1 ||
             editor.Publish(owner, batch) != batch.After || editor.Publish(owner, batch) != batch.After ||
             await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, batch, ct) is not null ||
             publisher.Read(scope) != batch.After || Rows(journal, scope) is not
@@ -197,7 +200,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     // Both plans have the same version ID, currency and total for B. Only the
     // actual afternoon publisher can explain the submitted afternoon booking.
     internal async Task CheckWestDraftAsync(VerifiedVenueCalendarContext b, IServiceSelectionLookup lookup,
-        SubmittedServiceChoice submitted, TariffSource afternoon, CancellationToken ct)
+        SubmittedServiceChoice submitted, TariffSource afternoon, ServiceDraftHistoryProof history,
+        Guid booking, CancellationToken ct)
     {
         var earlier = publisher ?? throw new ProofFailure("Missing morning publisher.");
         var morning = Terms(b, false).Scope.Tariff;
@@ -226,6 +230,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
                 preview is not { History.BookedMinorUnits: 1800, Current.Amount.MinorUnits: 1800,
                     Proposed.Amount.MinorUnits: 1500, CurrentRevision: 1 })
                 throw new ProofFailure("Wrong West plan in the draft comparison.");
+            await history.CheckAsync(b, admin, staff, draft, submitted, preview, ct,
+                (booking, choice.Start.ToUniversalTime()));
             if (rates.Read(plan) != head || Rows(journal, plan).Length != 0)
                 throw new ProofFailure("A draft comparison published a tariff.");
         }
