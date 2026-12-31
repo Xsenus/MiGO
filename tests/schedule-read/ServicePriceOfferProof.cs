@@ -103,7 +103,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal ServiceOfferBook ActiveBook => book ?? throw new ProofFailure("No operator book.");
 
     internal async Task<TariffArchiveProof.Transfer> CheckFutureRateAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
-        CancellationToken ct)
+        IServiceSelectionLookup lookup, SubmittedServiceChoice submitted, CancellationToken ct)
     {
         var terms = Terms(a, true);
         var scope = terms.Scope.Tariff;
@@ -113,7 +113,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         var start = DisplayedClaim.Window.Start;
         var request = new RateChange(scope, 1, terms.Version.Id, "XXX",
             new(new(start.AddMinutes(10), start.AddMinutes(30)), 1950));
-        var (edit, editor, owner, journal) = CheckStaffPublication(publisher, request, other.Terms.Scope.Tariff, saved![0].Zone);
+        var (edit, editor, owner, journal) = CheckStaffPublication(publisher, request, other.Terms.Scope.Tariff,
+            saved![0].Zone, a.Session);
         var revised = edit.After.Active!;
         // Ten minutes at 1200, twenty at 1950 and fifteen at 1800. The booked slot stays occupied.
         var amount = TariffCalculator.Calculate(scope, revised, DisplayedClaim.Window).Amount;
@@ -135,8 +136,16 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         if (editor.PreviewRates(owner, [free, peak with { Scope = foreign }]) is not null ||
             editor.PreviewRates(owner, [peak, request]) is not null ||
             editor.PreviewRates(owner, [peak, free]) is not { } batch ||
+            await ServiceTariffPreview.ReadAsync(lookup, b, submitted, editor, owner, batch, ct) is not null ||
+            await ServiceTariffPreview.ReadAsync(lookup, a, submitted with { Key = "fixture-wrong-key" },
+                editor, owner, batch, ct) is not null ||
+            await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, batch, ct) is not
+                { History: { BookedRevision: 1, BookedMinorUnits: 1100 },
+                  CurrentRevision: 2, Current.Amount.MinorUnits: 1300,
+                  Proposed.Amount: { MinorUnits: 1400, Slices.Count: 5 } } ||
             batch.Before != edit.After || publisher.Read(scope) != edit.After || Rows(journal, scope).Length != 1 ||
             editor.Publish(owner, batch) != batch.After || editor.Publish(owner, batch) != batch.After ||
+            await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, batch, ct) is not null ||
             publisher.Read(scope) != batch.After || Rows(journal, scope) is not
                 [{ Sequence: 1 }, { Sequence: 2, Kind: StandAuditKind.TariffVersionChanged }] ||
             Rows(journal, foreign) is not [])
@@ -164,15 +173,54 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         return new(active, stopped, neighbor);
     }
 
-    // Staff identities are separate in-memory fixtures. Calendar access never implies editing a tariff.
+    // Both plans have the same version ID, currency and total for B. Only the
+    // actual afternoon publisher can explain the submitted afternoon booking.
+    internal async Task CheckWestDraftAsync(VerifiedVenueCalendarContext b, IServiceSelectionLookup lookup,
+        SubmittedServiceChoice submitted, TariffSource afternoon, CancellationToken ct)
+    {
+        var earlier = publisher ?? throw new ProofFailure("Missing morning publisher.");
+        var morning = Terms(b, false).Scope.Tariff;
+        var staff = new TariffOperator(b.Session, new(morning.TenantId, RoleScopeKind.Venue, morning.VenueId),
+            StandRole.VenueAdmin);
+        var clock = new Clock(choice.Start.AddHours(-2));
+        var sessions = new StandIdentityBoundary(clock, [new(b.Session, clock.Now.AddHours(-1), clock.Now.AddHours(1))],
+            [b.Session.Scope], []);
+        var journal = new StandAuditJournal([morning.TenantId], clock, 4, 4096);
+        foreach (var (rates, plan) in new[] { (earlier, morning), (afternoon, morning with { PlanId = Afternoon }) })
+        {
+            var admin = new VenueTariffEditor(plan, rates, sessions, journal);
+            var policy = new VenueTariffAccess(plan, 1, TimeZoneInfo.Utc, true,
+                [new(staff.SelectedVenue, b.Session.Scope.AccountId, staff.Role, true, StandPermit.ChangeTariff)],
+                SameDay: true);
+            if (rates.Read(plan) is not { Revision: 1, Active: { Rates: [var rate] } version } head ||
+                version.Id != Initial || rate.MinorUnitsPerHour != 2400)
+                throw new ProofFailure("Missing West rate.");
+            var edit = new RateChange(plan, 1, version.Id, version.Currency, rate with { MinorUnitsPerHour = 2000 });
+            if (!admin.TryRefresh(policy) || admin.Preview(staff, edit) is not null ||
+                !admin.TryRefresh(policy with { Revision = 2, AdminEdit = true }) ||
+                admin.Preview(staff, edit) is not { } draft)
+                throw new ProofFailure("Missing explicit venue grant for West.");
+            var preview = await ServiceTariffPreview.ReadAsync(lookup, b, submitted, admin, staff, draft, ct);
+            if (plan == morning ? preview is not null :
+                preview is not { History.BookedMinorUnits: 1800, Current.Amount.MinorUnits: 1800,
+                    Proposed.Amount.MinorUnits: 1500, CurrentRevision: 1 })
+                throw new ProofFailure("Wrong West plan in the draft comparison.");
+            if (rates.Read(plan) != head || Rows(journal, plan).Length != 0)
+                throw new ProofFailure("A draft comparison published a tariff.");
+        }
+    }
+
+    // An additional in-memory tariff assignment is required for the selected D2 session.
     private static (VenueTariffEditor.Draft, VenueTariffEditor, TariffOperator, StandAuditJournal)
-        CheckStaffPublication(TariffSource publisher, RateChange request, TariffScope other, string zone)
+        CheckStaffPublication(TariffSource publisher, RateChange request, TariffScope other, string zone,
+            StandSessionSelection author)
     {
         var scope = request.Scope;
         var clock = new Clock(request.Replacement.Window.Start.ToUniversalTime().AddHours(-2));
         TariffOperator Staff(Guid tenant, StandRole role) => new(new(Guid.NewGuid(), new(tenant, Guid.NewGuid())),
             new(tenant, RoleScopeKind.Venue, scope.VenueId), role);
-        var owner = Staff(scope.TenantId, StandRole.ClubOwner);
+        var owner = new TariffOperator(author, new(scope.TenantId, RoleScopeKind.Venue, scope.VenueId),
+            StandRole.ClubOwner);
         var admin = Staff(scope.TenantId, StandRole.VenueAdmin);
         var foreign = Staff(other.TenantId, StandRole.ClubOwner);
         TariffOperator[] staff = [owner, admin, foreign];

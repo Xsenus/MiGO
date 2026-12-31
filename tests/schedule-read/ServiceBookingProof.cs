@@ -147,10 +147,11 @@ internal sealed class ServiceBookingProof
     // Keep the morning v2 confirmation with A's key. Only the new afternoon
     // confirmation in B has its own displayed quote and stored document.
     internal async Task<PricedReceipt> ConfirmWestAsync(VerifiedVenueCalendarContext a,
-        VerifiedVenueCalendarContext b, CancellationToken ct)
+        VerifiedVenueCalendarContext b, IServiceSelectionLookup lookup, CancellationToken ct)
     {
         const string key = "fixture-d5-west";
-        var book = currentOffers.CreateBook(booking, a, b);
+        var afternoonRates = currentOffers.CreateSource(a, b, archiveCapacity: 2);
+        var book = currentOffers.Open(booking, afternoonRates);
         var selected = await laggingOffers.SelectAsync(book, b, false, ct);
         var view = selected.View;
         if (view is not { Zone: "UTC", MinorUnits: 1800 } || view.QuoteId == Offers.DisplayedClaim.QuoteId ||
@@ -167,6 +168,7 @@ internal sealed class ServiceBookingProof
             recovered.Price.QuoteId != view.QuoteId ||
             await recovery.LookupPricedAsync(a, selected.Request, key, claim, ct) is not { Receipt: null, Price: null })
             throw new ProofFailure("West price did not survive its original lookup or crossed clubs.");
+        await Offers.CheckWestDraftAsync(b, lookup, new(selected.Request, key, claim), afternoonRates, ct);
         return new(receipt, claim, recovered.Price);
     }
 

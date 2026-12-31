@@ -352,6 +352,7 @@ class PriceSelectionEvidenceTest(TestCase):
     revisions = "D5 tariff history: restart from pause and live catch-up agree, old version IDs rejected, B unchanged, no ledger writes."
     future = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
     batch = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
+    preview = "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
     transfer = "D5 tariff transfer: YWJj"
     comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied."
     replica = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
@@ -374,7 +375,7 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
-                  transfer=(transfer,), comparison=(comparison,), replica=(replica,),
+                  transfer=(transfer,), comparison=(comparison,), replica=(replica,), preview=(preview,),
                   publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error="",
                   tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error="", searches=(booking_history,),
                   web=(web_history,), directory=(DIRECTORY_EVIDENCE,), orders=(ORDER_LINE,)):
@@ -385,7 +386,7 @@ class PriceSelectionEvidenceTest(TestCase):
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, *comparison, *replica, *publisher, *choice, *tab, *searches, *web, *directory, *orders,
+            *transfer, *comparison, *replica, *publisher, *choice, *tab, *searches, *web, *directory, *orders, *preview,
             "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
@@ -544,6 +545,13 @@ class PriceSelectionEvidenceTest(TestCase):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, revisions=case)
 
+    def test_require_one_authorized_draft_comparison_for_both_real_plans(self):
+        for case in ((), (self.preview, self.preview), (self.preview.replace("1300", "1100"),),
+                     (self.preview.replace("1500", "1800"),), (self.preview.replace("denied", "accepted"),),
+                     (self.preview, "D5 staff draft: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, preview=case)
+
     def test_require_exactly_one_complete_receipt_comparison(self):
         for case in ((), (SOURCE_EVIDENCE[:-1],), (SOURCE_EVIDENCE + "0",),
                      (SOURCE_EVIDENCE.replace("v2/", ""),), (SOURCE_EVIDENCE.replace("v2/", "v3/"),),
@@ -559,6 +567,7 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.revisions), 1)
         self.assertEqual(logged.count(self.future), 1)
         self.assertEqual(logged.count(self.batch), 1)
+        self.assertEqual(logged.count(self.preview), 1)
         self.assertEqual(logged.count(self.offline), 1)
         self.assertEqual(logged.count(self.comparison), 1)
         self.assertEqual(logged.count(self.replica), 1)

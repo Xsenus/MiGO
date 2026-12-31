@@ -55,6 +55,7 @@ SHARED_TARIFF_RESULT = "D5 shared tariff: repriced after inserts, all effects ro
 TARIFF_HISTORY_RESULT = "D5 tariff history: restart from pause and live catch-up agree, old version IDs rejected, B unchanged, no ledger writes."
 FUTURE_RATE_RESULT = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
 BATCH_RATE_RESULT = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
+STAFF_DRAFT_RESULT = "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
 TARIFF_COMPARISON = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied."
 REPLICA_RESULT = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
 PUBLISHER_RESULT = "D5 publisher: revision changed after inserts without notice, A rolled back, two readers refreshed at 1100, B stayed 1800, original booking retained."
@@ -339,7 +340,7 @@ def run(db,dotnet,contract,d4,vault):
         results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT,
                    SHARED_TARIFF_RESULT, TARIFF_HISTORY_RESULT, FUTURE_RATE_RESULT, BATCH_RATE_RESULT,
-                   REPLICA_RESULT, PUBLISHER_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT,
+                   STAFF_DRAFT_RESULT, REPLICA_RESULT, PUBLISHER_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT,
                    STORED_PRICE, CHOICE_RESULT, BOOKING_HISTORY, WEB_HISTORY, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
@@ -357,6 +358,7 @@ def run(db,dotnet,contract,d4,vault):
                 and sum(line.startswith("D5 tariff history:") for line in lines) == 1
                 and sum(line.startswith("D5 future rate:") for line in lines) == 1
                 and sum(line.startswith("D5 batch rates:") for line in lines) == 1
+                and sum(line.startswith("D5 staff draft:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff comparison:") for line in lines) == 1
                 and sum(line.startswith("D5 replica:") for line in lines) == 1
                 and sum(line.startswith("D5 publisher:") for line in lines) == 1
