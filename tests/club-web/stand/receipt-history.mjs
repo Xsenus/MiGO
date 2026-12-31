@@ -12,6 +12,7 @@ assert.ok(Object.hasOwn(engines, name));
 const key = randomBytes(32).toString("hex");
 const code = randomBytes(12).toString("hex");
 let device, view;
+let revokeOnList = false;
 const booking = "41000000-0000-0000-0000-000000000001";
 const start = "2044-01-15T09:05:00.000000+01:00";
 const requests = [];
@@ -44,8 +45,14 @@ const api = createServer((req, res) => {
     if (!device || req.url !== "/local/club/staff/receipts" ||
         req.headers["x-club-staff"] !== device || req.headers["x-club-view"] !== view)
       return reply({}, 403);
-    if (body === "[]" && !req.headers["x-migo-site"])
-      return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ sites }));
+    if (body === "[]" && !req.headers["x-migo-site"]) {
+      if (revokeOnList) {
+        device = undefined;
+        revokeOnList = false;
+        return reply({}, 403);
+      }
+      return reply({ sites });
+    }
     if (req.headers["x-migo-site"] !== sites[requests.length < 12 ? 0 : 1].key)
       return res.writeHead(400).end();
     requests.push(body);
@@ -157,6 +164,17 @@ async function keyboard({ home, url }) {
     await page.goto(url);
     await input.waitFor();
     assert.equal(await select.count(), 0);
+    // Login may succeed just before the assignment closes on the directory read.
+    revokeOnList = true;
+    await input.fill(code);
+    await press(page, "Войти");
+    await focused(page.getByRole("heading", { name: /Доступ изменился/ }));
+    assert.equal(await select.count(), 0);
+    assert.equal(await page.locator("dd").count(), 0);
+    await page.getByRole("link", { name: "Открыть кабинет" }).press("Enter");
+    await page.waitForURL(home);
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
