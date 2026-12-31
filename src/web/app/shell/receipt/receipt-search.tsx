@@ -13,12 +13,12 @@ function local(value: string) {
   return day.split("-").reverse().join(".") + " · " + clock + " UTC" + value.slice(-6);
 }
 
-function Summary({ receipt: r }: { receipt: Receipt }) {
+function Summary({ receipt: r, venue }: { receipt: Receipt; venue: string }) {
   return (
     <>
       <dl className={"shell-facts " + styles.facts}>
         <div className={styles.number}><dt>Номер брони</dt><dd>{r.booking}</dd></div>
-        <div><dt>Занятие</dt><dd>Корт {r.court} · {r.withCoach ? "с тренером" : "без тренера"}</dd></div>
+        <div><dt>Занятие</dt><dd>{venue} · Корт {r.court} · {r.withCoach ? "с тренером" : "без тренера"}</dd></div>
         <div><dt>Сумма при оформлении</dt><dd>{r.minorUnits} уч. ед.</dd></div>
         <div><dt>Начало</dt><dd>{local(r.start)}</dd></div>
         <div><dt>Окончание</dt><dd>{local(r.end)}</dd></div>
@@ -34,19 +34,13 @@ function stamp(date: string, time: string, offset: string) {
   return date + "T" + clock + (clock.length === 5 ? ":00" : "") + "." + micros.padEnd(6, "0") + offset;
 }
 
-function CourtAndZone({ site, required }: { site: Site; required: boolean }) {
+function LocalOffset({ site, required }: { site: Site; required: boolean }) {
   const values = offsets[site.zone];
-  const courts = Array.from({ length: site.courts }, (_, index) => index + 1);
   return (
-    <>
-      <label>Корт<select name="court">
-        {courts.map(court => <option value={court} key={court}>Корт {court}</option>)}
-      </select></label>
-      <label>Смещение от UTC<select name="offset" defaultValue={values.length === 1 ? values[0] : ""} required={required}>
-        {values.length > 1 && <option value="" disabled>Выберите</option>}
-        {values.map(value => <option key={value}>{value}</option>)}
-      </select></label>
-    </>
+    <label>Смещение от UTC<select name="offset" defaultValue={values.length === 1 ? values[0] : ""} required={required}>
+      {values.length > 1 && <option value="" disabled>Выберите</option>}
+      {values.map(value => <option key={value}>{value}</option>)}
+    </select></label>
   );
 }
 
@@ -56,6 +50,8 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
   const active = useRef<AbortController | null>(null);
   const feedback = useRef<HTMLHeadingElement>(null);
   const booking = useRef<HTMLInputElement>(null);
+  const court = useRef<HTMLSelectElement>(null);
+  const courts = Array.from({ length: site.courts }, (_, index) => index + 1);
   const day = useRef<HTMLInputElement>(null);
   const time = useRef<HTMLInputElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
@@ -79,7 +75,9 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
   // reach the newly visible action, or a late focus would take Enter away from it.
   useLayoutEffect(() => {
     if (result.state === "editing") {
-      (byTime ? day : booking).current?.focus();
+      if (!byTime) booking.current?.focus();
+      else if (!court.current?.value) court.current?.focus();
+      else day.current?.focus();
     } else if (result.state === "error") {
       retry.current?.focus();
     } else if (result.state === "cancelled" || result.state === "invalid") {
@@ -142,10 +140,16 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
         </div>
         <div className={styles.fields} hidden={!byTime}>
           <div className={styles.grid}>
+            <label>Корт · {site.name}
+              <select ref={court} name="court" required={byTime} defaultValue="">
+                <option value="" disabled>Выберите корт</option>
+                {courts.map(number => <option value={number} key={number}>Корт {number}</option>)}
+              </select>
+            </label>
             <label>Дата<input ref={day} name="date" type="date" required={byTime} /></label>
-            <label>Начало<input ref={time} name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15}
+            <label>Местное время начала<input ref={time} name="time" type="text" placeholder="ЧЧ:ММ" maxLength={15}
               aria-describedby={result.state === "invalid" && byTime ? "feedback" : undefined} required={byTime} /></label>
-            <CourtAndZone site={site} required={byTime} />
+            <LocalOffset site={site} required={byTime} />
           </div>
           {site.zone === "Europe/Berlin" && <p>Выберите смещение на дату занятия. Зимой в Берлине обычно +01:00, летом +02:00.</p>}
         </div>
@@ -157,13 +161,14 @@ export function ReceiptSearch({ view, site, onClose }: { view: string; site: Sit
         {!busy && result.state !== "error" &&
           <button className={"shell-action " + styles.submit} type="submit">Найти квитанцию</button>}
       </fieldset>
-      <SearchFeedback result={result} byTime={byTime} feedback={feedback} retry={retry}
+      <SearchFeedback result={result} venue={site.name} byTime={byTime} feedback={feedback} retry={retry}
         cancel={cancel} refine={() => switchMode(false)} />
     </form>
   );
 }
 
-function SearchFeedback({ result, byTime, feedback, retry, cancel, refine }: {
+function SearchFeedback({ result, venue, byTime, feedback, retry, cancel, refine }: {
+  venue: string;
   result: Result; byTime: boolean; feedback: Ref<HTMLHeadingElement>; retry: Ref<HTMLButtonElement>;
   cancel: () => void; refine: () => void;
 }) {
@@ -181,7 +186,7 @@ function SearchFeedback({ result, byTime, feedback, retry, cancel, refine }: {
       {result.state === "loading" && <button type="button" className="shell-action" onClick={cancel}>Остановить поиск</button>}
       {result.state === "error" && <button ref={retry} aria-describedby="feedback" type="submit"
         className={"shell-action " + styles.submit}>Повторить поиск</button>}
-      {result.state === "found" && <Summary receipt={result.receipt} />}
+      {result.state === "found" && <Summary receipt={result.receipt} venue={venue} />}
       {result.state === "missing" && <>
         <p>Проверьте исходные данные перед новой записью.</p>
         {byTime && <button type="button" className="shell-action" onClick={refine}>Уточнить по номеру</button>}

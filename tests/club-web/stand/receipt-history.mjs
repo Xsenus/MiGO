@@ -53,8 +53,11 @@ async function keyboard({ origin, url, cookie }) {
     const day = page.locator("input[name=date]");
     const number = page.locator("input[name=booking]");
     const select = page.locator("select[name=site]");
+    const court = page.locator("select[name=court]");
     assert.equal(await day.count(), 0);
     await select.selectOption(sites[0].key);
+    assert.equal(await court.inputValue(), "");
+    await page.getByLabel("Корт · Берлин").selectOption("1");
     await day.fill("2044-01-15");
     await page.locator("input[name=time]").fill("09:05");
     await page.locator("select[name=offset]").selectOption("+01:00");
@@ -79,16 +82,19 @@ async function keyboard({ origin, url, cookie }) {
     await page.keyboard.press("Enter");
     await focused(page.getByRole("heading", { name: "Квитанция при оформлении" }));
     await page.getByText("1100 уч. ед.").waitFor();
+    await page.getByText("Берлин · Корт 1 · с тренером").waitFor();
     assert.deepEqual(requests.slice(10), Array(2).fill(JSON.stringify([booking])));
     await select.focus();
     await select.selectOption(sites[1].key);
     await focused(select);
     await page.getByText(/Asia\/Novosibirsk/).waitFor();
+    assert.equal(await court.inputValue(), "");
     assert.equal(await day.inputValue(), "");
     assert.equal(await number.inputValue(), "");
     assert.equal(await page.locator("input[name=time]").inputValue(), "");
     assert.equal(await page.locator("select[name=offset]").inputValue(), "+07:00");
     assert.equal(await page.locator("dd").count(), 0);
+    await page.getByLabel("Корт · Новосибирск").selectOption("1");
     await day.fill("2044-01-15");
     await page.locator("input[name=time]").fill("09:05");
     await press(page, "Найти квитанцию");
@@ -110,6 +116,7 @@ async function keyboard({ origin, url, cookie }) {
     await focused(select);
     assert.equal(await day.inputValue(), "");
     assert.equal(await page.locator("select[name=offset]").inputValue(), "");
+    assert.equal(await court.inputValue(), "");
     assert.equal(await page.locator("#feedback, dd").count(), 0);
     assert.deepEqual(errors, []);
   } finally {
