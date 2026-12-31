@@ -26,12 +26,22 @@ internal sealed record ServiceTariffComparison(long BookedRevision, string Curre
             TariffArchive.Restore(expected.Scope, expected, contents.Span) is not { } history)
             return null;
 
+        return Compare(expected.Scope, price, history.Publications, ct);
+    }
+
+    // Use a verified archive or the immutable local publisher history, never a
+    // revision list supplied by the operator.
+    internal static ServiceTariffComparison? Compare(TariffScope scope, HistoricalServicePrice price,
+        IReadOnlyList<TariffPublication> publications, CancellationToken ct)
+    {
+        if (scope.PlanId != price.PlanId) return null;
         // Publication on the stored price identifies the schedule, not the tariff revision.
         long? booked = null;
         var later = new List<LaterRate>();
-        foreach (var publication in history.Publications)
+        foreach (var publication in publications)
         {
             ct.ThrowIfCancellationRequested();
+            if (publication.Scope != scope) return null;
             var active = publication.Active;
             if (booked is null && active?.Id != price.TariffVersionId)
                 continue;
@@ -40,7 +50,7 @@ internal sealed record ServiceTariffComparison(long BookedRevision, string Curre
                 later.Add(new(publication.Revision, LaterRateState.Paused, null, null));
                 continue;
             }
-            var value = TariffCalculator.Calculate(expected.Scope, active, new(price.Start, price.End));
+            var value = TariffCalculator.Calculate(scope, active, new(price.Start, price.End));
             if (booked is null)
             {
                 if (value.Amount is not { } gross || gross.Currency != price.Currency ||

@@ -94,21 +94,40 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         }
     }
 
+    // A calculation for an existing booking requires the draft to remain publishable
+    // with respect to the author, local time and revision. It never reserves publication.
+    internal IReadOnlyList<TariffPublication>? InspectDraft(TariffOperator staff, Draft draft)
+    {
+        lock (gate)
+        {
+            if (current is not { } policy || !draft.Matches(policy, staff) || !Allows(policy, staff))
+                return null;
+            IReadOnlyList<TariffPublication>? history = null;
+            return sessions.TryUseCurrent(staff.Session, now =>
+                ReferenceEquals(current, policy) && draft.PendingAt(policy, now) &&
+                (history = source.TryReadDraftHistory(draft.Before)) is not null) ? history : null;
+        }
+    }
+
     internal sealed class Draft(VenueTariffAccess access, TariffOperator author, FutureTariff edit)
     {
         private bool published;
         internal TariffPublication Before => edit.Before;
         internal TariffPublication After => edit.After;
+        internal string ZoneId => access.Zone.Id;
         internal IReadOnlyList<HourlyRate> Replacements => edit.Replacements;
 
         internal bool Matches(VenueTariffAccess policy, TariffOperator staff) =>
             ReferenceEquals(access, policy) && staff == author;
 
+        internal bool PendingAt(VenueTariffAccess policy, DateTimeOffset now) =>
+            !published && ReferenceEquals(access, policy) && edit.StillFuture(now) && ValidDates(access, edit, now);
+
         internal bool TryPublish(VenueTariffAccess policy, TariffSource source, StandAuditJournal audit, DateTimeOffset now)
         {
             if (!ReferenceEquals(access, policy)) return false;
             if (published) return true;
-            if (!edit.StillFuture(now) || !ValidDates(access, edit, now)) return false;
+            if (!PendingAt(policy, now)) return false;
             return published = audit.TryRecordTariffChange(access.Scope.TenantId, now,
                 () => source.TryApplyRateAt(access.Scope, edit, now));
         }

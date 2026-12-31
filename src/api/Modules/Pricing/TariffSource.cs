@@ -16,11 +16,12 @@ internal sealed partial class TariffSource
 
     private enum Mode { Local, Snapshot, History, Archive, Replica }
 
-    // Each publisher has one immutable history per plan revision. Only the small manifest
-    // is shared. Never cache or expose the mutable bytes handed out by Capture.
+    // Share immutable entries and their manifest. Never cache or expose the
+    // mutable bytes handed out by Capture.
     private sealed class JournalView(TariffPublication[] entries)
     {
         internal TariffPublication Head { get; } = entries[^1];
+        internal IReadOnlyList<TariffPublication> Entries { get; } = Array.AsReadOnly(entries);
         private readonly Lazy<TariffManifest> manifest = new(() => TariffArchive.Encode(entries).Manifest);
         internal TariffManifest Manifest => manifest.Value;
     }
@@ -121,13 +122,27 @@ internal sealed partial class TariffSource
     // outside all publication and booking locks. Concurrent readers share that computation.
     private JournalView? Describe(TariffScope scope)
     {
-        lock (gate)
+        lock (gate) return DescribeLocked(scope);
+    }
+
+    private JournalView? DescribeLocked(TariffScope scope)
+    {
+        if (plans.GetValueOrDefault(scope) is not { Journal: { } journal } plan) return null;
+        if (!ReferenceEquals(plan.View?.Head, plan.Current))
+            plan.View = new([.. journal]);
+        return plan.View;
+    }
+
+    // Called under a staff session check. Never wait here or encode an archive.
+    internal IReadOnlyList<TariffPublication>? TryReadDraftHistory(TariffPublication expected)
+    {
+        if (mode != Mode.Local || !gate.TryEnter()) return null;
+        try
         {
-            if (plans.GetValueOrDefault(scope) is not { Journal: { } journal } plan) return null;
-            if (!ReferenceEquals(plan.View?.Head, plan.Current))
-                plan.View = new([.. journal]);
-            return plan.View;
+            var view = DescribeLocked(expected.Scope);
+            return ReferenceEquals(view?.Head, expected) ? view?.Entries : null;
         }
+        finally { gate.Exit(); }
     }
 
     internal FutureTariff? PreviewRate(TariffScope? authorized, RateChange request, TimeProvider clock) =>
