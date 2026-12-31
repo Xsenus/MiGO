@@ -20,6 +20,7 @@ type Member = { person: number; role: Staff["actor"]; name: string; enabled: boo
   hours?: number[]; scheduleVersion?: number };
 const home = "/club/staff";
 const newCodeLogin = "Код заменён. Войдите с новым личным кодом.";
+const signedOutMessage = "Вы вышли из кабинета.";
 const checkSessions = "Проверьте список входов. Откройте «Мои сеансы» заново.";
 const checkSettings = "Проверьте правила входа. Откройте «Вход сотрудников» заново.";
 const checkLinks = "Проверьте статус привязки. Откройте «Мессенджеры» заново.";
@@ -123,7 +124,7 @@ function Login({ onLogin, message, receiptsOnly }: {
             {choices.map(role => <option key={role} value={role}>{roles[role]}</option>)}
           </select>
         </>}
-        {notice === newCodeLogin
+        {notice === newCodeLogin || notice === signedOutMessage
           ? <div id="login-note" role="status" className={s.codeUpdated}>{notice}</div>
           : <div id="login-note" role="alert" className={s.error}>{notice}</div>}
         <button type="submit" className={c.primary} disabled={busy}>{busy ? "Проверяем…" : "Войти"}</button>
@@ -561,7 +562,7 @@ export default function StaffShell({ children, receiptsOnly = false }: { childre
       await send({ action: "logout" });
       announce();
       setUser(null);
-      setNotice("");
+      setNotice(receiptsOnly ? signedOutMessage : "");
     } catch { setNotice("Не удалось подтвердить выход. Повторите попытку."); }
     finally { setBusy(false); }
   }

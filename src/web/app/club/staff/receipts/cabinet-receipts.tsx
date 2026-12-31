@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { readSites, type Site } from "../../../../lib/receipt-history";
-import { HistoryDesk } from "../../../shell/receipt/history-desk";
+import { fetchSites, type Site } from "../../../../lib/receipt-history";
+import { CabinetLink, HistoryDesk } from "../../../shell/receipt/history-desk";
 import { useStaff } from "../access";
 
 type Directory = "loading" | "closed" | "error" | Site[];
@@ -20,21 +20,10 @@ function DirectoryPage({ view }: { view: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    async function load() {
-      try {
-        const response = await fetch("/club/staff/receipts/read", {
-          method: "POST", cache: "no-store", redirect: "error", body: "[]",
-          headers: { "Content-Type": "application/json", "X-Club-View": view },
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8500)]),
-        });
-        const next = response.status === 404 ? "closed" :
-          response.status === 200 ? readSites(await response.json()) : "error";
-        if (!controller.signal.aborted) setSites(next);
-      } catch {
-        if (!controller.signal.aborted) setSites("error");
-      }
-    }
-    void load();
+    void fetchSites(view, controller.signal).then(
+      next => { if (!controller.signal.aborted) setSites(next); },
+      () => { if (!controller.signal.aborted) setSites("error"); },
+    );
     return () => controller.abort();
   }, [view]);
 
@@ -45,12 +34,12 @@ function DirectoryPage({ view }: { view: string }) {
 
   return (
     <main aria-labelledby="title">
-      <a className="shell-action" href="/club/staff">В кабинет</a>
+      <CabinetLink>В кабинет</CabinetLink>
       <h1 id="title" ref={title} tabIndex={-1}>Мои квитанции</h1>
       {sites === "loading" ? <p role="status">Загружаем площадки…</p> :
         sites === "closed" ? <section aria-labelledby="expired">
           <h2 id="expired" ref={problem} tabIndex={-1}>Доступ изменился. Откройте кабинет заново.</h2>
-          <a className="shell-action" href="/club/staff">Открыть кабинет</a>
+          <CabinetLink>Открыть кабинет</CabinetLink>
         </section> : sites === "error" || !sites.length ? <section aria-labelledby="access">
           <h2 id="access" ref={problem} tabIndex={-1}>{sites === "error" ? "Не удалось загрузить площадки" : "Нет доступных площадок"}</h2>
           <p>{sites === "error" ? "Проверьте соединение и повторите загрузку." : "Уточните доступ у владельца клуба."}</p>

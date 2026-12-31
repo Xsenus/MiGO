@@ -150,7 +150,9 @@ async function keyboard({ home, url }) {
     await page.getByRole("link", { name: "В кабинет" }).press("Enter");
     await page.waitForURL(home);
     await press(page, "Выйти");
-    await input.waitFor();
+    await focused(input);
+    await page.getByRole("status").filter({ hasText: "Вы вышли из кабинета" }).waitFor();
+    assert.equal(await input.inputValue(), "");
     assert.equal(device, undefined);
     await page.goto(url);
     await input.waitFor();

@@ -67,12 +67,25 @@ export function readReply(value: unknown, lookup: Lookup, site?: Site): Receipt 
   return r;
 }
 
-export async function searchReceipt(lookup: Lookup, view: string, site: Site, signal: AbortSignal) {
-  const response = await fetch("/club/staff/receipts/read", {
-    method: "POST", cache: "no-store", redirect: "error", signal,
-    headers: { "Content-Type": "application/json", "X-Club-View": view, "X-MiGO-Site": site.key },
-    body: JSON.stringify(lookup),
+function requestHistory(view: string, signal: AbortSignal, query?: { site: Site; lookup: Lookup }) {
+  return fetch("/club/staff/receipts/read", {
+    method: "POST", cache: "no-store", redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8500)]),
+    headers: { "Content-Type": "application/json", "X-Club-View": view,
+      ...(query && { "X-MiGO-Site": query.site.key }) },
+    body: JSON.stringify(query?.lookup ?? []),
   });
+}
+
+export async function fetchSites(view: string, signal: AbortSignal): Promise<Site[] | "closed"> {
+  const response = await requestHistory(view, signal);
+  if (response.status === 404) return "closed";
+  if (response.status !== 200) throw new Error("Directory unavailable");
+  return readSites(await response.json());
+}
+
+export async function searchReceipt(lookup: Lookup, view: string, site: Site, signal: AbortSignal) {
+  const response = await requestHistory(view, signal, { site, lookup });
   if (response.status === 404) return { state: "closed" } as const;
   if (response.status !== 200) throw new Error("Read unavailable");
   const receipt = readReply(await response.json(), lookup, site);

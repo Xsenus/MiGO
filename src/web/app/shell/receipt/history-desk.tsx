@@ -5,6 +5,11 @@ import type { Site } from "../../../lib/receipt-history";
 import { ReceiptSearch } from "./receipt-search";
 import styles from "./receipt.module.css";
 
+// Reload the staff shell so it rechecks the device even if the previous view was closed.
+export function CabinetLink({ children }: { children: string }) {
+  return <a className="shell-action" href="/club/staff">{children}</a>;
+}
+
 export function HistoryDesk({ sites, view }: { sites: Site[]; view: string }) {
   const [selected, setSelected] = useState(sites.length === 1 ? sites[0].key : "");
   const [closed, setClosed] = useState(false);
@@ -18,7 +23,7 @@ export function HistoryDesk({ sites, view }: { sites: Site[]; view: string }) {
   if (closed) return (
     <section className={styles.panel} aria-labelledby="closed">
       <h2 id="closed" ref={notice} tabIndex={-1}>Доступ изменился. Откройте кабинет заново.</h2>
-      <a className="shell-action" href="/club/staff">Открыть кабинет</a>
+      <CabinetLink>Открыть кабинет</CabinetLink>
     </section>
   );
 
