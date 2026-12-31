@@ -40,6 +40,7 @@ STORED_PRICE = "D5 stored price: lost response recovered with exact receipt and 
 CHOICE_RESULT = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
 TAB_RESULT = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 TAB_PROBE = ROOT / "tests/schedule-read/choice-roundtrip.mjs"
+WEB_HISTORY = "D5 web history: Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, B, revoked and stale view denied."
 BOOKING_HISTORY = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend."
 RESTORED_HISTORY = "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched, read only."
 TAB_ID = r"\t([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
@@ -256,7 +257,7 @@ def run(db,dotnet,contract,d4):
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT,
                    SHARED_TARIFF_RESULT, TARIFF_HISTORY_RESULT, FUTURE_RATE_RESULT, BATCH_RATE_RESULT,
                    REPLICA_RESULT, PUBLISHER_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT,
-                   STORED_PRICE, CHOICE_RESULT, BOOKING_HISTORY, DECISIONS)
+                   STORED_PRICE, CHOICE_RESULT, BOOKING_HISTORY, WEB_HISTORY, DECISIONS)
         require(got.returncode==0 and len(facts)==5 and len(parity)==1
                 and len(evidence) == 1 and RECEIPT_EVIDENCE.fullmatch(evidence[0])
                 and all(lines.count(marker) == 1 for marker in results)
@@ -266,6 +267,7 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("D5 stored price:") for line in lines) == 1
                 and sum(line.startswith("D5 choice recovery:") for line in lines) == 1
                 and sum(line.startswith("D5 booking history:") for line in lines) == 1
+                and sum(line.startswith("D5 web history:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff:") for line in lines) == 1
                 and sum(line.startswith("D5 shared tariff:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff history:") for line in lines) == 1
