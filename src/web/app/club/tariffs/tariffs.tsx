@@ -58,9 +58,10 @@ function afterRefresh(previous: Plan | undefined, next: Plan, panel?: Panel): {p
 
 function afterSave(previous: Plan | undefined, next: Plan, panel: Panel | undefined, request: Write, saved: number) {
   const { action } = request;
-  const text = { policy:"Настройки сохранены",add:"bands" in request ? "Тарифы добавлены" : "Тариф добавлен",
-    reprice:"Цена изменена",stop:"Тариф завершён" }[action] + " · версия " + saved +
-    (saved<next.revision ? ". Сейчас действует версия "+next.revision+"." : "");
+  const text = saved<next.revision
+    ? "Подтверждено прежнее сохранение версии "+saved+". Текущая версия — "+next.revision+". Повтор ничего не изменил."
+    : { policy:"Настройки сохранены",add:"bands" in request ? "Тарифы добавлены" : "Тариф добавлен",
+        reprice:"Цена изменена",stop:"Тариф завершён" }[action] + " · версия " + saved;
   // Only the form that submitted its draft can consume it.
   if (panel?.kind==="edit" && (action==="add" || action==="policy")) {
     const fresh = afterRefresh(previous,next,panel);
@@ -303,13 +304,17 @@ export default function Tariffs() {
             {plan.history.length ? <ol>{plan.history.map(item=><li key={item.revision}>
               <b>№ {item.revision} · {item.author && item.author+" · "}{item.actor==="owner" ? "Владелец" : "Администратор"}</b>
               <time dateTime={item.at}>{when(item.at.slice(0,10))} · {item.at.slice(11,16)}</time>
-              <p>{item.added ? "Добавлено интервалов · "+item.added.length :
-                item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
-                (item.adminEdit ? "Владелец и администратор" : "Только владелец") +
-                (item.sameDay ? " · с сегодняшнего дня" : " · со следующего дня")}</p>
-              {item.previous && <p>Было {price(item.previous.price)}/ч · тренер +{price(item.previous.coach)}</p>}
-              {item.added ? item.added.map(r=><RateSummary key={r.id} band={r.band}/>) :
-                item.band && <RateSummary band={item.band}/>}
+              {item.added ? <details className={s.snapshot}>
+                <summary>Версия {item.revision} · {item.added.length} {item.added.length<=4 ? "интервала" : "интервалов"}</summary>
+                <strong>Условия на момент сохранения</strong>
+                {item.added.map(r=><RateSummary key={r.id} band={r.band}/>)}
+              </details> : <>
+                <p>{item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
+                  (item.adminEdit ? "Владелец и администратор" : "Только владелец") +
+                  (item.sameDay ? " · с сегодняшнего дня" : " · со следующего дня")}</p>
+                {item.previous && <p>Было {price(item.previous.price)}/ч · тренер +{price(item.previous.coach)}</p>}
+                {item.band && <RateSummary band={item.band}/>}
+              </>}
             </li>)}</ol> : <p>Изменений пока нет.</p>}
           </details>
         </div>

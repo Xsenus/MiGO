@@ -40,6 +40,9 @@
 .history { padding-block:8px; }
 .history summary { cursor:pointer; padding:12px 0; font-weight:680; }
 .history[open] { padding-bottom:20px; }
+.snapshot { width:100%; min-width:0; }
+.snapshot strong { font-size:.9375rem; }
+.snapshot p { margin-top:8px; }
 .history li p { width:100%; }
 .editor h2 + div > p, .list h2 + p, .editor button + p { margin-top:8px; }
 .actions { display:flex; flex-wrap:wrap; gap:8px; }

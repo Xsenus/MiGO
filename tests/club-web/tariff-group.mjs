@@ -126,9 +126,13 @@ export async function inspectStates(page,capture) {
     assert.deepEqual(cmd,{actor,run,revision:i+1,action:"add",bands});
   }
   assert.equal(await field("amount").inputValue(),"1200");
-  await main.locator("summary").press("Enter");
+  await main.getByText("История изменений",{exact:true}).press("Enter");
   const entry=main.locator("details li").first();
-  assert.match(await entry.innerText(),/Добавлено интервалов · 2/);
+  const snapshot=entry.locator("summary");
+  assert.equal(await snapshot.innerText(),"Версия 3 · 2 интервала");
+  await snapshot.press("Enter");
+  await focus(snapshot);
+  assert.match(await entry.innerText(),/Условия на момент сохранения/);
   assert.match(await entry.innerText(),/09:00–17:00/);
   assert.match(await entry.innerText(),/17:00–21:00/);
   assert.equal(await main.locator("section ul li").count(),2);

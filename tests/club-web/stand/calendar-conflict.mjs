@@ -250,9 +250,13 @@ await exercise(async ({ owner, admin, origin, step, signIn, openPage, day }) => 
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[0], writes[1]);
   assert.ok(writes[0].key && writes[0].revision === 10);
-  await rates.locator("summary").press("Enter");
+  await rates.getByText("История изменений", { exact: true }).press("Enter");
   const latest = rates.locator("details li").first();
-  assert.match(await latest.innerText(), /Добавлено интервалов · 2/);
+  const snapshot = latest.locator("summary");
+  assert.equal(await snapshot.innerText(), "Версия 11 · 2 интервала");
+  await snapshot.press("Enter");
+  await focused(snapshot);
+  assert.match(await latest.innerText(), /Условия на момент сохранения/);
   assert.match(await latest.innerText(), /17:00–19:00/);
   assert.match(await latest.innerText(), /19:00–21:00/);
   console.log("D2 grouped tariffs: two evening intervals, lost response, identical retry, one version.");
