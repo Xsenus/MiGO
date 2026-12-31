@@ -5,9 +5,12 @@ namespace MiGO.Api.Modules.Booking;
 
 // A read-only staff calculation for the original playing time. Only the historical
 // amount includes the agreed discount. Neither comparison is an offer or a balance.
-internal sealed record ServiceTariffPreview(ServiceTariffComparison History, long CurrentRevision,
+internal sealed record ServiceTariffPreview(ServiceTariffPreview.Agreed History, long CurrentRevision,
     string Currency, TariffResult Current, TariffResult Proposed)
 {
+    internal sealed record Agreed(long BookedRevision, string Currency, long BaseMinorUnits,
+        long? DiscountMinorUnits, long BookedMinorUnits);
+
     internal static async ValueTask<ServiceTariffPreview?> ReadAsync(IServiceSelectionLookup lookup,
         VerifiedVenueCalendarContext context, SubmittedServiceChoice choice, VenueTariffEditor editor,
         TariffOperator staff, VenueTariffEditor.Draft draft, CancellationToken ct)
@@ -27,9 +30,11 @@ internal sealed record ServiceTariffPreview(ServiceTariffComparison History, lon
             receipt.Venue != scope.VenueId || price.Zone != draft.ZoneId ||
             price.QuoteId != choice.Displayed.QuoteId || price.MinorUnits != choice.Displayed.MinorUnits ||
             price.Currency != choice.Displayed.Currency || !choice.Displayed.MatchesDisplay(price.Start, price.End) ||
-            ServiceTariffComparison.Compare(scope, price, entries, ct) is not { } history)
+            ServiceTariffComparison.FindBooked(scope, price, entries, ct) is not { } booked)
             return null;
 
+        var history = new Agreed(booked, price.Currency, price.BaseMinorUnits,
+            price.DiscountMinorUnits, price.MinorUnits);
         var before = TariffCalculator.Calculate(scope, current, choice.Displayed.Window);
         var after = TariffCalculator.Calculate(scope, proposal, choice.Displayed.Window);
         ct.ThrowIfCancellationRequested();

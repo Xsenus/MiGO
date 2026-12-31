@@ -26,39 +26,19 @@ internal sealed record ServiceTariffComparison(long BookedRevision, string Curre
             TariffArchive.Restore(expected.Scope, expected, contents.Span) is not { } history)
             return null;
 
-        return Compare(expected.Scope, price, history.Publications, ct);
-    }
-
-    // Use a verified archive or the immutable local publisher history, never a
-    // revision list supplied by the operator.
-    internal static ServiceTariffComparison? Compare(TariffScope scope, HistoricalServicePrice price,
-        IReadOnlyList<TariffPublication> publications, CancellationToken ct)
-    {
-        if (scope.PlanId != price.PlanId) return null;
-        // Publication on the stored price identifies the schedule, not the tariff revision.
-        long? booked = null;
+        if (FindBooked(expected.Scope, price, history.Publications, ct) is not { } booked) return null;
         var later = new List<LaterRate>();
-        foreach (var publication in publications)
+        foreach (var publication in history.Publications)
         {
             ct.ThrowIfCancellationRequested();
-            if (publication.Scope != scope) return null;
+            if (publication.Revision <= booked) continue;
             var active = publication.Active;
-            if (booked is null && active?.Id != price.TariffVersionId)
-                continue;
             if (active is null)
             {
                 later.Add(new(publication.Revision, LaterRateState.Paused, null, null));
                 continue;
             }
-            var value = TariffCalculator.Calculate(scope, active, new(price.Start, price.End));
-            if (booked is null)
-            {
-                if (value.Amount is not { } gross || gross.Currency != price.Currency ||
-                    gross.MinorUnits != price.BaseMinorUnits || !gross.Slices.SequenceEqual(price.Slices))
-                    return null;
-                booked = publication.Revision;
-                continue;
-            }
+            var value = TariffCalculator.Calculate(expected.Scope, active, new(price.Start, price.End));
             LaterRateState? state = value.Status switch
             {
                 TariffStatus.Priced => LaterRateState.Priced,
@@ -70,7 +50,26 @@ internal sealed record ServiceTariffComparison(long BookedRevision, string Curre
             later.Add(new(publication.Revision, state.Value, active.Currency, value.Amount?.MinorUnits));
         }
         ct.ThrowIfCancellationRequested();
-        return booked is { } revision ? new(revision, price.Currency, price.BaseMinorUnits,
-            price.DiscountMinorUnits, price.MinorUnits, later.AsReadOnly()) : null;
+        return new(booked, price.Currency, price.BaseMinorUnits, price.DiscountMinorUnits,
+            price.MinorUnits, later.AsReadOnly());
+    }
+
+    // Both trusted sources supply a complete history with unique version IDs.
+    // Publication on the stored price identifies the schedule, not the tariff revision.
+    internal static long? FindBooked(TariffScope scope, HistoricalServicePrice price,
+        IReadOnlyList<TariffPublication> publications, CancellationToken ct)
+    {
+        if (scope.PlanId != price.PlanId) return null;
+        foreach (var publication in publications)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (publication.Scope != scope) return null;
+            if (publication.Active?.Id != price.TariffVersionId) continue;
+            var value = TariffCalculator.Calculate(scope, publication.Active, new(price.Start, price.End));
+            return value.Amount is { } gross && gross.Currency == price.Currency &&
+                gross.MinorUnits == price.BaseMinorUnits && gross.Slices.SequenceEqual(price.Slices)
+                ? publication.Revision : null;
+        }
+        return null;
     }
 }

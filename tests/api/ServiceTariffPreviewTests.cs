@@ -159,6 +159,91 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task EqualBaseAmountsRetainDifferentSlicesAndTheOriginalDiscount()
+    {
+        var desk = await OpenDraftDeskAsync();
+        var scope = desk.Policy.Scope;
+        var original = desk.Rates.Read(scope)!;
+        var window = desk.Choice.Displayed.Window;
+        var draft = desk.Editor.PreviewRates(desk.Owner, [
+            new(scope, 1, original.Active!.Id, "XXX", new(new(window.Start, window.Start.AddMinutes(30)), 1800)),
+            new(scope, 1, original.Active.Id, "XXX", new(new(window.Start.AddMinutes(30), window.End), 1200))
+        ]);
+        Assert.NotNull(draft);
+        var result = await desk.Preview(draft);
+        Assert.NotNull(result);
+        Assert.Equal(1400, result.History.BookedMinorUnits);
+        Assert.Equal(1500, result.Current.Amount!.MinorUnits);
+        Assert.Equal(1500, result.Proposed.Amount!.MinorUnits);
+        Assert.Equal(new long[] { 1200, 1800 }, result.Current.Amount.Slices.Select(s => s.MinorUnitsPerHour));
+        Assert.Equal(new long[] { 1800, 1200 }, result.Proposed.Amount.Slices.Select(s => s.MinorUnitsPerHour));
+        Assert.Same(original, desk.Rates.Read(scope));
+    }
+
+    [Fact]
+    public async Task APeriodWithoutFullCoverageCannotProduceAPartialPrice()
+    {
+        var desk = await OpenDraftDeskAsync();
+        var scope = desk.Policy.Scope;
+        var start = desk.Choice.Displayed.Window.Start;
+        Assert.True(desk.Rates.TryPublish(scope, 1, TariffVersion.Create(scope, Guid.NewGuid(), "TST",
+            [new(new(start, start.AddMinutes(30)), 1700)])));
+        var preview = await desk.Preview(desk.Prepare());
+        Assert.NotNull(preview);
+        Assert.Equal("XXX", preview.History.Currency);
+        Assert.Equal(1400, preview.History.BookedMinorUnits);
+        Assert.Equal("TST", preview.Currency);
+        Assert.Equal(new TariffResult(TariffStatus.MissingRate), preview.Current);
+        Assert.Equal(new TariffResult(TariffStatus.MissingRate), preview.Proposed);
+    }
+
+    private sealed class DelayedSelection(TabReader inner) : IServiceSelectionLookup
+    {
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async ValueTask<PricedConfirmationResult> LookupSelectionAsync(VerifiedVenueCalendarContext actor,
+            SubmittedServiceChoice choice, CancellationToken ct)
+        {
+            var result = await inner.LookupSelectionAsync(actor, choice, ct);
+            await Release.Task.WaitAsync(ct);
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task ASecondEditorCanPublishWhileTheFirstWaitsForItsReceipt()
+    {
+        var desk = await OpenDraftDeskAsync();
+        var actor = new TariffOperator(new(Guid.NewGuid(), new(Tenant, Guid.NewGuid())),
+            desk.Owner.SelectedVenue, StandRole.VenueAdmin);
+        var sessions = new StandIdentityBoundary(clock, [new(actor.Session, Start.AddHours(-2), Start)],
+            [actor.Session.Scope], []);
+        var peer = new VenueTariffEditor(desk.Policy.Scope, desk.Rates, sessions, desk.Audit);
+        Assert.True(peer.TryRefresh(desk.Policy with { AdminEdit = true, Editors =
+            [new(actor.SelectedVenue, actor.Session.Scope.AccountId, actor.Role, true, StandPermit.ChangeTariff)] }));
+        var first = desk.Prepare();
+        var second = peer.Preview(actor, new(desk.Policy.Scope, 1, first.Before.Active!.Id, "XXX",
+            new(desk.Choice.Displayed.Window, 2300)));
+        Assert.NotNull(second);
+        var delayed = new DelayedSelection(desk.Reader);
+        var waiting = ServiceTariffPreview.ReadAsync(delayed, Context, desk.Choice,
+            desk.Editor, desk.Owner, first, default).AsTask();
+        try
+        {
+            Assert.False(waiting.IsCompleted);
+            Assert.Equal(1, desk.Reader.Calls);
+            Assert.Same(second.After, await Task.Run(() => peer.Publish(actor, second)));
+        }
+        finally { delayed.Release.SetResult(); }
+        Assert.Null(await waiting);
+        Assert.Null(desk.Editor.Publish(desk.Owner, first));
+        Assert.Same(second.After, desk.Rates.Read(desk.Policy.Scope));
+        var retried = await desk.Preview(desk.Prepare());
+        Assert.NotNull(retried);
+        Assert.Equal(1400, retried.History.BookedMinorUnits);
+        Assert.Equal(2300, retried.Current.Amount!.MinorUnits);
+    }
+
+    [Fact]
     public async Task CancelledComparisonDoesNotConsumeTheDraft()
     {
         var desk = await OpenDraftDeskAsync();
