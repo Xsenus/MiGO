@@ -205,7 +205,7 @@ export function useCalendar() {
   const staff = useStaff();
   const stored = staff?.actor === "admin" ? adminPending(staff.calendarPartition, staff.view) : undefined;
   const [actor, setActor] = useState<Actor>("player");
-  const [calendar, setCalendar] = useState<Calendar>();
+  const [calendar, setCalendar] = useState<Calendar & { run?: string }>();
   const [draft, setDraft] = useState<Draft>(initial);
   const [pending, setPending] = useState<Pending>();
   const [checking, setChecking] = useState(false);
@@ -313,7 +313,7 @@ export function useCalendar() {
       if (error === "denied") setCalendar(undefined);
       else if (updated) {
         session.current = current;
-        setCalendar(updated);
+        setCalendar({ ...updated, run: current });
       }
       if (lookup && !error && !result) {
         setMissing(true);

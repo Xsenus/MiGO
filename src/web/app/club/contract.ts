@@ -97,6 +97,41 @@ const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const money = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const flags = (...values: boolean[]) => values.every(value => typeof value === "boolean");
 
+export type ReceiptQuery = { number: string } | { date: string; start: string; court: number };
+export type OriginalReceipt = {
+  id: string; number: string; kind: "book" | "repair"; currentVersion: number;
+  date: string; start: string; court: number; price: ReceiptPrice | null;
+};
+
+export function receiptNumber(input: string) {
+  const match = input.trim().match(/^(?:№\s*)?(?:MG-)?(\d{4}|[1-9]\d{4,18})$/i);
+  if (!match || match[1] === "0000" || (match[1].length === 19 && match[1] > "9223372036854775807")) return null;
+  return "MG-" + match[1];
+}
+
+// Never accept a result from a different run, slot or number. Only the exact original price is shown.
+export function checkedOriginal(reply: { run: string; receipt: OriginalReceipt | null }, run: string, query: ReceiptQuery) {
+  if (reply.run !== run || !uuid.test(run) || Object.keys(reply).length !== 2) throw new Error("wrong run");
+  const row = reply.receipt;
+  if (row === null) return null;
+  if (!row || Object.keys(row).length !== 8 || typeof row.id !== "string" || !uuid.test(row.id) ||
+      row.id === "00000000-0000-0000-0000-000000000000" || typeof row.number !== "string" ||
+      !row.number || receiptNumber(row.number) !== row.number || !Number.isSafeInteger(row.currentVersion) ||
+      row.currentVersion < 1 || ![1, 2, 3].includes(row.court) || typeof row.date !== "string" ||
+      !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(row.date) || new Date(row.date).toISOString().slice(0,10) !== row.date ||
+      typeof row.start !== "string" || !/^(09|1\d|20):00$/.test(row.start) ||
+      ("number" in query ? query.number !== row.number :
+        row.date !== query.date || row.start !== query.start || row.court !== query.court))
+    throw new Error("wrong original");
+  const p = row.price;
+  if (row.kind === "repair" ? p !== null :
+      row.kind !== "book" || !p || Object.keys(p).length !== 4 || p.currency !== "RUB" ||
+      !money(p.court) || p.court < 1 || p.court > 100_000_000 ||
+      (p.coach !== null && (!money(p.coach) || p.coach > 100_000_000)) ||
+      p.total !== p.court + (p.coach ?? 0)) throw new Error("wrong price");
+  return row;
+}
+
 function validCalendar(c: Calendar | undefined) {
   if (!c || !Array.isArray(c.days) || !c.days.length || !Array.isArray(c.slots) || !Array.isArray(c.bookings) ||
       typeof c.coachName !== "string" || typeof c.zone !== "string") return false;

@@ -1,6 +1,7 @@
 "use client";
 
 import { StaffHeader, useStaff } from "./staff/access";
+import { ReceiptFinder } from "./receipt-finder";
 
 import { useEffect, useRef, useState } from "react";
 import type { Actor, Booking, ClubNotice, Command, Provider, ReceiptPrice } from "./contract";
@@ -495,6 +496,10 @@ function CalendarPage() {
               </div>
               {admin && <BookingFinder bookings={calendar.bookings} reveal={reveal}
                 chosenDay={draft.start ? draft.date : undefined} blocked={locked}/>}
+              {admin && staff?.actor === "admin" && !pending && calendar.run && <ReceiptFinder
+                key={calendar.run} view={staff.view} run={calendar.run} bookings={calendar.bookings}
+                statuses={statuses} locked={locked} chosenDay={draft.start ? draft.date : undefined}
+                reveal={reveal} refresh={club.refresh}/>}
               {admin && <div className={s.filters} role="group" aria-label="Фильтры записей">
                 <label>Корт
                   <select ref={courtFilter} name="record-court" value={selectedCourt ?? ""}

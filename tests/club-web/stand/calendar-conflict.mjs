@@ -126,6 +126,34 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   assert.deepEqual(repairLookup, { actor: "admin", run: repairRequest.run, lookup: repairRequest.command });
   await desk.unroute(gateway);
   console.log("D2 calendar browser: one repair, lost reply, new login, one exact lookup, original receipt.");
+  step("another page without the old tab reads the same personal receipt twice");
+  const separate = await desk.context().newPage();
+  try {
+    await separate.goto(origin + "/club");
+    const panel = separate.locator("[data-receipt-finder]");
+    await panel.locator("summary").press("Enter");
+    const byNumber = panel.locator("#receipt-ref");
+    await byNumber.fill(number);
+    const queries = [];
+    separate.on("request", r => {
+      if (r.url() === origin + "/club/staff/receipt" || r.url() === gateway) queries.push(r.postDataJSON());
+    });
+    await byNumber.press("Enter");
+    const result = status(panel, "Ремонт № " + number);
+    await focused(result);
+    assert.match(await result.innerText(), /14:00–15:00 · Корт 2/);
+    await press(panel, "По времени");
+    await panel.locator("#receipt-date").fill(day);
+    await panel.locator("select[name=original-time]").selectOption("14:00");
+    await panel.locator("select[name=original-court]").selectOption("2");
+    await press(panel, "Найти квитанцию");
+    await focused(result);
+    assert.deepEqual(queries, [{ run: repairRequest.run, number },
+      { run: repairRequest.run, date: day, start: "14:00", court: 2 }]);
+    await result.getByRole("link", { name: "Открыть текущую запись" }).press("Enter");
+    await focused(separate.getByRole("article").filter({ hasText: number }));
+    console.log("D2 original receipt browser: separate page, number and original court time, one card, no commands.");
+  } finally { await separate.close(); }
   await submit(2, "14:00", 157550, 220050, "busy");
   const conflict = status(player, "Это время уже заняли.");
   await focused(conflict);
