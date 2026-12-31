@@ -65,6 +65,7 @@ REPLICA_RESULT = "D5 replica: notice after inserts rolled back A, no old or new 
 PUBLISHER_RESULT = "D5 publisher: revision changed after inserts without notice, A rolled back, two readers refreshed at 1100, B stayed 1800, original booking retained."
 SELECTION_RESULT = "D5 selection: same time and price, new ID required for A, original B still valid."
 PRICES_RESULT = "D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection."
+DRAFT_STARTS_RESULT = "D5 draft starts: A 1350/1350/0 then 0, B 1800/1800/1800/1700/1500 both times, foreign route denied, live prices unchanged."
 STARTS_RESULT = "D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked."
 SLOT_RESULT = ("D5 service slots: Berlin 09:05-09:50 +01:00, UTC 08:05-08:50, "
                "input offset ignored, occupied, stale and revoked denied.")
@@ -342,7 +343,7 @@ def run(db,dotnet,contract,d4,vault):
         info=next((line for line in got.stderr.splitlines() if line.startswith("Availability D5 runtime:")
                    and len(line)<=230),"без безопасного сообщения")
         results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
-                   SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, SELECTION_RESULT, TARIFF_RESULT,
+                   SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, DRAFT_STARTS_RESULT, SELECTION_RESULT, TARIFF_RESULT,
                    SHARED_TARIFF_RESULT, TARIFF_HISTORY_RESULT, FUTURE_RATE_RESULT, BATCH_RATE_RESULT,
                    STAFF_DRAFT_RESULT, REPLICA_RESULT, PUBLISHER_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT,
                    STORED_PRICE, CHOICE_RESULT, BOOKING_HISTORY, WEB_HISTORY, DECISIONS)
@@ -363,6 +364,7 @@ def run(db,dotnet,contract,d4,vault):
                 and sum(line.startswith("D5 future rate:") for line in lines) == 1
                 and sum(line.startswith("D5 batch rates:") for line in lines) == 1
                 and sum(line.startswith("D5 staff draft:") for line in lines) == 1
+                and sum(line.startswith("D5 draft starts:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff comparison:") for line in lines) == 1
                 and sum(line.startswith("D5 replica:") for line in lines) == 1
                 and sum(line.startswith("D5 publisher:") for line in lines) == 1

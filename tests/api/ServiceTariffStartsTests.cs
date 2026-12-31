@@ -207,6 +207,31 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task EarlierWallClockAtTheEndOfPlayStillRepresentsThirtyBillableMinutes()
+    {
+        var instant = new DateTimeOffset(2044, 10, 30, 0, 30, 0, TimeSpan.Zero);
+        clock.Now = instant.AddHours(-2);
+        source.RepeatedHour = true;
+        var terms = Terms();
+        var desk = OpenStarts(terms with { Version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX",
+            [new(new(instant, instant.AddHours(2)), 1200)])!, Discount = null });
+        var repeated = instant.AddMinutes(30).ToOffset(TimeSpan.FromHours(1));
+        var draft = desk.Editor.Preview(desk.Owner, new(desk.Policy.Scope, 1, desk.Terms.Version.Id, "XXX",
+            new(new(repeated, repeated.AddHours(1)), 1800)));
+        Assert.NotNull(draft);
+        var shorter = BookingServiceTimes.Parse(Manifest.Replace("[60]", "[30]"))!;
+        var page = await new ServiceTariffStarts.Reader(shorter, source).ReadAsync(Context,
+            First with { Start = instant, Minutes = 30 }, 3, 30, desk.Terms, desk.Editor, desk.Owner, draft, default);
+        Assert.NotNull(page);
+        Assert.True(page.Rows[0].Slot.Start.EqualsExact(instant.ToOffset(TimeSpan.FromHours(2))));
+        Assert.True(page.Rows[0].Slot.End.EqualsExact(repeated));
+        Assert.True(page.Rows[1].Slot.Start.EqualsExact(repeated.AddMinutes(30)));
+        Assert.True(page.Rows[1].Slot.End.EqualsExact(repeated.AddHours(1)));
+        Assert.Equal(new long[] { 600, 600 }, page.Rows.Select(r => r.Current.Amount!.MinorUnits));
+        Assert.Equal(new long[] { 600, 900 }, page.Rows.Select(r => r.Proposed.Amount!.MinorUnits));
+    }
+
+    [Fact]
     public async Task BerlinRepeatedHourChargesOnlyTheSelectedOccurrenceAtTheNewRate()
     {
         var instant = new DateTimeOffset(2044, 10, 30, 0, 30, 0, TimeSpan.Zero);

@@ -6,7 +6,7 @@ using MiGO.Api.Modules.Pricing;
 
 namespace MiGO.Schedule.ReadProbe;
 
-internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBookingAvailability gate,
+internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calendar, IBookingAvailability gate,
     BookingSelectionRequest choice, Guid planId)
 {
     internal static readonly Guid Morning = Guid.Parse("40000000-0000-0000-0000-000000000024");
@@ -65,6 +65,7 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
         var planA = Extended(a, true);
         var planB = Extended(b, false);
+        await CheckDraftStartsAsync(booking, a, b, planA, planB, occupied, ct);
         var left = await prices.IssueAsync(a, choice, 5, 30, planA, deadline, ct);
         var right = await prices.IssueAsync(b, choice, 5, 30, planB, deadline, ct);
         long[] expected = occupied ? [1350] : [1100, 1350, 1350];
@@ -85,7 +86,10 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             await picked.CheckAsync(reader, b, selection, planB, claim, ct) is not null)
             throw new ProofFailure("Displayed time, operator or offer failed verification.");
         if (occupied)
+        {
             Console.WriteLine("D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection.");
+            Console.WriteLine("D5 draft starts: A 1350/1350/0 then 0, B 1800/1800/1800/1700/1500 both times, foreign route denied, live prices unchanged.");
+        }
 
         ServicePriceTerms Extended(VerifiedVenueCalendarContext context, bool split)
         {
