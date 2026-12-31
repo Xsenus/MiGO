@@ -1,35 +1,11 @@
 // Called only by the disposable D5 probe, from src/web after the production build.
 // No database access, application passwords, browser storage or external services.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import next from "next";
+import { withReceiptStand } from "./receipt-host.mjs";
 
-const fresh = () => randomBytes(32).toString("hex");
 async function run({ api, proofs, booking }) {
-  const host = "127.0.0.1";
-  assert.ok(Number.isInteger(api) && api > 0 && api < 65536 && proofs.length === 3);
-  const bindings = proofs.map(proof => [fresh(), fresh(), proof]);
-  let handler;
-  const server = createServer((req, res) => {
-    if (!handler) return res.writeHead(404).end();
-    handler(req, res);
-  });
-  let app;
-  try {
-    await new Promise((ok, fail) => server.once("error", fail).listen(0, host, ok));
-    const { port } = server.address();
-    process.env.MIGO_D5_WEB = String(port);
-    process.env.MIGO_D5_API = String(api);
-    process.env.MIGO_D5_BINDINGS = bindings.map(row => row.join(":")).join(",");
-    app = next({ dev: false, hostname: host, port });
-    await app.prepare();
-    handler = app.getRequestHandler();
-
-    const origin = "http://" + host + ":" + port;
-    const url = origin + "/shell/receipt";
-    const cookie = i => "migo-d5-" + port + "=" + bindings[i][0];
+  await withReceiptStand(api, proofs, async ({ bindings, origin, url, cookie }) => {
     const page = await fetch(url, { headers: { cookie: cookie(0) }, redirect: "error" });
     assert.equal(page.status, 200);
     const html = await page.text();
@@ -71,11 +47,7 @@ async function run({ api, proofs, booking }) {
     await read(0, time, 404, { cookie: "" });
     await read(0, time, 404, { cookie: cookie(1) });
     assert.deepEqual(await read(0, time), expected);
-  } finally {
-    server.closeAllConnections();
-    server.close();
-    if (app) await app.close();
-  }
+  });
 }
 
 try {
