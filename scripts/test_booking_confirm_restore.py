@@ -274,6 +274,7 @@ class ConfirmRecoveryTest(TestCase):
 
 
 SOURCE_EVIDENCE = "D5 receipt evidence: " + "A5" * 32
+TAB_EVIDENCE = "D5 tab evidence: " + "B2" * 32
 
 
 class ReplicaExchangeTest(TestCase):
@@ -399,7 +400,9 @@ class PriceSelectionEvidenceTest(TestCase):
                 patch.object(d5, "bootstrap", return_value="t") as bootstrap, \
                 patch.object(d5, "effective", return_value=True) as effective, patch("builtins.print") as log:
             try:
-                self.assertEqual(d5.run(db, "dotnet", {}, {}), SOURCE_EVIDENCE)
+                expected = 'D5/tab/v1\n41000000-0000-0000-0000-000000000001\n{"booking":"match"}'
+                self.assertEqual(d5.run(db, "dotnet", {}, {}),
+                                 (SOURCE_EVIDENCE, "D5 tab evidence: " + sha256(expected.encode()).hexdigest().upper()))
                 follow.assert_awaited_once_with("dotnet", "YWJj")
             finally:
                 effective.assert_called_once_with(db, {}, {})
@@ -407,6 +410,7 @@ class PriceSelectionEvidenceTest(TestCase):
                 self.assertIn("NOLOGIN", bootstrap.call_args_list[1].args[2])
         log.assert_called_once()
         self.assertNotIn(SOURCE_EVIDENCE, log.call_args.args[0])
+        self.assertNotIn("D5 tab evidence:", log.call_args.args[0])
         self.assertNotIn(self.transfer, log.call_args.args[0])
         self.assertNotIn("D5 tab transfer", log.call_args.args[0])
         self.assertNotIn(self.left, log.call_args.args[0])
@@ -614,6 +618,8 @@ class TypedPlacementTest(TestCase):
 
 
 class RestoredAvailabilityReadTest(TestCase):
+    expected = (SOURCE_EVIDENCE, TAB_EVIDENCE)
+
     def setUp(self):
         self.env = self.enterContext(patch.dict(d5.os.environ, {
             "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "Xsenus/MiGO",
@@ -622,7 +628,7 @@ class RestoredAvailabilityReadTest(TestCase):
         self.db = SimpleNamespace(socket="fixture-socket", env={})
         self.run = self.enterContext(patch.object(d5.subprocess, "run",
             return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
-                                         f"{SOURCE_EVIDENCE}\n"
+                                         f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n",
                                          stderr="")))
@@ -634,18 +640,19 @@ class RestoredAvailabilityReadTest(TestCase):
             with self.subTest(key=key), patch.dict(d5.os.environ, {key: "another"}):
                 self.assertFalse(d5.restored_read_enabled())
                 with self.assertRaises(RuntimeError):
-                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+                    d5.read_restored(self.db, "dotnet", self.expected)
         self.run.assert_not_called()
         self.sql.assert_not_called()
 
     def test_only_two_read_only_sessions_no_table_grants_or_owner(self):
-        d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+        d5.read_restored(self.db, "dotnet", self.expected)
         self.run.assert_called_once()
         invocation = self.run.call_args
         self.assertEqual(invocation.args[0], ["dotnet", d5.SCHEDULE_READ_PROBE,
                                                "--read-restored-availability", "fixture-socket"])
         self.assertTrue(invocation.kwargs["capture_output"])
         self.assertNotIn(SOURCE_EVIDENCE, str(invocation))
+        self.assertNotIn(TAB_EVIDENCE, str(invocation))
         values = invocation.kwargs["input"].splitlines()
         self.assertEqual(len(set(values)), 2)
         self.assertEqual(len(values), 2)
@@ -672,15 +679,17 @@ class RestoredAvailabilityReadTest(TestCase):
         source, copy = object(), object()
         with patch.object(d4, "restore_closed") as restore, patch.object(d5, "read_restored") as read:
             with patch.dict(d5.os.environ, {"GITHUB_ACTIONS": ""}):
-                d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=SOURCE_EVIDENCE)
+                d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=self.expected)
                 self.assertNotIn("read_copy", restore.call_args.kwargs)
-            d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=SOURCE_EVIDENCE)
+            d5.restore_availability(source, {}, {}, dotnet="dotnet", evidence=self.expected)
             read.assert_not_called()
             restore.call_args.kwargs["read_copy"](copy)
-            read.assert_called_once_with(copy, "dotnet", SOURCE_EVIDENCE)
+            read.assert_called_once_with(copy, "dotnet", self.expected)
 
     def test_missing_source_evidence_keeps_logins_closed(self):
-        for broken in (None, "", SOURCE_EVIDENCE[:-1], SOURCE_EVIDENCE + "\n"):
+        for broken in (None, "", SOURCE_EVIDENCE, (SOURCE_EVIDENCE,), (SOURCE_EVIDENCE, None),
+                       (SOURCE_EVIDENCE[:-1], TAB_EVIDENCE), (SOURCE_EVIDENCE + "\n", TAB_EVIDENCE),
+                       self.expected[::-1], (SOURCE_EVIDENCE, TAB_EVIDENCE[:-1]), self.expected + (TAB_EVIDENCE,)):
             with self.subTest(broken=broken), self.assertRaises(RuntimeError):
                 d5.read_restored(self.db, "dotnet", broken)
         self.sql.assert_not_called()
@@ -691,27 +700,37 @@ class RestoredAvailabilityReadTest(TestCase):
             output = self.run.return_value.stdout.replace(SOURCE_EVIDENCE, changed)
             with self.subTest(changed=changed), patch.object(self.run.return_value, "stdout", output):
                 with self.assertRaises(RuntimeError) as error:
-                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+                    d5.read_restored(self.db, "dotnet", self.expected)
                 self.assertNotIn("receipt evidence:", str(error.exception))
+                self.assert_closed()
+        self.logged.assert_not_called()
+
+    def test_receipt_alone_cannot_confirm_a_missing_changed_or_repeated_tab_reply(self):
+        for changed in ("", TAB_EVIDENCE[:-1] + "3", TAB_EVIDENCE + "\n" + TAB_EVIDENCE):
+            output = self.run.return_value.stdout.replace(TAB_EVIDENCE + "\n", changed + "\n" if changed else "")
+            with self.subTest(changed=changed), patch.object(self.run.return_value, "stdout", output):
+                with self.assertRaises(RuntimeError) as error:
+                    d5.read_restored(self.db, "dotnet", self.expected)
+                self.assertNotIn("tab evidence:", str(error.exception))
                 self.assert_closed()
         self.logged.assert_not_called()
 
     def test_read_requires_clean_start_and_cleanup(self):
         self.sql.return_value = "f"
         with self.assertRaises(RuntimeError):
-            d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+            d5.read_restored(self.db, "dotnet", self.expected)
         self.run.assert_not_called()
         self.sql.side_effect = ["t", "", "", "f"]
         with self.assertRaises(RuntimeError):
-            d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+            d5.read_restored(self.db, "dotnet", self.expected)
         self.assert_closed()
 
     def test_restored_selection_cannot_skip_the_read_without_configuration(self):
-        prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
+        prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
         for suffix in ("", d5.RESTORED_CHOICE.replace("without", "with"), (d5.RESTORED_CHOICE + "\n") * 2):
             with self.subTest(suffix=suffix), patch.object(self.run.return_value, "stdout", prefix + suffix):
                 with self.assertRaises(RuntimeError):
-                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+                    d5.read_restored(self.db, "dotnet", self.expected)
                 self.assert_closed()
         self.logged.assert_not_called()
 
@@ -724,7 +743,7 @@ class RestoredAvailabilityReadTest(TestCase):
                              ("stdout", "D5 advisory: 26 exact decisions on one clean backend.\n")):
             with self.subTest(field=field), patch.object(self.run.return_value, field, value):
                 with self.assertRaises(RuntimeError) as error:
-                    d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+                    d5.read_restored(self.db, "dotnet", self.expected)
                 self.assertNotIn("private diagnostics", str(error.exception))
                 self.assert_closed()
         self.logged.assert_not_called()
@@ -732,7 +751,7 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_interrupt_revokes_both_roles(self):
         self.run.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
-            d5.read_restored(self.db, "dotnet", SOURCE_EVIDENCE)
+            d5.read_restored(self.db, "dotnet", self.expected)
         self.assert_closed()
         self.logged.assert_not_called()
 

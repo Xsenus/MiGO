@@ -154,8 +154,21 @@ internal static class BookingAvailabilityReadProof
         if (matched.Receipt != receipt || matched.Price is not { } exact || !found.Slices.SequenceEqual(exact.Slices) ||
             exact with { Slices = found.Slices } != found)
             throw new ProofFailure("Selection without the catalog did not match the restored price.");
+        // Rebuild the tab reply from the restored database. No original document, storage ID or
+        // expected fingerprint is available to this process. Compare in the controller after exit.
+        var document = ServiceChoiceDocument.Encode(submitted) ??
+            throw new ProofFailure("The restored selection did not encode.");
+        var reply = await ServiceChoiceDocument.CheckAsync(service, A, document, ct);
+        if (reply != "{\"booking\":\"" + receipt.Booking + "\",\"choice\":" + document + "}" ||
+            await ServiceChoiceDocument.CheckAsync(service, B, document, ct) is not null ||
+            await ServiceChoiceDocument.CheckAsync(service, revoked, document, ct) is not null)
+            throw new ProofFailure("The restored tab reply was incorrect or crossed an access boundary.");
+        var partition = CalendarPartition.For(new(new(A.Session.Scope.TenantId, RoleScopeKind.Venue, Venue),
+            A.Session.Scope.AccountId));
+        var tab = System.Text.Encoding.UTF8.GetBytes($"D5/tab/v1\n{partition:D}\n{reply}");
         Console.WriteLine(ServiceBookingProof.ReceiptEvidence(receipt, new(exact.QuoteId,
             new(exact.Start, exact.End), exact.Currency, exact.MinorUnits)));
+        Console.WriteLine("D5 tab evidence: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tab)));
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
     }

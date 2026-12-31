@@ -156,6 +156,7 @@ def install_bridge(db,contract):
 
 
 RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
+TAB_EVIDENCE = re.compile(r"D5 tab evidence: [0-9A-F]{64}")
 TARIFF_TRANSFER = re.compile(r"D5 tariff transfer: ([A-Za-z0-9+/]{1,32768}={0,2})")
 OFFLINE_TARIFFS = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
 LIVE_REPLICAS = "D5 live replicas: two independent readers withheld A before delivery, paused in reverse order, B stayed 1800."
@@ -227,6 +228,10 @@ def check_tab_transfer(lines):
                             input="\n".join(pair.groups()), text=True, capture_output=True, timeout=10)
     require(reader.returncode == 0 and not reader.stderr and reader.stdout == pair[1],
             "Вкладка не воспроизвела точный выбор D5 после перезапуска.")
+    # Bind the original storage partition to the entire reply accepted by Web Storage.
+    # Never supply this reference, the tab contents or the partition to the restored process.
+    tab = f"D5/tab/v1\n{pair[3]}\n{pair[2]}".encode("utf-8")
+    return "D5 tab evidence: " + sha256(tab).hexdigest().upper()
 
 
 def run(db,dotnet,contract,d4):
@@ -278,10 +283,10 @@ def run(db,dotnet,contract,d4):
                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({roles}));
             """)=="t" and effective(db,contract,d4),"Остались D5 LOGIN/backend или отличается ACL.")
     # Separate offline readers, after the source logins close. Do not log either input.
-    check_tab_transfer(lines)
+    tab = check_tab_transfer(lines)
     check_tariff_transfer(dotnet, lines)
     print("\n".join([*facts, *parity, *results, TAB_RESULT, OFFLINE_TARIFFS, LIVE_REPLICAS]), flush=True)
-    return evidence[0]
+    return evidence[0], tab
 
 
 # The D5 fixture adds 257 synthetic capacity pairs and one expired reservation
@@ -363,8 +368,9 @@ def restored_read_enabled():
 def read_restored(db, dotnet, evidence):
     # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
     require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
-    require(isinstance(evidence, str) and RECEIPT_EVIDENCE.fullmatch(evidence),
-            "D5: missing source receipt comparison.")
+    require(isinstance(evidence, tuple) and len(evidence) == 2 and all(isinstance(item, str) for item in evidence)
+            and RECEIPT_EVIDENCE.fullmatch(evidence[0]) and TAB_EVIDENCE.fullmatch(evidence[1]),
+            "D5: missing source receipt or tab comparison.")
     names = quoted_roles(LOGIN)
     closed = f"""
         SELECT (SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL
@@ -384,7 +390,7 @@ def read_restored(db, dotnet, evidence):
         got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
                              cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                              text=True, capture_output=True, timeout=20)
-        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, evidence, RESTORED_PRICE, RESTORED_CHOICE]
+        require(got.returncode == 0 and got.stdout.splitlines() == [DECISIONS, *evidence, RESTORED_PRICE, RESTORED_CHOICE]
                 and not got.stderr, "D5: restored availability or receipt not confirmed.")
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
@@ -410,7 +416,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         confirmation.restore_closed(source, roles, d2, inspect,
                                     read_copy=lambda target: read_restored(target, dotnet, evidence))
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
-                  "Receipt and displayed offer matched the source. "
+                  "Receipt and displayed offer matched the source. D2 partition and full tab reply matched independently. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
     else:
         confirmation.restore_closed(source, roles, d2, inspect)
