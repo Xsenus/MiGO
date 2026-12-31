@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedOriginal, receiptNumber } from "../app/club/contract.ts";
+import { checkedOriginal, receiptBooking, receiptNumber } from "../app/club/contract.ts";
 
 const run = "00000000-0000-0000-0000-000000000001";
 const id = "00000000-0000-0000-0000-000000000002";
@@ -8,6 +8,33 @@ const slot = { date: "2044-01-15", start: "09:00", court: 2 };
 const byNumber = { number: "MG-0008" };
 const price = { currency: "RUB", court: 110050, coach: 0, total: 110050 };
 const receipt = { ...byNumber, ...slot, id, kind: "book", price, currentVersion: 3 };
+
+test("the current card must be unique, at least as recent and independent of the original split", () => {
+  const moved = { ...slot, ...byNumber, id, start: "12:00", price: 180000, version: 3,
+    status: "confirmed", game: false, coach: false };
+  assert.equal(receiptBooking(receipt, [moved]), moved);
+  assert.equal(receiptBooking(receipt, [{ ...moved, version: 4 }]).price, 180000);
+  for (const patch of [{ version: 2 }, { game: true }, { game: undefined }, { price: 0 },
+    { status: "maintenance" }, { id: run }, { number: "MG-0001" }])
+    assert.equal(receiptBooking(receipt, [{ ...moved, ...patch }]), undefined);
+  for (const patch of [{}, { id: run }, { number: "MG-0001" }])
+    assert.equal(receiptBooking(receipt, [moved, { ...moved, ...patch }]), undefined);
+  assert.equal(receipt.price.total, 110050);
+  const repair = { ...receipt, kind: "repair", price: null };
+  const cancelled = { ...moved, status: "cancelled", price: 0 };
+  assert.equal(receiptBooking(repair, [cancelled]), cancelled);
+  assert.equal(receiptBooking(repair, [moved]), undefined);
+});
+
+test("first version must match original placement, status, coach presence and price", () => {
+  const first = { ...receipt, currentVersion: 1 };
+  const current = { ...slot, ...byNumber, id, version: 1, price: price.total,
+    status: "confirmed", coach: true, game: false };
+  assert.equal(receiptBooking(first, [current]), current);
+  for (const patch of [{ start: "10:00" }, { court: 3 }, { price: price.total + 1 },
+    { coach: false }, { status: "cancelled" }])
+    assert.equal(receiptBooking(first, [{ ...current, ...patch }]), undefined);
+});
 
 test("original calendar reference retains the entire number without JS rounding", () => {
   for (const value of ["0008", "mg-0008", "  № MG-0008  "]) assert.equal(receiptNumber(value), "MG-0008");

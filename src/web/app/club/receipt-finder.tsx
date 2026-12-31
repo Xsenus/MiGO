@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { checkedOriginal, clubFetch, receiptNumber, staffView } from "./contract";
+import { checkedOriginal, clubFetch, receiptBooking, receiptNumber, staffView } from "./contract";
 import type { Booking, OriginalReceipt, ReceiptQuery } from "./contract";
-import { period, price } from "./club-schedule";
+import { BookingCost, period, price } from "./club-schedule";
 import s from "./club.module.css";
 import r from "./receipt-finder.module.css";
 
@@ -12,7 +12,7 @@ type Props = {
 };
 const dateLabel = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" });
 const hours = Array.from({ length: 12 }, (_, i) => String(i + 9).padStart(2, "0") + ":00");
-type Answer = { run: string; receipt: OriginalReceipt | null } | { error: string };
+type Answer = { run: string; receipt: OriginalReceipt | null } | { error: string; retry?: boolean };
 const unavailable = "Не удалось получить ответ. Проверьте соединение и повторите поиск.";
 
 export function ReceiptFinder(props: Props) {
@@ -114,7 +114,7 @@ function Search(props: Props) {
       <p>Время клуба · Новосибирск</p>
     </div>
     <button className={s.primary} type="submit" disabled={locked} aria-disabled={loading} aria-busy={loading}>
-      {loading ? "Ищем квитанцию…" : "Найти квитанцию"}
+      {loading ? "Ищем квитанцию…" : answer && "error" in answer && answer.retry ? "Повторить поиск" : "Найти квитанцию"}
     </button>
     {loading && <button type="button" onClick={() => {
       clear();
@@ -135,19 +135,24 @@ async function requestOriginal(run: string, query: ReceiptQuery, signal: AbortSi
       signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run, ...query }),
     });
-    if (response.status === 200) return { run, receipt: checkedOriginal(await response.json(), run, query) };
+    if (response.status === 200) {
+      try {
+        return { run, receipt: checkedOriginal(await response.json(), run, query) };
+      } catch {
+        return { error: "Не удалось сверить квитанцию. Повторите поиск.", retry: true };
+      }
+    }
     if (response.status === 403 || response.status === 409)
       return { error: "Не удалось подтвердить доступ. Откройте кабинет и войдите снова." };
     if (response.status === 400) return { error: "Проверьте данные для поиска и попробуйте ещё раз." };
-    return { error: unavailable };
+    return { error: unavailable, retry: true };
   } catch {
-    return { error: unavailable };
+    return { error: unavailable, retry: true };
   }
 }
 
 function ReceiptCard({ original, bookings, statuses, locked, chosenDay, reveal, refresh }: Props & { original: OriginalReceipt }) {
-  const row = bookings.find(b => b.id === original.id && b.number === original.number &&
-    b.version >= original.currentVersion && !b.game);
+  const row = receiptBooking(original, bookings);
   const changed = row &&
     (row.date !== original.date || row.start !== original.start || row.court !== original.court);
   return <>
@@ -157,9 +162,9 @@ function ReceiptCard({ original, bookings, statuses, locked, chosenDay, reveal, 
       <p>{dateLabel.format(new Date(original.date))}</p>
       <p>{period(original.start)} · Корт {original.court}</p>
     </div>
-    {original.price && <div>
-      <p>Стоимость по квитанции</p>
-      <strong>{price(original.price.total)}</strong>
+    {original.price && <div className={r.amounts}>
+      <b>Стоимость по квитанции</b>
+      <BookingCost {...original.price}/>
       <p>Оплату проверяйте отдельно.</p>
     </div>}
     {row ? <>
@@ -168,6 +173,8 @@ function ReceiptCard({ original, bookings, statuses, locked, chosenDay, reveal, 
         {changed && <p>Запись перенесли.</p>}
         <p>{dateLabel.format(new Date(row.date))}</p>
         <p>{period(row.start)} · Корт {row.court}</p>
+        {original.price && row.version > 1 && row.status !== "cancelled" && row.price !== original.price.total &&
+          <p>Стоимость в расписании · <b>{price(row.price)}</b></p>}
       </div>
       {chosenDay && chosenDay !== row.date && <p>Откроется другой день. Время нужно будет выбрать заново.</p>}
       {!locked && <a href={"#booking-" + row.id} onClick={() => reveal(row)}>Открыть текущую запись</a>}

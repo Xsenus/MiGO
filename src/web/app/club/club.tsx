@@ -4,13 +4,13 @@ import { StaffHeader, useStaff } from "./staff/access";
 import { ReceiptFinder } from "./receipt-finder";
 
 import { useEffect, useRef, useState } from "react";
-import type { Actor, Booking, ClubNotice, Command, Provider, ReceiptPrice } from "./contract";
+import type { Actor, Booking, ClubNotice, Command, Provider } from "./contract";
 import { actions, amount, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
 import { useAccessChange } from "./access-change";
 import { Payment, providers } from "./payment";
 import { messages, readInbox } from "./inbox";
 import { Poster, Wordmark } from "./club-art";
-import { CoachWeek, day, Dates, period, price, Schedule } from "./club-schedule";
+import { BookingCost, CoachWeek, day, Dates, period, price, Schedule } from "./club-schedule";
 import s from "./club.module.css";
 
 type Review = { command: Omit<Command, "key">; booking?: Booking };
@@ -84,18 +84,6 @@ function PriceChange({ label, before, now }: { label: "Корт" | "Тренер
   return before === now
     ? <p>{label} без изменений · {show(now)}</p>
     : <p>{label} · было {show(before)}, теперь {show(now)}</p>;
-}
-
-function BookingCost({ court, coach, total }: Pick<ReceiptPrice, "court" | "coach" | "total">) {
-  return <dl className={s.costs} aria-label="Стоимость занятия">
-    {coach != null && <>
-      <div><dt>Аренда корта</dt><dd>{price(court)}</dd></div>
-      <div><dt>Тренер</dt><dd>{coach === 0 ? "Без доплаты" : price(coach)}</dd></div>
-    </>}
-    <div className={coach == null ? undefined : s.costSum}>
-      <dt>{coach == null ? "Корт без тренера" : "Итого"}</dt><dd>{price(total)}</dd>
-    </div>
-  </dl>;
 }
 
 function ReviewDialog({ review, coachName, options, close, submit }: {

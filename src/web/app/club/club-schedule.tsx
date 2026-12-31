@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { Booking, Calendar, Slot, Trainer } from "./contract";
+import type { Booking, Calendar, ReceiptPrice, Slot, Trainer } from "./contract";
 import { amount, available, type Draft } from "./use-calendar";
 import s from "./club.module.css";
 
@@ -18,6 +18,18 @@ export const day = (date: string) => dayLabel.format(new Date(date));
 export const price = (kopecks: number) => rubles.format(Number.isSafeInteger(kopecks)
   ? `${kopecks}e-2` as `${number}` : kopecks / 100);
 export const period = (start: string) => start + "–" + String(Number(start.slice(0, 2)) + 1).padStart(2, "0") + ":00";
+
+export function BookingCost({ court, coach, total }: Pick<ReceiptPrice, "court" | "coach" | "total">) {
+  return <dl className={s.costs} aria-label="Стоимость занятия">
+    {coach != null && <>
+      <div><dt>Аренда корта</dt><dd>{price(court)}</dd></div>
+      <div><dt>Тренер</dt><dd>{coach === 0 ? "Без доплаты" : price(coach)}</dd></div>
+    </>}
+    <div className={coach == null ? undefined : s.costSum}>
+      <dt>{coach == null ? "Корт без тренера" : "Итого"}</dt><dd>{price(total)}</dd>
+    </div>
+  </dl>;
+}
 
 export const clock = (value: number) => String(value).padStart(2, "0") + ":00";
 export function shift(trainer: Trainer, date: string) {

@@ -109,7 +109,7 @@ export function receiptNumber(input: string) {
   return "MG-" + match[1];
 }
 
-// Never accept a result from a different run, slot or number. Only the exact original price is shown.
+// Never accept a result from a different run, slot or number. Keep the original price intact.
 export function checkedOriginal(reply: { run: string; receipt: OriginalReceipt | null }, run: string, query: ReceiptQuery) {
   if (reply.run !== run || !uuid.test(run) || Object.keys(reply).length !== 2) throw new Error("wrong run");
   const row = reply.receipt;
@@ -130,6 +130,27 @@ export function checkedOriginal(reply: { run: string; receipt: OriginalReceipt |
       (p.coach !== null && (!money(p.coach) || p.coach > 100_000_000)) ||
       p.total !== p.court + (p.coach ?? 0)) throw new Error("wrong price");
   return row;
+}
+
+// A calendar read can precede the receipt lookup. Never pair a newer receipt
+// with an older card or let a duplicate identity pick the first matching row.
+export function receiptBooking(original: OriginalReceipt, bookings: Booking[]) {
+  let match: Booking | undefined;
+  for (const row of bookings) {
+    if (row.id !== original.id && row.number !== original.number) continue;
+    if (match || row.id !== original.id || row.number !== original.number || row.game !== false ||
+        row.version < original.currentVersion)
+      return undefined;
+    const repair = original.kind === "repair";
+    if (repair ? row.price !== 0 || row.coach || !["maintenance", "cancelled"].includes(row.status)
+      : row.status === "maintenance" || row.price < 1 || row.price > 200_000_000) return undefined;
+    if (row.version === 1 && (row.date !== original.date || row.start !== original.start ||
+        row.court !== original.court || row.status !== (repair ? "maintenance" : "confirmed") ||
+        (original.price && (row.price !== original.price.total || row.coach !== (original.price.coach !== null)))))
+      return undefined;
+    match = row;
+  }
+  return match;
 }
 
 function validCalendar(c: Calendar | undefined) {
