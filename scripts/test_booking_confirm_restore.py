@@ -357,18 +357,21 @@ class PriceSelectionEvidenceTest(TestCase):
 
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
     choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
+    tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}'
+    tab_result = "D5 tab recovery: sessionStorage retained the original 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
                   transfer=(transfer,), comparison=(comparison,), replica=(replica,),
-                  publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error=""):
+                  publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error="",
+                  tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error=""):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, *comparison, *replica, *publisher, *choice, "ignored fixture detail",
+            *transfer, *comparison, *replica, *publisher, *choice, *tab, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -376,6 +379,13 @@ class PriceSelectionEvidenceTest(TestCase):
         def launch(args, **options):
             if args[2] == "--confirm-effective-availability":
                 return result
+            if args[0] == "node":
+                effective.assert_called_once_with(db, {}, {})
+                self.assertEqual(args[-1], d5.TAB_PROBE)
+                self.assertIn("--experimental-webstorage", args)
+                self.assertLessEqual(set(options["env"]), {"PATH", "SystemRoot"})
+                self.assertEqual(options["input"], '{"key":"saved"}\n{"booking":"match"}')
+                return SimpleNamespace(returncode=tab_code, stdout=tab_output, stderr=tab_error)
             self.assertEqual(args, ["dotnet", d5.SCHEDULE_READ_PROBE, "--read-tariff-history"])
             effective.assert_called_once_with(db, {}, {})
             self.assertEqual(options["input"], "YWJj")
@@ -395,8 +405,24 @@ class PriceSelectionEvidenceTest(TestCase):
         log.assert_called_once()
         self.assertNotIn(SOURCE_EVIDENCE, log.call_args.args[0])
         self.assertNotIn(self.transfer, log.call_args.args[0])
+        self.assertNotIn("D5 tab transfer", log.call_args.args[0])
+        self.assertNotIn('{"key":"saved"}', log.call_args.args[0])
+        self.assertNotIn('{"booking":"match"}', log.call_args.args[0])
         self.assertNotIn("YWJj", log.call_args.args[0])
         return log.call_args.args[0].splitlines()
+
+    def test_require_one_bounded_pair_after_role_cleanup(self):
+        for case in ((), (self.tab, self.tab), (self.tab, "D5 tab transfer altered"),
+                     (self.tab.split("\t")[0],), (self.tab.replace("saved", "a" * 640),),
+                     (self.tab.replace("match", "b" * 720),)):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, tab=case)
+
+    def test_require_exact_tab_roundtrip_before_reporting_success(self):
+        for options in (dict(tab_code=1), dict(tab_error="error"), dict(tab_output=""),
+                        dict(tab_output='{"key":"other"}'), dict(tab_output='{"key":"saved"}\n')):
+            with self.subTest(options=options), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, **options)
 
     def test_require_one_bounded_tariff_transfer_after_role_cleanup(self):
         for case in ((), (self.transfer, self.transfer), ("D5 tariff transfer: ",),
@@ -475,6 +501,7 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.priced), 1)
         self.assertEqual(logged.count(self.stored), 1)
         self.assertEqual(logged.count(self.choice), 1)
+        self.assertEqual(logged.count(self.tab_result), 1)
         self.assertNotIn("ignored fixture detail", logged)
 
     def test_choice_recovery_without_configuration_is_mandatory(self):

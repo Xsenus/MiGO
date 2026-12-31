@@ -76,6 +76,8 @@ internal static class EffectiveAvailabilityD5Proof
             stage="D5 service selection";
             await services.CheckBeforeAsync(a,b,ct);
             await services.CheckStartsAsync(a, b, false, ct);
+            var tabChoice = ServiceChoiceDocument.Encode(services.Submitted) ??
+                throw new ProofFailure("The displayed choice could not be saved before confirmation.");
             stage="D5 service offers before booking";
             var offers = await services.Offers.BeforeAsync(a, b, ct);
             Require(await AuditedSnapshotAsync(observe,ct)==new Counts(0,0,0,0,0),"Offers must not create bookings.");
@@ -371,6 +373,13 @@ internal static class EffectiveAvailabilityD5Proof
                         saved with { Slices = recovered.Slices } == recovered,
                     "Selection recovery did not match the originally committed receipt and price.");
                 Console.WriteLine("D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied.");
+                var tabReply = await ServiceChoiceDocument.CheckAsync(selections, a, tabChoice, ct);
+                Require(tabReply == "{\"booking\":\"" + existing.Booking + "\",\"choice\":" + tabChoice + "}" &&
+                        await ServiceChoiceDocument.CheckAsync(selections, b, tabChoice, ct) is null &&
+                        await ServiceChoiceDocument.CheckAsync(selections, another, tabChoice, ct) is null,
+                    "Tab recovery lost the original booking or crossed a club or access boundary.");
+                // Private synthetic input to the offline Web Storage check. Never include it in stand logs.
+                Console.WriteLine("D5 tab transfer: " + tabChoice + "\t" + tabReply);
                 await services.CheckTariffComparisonAsync(a, b, another, tariffHistory, ct);
                 Require(await confirm.ConfirmObservedAsync(a,alternative,ct) is
                             { Phase:ConfirmBookingPhase.ReceiptMismatch, Result.Receipt:null } &&
