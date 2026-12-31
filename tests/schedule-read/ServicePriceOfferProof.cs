@@ -91,12 +91,12 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
 
     internal ServiceOfferBook ActiveBook => book ?? throw new ProofFailure("No operator book.");
 
-    internal async Task CheckFutureRateAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+    internal async Task<TariffArchiveProof.Transfer> CheckFutureRateAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         CancellationToken ct)
     {
         var terms = Terms(a, true);
         var scope = terms.Scope.Tariff;
-        var publisher = CreateSource(a, b);
+        var publisher = new TariffSource([terms.Version, Terms(b, false).Version], archiveCapacity: 4);
         var other = await SelectAsync(ActiveBook, b, false, ct);
         var start = DisplayedClaim.Window.Start;
         var request = new RateChange(scope, 1, terms.Version.Id, "XXX",
@@ -140,9 +140,13 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = latest }, deadline, ct) is not [] ||
             (await other.CheckAsync(ct))?.Price.MinorUnits != 1800)
             throw new ProofFailure("A combined rate change exposed a partial tariff or freed the booked slot.");
-        if (ActiveBook.TryPublishTariff(scope, 3, null) ||
-            !ActiveBook.TrySynchronize(TariffPublication.Create(scope, 4, null)!))
+        if (publisher.Capture(scope) is not { Manifest.Revision: 3 } active ||
+            active.Manifest.Version != latest.Id || ActiveBook.TryPublishTariff(scope, 3, null) ||
+            !publisher.TryPublish(scope, 3, null) || publisher.Read(scope) is not { Revision: 4, Active: null } pause ||
+            !ActiveBook.TrySynchronize(pause) || publisher.Capture(scope) is not { } stopped ||
+            publisher.Capture(foreign) is not { Manifest.Revision: 1 } neighbor)
             throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
+        return new(active, stopped, neighbor);
     }
 
     // Staff identities are separate in-memory fixtures. Calendar access never implies editing a tariff.

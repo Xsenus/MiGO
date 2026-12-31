@@ -281,6 +281,8 @@ class PriceSelectionEvidenceTest(TestCase):
     revisions = "D5 tariff history: restart from pause and live catch-up agree, old version IDs rejected, B unchanged, no ledger writes."
     future = "D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay."
     batch = "D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged."
+    transfer = "D5 tariff transfer: YWJj"
+    offline = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
 
     history = "D5 price history: original 1100 and two rates after reload, wrong receipt, club and revoked session denied, in-memory payload."
 
@@ -289,18 +291,28 @@ class PriceSelectionEvidenceTest(TestCase):
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
-                  shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,)):
+                  shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
+                  transfer=(transfer,), reader_output=offline, reader_code=0, reader_error=""):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            "ignored fixture detail",
+            *transfer, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
-        with patch.object(d5.subprocess, "run", return_value=result), \
+
+        def launch(args, **options):
+            if args[2] == "--confirm-effective-availability":
+                return result
+            self.assertEqual(args, ["dotnet", d5.SCHEDULE_READ_PROBE, "--read-tariff-history"])
+            effective.assert_called_once_with(db, {}, {})
+            self.assertEqual(options["input"], "YWJj")
+            return SimpleNamespace(returncode=reader_code, stdout=reader_output, stderr=reader_error)
+
+        with patch.object(d5.subprocess, "run", side_effect=launch), \
                 patch.object(d5, "bootstrap", return_value="t") as bootstrap, \
                 patch.object(d5, "effective", return_value=True) as effective, patch("builtins.print") as log:
             try:
@@ -311,7 +323,23 @@ class PriceSelectionEvidenceTest(TestCase):
                 self.assertIn("NOLOGIN", bootstrap.call_args_list[1].args[2])
         log.assert_called_once()
         self.assertNotIn(SOURCE_EVIDENCE, log.call_args.args[0])
+        self.assertNotIn(self.transfer, log.call_args.args[0])
+        self.assertNotIn("YWJj", log.call_args.args[0])
         return log.call_args.args[0].splitlines()
+
+    def test_require_one_bounded_tariff_transfer_after_role_cleanup(self):
+        for case in ((), (self.transfer, self.transfer), ("D5 tariff transfer: ",),
+                     (self.transfer + "!",), (self.transfer, "D5 tariff transfer altered"),
+                     ("D5 tariff transfer: " + "A" * 32769,)):
+            with self.subTest(length=len(case)), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, transfer=case)
+
+    def test_require_actual_offline_tariff_result(self):
+        for options in (dict(reader_code=1), dict(reader_error="error"), dict(reader_output=""),
+                        dict(reader_output=self.offline.replace("1400", "1300")),
+                        dict(reader_output=self.offline + "\n" + self.offline)):
+            with self.subTest(options=options), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, **options)
 
     def test_require_atomic_rate_changes_and_original_receipt(self):
         for case in ((), (self.batch, self.batch), (self.batch.replace("1400", "1300"),),
@@ -347,6 +375,7 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.revisions), 1)
         self.assertEqual(logged.count(self.future), 1)
         self.assertEqual(logged.count(self.batch), 1)
+        self.assertEqual(logged.count(self.offline), 1)
         self.assertEqual(logged.count(self.history), 1)
         self.assertEqual(logged.count(self.priced), 1)
         self.assertEqual(logged.count(self.stored), 1)

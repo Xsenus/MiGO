@@ -145,6 +145,19 @@ def install_bridge(db,contract):
 
 
 RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
+TARIFF_TRANSFER = re.compile(r"D5 tariff transfer: ([A-Za-z0-9+/]{1,32768}={0,2})")
+OFFLINE_TARIFFS = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
+
+
+def check_tariff_transfer(dotnet, lines):
+    candidates = [line for line in lines if line.startswith("D5 tariff transfer")]
+    match = TARIFF_TRANSFER.fullmatch(candidates[0]) if len(candidates) == 1 else None
+    require(match and len(match[1]) <= 32768, "D5 не передал один снимок тарифов.")
+    reader = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-tariff-history"],
+                            cwd=ROOT, env=clean_env(), input=match[1], text=True,
+                            capture_output=True, timeout=10)
+    require(reader.returncode == 0 and not reader.stderr and reader.stdout.splitlines() == [OFFLINE_TARIFFS],
+            "Новый процесс не подтвердил историю тарифов D5.")
 
 
 def run(db,dotnet,contract,d4):
@@ -181,8 +194,6 @@ def run(db,dotnet,contract,d4):
                 and sum(line.startswith("D5 batch rates:") for line in lines) == 1
                 and sum(line.startswith("Availability D5: four confirmations, four exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
-        print("\n".join([*facts, *parity, *results]), flush=True)
-        return evidence[0]
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -192,6 +203,10 @@ def run(db,dotnet,contract,d4):
                 AND (rolcanlogin OR rolpassword IS NOT NULL OR has_database_privilege(oid,'migo_stand','CONNECT')))
                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({roles}));
             """)=="t" and effective(db,contract,d4),"Остались D5 LOGIN/backend или отличается ACL.")
+    # Only the synthetic plan snapshots go to the offline reader, after the source logins close.
+    check_tariff_transfer(dotnet, lines)
+    print("\n".join([*facts, *parity, *results, OFFLINE_TARIFFS]), flush=True)
+    return evidence[0]
 
 
 # The D5 fixture adds 257 synthetic capacity pairs and one expired reservation

@@ -110,7 +110,7 @@ internal static class EffectiveAvailabilityD5Proof
             Require(await AuditedSnapshotAsync(observe,ct)==onlyPair,"Допуск должен зафиксировать одну пару и квитанцию.");
 
             stage="D5 future tariff after booking";
-            await services.Offers.CheckFutureRateAsync(a, b, ct);
+            var tariffHistory = await services.Offers.CheckFutureRateAsync(a, b, ct);
             var originalPrice = await services.RecoverAsync(a, ct);
             Require(originalPrice is { Status: ConfirmationLookupStatus.Confirmed, Price: { MinorUnits: 1100,
                         Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] } } &&
@@ -120,6 +120,7 @@ internal static class EffectiveAvailabilityD5Proof
                 "A future rate changed the stored price, original receipt or ledger.");
             Console.WriteLine("D5 future rate: A interval repriced to 1300, original booking and receipt still 1100, B selection still 1800. Staff revocation denied, one local audit row after replay.");
             Console.WriteLine("D5 batch rates: two windows in revision 3, 1400 across five slices, one additional audit row after replay, original 1100 and B 1800 unchanged.");
+            TariffArchiveProof.Send(tariffHistory);
 
             stage="D5 service edition changed while reading";
             var selected = await services.SelectAfternoonsAsync(a, b, ct);

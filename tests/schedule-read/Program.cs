@@ -2,6 +2,9 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--read-tariff-history"])
+    return TariffArchiveProof.Read();
+
 if (args is ["--joined-restored-profiles", var profileSocket])
     return await JoinedDurableSessionProof.RunRestoredProfilesAsync(profileSocket);
 
