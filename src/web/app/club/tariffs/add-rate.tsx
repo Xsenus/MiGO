@@ -36,13 +36,15 @@ function outdated(review: Review, plan: Plan) {
   return review.revision!==plan.revision || review.today!==plan.today;
 }
 
-function Preview({ review, plan }: { review: Review; plan: Plan }) {
+function Preview({ review, plan, busy }: { review: Review; plan: Plan; busy: boolean }) {
   const b = review.bands[0];
   const changed = outdated(review,plan);
   const current = changed ? plan.rules.filter(({band:r})=>
     (!b.court || !r.court || r.court===b.court) && r.from<=b.through && r.through>=b.from) : [];
   return <>
-    <h3 id="rate-preview" tabIndex={-1}>{changed ? "Сравните тарифы" : "Проверьте интервалы"}</h3>
+    <h3 id="rate-preview" tabIndex={-1}>{changed ? "Сравните тарифы" :
+      review.stale ? "Ваш черновик" : "Проверьте интервалы"}</h3>
+    {!changed && !review.stale && !busy && <p>Пересечений нет. Изменения ещё не сохранены.</p>}
     {changed && <div className={s.comparison}>
       <strong>Сейчас · версия {plan.revision}</strong>
       <p>Можно назначить тариф с {when(earliest(plan))}.</p>
@@ -57,7 +59,8 @@ function Preview({ review, plan }: { review: Review; plan: Plan }) {
       <p>Корт <span>{price(row.price)}/ч</span></p>
       <p>Тренер <span>+{price(row.coach)}</span></p>
     </li>)}</ol>
-    <p>{changed || review.stale ? "Вернитесь к правке и проверьте интервалы заново." :
+    <p>{changed ? "Вернитесь к правке и проверьте интервалы заново." :
+      review.stale ? "Сравните черновик с текущей версией." :
       "Все интервалы сохранятся вместе в одной версии."} Существующие брони сохранят свою цену.</p>
   </>;
 }
@@ -75,8 +78,9 @@ export function AddRate({ plan, busy, save, warn, check }: {
   const form = useRef<HTMLFormElement>(null);
   const [rows,setRows] = useState<Interval[]>([{id:0,start:9,end:17,evening:false}]);
   const [review,setReview] = useState<Review>();
-  const [issue,setError] = useState<{ row:number; text:string; revision:number; today:string }>();
+  const [issue,setError] = useState<{ row?:number; text:string; revision:number; today:string }>();
   const error = issue?.revision===plan.revision && issue.today===plan.today ? issue : undefined;
+  const unavailable = error && error.row===undefined;
   const changed = review && outdated(review,plan);
   const next = availableInterval(rows);
   const multiple = rows.length>1;
@@ -109,7 +113,7 @@ export function AddRate({ plan, busy, save, warn, check }: {
       if (!result) return;
       if (typeof result==="object") {
         setError({...result,revision:plan.revision,today:plan.today});
-        focus("#rate-overlap");
+        focus(result.row===undefined ? "#rate-check-error" : "#rate-overlap");
         return;
       }
       setReview({bands,revision:plan.revision,today:plan.today,stale:result==="stale"});
@@ -171,14 +175,16 @@ export function AddRate({ plan, busy, save, warn, check }: {
           focus("#start-"+id);
         }}>Добавить интервал</button>}
       </fieldset>
+      {unavailable && <p id="rate-check-error" role="alert" tabIndex={-1} className={c.warning}>{error.text}</p>}
       <button className={c.primary} aria-disabled={busy} type={expired ? "button" : "submit"} disabled={!!review}
+        aria-describedby={unavailable ? "rate-check-error" : undefined}
         onClick={expired && !busy ? ()=>firstDate.current?.focus() : undefined}>
         {multiple ? "Проверить тарифы" : "Добавить тариф"}
       </button>
       <p>Уже созданные брони сохранят свою цену.</p>
     </div>
     {review && <div className={s.review}>
-      <Preview review={review} plan={plan}/>
+      <Preview review={review} plan={plan} busy={busy}/>
       <button type="button" disabled={busy} onClick={back}>Вернуться к правке</button>
       {!changed && !review.stale && <button type="button" className={c.primary} disabled={busy}
         onClick={()=>save({action:"add",bands:review.bands})}>Сохранить тарифы</button>}

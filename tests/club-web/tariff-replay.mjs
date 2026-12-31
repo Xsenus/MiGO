@@ -56,6 +56,7 @@ export async function inspectStates(page,capture) {
   const state=main.getByRole("status");
   await focused(state.filter({hasText:"Ответ не получен"}));
   assert.doesNotMatch(await state.innerText(),/добавлены|подтверждено/i);
+  assert.doesNotMatch(await main.innerText(),/Изменения ещё не сохранены/);
   await capture("unknown");
   await press("Повторить");
   await focused(state.filter({hasText:/верси.*11/i}));

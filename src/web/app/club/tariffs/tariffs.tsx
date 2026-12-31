@@ -230,10 +230,8 @@ export default function Tariffs() {
       }
     } catch {
       if (sequence.current!==id || signal?.aborted) return;
-      if (request.action==="preview") {
-        notify({error:true,text:"Не удалось проверить интервалы. Ничего не сохранено. Повторите проверку."});
-        return;
-      }
+      if (request.action==="preview")
+        return {text:"Не удалось проверить интервалы. Ничего не сохранено. Повторите проверку."};
       notify({ error:true,retry:request,
         text:request.action==="read" ? "Не удалось загрузить тарифы." :
           "Ответ не получен. Повторите запрос с тем же номером, чтобы проверить сохранение." });

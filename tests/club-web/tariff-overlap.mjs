@@ -88,13 +88,15 @@ export async function inspectStates(page,capture) {
   assert.equal(await alert.count(),0);
   for (const phase of ["offline","malformed"]) {
     await press(check);
-    await status("Не удалось проверить интервалы");
+    await focus(alert.filter({hasText:"Не удалось проверить интервалы"}));
     assert.equal(await button(save).count(),0);
     assert.equal(await button("Повторить").count(),0);
     assert.equal(await field("amount",1).inputValue(),"1000000");
     assert.equal(await field("coach",1).inputValue(),"654,32");
     assert.deepEqual(state.checks.at(-1),{actor,run,revision:2,action:"preview",bands:corrected});
     await capture(phase);
+    await page.keyboard.press("Tab");
+    await focus(button(check));
   }
   await press(check);
   await status("Тарифы изменились");
@@ -110,6 +112,7 @@ export async function inspectStates(page,capture) {
   await focus(field("start"));
   await press(check);
   await focus(add.getByRole("heading",{name:"Проверьте интервалы"}));
+  assert.match(await add.innerText(),/Пересечений нет. Изменения ещё не сохранены/);
   assert.deepEqual(state.checks.at(-1),{actor,run,revision:3,action:"preview",bands:corrected});
   assert.equal(state.checks.length,5);
   assert.equal(state.writes.length,0);

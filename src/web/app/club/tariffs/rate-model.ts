@@ -22,7 +22,7 @@ export const hour = (value: number) => String(value).padStart(2,"0") + ":00";
 export const courtName = (court: number) => court ? "Корт " + court : "Все корты";
 
 export type PreviewRequest = { action:"preview"; actor:Actor; run:string; revision:number; bands:Band[] };
-export type PreviewResult = "ready" | "stale" | { row:number; text:string };
+export type PreviewResult = "ready" | "stale" | { row?:number; text:string };
 type Conflict = { row:number; date:string; court:number; start:number; end:number; ruleStart:number; ruleEnd:number };
 
 export function previewResult(bands: Band[], conflict: Conflict | null): PreviewResult {
