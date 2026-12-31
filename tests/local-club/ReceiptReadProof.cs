@@ -75,7 +75,9 @@ internal static class ReceiptReadProof
         q.CommandText = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, TIMING OFF, FORMAT JSON) " + q.CommandText;
         using var doc = JsonDocument.Parse((string)(await q.ExecuteScalarAsync(ct))!);
         var plan = doc.RootElement[0].GetProperty("Plan");
-        Require(plan.GetProperty("Actual Rows").GetInt32() == 1, "Different receipt plan result");
+        // PG18 prints per-loop averages as JSON decimals, even at the root (1.00).
+        Require(plan.GetProperty("Actual Loops").GetDecimal() == 1m &&
+            plan.GetProperty("Actual Rows").GetDecimal() == 1m, "Different receipt plan result");
         var nodes = new List<string>();
         void Visit(JsonElement node)
         {
