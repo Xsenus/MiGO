@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import base64
 from copy import deepcopy
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
@@ -161,6 +162,8 @@ def install_bridge(db,contract):
 RECEIPT_EVIDENCE = re.compile(r"D5 receipt evidence: [0-9A-F]{64}")
 TAB_EVIDENCE = re.compile(r"D5 tab evidence: [0-9A-F]{64}")
 DIRECTORY_EVIDENCE = re.compile(r"D5 directory evidence: [0-9A-F]{64}")
+ORDER_DIGEST = re.compile(r"D5 order backup: ([0-9A-F]{64})")
+RESTORED_ORDERS = "D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied."
 DIRECTORY_TIMES = "D5 directory us list/id/time n=100 p50/p95/p99: "
 TARIFF_TRANSFER = re.compile(r"D5 tariff transfer: ([A-Za-z0-9+/]{1,32768}={0,2})")
 OFFLINE_TARIFFS = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
@@ -239,7 +242,24 @@ def check_tab_transfer(lines):
     return "D5 tab evidence: " + sha256(tab).hexdigest().upper()
 
 
-def run(db,dotnet,contract,d4):
+@dataclass(frozen=True)
+class OrderBackup:
+    vault: Path
+    digest: str
+
+    def verify(self):
+        require(isinstance(self.vault, Path) and self.vault.parent == Path(tempfile.gettempdir())
+                and re.fullmatch(r"migo-d5-orders-[a-zA-Z0-9_]{1,48}", self.vault.name)
+                and isinstance(self.digest, str) and re.fullmatch(r"[0-9A-F]{64}", self.digest),
+                "D5: invalid order backup reference.")
+        file = self.vault / "orders.json"
+        require(not self.vault.is_symlink() and not file.is_symlink() and file.is_file()
+                and 0 < file.stat().st_size <= 2 * 1024 * 1024 and list(self.vault.iterdir()) == [file]
+                and sha256(file.read_bytes()).hexdigest().upper() == self.digest,
+                "D5: missing, unexpected or changed order backup.")
+
+
+def run(db,dotnet,contract,d4,vault):
     roles = quoted_roles(LOGIN)
     passwords=[secrets.token_hex(24) for _ in LOGIN]
     try:
@@ -247,7 +267,8 @@ def run(db,dotnet,contract,d4):
             f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {actor};"
             for actor,secret in zip(LOGIN,passwords,strict=True))+"COMMIT;")
         got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--confirm-effective-availability",db.socket],
-                           cwd=ROOT,env=db.env,input="\n".join([*passwords,db.owner_password])+"\n",
+                           cwd=ROOT,env={**db.env, "MIGO_D5_ORDER_VAULT": vault.name},
+                           input="\n".join([*passwords,db.owner_password])+"\n",
                            text=True,capture_output=True,timeout=28)
         lines = got.stdout.splitlines()
         evidence = [line for line in lines if line.startswith("D5 receipt evidence")]
@@ -292,10 +313,15 @@ def run(db,dotnet,contract,d4):
                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({roles}));
             """)=="t" and effective(db,contract,d4),"Остались D5 LOGIN/backend или отличается ACL.")
     # Separate offline readers, after the source logins close. Do not log either input.
+    markers = [line for line in lines if line.startswith("D5 order backup")]
+    match = ORDER_DIGEST.fullmatch(markers[0]) if len(markers) == 1 else None
+    require(match, "D5: missing or duplicate order backup evidence.")
+    orders = OrderBackup(vault, match[1])
+    orders.verify()
     tab = check_tab_transfer(lines)
     check_tariff_transfer(dotnet, lines)
     print("\n".join([*facts, *parity, *results, TAB_RESULT, OFFLINE_TARIFFS, LIVE_REPLICAS]), flush=True)
-    return evidence[0], tab, catalog[0]
+    return evidence[0], tab, catalog[0], orders
 
 
 # The D5 fixture adds 257 synthetic capacity pairs and one expired reservation
@@ -424,10 +450,12 @@ def history_percentiles(line):
 def read_restored(db, dotnet, evidence):
     # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
     require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
-    require(isinstance(evidence, tuple) and len(evidence) == 3 and all(isinstance(item, str) for item in evidence)
+    require(isinstance(evidence, tuple) and len(evidence) == 4 and all(isinstance(item, str) for item in evidence[:3])
             and RECEIPT_EVIDENCE.fullmatch(evidence[0]) and TAB_EVIDENCE.fullmatch(evidence[1])
-            and DIRECTORY_EVIDENCE.fullmatch(evidence[2]),
+            and DIRECTORY_EVIDENCE.fullmatch(evidence[2]) and isinstance(evidence[3], OrderBackup),
             "D5: missing source receipt, tab or directory comparison.")
+    orders = evidence[3]
+    orders.verify()
     names = quoted_roles(LOGIN)
     closed = f"""
         SELECT (SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL
@@ -445,12 +473,15 @@ def read_restored(db, dotnet, evidence):
             f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {actor};"
             for actor, secret in zip(LOGIN, passwords, strict=True)) + "COMMIT;")
         got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
-                             cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
+                             cwd=ROOT, env={**db.env, "MIGO_D5_ORDER_VAULT": orders.vault.name,
+                                          "MIGO_D5_ORDER_DIGEST": orders.digest},
+                             input="\n".join(passwords) + "\n",
                              text=True, capture_output=True, timeout=20)
         lines = got.stdout.splitlines()
         require(got.returncode == 0 and lines[:-1] ==
-                [DECISIONS, *evidence, RESTORED_PRICE, RESTORED_CHOICE, RESTORED_HISTORY]
+                [DECISIONS, *evidence[:3], RESTORED_PRICE, RESTORED_CHOICE, RESTORED_HISTORY, RESTORED_ORDERS]
                 and not got.stderr, "D5: restored availability or receipt not confirmed.")
+        orders.verify()
         return history_percentiles(lines[-1])
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
@@ -479,7 +510,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         require(len(timings) == 1, "D5: expected one set of read measurements after restore.")
         print(DIRECTORY_TIMES + " ".join("/".join(map(str, group)) for group in timings[0]), flush=True)
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
-                  f"{RESTORED_HISTORY} Receipt and displayed offer matched the source. "
+                  f"{RESTORED_HISTORY} {RESTORED_ORDERS} Receipt and displayed offer matched the source. "
                   "D2 partition and full tab reply matched independently. "
                   "Server directory reloaded, both clubs, all three selections and both receipts matched. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
@@ -582,10 +613,14 @@ def main():
                         and not effective(db, contract, d4, drift=f"REVOKE INSERT (payload) ON {PRICE} FROM {WRITER};")
                         and not effective(db, contract, d4, drift=f"REVOKE SELECT (checksum) ON {PRICE} FROM {WRITER};")
                         and effective(db, contract, d4), "Unexpected D5 price permissions.")
-                evidence = run(db,args.dotnet,contract,d4)
-                confirm_effects.check_recorder(db)
-                confirm_effects.check_source(db, with_availability=True)
-                restore_availability(db,contract,d4,dotnet=args.dotnet,evidence=evidence)
+                with tempfile.TemporaryDirectory(prefix="migo-d5-orders-") as directory:
+                    vault = Path(directory)
+                    evidence = run(db,args.dotnet,contract,d4,vault)
+                    confirm_effects.check_recorder(db)
+                    confirm_effects.check_source(db, with_availability=True)
+                    restore_availability(db,contract,d4,dotnet=args.dotnet,evidence=evidence)
+                require(not vault.exists(), "D5: separate order backup was not removed.")
+                print("D5 separate order backup removed.", flush=True)
         require(not location.exists(),"Временный D5 кластер не удалён.")
         print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)
     except KeyboardInterrupt:

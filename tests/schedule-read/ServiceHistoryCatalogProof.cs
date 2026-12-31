@@ -36,6 +36,28 @@ internal static class ServiceHistoryCatalogProof
     internal sealed record Snapshot(Guid[] Keys, Guid[] Contexts, Guid ReorderedKey, string Evidence, ServiceHistoryDirectory.Site[] Sites,
         ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber, ServiceHistoryRead.Summary West);
 
+    internal static async Task CheckPublishedAsync(ServiceHistoryDirectory fresh, Snapshot snapshot,
+        VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        VerifiedVenueCalendarContext revoked, CancellationToken ct)
+    {
+        var card = snapshot.Original.Receipt! with { Court = 2 };
+        var time = JsonSerializer.SerializeToElement(new object[] { 2, card.Start });
+        var westNumber = JsonSerializer.SerializeToElement(new[] { snapshot.West.Booking });
+        if (fresh.Revision(a.Session.Scope.TenantId) != 4 || fresh.Revision(b.Session.Scope.TenantId) != 1 ||
+            await fresh.ListAsync(a, ct) is not [var berlin, var east] ||
+            berlin != (snapshot.Sites[0] with { Key = snapshot.ReorderedKey }) || east != snapshot.Sites[1] ||
+            await fresh.ListAsync(b, ct) is not [var west] || west.Key != snapshot.Keys[2] ||
+            west.Context != snapshot.Contexts[2] || await CheckWestAsync(fresh, b, west.Key, ct) != snapshot.West ||
+            (await fresh.FindAsync(a, berlin.Key, time, ct))?.Receipt != card ||
+            (await fresh.FindAsync(a, berlin.Key, snapshot.ByNumber, ct))?.Receipt != card ||
+            await fresh.FindAsync(a, berlin.Key, snapshot.ByTime, ct) is not { Receipt: null } ||
+            await fresh.FindAsync(a, snapshot.Keys[0], snapshot.ByNumber, ct) is not { Receipt: null } ||
+            await fresh.FindAsync(a, berlin.Key, westNumber, ct) is not { Receipt: null } ||
+            await fresh.FindAsync(b, west.Key, snapshot.ByNumber, ct) is not { Receipt: null } ||
+            await fresh.FindAsync(revoked, berlin.Key, snapshot.ByNumber, ct) is not { Receipt: null })
+            throw new ProofFailure("D5 reopened desk lost the published order, a receipt or its scope.");
+    }
+
     internal static async Task<ServiceHistoryRead.Summary> CheckWestAsync(ServiceHistoryDirectory directory,
         VerifiedVenueCalendarContext actor, Guid key, CancellationToken ct)
     {

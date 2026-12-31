@@ -50,16 +50,55 @@ internal static class HistoryOrderProcess
         }
         finally
         {
-            foreach (var tenant in new[] { A, B })
-            {
-                var file = Path.Combine(root.FullName, $"{tenant:N}.courts.json");
-                File.Delete(file);
-                File.Delete(file + ".alternate");
-                File.Delete(file + ".current");
-                File.Delete(file + ".lock");
-            }
-            root.Delete();
+            RemoveFixture(root);
         }
+    }
+
+    private static void RemoveFixture(DirectoryInfo root)
+    {
+        foreach (var tenant in new[] { A, B })
+        {
+            var file = Path.Combine(root.FullName, $"{tenant:N}.courts.json");
+            File.Delete(file);
+            File.Delete(file + ".alternate");
+            File.Delete(file + ".current");
+            File.Delete(file + ".lock");
+        }
+        root.Delete();
+    }
+
+    // The parent owns this separate temporary directory. Only its generated leaf
+    // name crosses the boundary. Never derive paths from the order document.
+    internal static FileInfo BackupFile()
+    {
+        const string prefix = "migo-d5-orders-";
+        var name = Environment.GetEnvironmentVariable("MIGO_D5_ORDER_VAULT");
+        if (name is null || !name.StartsWith(prefix, StringComparison.Ordinal) ||
+            name.Length <= prefix.Length || name.Length > 64 ||
+            name[prefix.Length..].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_'))
+            throw new ProofFailure("Missing temporary D5 order vault.");
+        return new FileInfo(Path.Combine(Path.GetTempPath(), name, "orders.json"));
+    }
+
+    internal static async Task RecoverAsync(IServiceHistoryAccess history, FileInfo file, string digest,
+        Func<ServiceHistoryDirectory, Task> inspect)
+    {
+        var parent = Directory.CreateTempSubdirectory("migo-d5-reopen-");
+        var target = new DirectoryInfo(Path.Combine(parent.FullName, "orders"));
+        try
+        {
+            if (!ServiceHistoryCatalogProof.Open(history).RestoreOrders(file, digest, target))
+                throw new ProofFailure("D5 could not recover the checked court order.");
+            try
+            {
+                var recovered = ServiceHistoryCatalogProof.Open(history, target);
+                if (recovered.Revision(A) != 4 || recovered.Revision(B) != 1)
+                    throw new ProofFailure("D5 recovered a different order version.");
+                await inspect(recovered);
+            }
+            finally { RemoveFixture(target); }
+        }
+        finally { parent.Delete(); }
     }
 
     internal static async Task RunAsync(Func<DirectoryInfo, Func<Task>, Task> inspect, CancellationToken ct)
@@ -128,6 +167,22 @@ internal static class HistoryOrderProcess
     internal static async Task<int> CheckAsync()
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var vault = Directory.CreateTempSubdirectory("migo-d5-orders-");
+        var file = new FileInfo(Path.Combine(vault.FullName, "orders.json"));
+        try { await CheckRecoveryAsync(file, limit.Token); }
+        finally
+        {
+            File.Delete(file.FullName);
+            vault.Delete();
+        }
+        Console.WriteLine("D5 independent publisher: A 1/3/4, B 1, cold desk 4/1, recovered after publisher exit.");
+        return 0;
+    }
+
+    private static async Task CheckRecoveryAsync(FileInfo file, CancellationToken ct)
+    {
+        string? digest = null;
+        IReadOnlyDictionary<Guid, HistoryOrderFile.Checkpoint>? captured = null;
         await RunAsync(async (root, publish) =>
         {
             var reader = ServiceHistoryCatalogProof.Open(new NoDatabase(), root);
@@ -148,8 +203,14 @@ internal static class HistoryOrderProcess
             if (fresh.Revision(A) != 4 || fresh.Revision(B) != 1 ||
                 resumed.Revision(A) != 4 || resumed.Revision(B) != 1)
                 throw new ProofFailure("D5 did not reopen the published court orders.");
-        }, limit.Token);
-        Console.WriteLine("D5 independent publisher: A 1/3/4, B 1, cold desk 4/1.");
-        return 0;
+            captured = after;
+            digest = fresh.BackupOrders(file);
+        }, ct);
+        // The separate writer has exited and removed both original slots and the marker.
+        await RecoverAsync(new NoDatabase(), file, digest ?? throw new ProofFailure("Missing order copy."), desk =>
+        {
+            if (!desk.MatchesHandover(captured)) throw new ProofFailure("Recovered a different D5 catalog.");
+            return Task.CompletedTask;
+        });
     }
 }
