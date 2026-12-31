@@ -47,6 +47,8 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
     }
 
     internal ServicePriceOffer.StartReader PricedStarts(TimeProvider clock) => new(calendar, availability, clock);
+    internal ServiceTariffStarts.Reader TariffStarts() => new(calendar, availability);
+
     internal ServiceOfferBook CreateOfferBook(TimeProvider clock, IReadOnlyList<TariffVersion> initialTariffs) =>
         new(calendar, availability, availability, clock, initialTariffs);
 

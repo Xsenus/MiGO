@@ -57,13 +57,8 @@ internal sealed partial class ServicePriceOffer
             for (int i = 0; i < slots.Length; i++)
             {
                 var slot = slots[i];
-                if (slot is null || slot.Zone != slots[0].Zone)
+                if (slot is null || slot.Zone != slots[0].Zone || page.MatchNext(slot, ref index) is not { } game)
                     return null;
-                while (index < page.Count && page[index].Start < slot.Start)
-                    index++;
-                if (index == page.Count || page[index].Start != slot.Start || page[index].End != slot.End)
-                    return null;
-                var game = page[index++];
                 var issue = QuoteSnapshot.Issue(terms.Scope, Guid.NewGuid(), terms.Version,
                     new(game.Start, game.End), issued, expiresAt, terms.Discount);
                 if (issue.Snapshot is not { } price)

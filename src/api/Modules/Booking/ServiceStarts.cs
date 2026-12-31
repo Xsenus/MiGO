@@ -16,6 +16,17 @@ internal sealed class ServiceStarts
 
     private ServiceStarts(Guid tenant, BookingWindow[] games) => (Tenant, this.games) = (tenant, games);
 
+    // Eligible slots form an ordered subset of this page. Never accept a duplicate,
+    // a shifted end, or an extra start when pricing a game or comparing a draft.
+    internal BookingWindow? MatchNext(ServiceSlot slot, ref int index)
+    {
+        while (index < Count && games[index].Start < slot.Start)
+            index++;
+        if (index == Count || games[index].Start != slot.Start || games[index].End != slot.End)
+            return null;
+        return games[index++];
+    }
+
     internal static ServiceStarts? Create(BookingServiceTimes calendar, VerifiedVenueCalendarContext context,
         BookingSelectionRequest request, int count, int stepMinutes)
     {
