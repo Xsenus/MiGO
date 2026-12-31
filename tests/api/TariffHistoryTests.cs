@@ -7,6 +7,23 @@ namespace MiGO.Api.Tests;
 public sealed partial class PricedServiceStartsTests
 {
     [Fact]
+    public void D5LatestPriceCannotRebuildAnEditedPlanAfterAPause()
+    {
+        var first = Terms().Version;
+        var scope = first.Scope;
+        var publisher = new TariffSource([first]);
+        var next = TariffVersion.Create(scope, Guid.NewGuid(), first.Currency, first.Rates)!;
+        Assert.True(publisher.TryPublish(scope, 1, next));
+        Assert.True(publisher.TryPublish(scope, 2, null));
+        var pause = publisher.Read(scope)!;
+        Assert.Null(pause.Active);
+        Assert.Null(TariffSource.FromHistory([pause], []));
+        Assert.Null(TariffSource.FromHistory([pause], [TariffPublication.Create(scope, 1, first)!]));
+        Assert.NotNull(TariffSource.FromHistory([pause], [TariffPublication.Create(scope, 1, first)!,
+            TariffPublication.Create(scope, 2, next)!]));
+    }
+
+    [Fact]
     public void D5ColdStartCannotForgetVersionsUsedBeforeSuspension()
     {
         var terms = Terms();
