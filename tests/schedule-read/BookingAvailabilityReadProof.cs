@@ -125,6 +125,25 @@ internal static class BookingAvailabilityReadProof
             await prices.ReadStoredPriceAsync(A, original, ct) is not { } again ||
             again.QuoteId != price.QuoteId || again.TariffVersionId != price.TariffVersionId)
             throw new ProofFailure("D5 restored service price mismatch.");
+        var west = original with
+        {
+            Key = "fixture-d5-west", Start = original.Start.AddHours(6), End = original.End.AddHours(6)
+        };
+        var other = await prices.ReadStoredPriceAsync(B, west, ct);
+        if (other is not { MinorUnits: 1800, BaseMinorUnits: 1800, DiscountMinorUnits: null,
+                Currency: "XXX", Publication: 1, Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2400 }] } ||
+            other.QuoteId == price.QuoteId || other.PlanId != Id(4,26) || other.TariffVersionId != Id(4,25) ||
+            !other.Start.EqualsExact(west.Start) || !other.End.EqualsExact(west.End) ||
+            other.Slices[0].Window != new ScheduleWindow(west.Start, west.End) ||
+            await prices.ReadStoredPriceAsync(A, west, ct) is not null)
+            throw new ProofFailure("D5 restored West price mismatch.");
+        var westClaim = new QuoteClaim(other.QuoteId, new(west.Start, west.End), "XXX", 1800);
+        if (await prices.LookupPricedAsync(B, west, westClaim, ct) is not
+                { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } westReceipt, Price.MinorUnits: 1800 } ||
+            westReceipt.Booking != catalog.West.Booking ||
+            await prices.LookupPricedAsync(B, west, westClaim with { QuoteId = price.QuoteId }, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })
+            throw new ProofFailure("D5 restored West receipt or quote mismatch.");
         // No ID is passed to the restored process. Exercise repeatability with the recovered ID.
         // The independent comparison with the actual displayed claim runs on the source database.
         var local = TimeSpan.FromHours(1);
@@ -176,7 +195,7 @@ internal static class BookingAvailabilityReadProof
         Console.WriteLine(catalog.Evidence);
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
-        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, read only.");
+        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, read only.");
         Console.WriteLine(await ServiceHistoryCatalogProof.MeasureAsync(directory, A, catalog, ct));
     }
 

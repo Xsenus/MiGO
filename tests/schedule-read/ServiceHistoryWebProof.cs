@@ -49,17 +49,19 @@ internal static class ServiceHistoryWebProof
     }
 
     internal static async Task CheckAsync(PostgresServiceBookingHistory history,
-        Guid venue, Guid booking,
+        Guid venue, Guid booking, Guid westBooking,
         VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, CancellationToken ct) =>
         await HistoryOrderProcess.RunAsync((root, publish) =>
-            CheckSharedAsync(history, venue, booking, a, b, revoked, root, publish, ct), ct);
+            CheckSharedAsync(history, venue, booking, westBooking, a, b, revoked, root, publish, ct), ct);
 
     private static async Task CheckSharedAsync(PostgresServiceBookingHistory history, Guid venue, Guid booking,
-        VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
+        Guid westBooking, VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
         VerifiedVenueCalendarContext revoked, DirectoryInfo root, Func<Task> publish, CancellationToken ct)
     {
         var snapshot = await ServiceHistoryCatalogProof.CaptureAsync(history, a, b, revoked, booking, ct);
+        if (snapshot.West.Booking != westBooking)
+            throw new ProofFailure("West history returned a different booking than the original confirmation.");
         var interleaving = new ReorderAtReply(history, a, booking, publish);
         var directory = ServiceHistoryCatalogProof.Open(interleaving, root);
         var actors = new[] { a, b, revoked };
@@ -78,7 +80,7 @@ internal static class ServiceHistoryWebProof
             var api = StandReceiptHost.ReceiptProofAddress(app).Port;
             await RunWebAsync(JsonSerializer.Serialize(new
             {
-                api, key, codes, booking, keys = snapshot.Keys, contexts = snapshot.Contexts,
+                api, key, codes, booking, westBooking, keys = snapshot.Keys, contexts = snapshot.Contexts,
                 reorderedKey = snapshot.ReorderedKey
             }), ct);
             if (directory.Revision(a.Session.Scope.TenantId) != 4 || directory.Revision(b.Session.Scope.TenantId) != 1)
@@ -87,6 +89,7 @@ internal static class ServiceHistoryWebProof
             if (fresh.Revision(a.Session.Scope.TenantId) != 4 || fresh.Revision(b.Session.Scope.TenantId) != 1 ||
                 await fresh.ListAsync(a, ct) is not [var berlin, var east] || berlin.Key != snapshot.ReorderedKey ||
                 east != snapshot.Sites[1] || await fresh.ListAsync(b, ct) is not [var west] || west.Key != snapshot.Keys[2] ||
+                await ServiceHistoryCatalogProof.CheckWestAsync(fresh, b, west.Key, ct) != snapshot.West ||
                 (await fresh.FindAsync(a, berlin.Key, snapshot.ByNumber, ct))?.Receipt !=
                     (snapshot.Original.Receipt! with { Court = 2 }) ||
                 await fresh.FindAsync(a, snapshot.Keys[0], snapshot.ByNumber, ct) is not { Receipt: null })

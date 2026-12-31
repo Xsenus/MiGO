@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { withReceiptStand } from "./receipt-host.mjs";
 
-async function run({ api, key, codes, booking, keys, contexts, reorderedKey }) {
+async function run({ api, key, codes, booking, westBooking, keys, contexts, reorderedKey }) {
   await withReceiptStand(api, key, async ({ origin, home, url, cookieName }) => {
     const devices = [];
     let selection = keys[0];
-    const hidden = () => [key, ...codes, booking, ...keys, ...contexts, reorderedKey,
+    const hidden = () => [key, ...codes, booking, westBooking, ...keys, ...contexts, reorderedKey,
       ...devices.flatMap(d => [d.cookie.split("=")[1], d.view])];
     const request = async (target, payload, headers, status) => {
       const result = await fetch(target, {
@@ -70,6 +70,22 @@ async function run({ api, key, codes, booking, keys, contexts, reorderedKey }) {
       { key: keys[1], context: contexts[1], name: "Новосибирск", zone: "Asia/Novosibirsk", courts: 1 },
     ] };
     const west = { sites: [{ key: keys[2], context: contexts[2], name: "Запад", zone: "UTC", courts: 1 }] };
+    const westSite = { "x-migo-site": keys[2] };
+    const westStart = "2044-01-15T14:05:00.000000+00:00";
+    const westCard = { receipt: {
+      booking: westBooking, court: 1, start: westStart, end: "2044-01-15T14:50:00.000000+00:00",
+      withCoach: true, zone: "UTC", currency: "XXX", minorUnits: "1800",
+    } };
+    const checkWest = async () => {
+      const byTime = await read(1, [1, westStart], 200, westSite);
+      assert.deepEqual(byTime, westCard);
+      assert.deepEqual(await read(1, [byTime.receipt.booking], 200, westSite), westCard);
+    };
+    assert.notEqual(westBooking, booking);
+    assert.deepEqual(await directory(1), west);
+    await checkWest();
+    assert.deepEqual(await read(1, [1, westStart.replace("14:05", "08:05")], 200, westSite), { receipt: null });
+    assert.deepEqual(await read(1, [1, westStart.replace("+00", "+01")], 200, westSite), { receipt: null });
     // The order changes twice during the last D2 check. No stale list, even if its keys
     // match again. Both existing devices can retry and the other club is unaffected.
     assert.deepEqual(await directory(0, 503), {});
@@ -99,6 +115,10 @@ async function run({ api, key, codes, booking, keys, contexts, reorderedKey }) {
     assert.deepEqual(await directory(2), fresh);
     assert.deepEqual(await directory(1), west);
     selection = reorderedKey;
+    await checkWest();
+    assert.deepEqual(await read(0, [westBooking]), { receipt: null });
+    assert.deepEqual(await read(0, [westBooking], 200, westSite), { receipt: null });
+    assert.deepEqual(await read(1, [westBooking]), { receipt: null });
     const time = [2, start];
     const expected = { receipt: { ...original.receipt, court: 2 } };
     assert.deepEqual(await read(0, first), { receipt: null });
@@ -132,6 +152,7 @@ async function run({ api, key, codes, booking, keys, contexts, reorderedKey }) {
     await login(0);
     await read(3, [booking], 404, { "x-club-view": devices[0].view });
     assert.deepEqual(await read(3, time), expected);
+    await checkWest();
     for (const i of [1, 2, 3]) await staff({ action: "logout" }, auth(i));
   });
 }

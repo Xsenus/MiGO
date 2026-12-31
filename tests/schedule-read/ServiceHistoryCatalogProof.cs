@@ -22,7 +22,24 @@ internal static class ServiceHistoryCatalogProof
     }
 
     internal sealed record Snapshot(Guid[] Keys, Guid[] Contexts, Guid ReorderedKey, string Evidence, ServiceHistoryDirectory.Site[] Sites,
-        ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber);
+        ServiceHistoryRead.Reply Original, JsonElement ByTime, JsonElement ByNumber, ServiceHistoryRead.Summary West);
+
+    internal static async Task<ServiceHistoryRead.Summary> CheckWestAsync(ServiceHistoryDirectory directory,
+        VerifiedVenueCalendarContext actor, Guid key, CancellationToken ct)
+    {
+        const string start = "2044-01-15T14:05:00.000000+00:00";
+        const string end = "2044-01-15T14:50:00.000000+00:00";
+        var local = JsonSerializer.SerializeToElement(new object[] { 1, start });
+        var found = await directory.FindAsync(actor, key, local, ct);
+        if (found?.Receipt is not { Court: 1, WithCoach: true, Start: start, End: end,
+                Zone: "UTC", Currency: "XXX", MinorUnits: "1800" } receipt || receipt.Booking == Guid.Empty ||
+            await directory.FindAsync(actor, key, JsonSerializer.SerializeToElement(new[] { receipt.Booking }), ct) != found ||
+            await directory.FindAsync(actor, key,
+                JsonSerializer.SerializeToElement(new object[] { 1, "2044-01-15T08:05:00.000000+00:00" }), ct)
+                is not { Receipt: null })
+            throw new ProofFailure("West history lost its own price or assigned it to the legacy booking.");
+        return receipt;
+    }
 
     // The source and restored processes independently read the server configuration and the
     // scoped PG18 catalog. Only the parent compares their results, after the processes exit.
@@ -51,6 +68,13 @@ internal static class ServiceHistoryCatalogProof
             Zone: "Europe/Berlin" } receipt || receipt.Booking != booking)
             throw new ProofFailure("Directory did not identify the original court and price.");
         var number = JsonSerializer.SerializeToElement(new[] { receipt.Booking });
+        var westReceipt = await CheckWestAsync(directory, b, keys[2], ct);
+        var westNumber = JsonSerializer.SerializeToElement(new[] { westReceipt.Booking });
+        if (westReceipt.Booking == booking ||
+            await directory.FindAsync(a, keys[0], westNumber, ct) is not { Receipt: null } ||
+            await directory.FindAsync(a, keys[2], westNumber, ct) is not { Receipt: null } ||
+            await directory.FindAsync(b, keys[0], westNumber, ct) is not { Receipt: null })
+            throw new ProofFailure("West booking number crossed clubs.");
         if (await directory.FindAsync(a, keys[0], number, ct) != byTime ||
             await directory.FindAsync(a, own[0].Context, number, ct) is not { Receipt: null } ||
             await directory.FindAsync(a, keys[1], number, ct) is not { Receipt: null } ||
@@ -64,6 +88,7 @@ internal static class ServiceHistoryCatalogProof
         if (next is not [var berlin, var east] || handles.Contains(berlin.Key) || berlin.Key == Guid.Empty ||
             berlin != (own[0] with { Key = berlin.Key }) || east != own[1] ||
             await directory.ListAsync(b, ct) is not [var west] || west != other[0] ||
+            await CheckWestAsync(directory, b, west.Key, ct) != westReceipt ||
             directory.Revision(b.Session.Scope.TenantId) != 1)
             throw new ProofFailure("A court reorder changed another club, venue or form context.");
         var newTime = JsonSerializer.SerializeToElement(new object[] { 2, receipt.Start });
@@ -77,10 +102,10 @@ internal static class ServiceHistoryCatalogProof
             throw new ProofFailure("The live directory changed the receipt or accepted the old court number.");
         var payload = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            Format = "D5/directory/v2", own, other, receipt, next, reordered = byNewTime.Receipt
+            Format = "D5/directory/v3", own, other, receipt, westReceipt, next, reordered = byNewTime.Receipt
         });
         return new(keys, contexts, berlin.Key, "D5 directory evidence: " + Convert.ToHexString(SHA256.HashData(payload)),
-            own, byTime, local, number);
+            own, byTime, local, number, westReceipt);
     }
 
     // Restored database, existing read-only logins, no HTTP. Rotate the first operation

@@ -361,8 +361,8 @@ class PriceSelectionEvidenceTest(TestCase):
     stored = "D5 stored price: lost response recovered with exact receipt and document, wrong offset, offer, edition, club and session revoked during tenant wait denied."
     choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
     left = "41000000-0000-0000-0000-000000000001"
-    web_history = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices, separate order publisher, cold desk at A4 B1."
-    booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
+    web_history = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices, separate order publisher, cold desk at A4 B1, B retained its own UTC receipt at 1800 by time and ID."
+    booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, four scoped plans, writes blocked, B denied A, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
     right = "41000000-0000-0000-0000-000000000002"
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
@@ -439,6 +439,8 @@ class PriceSelectionEvidenceTest(TestCase):
                      (self.web_history.replace("court 2", "court 1"),),
                      (self.web_history.split(", separate order publisher")[0] + ".",),
                      (self.web_history.replace("A4 B1", "A4 B2"),),
+                     (self.web_history.split(", B retained")[0] + ".",),
+                     (self.web_history.replace("1800", "1100"),),
                      (self.web_history.split(", initial list")[0] + ".",),
                      (self.web_history.replace("503 then retry", "200 then retry"),),
                      (self.web_history.split(", live A reorder")[0] + ".",),
@@ -666,7 +668,7 @@ class RestoredAvailabilityReadTest(TestCase):
                                          f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
-                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, read only.\n"
+                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, read only.\n"
                                          f"{DIRECTORY_TIMES}\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
@@ -813,7 +815,9 @@ class RestoredAvailabilityReadTest(TestCase):
 
     def test_restore_cannot_skip_or_repeat_the_search_without_a_key(self):
         marker = d5.RESTORED_HISTORY
-        for replacement in ("", marker + "\n" + marker, marker.replace("before", "after")):
+        for replacement in ("", marker + "\n" + marker, marker.replace("before", "after"),
+                            marker.replace(", B at 1800 with one exact UTC window", ""),
+                            marker.replace("1800", "1100")):
             output = self.run.return_value.stdout.replace(marker + "\n", replacement + "\n" if replacement else "")
             with self.subTest(replacement=replacement), patch.object(self.run.return_value, "stdout", output):
                 with self.assertRaises(RuntimeError):
