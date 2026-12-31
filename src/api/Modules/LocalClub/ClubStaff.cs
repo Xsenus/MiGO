@@ -22,7 +22,7 @@ internal sealed class ClubStaff
     internal ClubRecoveryApprovals? Approvals { get; } =
         Environment.GetEnvironmentVariable("CLUB_RECOVERY_CHANNELS") is { } config
             ? new ClubRecoveryApprovals(config) : null;
-    private readonly Queue<long> attempts = new();
+    private readonly StaffCodeVerifier codes = new();
     internal bool Enabled { get; } = Environment.GetEnvironmentVariable("CLUB_MODE") switch
     {
         "demo" => false, "staff" => true,
@@ -31,6 +31,14 @@ internal sealed class ClubStaff
 
     internal static Guid Token(HttpContext http, string header) =>
         Guid.TryParseExact(http.Request.Headers[header].ToString(), "N", out var value) ? value : Guid.Empty;
+
+    internal string Verify(string? code) => codes.Verify(code);
+}
+
+// Each private launcher has its own budget and credential store. A digest is never a session.
+internal sealed class StaffCodeVerifier
+{
+    private readonly Queue<long> attempts = new();
 
     internal string Verify(string? code)
     {
@@ -42,6 +50,11 @@ internal sealed class ClubStaff
             if (attempts.Count >= 30) throw new ClubFailure("limit");
             attempts.Enqueue(now);
         }
+        return Digest(code);
+    }
+
+    internal static string Digest(string? code)
+    {
         if (code is not { Length: 24 } || !code.All(char.IsAsciiHexDigit)) throw new ClubFailure("denied");
         var hash = SHA256.HashData(Encoding.ASCII.GetBytes(code.ToLowerInvariant()));
         return Convert.ToHexString(hash);
