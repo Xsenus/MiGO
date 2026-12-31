@@ -145,6 +145,12 @@ def check_staff(port, key, codes, roster, change_access):
         post(path, request, None, 403)
         post(path, request, wrong, 403)
         post(path, request, (who[0], wrong[1]), 403)
+    receipt_path = "/staff/receipt"
+    empty = dict(run=api.run, number="MG-0001")
+    probes.append((receipt_path, empty, alice))
+    require(post(receipt_path, empty, alice) == dict(run=api.run, receipt=None), "Unexpected initial receipt")
+    for wrong in (None, coach, finance, (alice[0], bob[1])):
+        post(receipt_path, empty, wrong, 403)
     post("/tariffs", dict(actor="owner", venue=2, **read), first, 400)
     post("/tariffs", dict(actor="owner", staffId=2, **read), first, 400)
     people = post("/people", dict(actor="owner", **read), first)
@@ -221,7 +227,6 @@ def check_staff(port, key, codes, roster, change_access):
     another = post("", dict(body, command=dict(book, court=2)), bob)["result"]
     require(original != another and post("", lookup, alice)["result"] == original, "Conflicting receipts")
 
-    receipt_path = "/staff/receipt"
     by_id = dict(run=api.run, number=original["number"])
     by_time = dict(run=api.run, date=book["date"], start=book["start"], court=book["court"])
     receipt = dict(id=original["id"], number=original["number"], date=book["date"], start=book["start"],
@@ -232,7 +237,8 @@ def check_staff(port, key, codes, roster, change_access):
         require(post(receipt_path, query, bob) == dict(run=api.run, receipt=None), "Peer saw another receipt")
     require(post(receipt_path, dict(by_time, court=2), bob)["receipt"]["id"] == another["id"],
             "Same time on another court returned the wrong booking")
-    for invalid in (dict(by_id, court=1), dict(by_id, actor="admin"), dict(by_time, command=book)):
+    for invalid in (dict(by_id, court=1), dict(by_id, actor="admin"), dict(by_time, command=book),
+                    dict(by_id, tenant=2), dict(by_id, venue=2), dict(by_id, staffId=4)):
         post(receipt_path, invalid, alice, 400)
     post(receipt_path, dict(by_id, run=str(uuid4())), alice, 409)
     post(receipt_path, by_id, first, 403)
