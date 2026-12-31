@@ -7,10 +7,12 @@ namespace MiGO.Api.Modules.Booking;
 // Neither the browser ticket nor the page identifier is a database session or a D4 permission.
 internal sealed class HistoryStaffSessions(TimeProvider clock,
     Func<string, HistoryStaffSessions.Assignment?> resolve,
-    Func<HistoryStaffSessions.Assignment, CancellationToken, ValueTask<SessionVerification>> check)
+    Func<HistoryStaffSessions.Assignment, CancellationToken, ValueTask<HistoryStaffSessions.Access>> check)
 {
     internal sealed record Assignment(VerifiedVenueCalendarContext Actor, Guid Venue, string Name);
-    internal sealed record Ticket(Guid Handle, Guid View, Assignment Staff, DateTimeOffset Until);
+    internal readonly record struct Access(SessionVerification Status, PostgresVenueAuthority.VenueStamp? Stamp = null);
+    internal sealed record Ticket(Guid Handle, Guid View, Assignment Staff, DateTimeOffset Until,
+        PostgresVenueAuthority.VenueStamp IssuedUnder);
     private readonly StaffCodeVerifier codes = new();
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, Ticket> active = [];
@@ -21,7 +23,7 @@ internal sealed class HistoryStaffSessions(TimeProvider clock,
         var staff = resolve(codes.Verify(code));
         if (staff is null || !PostgresVenueAuthority.ValidContext(staff.Actor) ||
             staff.Venue == Guid.Empty || string.IsNullOrWhiteSpace(staff.Name)) throw new ClubFailure("denied");
-        await RequireAsync(staff, ct);
+        var issuedUnder = await RequireAsync(staff, ct);
         lock (gate)
         {
             ct.ThrowIfCancellationRequested();
@@ -32,18 +34,20 @@ internal sealed class HistoryStaffSessions(TimeProvider clock,
             // A live staff session must be closed with its own view first.
             if (active.ContainsKey(previous)) throw new ClubFailure("denied");
             if (active.Count >= 32) throw new ClubFailure("limit");
-            var ticket = new Ticket(Guid.NewGuid(), Guid.NewGuid(), staff, now.AddMinutes(30));
+            var ticket = new Ticket(Guid.NewGuid(), Guid.NewGuid(), staff, now.AddMinutes(30), issuedUnder);
             active.Add(ticket.Handle, ticket);
             return ticket;
         }
     }
 
-    private async ValueTask RequireAsync(Assignment staff, CancellationToken ct)
+    private async ValueTask<PostgresVenueAuthority.VenueStamp> RequireAsync(Assignment staff, CancellationToken ct)
     {
         var result = await check(staff, ct);
         ct.ThrowIfCancellationRequested();
-        if (result != SessionVerification.Current)
-            throw new ClubFailure(result == SessionVerification.Unavailable ? "unavailable" : "denied");
+        if (result.Status == SessionVerification.Unavailable) throw new ClubFailure("unavailable");
+        if (result.Status != SessionVerification.Current || result.Stamp is not { } stamp || stamp.Admission == Guid.Empty)
+            throw new ClubFailure("denied");
+        return stamp;
     }
 
     internal async ValueTask<Ticket> CurrentAsync(Guid handle, Guid? view, CancellationToken ct)
@@ -56,18 +60,35 @@ internal sealed class HistoryStaffSessions(TimeProvider clock,
                 view.HasValue && item.View != view.Value) throw new ClubFailure("denied");
             ticket = item;
         }
-        try { await RequireAsync(ticket.Staff, ct); }
-        catch (ClubFailure error) when (error.Code == "denied")
-        {
-            Logout(handle, ticket.View);
-            throw;
-        }
-        RequireOpen(ticket);
+        await VerifyAsync(ticket, ct);
         return ticket;
     }
 
-    // Re-check the exact device after an asynchronous directory or receipt read.
-    internal void RequireOpen(Ticket ticket)
+    // The directory or receipt may be ready even though the original D2 assignment has
+    // since changed. Check both the assignment and this device before releasing a reply.
+    internal async ValueTask RequireOpenAsync(Ticket ticket, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        RequireDevice(ticket);
+        await VerifyAsync(ticket, ct);
+    }
+
+    private async ValueTask VerifyAsync(Ticket ticket, CancellationToken ct)
+    {
+        try
+        {
+            if (await RequireAsync(ticket.Staff, ct) != ticket.IssuedUnder)
+                throw new ClubFailure("denied");
+        }
+        catch (ClubFailure error) when (error.Code == "denied")
+        {
+            Logout(ticket.Handle, ticket.View);
+            throw;
+        }
+        RequireDevice(ticket);
+    }
+
+    private void RequireDevice(Ticket ticket)
     {
         lock (gate)
             if (!active.TryGetValue(ticket.Handle, out var actual) || actual != ticket || ticket.Until <= clock.GetUtcNow())

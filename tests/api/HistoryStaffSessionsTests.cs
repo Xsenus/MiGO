@@ -29,8 +29,9 @@ public sealed class HistoryStaffSessionsTests
             [StaffCodeVerifier.Digest(a)] = Bind("fixture-a"),
             [StaffCodeVerifier.Digest(b)] = Bind("fixture-b")
         };
-        return new(clock, digest => directory.GetValueOrDefault(digest),
-            check ?? ((_, _) => ValueTask.FromResult(SessionVerification.Current)));
+        var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
+        return new(clock, digest => directory.GetValueOrDefault(digest), async (staff, ct) =>
+            new HistoryStaffSessions.Access(check is null ? SessionVerification.Current : await check(staff, ct), stamp));
     }
 
     [Fact]
@@ -52,9 +53,9 @@ public sealed class HistoryStaffSessionsTests
         Assert.False(sessions.Logout(first.Handle, tablet.View));
         Assert.True(sessions.Logout(first.Handle, first.View));
         Assert.False(sessions.Logout(first.Handle, first.View));
-        Assert.Throws<ClubFailure>(() => sessions.RequireOpen(first));
-        sessions.RequireOpen(second);
-        sessions.RequireOpen(tablet);
+        await Assert.ThrowsAsync<ClubFailure>(() => sessions.RequireOpenAsync(first, default).AsTask());
+        await sessions.RequireOpenAsync(second, default);
+        await sessions.RequireOpenAsync(tablet, default);
         var replacement = await sessions.LoginAsync(a, first.Handle, default);
         Assert.NotEqual(first.View, replacement.View);
         await Assert.ThrowsAsync<ClubFailure>(() => sessions.CurrentAsync(first.Handle, first.View, default).AsTask());
@@ -70,11 +71,55 @@ public sealed class HistoryStaffSessionsTests
         var other = await sessions.LoginAsync(b, default, default);
         var pending = await sessions.CurrentAsync(first.Handle, first.View, default);
         revoked = true;
-        Assert.Throws<ClubFailure>(() => sessions.RequireOpen(pending));
-        sessions.RequireOpen(other);
+        await Assert.ThrowsAsync<ClubFailure>(() => sessions.RequireOpenAsync(pending, default).AsTask());
+        await sessions.RequireOpenAsync(other, default);
         revoked = false;
         await Assert.ThrowsAsync<ClubFailure>(() => sessions.CurrentAsync(first.Handle, null, default).AsTask());
         Assert.Equal(other, await sessions.CurrentAsync(other.Handle, other.View, default));
+    }
+
+    [Fact]
+    public async Task ReissuedAuthorityNeverReopensAnEarlierDevice()
+    {
+        var staff = new HistoryStaffSessions.Assignment(
+            new("fixture-a", new(Guid.NewGuid(), new(Guid.NewGuid(), subject))), venue, "A");
+        var original = new PostgresVenueAuthority.VenueStamp(1, 2, Guid.NewGuid());
+        PostgresVenueAuthority.VenueStamp? stamp = original;
+        var sessions = new HistoryStaffSessions(clock, _ => staff, (_, _) =>
+            ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)));
+        foreach (var changed in new[] { original with { TenantRevision = 2 }, original with { GrantRevision = 3 },
+            original with { Admission = Guid.NewGuid() }, original with { Admission = Guid.Empty }, null })
+        {
+            var old = await sessions.LoginAsync(a, default, default);
+            stamp = changed;
+            var denied = await Assert.ThrowsAsync<ClubFailure>(() => sessions.RequireOpenAsync(old, default).AsTask());
+            Assert.Equal("denied", denied.Code);
+            stamp = original;
+            await Assert.ThrowsAsync<ClubFailure>(() => sessions.CurrentAsync(old.Handle, old.View, default).AsTask());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LogoutOrCancellationWhileCheckingTheFinalReply(bool logout)
+    {
+        var wait = new TaskCompletionSource<SessionVerification>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var sessions = Sessions((_, _) => ++calls == 2 ? new(wait.Task) : ValueTask.FromResult(SessionVerification.Current));
+        var ticket = await sessions.LoginAsync(a, default, default);
+        using var stop = new CancellationTokenSource();
+        var read = sessions.RequireOpenAsync(ticket, stop.Token).AsTask();
+        Assert.False(read.IsCompleted);
+        if (logout) Assert.True(sessions.Logout(ticket.Handle, ticket.View));
+        else await stop.CancelAsync();
+        wait.SetResult(SessionVerification.Current);
+        if (logout) await Assert.ThrowsAsync<ClubFailure>(() => read);
+        else
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            await sessions.RequireOpenAsync(ticket, default);
+        }
     }
 
     [Fact]
@@ -88,7 +133,10 @@ public sealed class HistoryStaffSessionsTests
         status = SessionVerification.Unavailable;
         var error = await Assert.ThrowsAsync<ClubFailure>(() => sessions.CurrentAsync(ticket.Handle, null, default).AsTask());
         Assert.Equal("unavailable", error.Code);
-        sessions.RequireOpen(ticket);
+        var final = await Assert.ThrowsAsync<ClubFailure>(() => sessions.RequireOpenAsync(ticket, default).AsTask());
+        Assert.Equal("unavailable", final.Code);
+        status = SessionVerification.Current;
+        await sessions.RequireOpenAsync(ticket, default);
         status = SessionVerification.Unconfirmed;
         await Assert.ThrowsAsync<ClubFailure>(() => sessions.CurrentAsync(ticket.Handle, null, default).AsTask());
         status = SessionVerification.Current;

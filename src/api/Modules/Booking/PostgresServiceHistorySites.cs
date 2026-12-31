@@ -7,35 +7,35 @@ internal sealed partial class PostgresServiceBookingHistory
 {
     // Login checks the issuer's D2 assignment. The D4 permission for each individual
     // venue remains a separate requirement of the directory and the actual lookup.
-    internal async ValueTask<SessionVerification> CheckStaffAsync(HistoryStaffSessions.Assignment staff,
+    internal async ValueTask<HistoryStaffSessions.Access> CheckStaffAsync(HistoryStaffSessions.Assignment staff,
         CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         var actor = staff.Actor;
         if (!PostgresVenueAuthority.ValidContext(actor) || staff.Venue == Guid.Empty || ReferenceEquals(resolver, reader))
-            return SessionVerification.Unconfirmed;
+            return new(SessionVerification.Unconfirmed);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         limit.CancelAfter(TimeSpan.FromSeconds(5));
         var ct = limit.Token;
         try
         {
-            if (!await PostgresVenueAuthority.MatchesRouteAsync(resolver, actor, ct)) return SessionVerification.Unconfirmed;
+            if (!await PostgresVenueAuthority.MatchesRouteAsync(resolver, actor, ct)) return new(SessionVerification.Unconfirmed);
             var scope = actor.Session.Scope;
             await using var c = await reader.OpenConnectionAsync(ct);
             await using var attempt = await PostgresAccessAttempt.BeginAsync(c, scope, VenueSessionAuthority.Durable, ct);
             var tx = attempt.Transaction;
             await using (var mode = new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL lock_timeout='2500ms'", c, tx))
                 await mode.ExecuteNonQueryAsync(ct);
-            if (!await attempt.BindAsync(scope, ct)) return SessionVerification.Unavailable;
+            if (!await attempt.BindAsync(scope, ct)) return new(SessionVerification.Unavailable);
             var selected = new BookingSelection(new(scope.TenantId, RoleScopeKind.Venue, staff.Venue), scope.AccountId);
             var stamp = await PostgresVenueAuthority.ObserveVenueAsync(tx, selected, actor.Session.SessionId, ct);
             await tx.RollbackAsync(ct);
-            return stamp is null ? SessionVerification.Unconfirmed : SessionVerification.Current;
+            return stamp is null ? new(SessionVerification.Unconfirmed) : new(SessionVerification.Current, stamp);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
         {
             cancellation.ThrowIfCancellationRequested();
-            return SessionVerification.Unavailable;
+            return new(SessionVerification.Unavailable);
         }
     }
 

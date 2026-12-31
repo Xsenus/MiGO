@@ -76,14 +76,14 @@ internal static class HistoryStaffHost
                 body.RootElement.GetArrayLength() == 0)
             {
                 var sites = await directory.ListAsync(actor, token);
-                sessions.RequireOpen(ticket);
+                await sessions.RequireOpenAsync(ticket, token);
                 return sites is null ? Results.StatusCode(503) : Results.Json(new { sites });
             }
             var value = headers["X-MiGO-Site"].ToString();
             if (!Guid.TryParseExact(value, "D", out var selection) || selection == Guid.Empty || selection.ToString("D") != value)
                 return Results.BadRequest();
             var result = await directory.FindAsync(actor, selection, body.RootElement, token);
-            sessions.RequireOpen(ticket);
+            await sessions.RequireOpenAsync(ticket, token);
             return result is null ? Results.BadRequest() : Results.Json(result);
         });
     }
