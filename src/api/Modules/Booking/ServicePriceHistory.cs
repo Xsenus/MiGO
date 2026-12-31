@@ -91,7 +91,7 @@ internal sealed class PreparedServicePrice
         ct.ThrowIfCancellationRequested();
         if (result.Status != ConfirmationLookupStatus.Confirmed || result.Receipt != expected.Receipt)
             return null;
-        return Decode(context, original, payload);
+        return Decode(context, original, payload, Parse(payload));
     }
 
     // The fingerprint comes from the independently claimed D4 receipt, never from the price row.
@@ -105,15 +105,42 @@ internal sealed class PreparedServicePrice
             !CryptographicOperations.FixedTimeEquals(priced.Fingerprint(), fingerprint) ||
             Digest(payload, original.Key) != checksum)
             return null;
-        return Decode(context, priced, payload);
+        return Decode(context, priced, payload, Parse(payload));
+    }
+
+    // Reconstruct only the hidden buffers and publication from the stored document.
+    // The D4 receipt must independently cover the command, including both resources and the exact D5 price.
+    internal static HistoricalServicePrice? FromChoice(VerifiedVenueCalendarContext context,
+        SubmittedServiceChoice choice, byte[] fingerprint, string checksum, string payload)
+    {
+        var request = choice.Selection;
+        var claim = choice.Displayed;
+        if (!choice.Valid || payload.Length is 0 or > MaxLength || Digest(payload, choice.Key) != checksum ||
+            Parse(payload) is not { } data || data.Court.Id != request.Court || data.Coach?.Id != request.Coach ||
+            data.Quote != claim.QuoteId || data.Currency != claim.Currency || data.Total != claim.MinorUnits)
+            return null;
+
+        var original = new ConfirmBookingCommand(request.Venue, data.Court, data.Coach,
+            request.Start.ToUniversalTime(), claim.Window.End.ToUniversalTime(), choice.Key)
+        {
+            Service = request.Service, PriceChecksum = checksum, ExpectedPublication = data.Publication
+        };
+        if (!original.Valid || original.PaddedWindows() is null ||
+            !CryptographicOperations.FixedTimeEquals(original.Fingerprint(), fingerprint) ||
+            Decode(context, original, payload, data) is not { } price || !claim.MatchesDisplay(price.Start, price.End))
+            return null;
+        return price;
+    }
+
+    private static Document? Parse(string payload)
+    {
+        try { return JsonSerializer.Deserialize<Document>(payload, Settings); }
+        catch (JsonException) { return null; }
     }
 
     private static HistoricalServicePrice? Decode(VerifiedVenueCalendarContext context,
-        ConfirmBookingCommand original, string payload)
+        ConfirmBookingCommand original, string payload, Document? data)
     {
-        Document? data;
-        try { data = JsonSerializer.Deserialize<Document>(payload, Settings); }
-        catch (JsonException) { return null; }
         var subject = context.Session.Scope;
         if (data is not { Format: 1, Publication: > 0, Rates.Length: > 0 and <= TariffVersion.MaxRates } ||
             data.Tenant != subject.TenantId || data.Subject != subject.AccountId || data.Venue != original.Venue ||

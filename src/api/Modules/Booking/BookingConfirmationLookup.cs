@@ -10,6 +10,27 @@ internal interface IBookingConfirmationLookup
         ConfirmBookingCommand original, CancellationToken cancellation);
 }
 
+// A submitted choice is enough for a read after restart, never for a new confirmation.
+// Hidden resource buffers and the schedule publication cannot be supplied by the caller.
+internal readonly record struct SubmittedServiceChoice(BookingSelectionRequest Selection, string Key, QuoteClaim Displayed)
+{
+    internal bool Valid =>
+        ConfirmBookingCommand.ValidKey(Key) && Selection.Venue != Guid.Empty && Selection.Service.Valid &&
+        Selection.Court != Guid.Empty && Selection.Coach != Guid.Empty && Selection.Coach != Selection.Court &&
+        Selection.Minutes > 0 && Selection.Start.EqualsExact(Displayed.Window.Start) &&
+        Displayed.Window.Start.UtcTicks > 0 && Displayed.Window.Start.UtcTicks % 10 == 0 &&
+        Displayed.Window.End.UtcTicks < DateTime.MaxValue.Ticks &&
+        Displayed.Window.End.UtcTicks - Displayed.Window.Start.UtcTicks == Selection.Minutes * TimeSpan.TicksPerMinute &&
+        Displayed.QuoteId != Guid.Empty && Displayed.MinorUnits >= 0 &&
+        Displayed.Currency is { Length: 3 } currency && currency.All(char.IsAsciiLetterUpper);
+}
+
+internal interface IServiceSelectionLookup
+{
+    ValueTask<PricedConfirmationResult> LookupSelectionAsync(VerifiedVenueCalendarContext context,
+        SubmittedServiceChoice choice, CancellationToken ct);
+}
+
 internal enum ConfirmationLookupStatus { Unavailable, Indeterminate, Confirmed }
 
 // A history read alone does not establish which of two equally priced offers was accepted.

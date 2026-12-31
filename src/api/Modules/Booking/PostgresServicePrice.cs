@@ -13,8 +13,19 @@ internal interface IServicePriceLookup
         ConfirmBookingCommand original, QuoteClaim accepted, CancellationToken ct);
 }
 
-internal sealed partial class PostgresBookingConfirm : IServicePriceLookup
+internal sealed partial class PostgresBookingConfirm : IServicePriceLookup, IServiceSelectionLookup
 {
+    // Separate read-only entry point. No calendar, live offer or confirmation command is created by the caller.
+    async ValueTask<PricedConfirmationResult> IServiceSelectionLookup.LookupSelectionAsync(
+        VerifiedVenueCalendarContext context, SubmittedServiceChoice choice, CancellationToken ct)
+    {
+        HistoricalServicePrice? price = null;
+        var observed = await RunAsync(context, null, true, ct, null, readPrice: value => price = value, submitted: choice);
+        ct.ThrowIfCancellationRequested();
+        return PricedConfirmationResult.Match(ConfirmationLookupResult.From(observed, choice.Selection.Venue),
+            price, choice.Displayed);
+    }
+
     async ValueTask<HistoricalServicePrice?> IServicePriceLookup.ReadStoredPriceAsync(
         VerifiedVenueCalendarContext context, ConfirmBookingCommand original, CancellationToken ct) =>
         (await ReadStoredAsync(context, original, ct)).Price;
@@ -54,8 +65,8 @@ internal sealed partial class PostgresBookingConfirm : IServicePriceLookup
     }
 
     private static async Task<HistoricalServicePrice?> FindPriceAsync(NpgsqlConnection c, NpgsqlTransaction tx,
-        VerifiedVenueCalendarContext context, BookingSelection scope, ConfirmBookingCommand command,
-        Stored known, CancellationToken ct)
+        VerifiedVenueCalendarContext context, BookingSelection scope, ConfirmBookingCommand? command,
+        SubmittedServiceChoice? submitted, Stored known, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand("""
             SELECT checksum,payload FROM migo_d5_availability.service_price
@@ -64,9 +75,15 @@ internal sealed partial class PostgresBookingConfirm : IServicePriceLookup
             """, c, tx);
         BindPrice(q, scope, known.Receipt);
         await using var row = await q.ExecuteReaderAsync(ct);
-        return await row.ReadAsync(ct)
-            ? PreparedServicePrice.FromReceipt(context, command, known.Fingerprint, row.GetString(0), row.GetString(1))
-            : null;
+        if (!await row.ReadAsync(ct)) return null;
+        var checksum = row.GetString(0);
+        var payload = row.GetString(1);
+        return (command, submitted) switch
+        {
+            ({ } original, null) => PreparedServicePrice.FromReceipt(context, original, known.Fingerprint, checksum, payload),
+            (null, { } choice) => PreparedServicePrice.FromChoice(context, choice, known.Fingerprint, checksum, payload),
+            _ => null
+        };
     }
 
     private static void BindPrice(NpgsqlCommand q, BookingSelection scope, ConfirmBookingReceipt receipt)

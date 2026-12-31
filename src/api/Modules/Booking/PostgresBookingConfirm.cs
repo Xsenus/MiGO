@@ -34,7 +34,10 @@ internal readonly record struct ConfirmBookingCommand(Guid Venue, ConfirmResourc
         Service.HasValue == ExpectedPublication.HasValue &&
         (PriceChecksum is null || Service.HasValue && PriceChecksum.Length == 64 &&
             PriceChecksum.All(char.IsAsciiHexDigitUpper)) &&
-        Key is { Length: >= 1 and <= 64 } && Key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
+        ValidKey(Key);
+
+    internal static bool ValidKey(string key) =>
+        key is { Length: >= 1 and <= 64 } && key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
 
     // Receipt replay still checks the original intent before evaluating today's padded windows.
     internal (ConfirmWindow Court, ConfirmWindow? Coach)? PaddedWindows() => Valid ? Window.PaddedWindows() : null;
@@ -95,16 +98,32 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
     internal ValueTask<ObservedConfirm> ReconcileAsync(VerifiedVenueCalendarContext context,
         ConfirmBookingCommand command, CancellationToken ct) => RunAsync(context, command, true, ct, null);
 
-    private async ValueTask<ObservedConfirm> RunAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand command,
+    private async ValueTask<ObservedConfirm> RunAsync(VerifiedVenueCalendarContext context, ConfirmBookingCommand? original,
         bool reconcile, CancellationToken cancellation, Func<ConfirmPendingAttempt, CancellationToken, ValueTask>? pending,
-        ServiceOfferBook.PriceConfirmation? selection = null, Action<HistoricalServicePrice>? readPrice = null)
+        ServiceOfferBook.PriceConfirmation? selection = null, Action<HistoricalServicePrice>? readPrice = null,
+        SubmittedServiceChoice? submitted = null)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (ReferenceEquals(resolver, writer) || !command.Valid || !PostgresVenueAuthority.ValidContext(context) ||
-            readPrice is not null && (!reconcile || command.Service is null) ||
-            ConfirmationProfile.Resolve(availabilityMode) is not { } profile ||
-            command.Service is not null && !profile.RequirePlacement)
+        if (ReferenceEquals(resolver, writer) || !PostgresVenueAuthority.ValidContext(context) ||
+            ConfirmationProfile.Resolve(availabilityMode) is not { } profile)
             return Denied(ConfirmBookingPhase.NoAccess);
+
+        Guid venue;
+        string key;
+        if (submitted is { } choice)
+        {
+            if (!reconcile || readPrice is null || original is not null || selection is not null ||
+                pending is not null || !profile.RequirePlacement || !choice.Valid)
+                return Denied(ConfirmBookingPhase.NoAccess);
+            (venue, key) = (choice.Selection.Venue, choice.Key);
+        }
+        else
+        {
+            if (original is not { Valid: true } intent || intent.Service is not null && !profile.RequirePlacement ||
+                readPrice is not null && (!reconcile || intent.Service is null))
+                return Denied(ConfirmBookingPhase.NoAccess);
+            (venue, key) = (intent.Venue, intent.Key);
+        }
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         budget.CancelAfter(TimeSpan.FromSeconds(6));
@@ -115,7 +134,7 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
             if (!await PostgresVenueAuthority.MatchesRouteAsync(resolver, context, ct))
                 return Denied(ConfirmBookingPhase.NoAccess);
             var session = context.Session;
-            var scope = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, command.Venue), session.Scope.AccountId);
+            var scope = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, venue), session.Scope.AccountId);
             await using var c = await writer.OpenConnectionAsync(ct);
             await using var attempt = await PostgresAccessAttempt.BeginAsync(c, session.Scope, VenueSessionAuthority.Durable, ct);
             var tx = attempt.Transaction;
@@ -128,12 +147,11 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
             if (authority is null)
                 return Denied(ConfirmBookingPhase.FirstAccessDenied); // До любого обращения к receipt.
 
-            if (!await ConfirmationAccess.BindVenueAsync(c, tx, command.Venue, ct))
+            if (!await ConfirmationAccess.BindVenueAsync(c, tx, venue, ct))
                 return Denied(ConfirmBookingPhase.NoAccess);
             if (!await profile.MatchesDatabaseAsync(c, tx, ct))
                 return Denied(ConfirmBookingPhase.NoAccess);
-            var fingerprint = command.Fingerprint();
-            var previous = await FindReceiptAsync(c, tx, scope, command, reconcile, ct);
+            var previous = await FindReceiptAsync(c, tx, scope, key, reconcile, ct);
             // The receipt SELECT has already acquired the relation lock. Never switch profiles
             // when the required recorder is absent, even on an explicit replay.
             if (profile.RequireEffects && !await ConfirmationProfile.EffectsReadyAsync(c, tx, ct))
@@ -142,12 +160,13 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
                     : Denied(ConfirmBookingPhase.EffectsUnavailable);
             if (previous is { } known)
             {
-                if (readPrice is null && !CryptographicOperations.FixedTimeEquals(known.Fingerprint, fingerprint))
+                if (readPrice is null && (original is not { } expected ||
+                    !CryptographicOperations.FixedTimeEquals(known.Fingerprint, expected.Fingerprint())))
                     return reconcile ? Unknown(ConfirmBookingPhase.ReceiptMismatch) : Denied(ConfirmBookingPhase.ReceiptMismatch);
                 HistoricalServicePrice? history = null;
-                if (command.PriceChecksum is not null || readPrice is not null)
+                if (original?.PriceChecksum is not null || readPrice is not null)
                 {
-                    history = await FindPriceAsync(c, tx, context, scope, command, known, ct);
+                    history = await FindPriceAsync(c, tx, context, scope, original, submitted, known, ct);
                     if (history is null)
                         return Unknown(ConfirmBookingPhase.ReceiptMismatch);
                 }
@@ -159,7 +178,7 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
                 return new(new(ConfirmBookingStatus.Confirmed, known.Receipt),
                     reconcile ? ConfirmBookingPhase.Reconciled : ConfirmBookingPhase.Replayed);
             }
-            if (reconcile)
+            if (reconcile || original is not { } command)
                 return Unknown(ConfirmBookingPhase.MissingReceipt); // Не разрешает вызвать INSERT после неопределённого COMMIT.
 
             // A historical command with only a checksum can read an existing receipt, never create one.
@@ -202,7 +221,7 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
             if (selection is not null && !selection.Current())
                 return Denied(ConfirmBookingPhase.PriceChanged);
             var receipt = new ConfirmBookingReceipt(Guid.NewGuid(), Guid.NewGuid(), command.Venue);
-            if (!await ClaimAsync(c, tx, scope, command, receipt, fingerprint, ct))
+            if (!await ClaimAsync(c, tx, scope, command, receipt, command.Fingerprint(), ct))
                 return Denied(ConfirmBookingPhase.ReceiptMismatch); // Например, невидимый receipt того же ключа в иной venue.
             var header = new LedgerInsertHeader(scope.Scope.TenantId, command.Venue, receipt.Booking, receipt.Snapshot,
                 command.Start.ToUniversalTime(), command.End.ToUniversalTime(), command.Coach is not null);
@@ -255,7 +274,7 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
     private sealed record Stored(ConfirmBookingReceipt Receipt, byte[] Fingerprint);
 
     private static async Task<Stored?> FindReceiptAsync(NpgsqlConnection c, NpgsqlTransaction tx, BookingSelection scope,
-        ConfirmBookingCommand command, bool reconcile, CancellationToken ct)
+        string key, bool reconcile, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand("""
             SELECT booking_id,snapshot_id,venue_id,fingerprint
@@ -264,7 +283,7 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
               AND command_key=@key AND venue_id=@venue
               AND (NOT @reconcile OR pg_catalog.current_setting('transaction_read_only')='on')
             """, c, tx);
-        Bind(q, scope, command);
+        Bind(q, scope, key);
         q.Parameters.AddWithValue("reconcile", reconcile);
         await using var rows = await q.ExecuteReaderAsync(ct);
         return await rows.ReadAsync(ct)
@@ -280,7 +299,7 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
             VALUES (@tenant,@subject,@operation,@key,@fingerprint,@venue,@booking,@snapshot)
             ON CONFLICT (tenant_id,principal_id,operation,command_key) DO NOTHING
             """, c, tx);
-        Bind(q, scope, command);
+        Bind(q, scope, command.Key);
         q.Parameters.AddWithValue("booking", receipt.Booking);
         q.Parameters.AddWithValue("snapshot", receipt.Snapshot);
         q.Parameters.AddWithValue("fingerprint", fp);
@@ -305,7 +324,7 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
                             AND operation=@operation AND command_key=@key AND venue_id=@venue
                             AND booking_id=@booking AND snapshot_id=@snapshot AND xmin=pg_current_xact_id()::xid)
             """, c, tx);
-        Bind(q, scope, command);
+        Bind(q, scope, command.Key);
         q.Parameters.AddWithValue("booking", receipt.Booking);
         q.Parameters.AddWithValue("snapshot", receipt.Snapshot);
         q.Parameters.AddWithValue("allocations", command.Coach is null ? 1 : 2);
@@ -315,12 +334,12 @@ internal sealed partial class PostgresBookingConfirm(NpgsqlDataSource resolver, 
         return new(r.GetInt32(0),r.GetString(1));
     }
 
-    private static void Bind(NpgsqlCommand q, BookingSelection scope, ConfirmBookingCommand command)
+    private static void Bind(NpgsqlCommand q, BookingSelection scope, string key)
     {
         PostgresVenueAuthority.AddScope(q, scope);
         q.Parameters.AddWithValue("subject", scope.SubjectId);
         q.Parameters.AddWithValue("operation", ConfirmBookingCommand.Operation);
-        q.Parameters.AddWithValue("key", command.Key);
+        q.Parameters.AddWithValue("key", key);
     }
 
     private static async Task ExecuteAsync(NpgsqlConnection c, NpgsqlTransaction tx, string sql, CancellationToken ct)
