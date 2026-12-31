@@ -58,6 +58,62 @@ public sealed class ServiceHistoryReloadTests
     private static async Task<ServiceHistoryDirectory.Site> SiteAsync(ServiceHistoryDirectory directory,
         VerifiedVenueCalendarContext actor) => Assert.Single((await directory.ListAsync(actor, default))!);
 
+    private static ServiceHistoryDirectory Open(Reader reader)
+    {
+        using var source = FileFor(Berlin, West);
+        return ServiceHistoryCatalog.Load(reader, source);
+    }
+
+    [Fact]
+    public async Task SecondInstanceAndRestartUseThePublishedClubOrder()
+    {
+        var editor = Open(new Reader());
+        var desk = Open(new Reader());
+        var first = await SiteAsync(desk, Staff);
+        var other = await SiteAsync(desk, Colleague);
+        var original = (await desk.FindAsync(Staff, first.Key, When(1), default))!.Receipt!;
+        Assert.Equal("1100", original.MinorUnits);
+        Assert.True(Publish(editor, 1, Swapped));
+        var current = await SiteAsync(editor, Staff);
+        Assert.NotEqual(first.Key, current.Key);
+        foreach (var reader in new[] { desk, Open(new Reader()) })
+        {
+            Assert.Equal(2, reader.Revision(A));
+            Assert.Equal(current, await SiteAsync(reader, Staff));
+            Assert.Null((await reader.FindAsync(Staff, first.Key, ByNumber, default))!.Receipt);
+            Assert.Null((await reader.FindAsync(Staff, current.Key, When(1), default))!.Receipt);
+            Assert.Equal(original with { Court = 2 }, (await reader.FindAsync(Staff, current.Key, When(2), default))!.Receipt);
+            Assert.Equal(original with { Court = 2 }, (await reader.FindAsync(Staff, current.Key, ByNumber, default))!.Receipt);
+            Assert.Equal(1, reader.Revision(B));
+            Assert.Equal(other, await SiteAsync(reader, Colleague));
+            Assert.Equal("1800", (await reader.FindAsync(Colleague, other.Key, When(1), default))!.Receipt!.MinorUnits);
+        }
+    }
+
+    [Fact]
+    public async Task AnotherInstanceCanInvalidatePendingRepliesEvenIfTheOrderIsRestored()
+    {
+        var reader = new Reader();
+        var desk = Open(reader);
+        var editor = Open(new Reader());
+        var site = await SiteAsync(desk, Staff);
+        var other = await SiteAsync(desk, Colleague);
+        reader.Pause = true;
+        var list = desk.ListAsync(Staff, default);
+        var receipt = desk.FindAsync(Staff, site.Key, ByNumber, default);
+        var independent = desk.FindAsync(Colleague, other.Key, When(1), default);
+        Assert.True(Publish(editor, 1, Swapped));
+        Assert.True(Publish(editor, 2, Berlin));
+        reader.Block.SetResult();
+        Assert.Null(await list);
+        Assert.Null((await receipt)!.Receipt);
+        Assert.Equal("1800", (await independent)!.Receipt!.MinorUnits);
+        Assert.Equal(3, desk.Revision(A));
+        Assert.Equal(site, await SiteAsync(desk, Staff));
+        Assert.False(Publish(desk, 1, Swapped));
+        Assert.Equal("1100", (await desk.FindAsync(Staff, site.Key, ByNumber, default))!.Receipt!.MinorUnits);
+    }
+
     [Fact]
     public async Task ReloadDiscardsPendingListAndReceiptButKeepsOtherClubAndOriginalPrice()
     {
