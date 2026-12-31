@@ -85,15 +85,19 @@ internal static class ServiceHistoryWebProof
             }), ct);
             if (directory.Revision(a.Session.Scope.TenantId) != 4 || directory.Revision(b.Session.Scope.TenantId) != 1)
                 throw new ProofFailure("D5 web did not refresh exactly one club.");
-            var fresh = ServiceHistoryCatalogProof.Resume(history, root, directory);
-            if (fresh.Revision(a.Session.Scope.TenantId) != 4 || fresh.Revision(b.Session.Scope.TenantId) != 1 ||
-                await fresh.ListAsync(a, ct) is not [var berlin, var east] || berlin.Key != snapshot.ReorderedKey ||
-                east != snapshot.Sites[1] || await fresh.ListAsync(b, ct) is not [var west] || west.Key != snapshot.Keys[2] ||
-                await ServiceHistoryCatalogProof.CheckWestAsync(fresh, b, west.Key, ct) != snapshot.West ||
-                (await fresh.FindAsync(a, berlin.Key, snapshot.ByNumber, ct))?.Receipt !=
-                    (snapshot.Original.Receipt! with { Court = 2 }) ||
-                await fresh.FindAsync(a, snapshot.Keys[0], snapshot.ByNumber, ct) is not { Receipt: null })
-                throw new ProofFailure("D5 cold desk lost the published order or the original receipt.");
+            var cold = ServiceHistoryCatalogProof.Open(history, root);
+            var resumed = ServiceHistoryCatalogProof.Resume(history, root, directory);
+            foreach (var fresh in new[] { cold, resumed })
+            {
+                if (fresh.Revision(a.Session.Scope.TenantId) != 4 || fresh.Revision(b.Session.Scope.TenantId) != 1 ||
+                    await fresh.ListAsync(a, ct) is not [var berlin, var east] || berlin.Key != snapshot.ReorderedKey ||
+                    east != snapshot.Sites[1] || await fresh.ListAsync(b, ct) is not [var west] || west.Key != snapshot.Keys[2] ||
+                    await ServiceHistoryCatalogProof.CheckWestAsync(fresh, b, west.Key, ct) != snapshot.West ||
+                    (await fresh.FindAsync(a, berlin.Key, snapshot.ByNumber, ct))?.Receipt !=
+                        (snapshot.Original.Receipt! with { Court = 2 }) ||
+                    await fresh.FindAsync(a, snapshot.Keys[0], snapshot.ByNumber, ct) is not { Receipt: null })
+                    throw new ProofFailure("D5 reopened desk lost the published order or a receipt.");
+            }
             Console.WriteLine(snapshot.Evidence);
         }
         finally

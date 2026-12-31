@@ -40,7 +40,7 @@ STORED_PRICE = "D5 stored price: lost response recovered with exact receipt and 
 CHOICE_RESULT = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
 TAB_RESULT = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 TAB_PROBE = ROOT / "tests/schedule-read/choice-roundtrip.mjs"
-WEB_HISTORY = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices, separate order publisher, cold desk at A4 B1, B retained its own UTC receipt at 1800 by time and ID."
+WEB_HISTORY = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices, separate order publisher, cold and resumed desks at A4 B1, B retained its own UTC receipt at 1800 by time and ID."
 BOOKING_HISTORY = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, four scoped plans, writes blocked, B denied A, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
 RESTORED_HISTORY = "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, read only."
 TAB_ID = r"\t([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
@@ -481,7 +481,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
                   f"{RESTORED_HISTORY} Receipt and displayed offer matched the source. "
                   "D2 partition and full tab reply matched independently. "
-                  "Server directory reloaded, both clubs, all three selections and the receipt matched. "
+                  "Server directory reloaded, both clubs, all three selections and both receipts matched. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
     else:
         confirmation.restore_closed(source, roles, d2, inspect)

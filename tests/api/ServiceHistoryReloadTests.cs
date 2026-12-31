@@ -384,6 +384,7 @@ public sealed class ServiceHistoryReloadTests
         Assert.True(publisher.InitializeOrder(A));
         Assert.True(publisher.InitializeOrder(B));
         Assert.True(rival.InitializeOrder(A));
+        Assert.True(rival.InitializeOrder(B));
         Assert.True(Publish(publisher, 1, seed with { Courts = [Other, Court, third] }));
         Assert.True(Publish(rival, 1, seed with { Courts = [third, Other, Court] }));
         var history = new Reader();
