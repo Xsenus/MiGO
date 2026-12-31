@@ -78,7 +78,8 @@ internal static class TariffArchiveProof
             if (JsonSerializer.Deserialize<Initial>(Frame(), Settings) is not { } pair ||
                 !replica.Announce(a, pair.Active.Manifest) || !replica.Install(a, pair.Active.Contents) ||
                 !replica.Announce(b, pair.Neighbor.Manifest) || !replica.Install(b, pair.Neighbor.Contents) ||
-                replica.Reader.Read(a) is not { Revision: 3, Active: { } old } || Price(a) != 1400 || Price(b) != 1800)
+                replica.Reader.Read(a) is not { Revision: 3, Active: { } old } || Price(a) != 1400 || Price(b) != 1800 ||
+                replica.Reader.CanOpenBooking || replica.Reader.MatchesOffer(old) || replica.Reader.TryPin(old) is not null)
                 return 1;
             Console.WriteLine("active");
             if (JsonSerializer.Deserialize<TariffManifest>(Frame(), Settings) is not { Revision: 4, Version: null } notice ||

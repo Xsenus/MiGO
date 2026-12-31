@@ -31,6 +31,22 @@ internal sealed partial class TariffSource
             return replica;
         }
 
+        // Explicit pull after a missed message. Do not fetch a plan outside the subscription.
+        // The journal is append-only. A concurrent change can only advance the revision.
+        internal bool Refresh(TariffScope? authorized)
+        {
+            if (authorized is not { } scope || !subscriptions.TryGetValue(scope, out var state) ||
+                Reader.publisher is not { } writer)
+                return false;
+            lock (Reader.gate)
+                if (!state.Conflict && Reader.plans.GetValueOrDefault(scope) is { Withheld: false } plan &&
+                    ReferenceEquals(plan.Current, writer.Read(scope)))
+                    return true;
+
+            var data = writer.Capture(scope);
+            return data is not null && Announce(scope, data.Manifest) && Install(scope, data.Contents);
+        }
+
         // Announcements come from the trusted publication service, separately from the bytes.
         // As soon as a later head is known, no new offer or pin can use the previous revision.
         internal bool Announce(TariffScope? authorized, TariffManifest? next)

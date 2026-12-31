@@ -347,6 +347,7 @@ class PriceSelectionEvidenceTest(TestCase):
     transfer = "D5 tariff transfer: YWJj"
     comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied."
     replica = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
+    publisher = "D5 publisher: revision changed after inserts without notice, A rolled back, two readers refreshed at 1100, B stayed 1800, original booking retained."
     live = "D5 live replicas: two independent readers withheld A before delivery, paused in reverse order, B stayed 1800."
     offline = "D5 offline tariffs: A 1100/1300/1400 then paused, B 1800, old IDs denied, reader only."
 
@@ -359,14 +360,14 @@ class PriceSelectionEvidenceTest(TestCase):
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
                   transfer=(transfer,), comparison=(comparison,), replica=(replica,),
-                  reader_output=offline, reader_code=0, reader_error=""):
+                  publisher=(publisher,), reader_output=offline, reader_code=0, reader_error=""):
         lines = [
             "Availability D5: four confirmations, four exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
-            *transfer, *comparison, *replica, "ignored fixture detail",
+            *transfer, *comparison, *replica, *publisher, "ignored fixture detail",
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
@@ -409,6 +410,13 @@ class PriceSelectionEvidenceTest(TestCase):
                         dict(reader_output=self.offline + "\n" + self.offline)):
             with self.subTest(options=options), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, **options)
+
+    def test_require_rollback_even_without_tariff_notice(self):
+        for case in ((), (self.publisher, self.publisher), (self.publisher.replace("1100", "1800"),),
+                     (self.publisher.replace("without notice", "after notice"),),
+                     (self.publisher, "D5 publisher: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, publisher=case)
 
     def test_require_one_replica_rollback_and_fresh_choice(self):
         for case in ((), (self.replica, self.replica), (self.replica.replace("1100", "1400"),),
@@ -460,6 +468,7 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.offline), 1)
         self.assertEqual(logged.count(self.comparison), 1)
         self.assertEqual(logged.count(self.replica), 1)
+        self.assertEqual(logged.count(self.publisher), 1)
         self.assertEqual(logged.count(self.live), 1)
         self.assertEqual(logged.count(self.history), 1)
         self.assertEqual(logged.count(self.priced), 1)

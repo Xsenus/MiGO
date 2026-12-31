@@ -22,6 +22,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
 
     private readonly ServicePriceOffer.Reader reader = new(calendar, gate, new Clock(choice.Start.AddHours(-2)));
     private ServiceOfferBook? book;
+    private TariffSource? publisher;
+    private TariffSource.Replica? receiver;
     private ServiceStartView[]? saved;
     internal QuoteClaim DisplayedClaim => saved is [var view]
         ? new(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits)
@@ -34,7 +36,16 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     internal async Task CheckPricesAsync(ServiceBooking booking, VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, bool occupied, CancellationToken ct)
     {
-        book ??= CreateBook(booking, a, b);
+        if (book is null)
+        {
+            var first = Terms(a, true).Scope.Tariff;
+            var other = Terms(b, false).Scope.Tariff;
+            publisher = CreateSource(a, b, archiveCapacity: 4);
+            receiver = TariffSource.Replica.Create([first, other], publisher);
+            if (receiver is null || !receiver.Refresh(first) || !receiver.Refresh(other))
+                throw new ProofFailure("Could not load the current price from the tariff publisher.");
+            book = Open(booking, receiver.Reader);
+        }
         if (!occupied)
         {
             saved = await book.SearchAsync(a, choice, 1, 1, Terms(a, true), deadline, ct);
@@ -96,7 +107,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
     {
         var terms = Terms(a, true);
         var scope = terms.Scope.Tariff;
-        var publisher = new TariffSource([terms.Version, Terms(b, false).Version], archiveCapacity: 4);
+        if (publisher is null || receiver is null || receiver.Reader.Read(scope) != publisher.Read(scope))
+            throw new ProofFailure("The original booking and staff editor must use one publisher.");
         var other = await SelectAsync(ActiveBook, b, false, ct);
         var start = DisplayedClaim.Window.Start;
         var request = new RateChange(scope, 1, terms.Version.Id, "XXX",
@@ -110,7 +122,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             edit.Replacements is not [var replacement] || amount.Slices[1] != replacement ||
             publisher.Read(scope) != edit.After ||
             TariffPublication.Decode(scope, 2, revised.Id, edit.After.Encode()) is not { Active: { } next } update ||
-            !ActiveBook.TrySynchronize(update) ||
+            ActiveBook.TrySynchronize(update) || receiver.Reader.Read(scope) is not null ||
+            !receiver.Refresh(scope) || receiver.Reader.Read(scope) != edit.After ||
             await ActiveBook.SearchAsync(a, choice, 1, 1, terms, deadline, ct) is not null ||
             await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = next }, deadline, ct) is not [] ||
             (await other.CheckAsync(ct))?.Price.Id != other.View.QuoteId || other.View.MinorUnits != 1800)
@@ -135,7 +148,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
             TariffCalculator.Calculate(scope, latest, DisplayedClaim.Window).Amount is not
                 { MinorUnits: 1400, Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 0 },
                     { MinorUnitsPerHour: 1950 }, { MinorUnitsPerHour: 1800 }, { MinorUnitsPerHour: 3000 }] } ||
-            !ActiveBook.TrySynchronize(combined) || ActiveBook.TrySynchronize(update) ||
+            ActiveBook.TrySynchronize(combined) || ActiveBook.TrySynchronize(update) ||
+            !receiver.Refresh(scope) || receiver.Reader.Read(scope) != batch.After ||
             await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = next }, deadline, ct) is not null ||
             await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = latest }, deadline, ct) is not [] ||
             (await other.CheckAsync(ct))?.Price.MinorUnits != 1800)
@@ -143,7 +157,8 @@ internal sealed class ServicePriceOfferProof(BookingServiceTimes calendar, IBook
         if (publisher.Capture(scope) is not { Manifest.Revision: 3 } active ||
             active.Manifest.Version != latest.Id || ActiveBook.TryPublishTariff(scope, 3, null) ||
             !publisher.TryPublish(scope, 3, null) || publisher.Read(scope) is not { Revision: 4, Active: null } pause ||
-            !ActiveBook.TrySynchronize(pause) || publisher.Capture(scope) is not { } stopped ||
+            ActiveBook.TrySynchronize(pause) || !receiver.Refresh(scope) || receiver.Reader.Read(scope) != pause ||
+            publisher.Capture(scope) is not { } stopped ||
             publisher.Capture(foreign) is not { Manifest.Revision: 1 } neighbor)
             throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
         return new(active, stopped, neighbor);

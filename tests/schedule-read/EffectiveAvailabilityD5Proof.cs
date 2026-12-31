@@ -210,11 +210,20 @@ internal static class EffectiveAvailabilityD5Proof
             Console.WriteLine("D5 shared tariff: repriced after inserts, all effects rolled back, both books require a new selection, B unchanged.");
 
             stage="D5 tariff announcement before archive delivery";
-            await services.CheckReplicaAsync(a, b, rates, ct);
+            await services.CheckReplicaAsync(a, b, rates, sendNotice: true, ct);
             Require(await AuditedSnapshotAsync(observe, ct) == onlyPair &&
                     await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible,
                 "A provisional booking survived the tariff announcement.");
             Console.WriteLine("D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800.");
+
+            stage="D5 publisher changed without an announcement";
+            await services.CheckReplicaAsync(a, b, rates, sendNotice: false, ct);
+            var stillBooked = await services.RecoverAsync(a, ct);
+            Require(stillBooked is { Status: ConfirmationLookupStatus.Confirmed, Price.MinorUnits: 1100 } &&
+                    stillBooked.Receipt == existing && await AuditedSnapshotAsync(observe, ct) == onlyPair &&
+                    await services.AfternoonAsync(a, true, ct) == AvailabilityDecision.Eligible,
+                "The silent update left provisional effects or changed an existing receipt.");
+            Console.WriteLine("D5 publisher: revision changed after inserts without notice, A rolled back, two readers refreshed at 1100, B stayed 1800, original booking retained.");
 
             stage="D5 tariff history after suspension";
             await services.CheckTariffHistoryAsync(a, b, rates, ct);

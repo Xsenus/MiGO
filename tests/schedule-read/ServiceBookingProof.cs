@@ -214,9 +214,10 @@ internal sealed class ServiceBookingProof
     }
 
     internal async Task CheckReplicaAsync(VerifiedVenueCalendarContext a, VerifiedVenueCalendarContext b,
-        TariffPublication update, CancellationToken ct)
+        TariffPublication update, bool sendNotice, CancellationToken ct)
     {
-        const string key = "fixture-d5-replica";
+        var key = sendNotice ? "fixture-d5-replica" : "fixture-d5-late-notice";
+        const string otherKey = "fixture-d5-lagging-reader";
         var issuer = currentOffers.CreateSource(a, b, archiveCapacity: 2);
         var scope = update.Scope;
         var foreign = scope with { TenantId = b.Session.Scope.TenantId };
@@ -227,11 +228,15 @@ internal sealed class ServiceBookingProof
             !replica.Announce(foreign, neighbor.Manifest) || !replica.Install(foreign, neighbor.Contents))
             throw new ProofFailure("Could not load both tariff plans.");
         var book = currentOffers.Open(booking, replica.Reader);
-        var another = currentOffers.Open(booking, replica.Reader);
+        var peer = sendNotice ? replica : TariffSource.Replica.Create([scope, foreign], issuer)!;
+        if (!peer.Refresh(scope) || !peer.Refresh(foreign))
+            throw new ProofFailure("The second reader could not get the initial rates.");
+        var another = currentOffers.Open(booking, peer.Reader);
         var first = await currentOffers.SelectAsync(book, a, true, ct);
         var second = await currentOffers.SelectAsync(another, a, true, ct);
         var other = await laggingOffers.SelectAsync(another, b, false, ct);
         var prepared = await first.PrepareAsync(key, ct);
+        var preparedPeer = await second.PrepareAsync(otherKey, ct);
         TariffArchive? changed = null;
         var observed = await booking.ConfirmSelectionAsync(a, first.Request, key, book, prepared, ct,
             (pending, token) =>
@@ -240,20 +245,27 @@ internal sealed class ServiceBookingProof
                 if (pending.Xid.Length == 0 || changed is not null || !issuer.TryPublish(scope, 1, update.Active))
                     throw new ProofFailure("Expected a single new publication after tentative inserts.");
                 changed = issuer.Capture(scope)!;
-                if (!replica.Announce(scope, changed.Manifest))
+                if (sendNotice && !replica.Announce(scope, changed.Manifest))
                     throw new ProofFailure("The trusted announcement was declined.");
                 return ValueTask.CompletedTask;
             });
         if (changed is null || update.Active is not { } revised ||
             observed is not { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null } ||
+            await ConfirmAfternoonAsync(second, otherKey, preparedPeer, ct) is not
+                { Phase: ConfirmBookingPhase.PriceChanged, Result.Receipt: null } ||
             replica.Install(scope, original.Contents) || replica.Install(scope, neighbor.Contents) ||
             await second.CheckAsync(ct) is not null || await first.CheckAsync(ct) is not null ||
             await book.SearchAsync(a, first.Request, 1, 1, first.Terms, first.View.ExpiresAt, ct) is not null ||
             await another.SearchAsync(a, second.Request, 1, 1, second.Terms with { Version = revised },
                 second.View.ExpiresAt, ct) is not null ||
-            (await other.CheckAsync(ct))?.Price.MinorUnits != 1800 ||
-            !replica.Install(scope, changed.Contents) || replica.Announce(scope, original.Manifest))
+            (await other.CheckAsync(ct))?.Price.MinorUnits != 1800)
             throw new ProofFailure("An undelivered tariff allowed a booking or changed the neighboring club.");
+        if (sendNotice ? !replica.Install(scope, changed.Contents) :
+            ReferenceEquals(replica, peer) || !replica.Refresh(scope) || peer.Reader.Read(scope) is not null ||
+            !peer.Refresh(scope))
+            throw new ProofFailure("Readers could not advance independently after the rate change.");
+        if (replica.Announce(scope, original.Manifest) || peer.Announce(scope, original.Manifest))
+            throw new ProofFailure("A delayed announcement rolled back the active publication.");
         await first.CheckNewPriceAsync(first.Terms with { Version = revised }, other, ct);
         await second.CheckNewPriceAsync(second.Terms with { Version = revised }, other, ct);
     }

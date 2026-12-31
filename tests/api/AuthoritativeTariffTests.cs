@@ -44,6 +44,41 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task PullRecoversMissedPauseAndResumeWithoutRevivingTheOldSelection()
+    {
+        var terms = Terms();
+        var scope = terms.Scope.Tariff;
+        var neighbor = scope with { VenueId = Guid.NewGuid() };
+        var writer = new TariffSource([terms.Version,
+            TariffVersion.Create(neighbor, terms.Version.Id, terms.Version.Currency, terms.Version.Rates)!], 3);
+        var replica = TariffSource.Replica.Create([scope], writer)!;
+        Assert.False(replica.Refresh(null));
+        Assert.False(replica.Refresh(neighbor));
+        Assert.False(TariffSource.Replica.Create([scope])!.Refresh(scope));
+        Assert.True(replica.Refresh(scope));
+        var book = ServiceOfferBook.FromSource(calendar, source, source, clock, replica.Reader);
+        var (_, request, prepared) = await ReadyAsync(terms, book);
+        Assert.True(replica.Refresh(scope));
+        using var waiting = ServiceOfferBook.PriceConfirmation.Begin(book, calendar, source,
+            Context, request, PriceKey, prepared);
+        Assert.NotNull(waiting);
+        Assert.True(waiting.Current());
+        Assert.True(writer.TryPublish(scope, 1, null));
+        var paused = writer.Capture(scope)!;
+        var next = TariffVersion.Create(scope, Guid.NewGuid(), terms.Version.Currency, terms.Version.Rates)!;
+        Assert.True(writer.TryPublish(scope, 2, next));
+        Assert.Null(replica.Reader.Read(scope));
+        Assert.True(replica.Refresh(scope));
+        Assert.Same(writer.Read(scope), replica.Reader.Read(scope));
+        Assert.False(replica.Announce(scope, paused.Manifest));
+        Assert.False(replica.Install(scope, paused.Contents));
+        Assert.False(waiting.Current());
+        Assert.False(waiting.Seal());
+        var (_, _, revised) = await ReadyAsync(terms with { Version = next }, book);
+        Assert.NotEqual(revised.Source.Offer.Price.Id, prepared.Source.Offer.Price.Id);
+    }
+
+    [Fact]
     public async Task DetachedReadersCannotConfirmOrSupplyAuthorityForEachOther()
     {
         var terms = Terms();
