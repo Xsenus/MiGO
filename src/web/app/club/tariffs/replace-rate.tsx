@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { price } from "../club-schedule";
 import { Amounts, RateSummary } from "./rate-fields";
+import { focusRate } from "./rate-focus";
 import { amount, courtName, earliest, hour, weekdays, when,
   type Band, type Plan, type PreviewResult, type PriceDraft, type Replacement } from "./rate-model";
 import c from "../club.module.css";
@@ -96,7 +97,7 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
     const target=form.current?.querySelector<HTMLElement>(pendingFocus.current);
     if (!target) return;
     pendingFocus.current=null;
-    target.focus();
+    focusRate(target);
   },[error,review,busy,draft.review]);
   function back() {
     pendingFocus.current="[name=from]";

@@ -11,6 +11,7 @@ import s from "./tariffs.module.css";
 
 import { AddRate } from "./add-rate";
 import { Amounts, RateSummary } from "./rate-fields";
+import { focusRate } from "./rate-focus";
 import { ReplaceRate, type CheckTerms } from "./replace-rate";
 import { RateHistory } from "./rate-history";
 import { amount, courtName, earliest, historyRows, hour, previewResult, weekdays, when,
@@ -110,7 +111,7 @@ function Rates({ plan, busy, save, panel, show, check }: {
           save={terms=>save({action:"reprice",...terms})} resume={()=>show({...schedule,review:false})}
           cancel={()=>{ show(); requestAnimationFrame(()=>{
             const trigger=schedule.copied && document.getElementById(schedule.copied.trigger);
-            (trigger?.getClientRects().length ? trigger : document.getElementById("terms-"+id))?.focus();
+            focusRate(trigger?.getClientRects().length ? trigger : document.getElementById("terms-"+id));
           }); }}/>}
         {edit?.id===id && <form className={s.edit} aria-label="Изменить цену" onSubmit={event=>{
           event.preventDefault();
@@ -182,7 +183,7 @@ export default function Tariffs() {
 
   function notify(value: Note) {
     setNote(value);
-    requestAnimationFrame(()=>message.current?.focus());
+    requestAnimationFrame(()=>focusRate(message.current));
   }
 
   async function send(request: Request | PreviewRequest | ReplaceRequest | HistoryRequest, signal?: AbortSignal): Promise<PreviewResult | undefined> {
@@ -192,7 +193,7 @@ export default function Tariffs() {
     // Keep keyboard focus on a persistent element when the retry button disappears.
     // Initial reads and role changes must not take focus from the user.
     const manualRead = request.action==="read" && !signal;
-    if (manualRead) message.current?.focus();
+    if (manualRead) focusRate(message.current);
     setBusy(true);
     if (request.action==="history" && visible) setHistory({rows:visible,loading:true});
     else setNote(undefined);
