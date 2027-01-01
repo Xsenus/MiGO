@@ -326,7 +326,8 @@ internal static class EffectiveAvailabilityD5Proof
                 " Ordinary receipt unchanged across refusal, unpriced denied by time and ID." +
                 " Published history by time and ID: A 1100/1300/1400/paused, B 1950 less 150, no later rates." +
                 " Stale group: 450 to 650 blocked, disjoint rows reviewed at 2 and published once at 3." +
-                " Resolution: 1250 or 1400 by time and ID, kept current row, alternative and old choices denied.");
+                " Resolution: 1250 or 1400 by time and ID, kept current row, alternative and old choices denied." +
+                " History preview: 650 to 450, 1400 to 1200 by time and ID, booked 1100 unchanged, paused publication denied.");
             Console.WriteLine("Availability D5: catalog IANA midnight/UTC horizons, Current empty D3 permits one pair; exact buffer adjacency " +
                 "accepted, 1 us coach break and malformed A/B pairs denied before receipt, closed/outside bounds and shared coach A1/A2 isolated.");
 

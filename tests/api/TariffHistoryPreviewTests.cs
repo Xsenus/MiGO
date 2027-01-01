@@ -6,6 +6,71 @@ namespace MiGO.Api.Tests;
 
 public sealed partial class VenueTariffEditorTests
 {
+    [Theory]
+    [InlineData("role")]
+    [InlineData("session")]
+    [InlineData("publication")]
+    public void RecheckHistoryWhenThePlanOrGrantChangesDuringCalculation(string mutation)
+    {
+        var (shared, rates, log) = WithHistory();
+        Assert.NotNull(shared.Publish(admin, shared.Preview(admin, change)!));
+        var displayed = shared.InspectPublished(owner)!;
+        var samples = 0;
+        clock.Sample = () =>
+        {
+            if (++samples != 3) return;
+            if (mutation == "session") sessions.RevokeSession(owner.Session.SessionId);
+            else if (mutation == "role") Assert.True(shared.TryRefresh(access with { Revision = 2, Editors = [] }));
+            else Assert.True(rates.TryPublish(Target, 2, null));
+        };
+        try { Assert.Null(shared.PreviewFromHistory(owner, displayed, 1, Spring)); }
+        finally { clock.Sample = null; }
+        Assert.True(samples >= 3);
+        Assert.Equal(mutation == "publication" ? 3 : 2, rates.Read(Target)!.Revision);
+        Assert.Single(Rows(A, log));
+        Assert.Empty(Rows(B, log));
+    }
+
+    [Fact]
+    public void AllFourQuarterPatternsRestoreEachDifferentMinuteAndLeaveItsNeighborsAlone()
+    {
+        // Use differently partitioned plans and a selection that clips both outer quarters.
+        var start = Later().Replacement.Window.Start;
+        ScheduleWindow Minutes(int from, int to) => new(start.AddMinutes(from), start.AddMinutes(to));
+        static long Rate(int pattern, int minute) => (pattern & 1 << (minute / 15)) == 0 ? 0 : 2400;
+        TariffVersion PlanFor(int pattern)
+        {
+            var rows = new List<HourlyRate>();
+            var from = 0;
+            for (var to = 15; to <= 60; to += 15)
+            {
+                if (to < 60 && Rate(pattern, from) == Rate(pattern, to)) continue;
+                rows.Add(new(Minutes(from, to), Rate(pattern, from)));
+                from = to;
+            }
+            return TariffVersion.Create(Target, Guid.NewGuid(), "XXX", rows)!;
+        }
+
+        for (var old = 0; old < 16; old++)
+        for (var active = 0; active < 16; active++)
+        {
+            var rates = new TariffSource([PlanFor(old)], archiveCapacity: 3);
+            Assert.True(rates.TryPublish(Target, 1, PlanFor(active)));
+            var shared = new VenueTariffEditor(Target, rates, sessions, audit);
+            Assert.True(shared.TryRefresh(access));
+            var result = shared.PreviewFromHistory(owner, shared.InspectPublished(owner)!, 1, Minutes(4, 56));
+            if (old == active) { Assert.Null(result); continue; }
+            var plan = Assert.IsType<TariffHistoryPreview>(result).Preview.After.Active!;
+            for (var minute = 0; minute < 60; minute++)
+            {
+                var price = TariffCalculator.Calculate(Target, plan, Minutes(minute, minute + 1)).Amount!;
+                Assert.Equal(Rate(minute is >= 4 and < 56 ? old : active, minute), Assert.Single(price.Slices).MinorUnitsPerHour);
+            }
+            Assert.Equal(2, rates.Read(Target)!.Revision);
+        }
+        Assert.Empty(Rows(A));
+    }
+
     [Fact]
     public void ReapplyOnlyTheFutureSelectionFromHistoryAfterExplicitConfirmation()
     {

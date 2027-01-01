@@ -198,6 +198,25 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             await ActiveBook.SearchAsync(a, choice, 1, 1, terms with { Version = latest }, deadline, ct) is not [] ||
             (await other.CheckAsync(ct))?.Price.MinorUnits != 1800)
             throw new ProofFailure("A combined rate change exposed a partial tariff or freed the booked slot.");
+        // Only minutes 10..30 are taken from revision 1. Keep the free and peak rates from 3.
+        // This is a staff preview, not a change to the live tariff or the stored receipt.
+        if (editor.InspectPublished(owner) is not { } displayed ||
+            editor.PreviewFromHistory(owner, displayed, 1, request.Replacement.Window, ct) is not
+                { Historical.MinorUnits: 450, Current.MinorUnits: 650, Proposed.MinorUnits: 450,
+                    Preview: { } correction } ||
+            correction.Replacements is not [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 }] ||
+            await ServiceTariffPreview.ReadAsync(lookup, b, submitted, editor, owner, correction, ct) is not null ||
+            await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, correction, ct) is not
+                { History: { BookedRevision: 1, BookedMinorUnits: 1100 },
+                  CurrentRevision: 3, Current.Amount.MinorUnits: 1400,
+                  Proposed.Amount: { MinorUnits: 1200, Slices: [{ MinorUnitsPerHour: 1200 },
+                      { MinorUnitsPerHour: 0 }, { MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 1800 },
+                      { MinorUnitsPerHour: 1800 }, { MinorUnitsPerHour: 3000 }] } } restored)
+            throw new ProofFailure("Restoring a future rate from history changed another window or the agreed price.");
+        await history.CheckAsync(a, editor, owner, correction, submitted, restored, ct);
+        if (publisher.Read(scope) != batch.After || Rows(journal, scope).Length != 2 ||
+            (await other.CheckAsync(ct))?.Price.MinorUnits != 1800)
+            throw new ProofFailure("A history preview affected the active plan, audit or neighboring club.");
         if (publisher.Capture(scope) is not { Manifest.Revision: 3 } active ||
             active.Manifest.Version != latest.Id || ActiveBook.TryPublishTariff(scope, 3, null) ||
             !publisher.TryPublish(scope, 3, null) || publisher.Read(scope) is not { Revision: 4, Active: null } pause ||
@@ -206,7 +225,9 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             publisher.Capture(foreign) is not { Manifest.Revision: 1 } neighbor)
             throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
         await history.CheckPausedAsync(a, b, editor, owner, submitted, ct);
-        if (Rows(journal, scope).Length != 2 || publisher.Read(scope) != pause)
+        if (editor.Publish(owner, correction) is not null ||
+            editor.PreviewFromHistory(owner, displayed, 1, request.Replacement.Window, ct) is not null ||
+            Rows(journal, scope).Length != 2 || publisher.Read(scope) != pause)
             throw new ProofFailure("Reading published rates changed a paused plan or the audit.");
         return new(active, stopped, neighbor);
     }
