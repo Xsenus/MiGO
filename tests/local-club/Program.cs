@@ -359,6 +359,7 @@ if (args is ["--tariff-sites"])
     await TariffSiteProof.Run(pool,init,revoker);
     await InstallInbox(init);
     await CalendarPolicyProof.Run(pool,init);
+    await LessonIntervalProof.Run(pool,init);
     return;
 }
 
