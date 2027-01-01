@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.Pricing;
@@ -228,6 +229,42 @@ public sealed partial class PricedServiceStartsTests
 
     private ServiceOfferBook Book(params ServicePriceTerms[] plans) =>
         new(calendar, source, source, clock, plans.Select(p => p.Version).ToArray());
+
+    [Fact]
+    public async Task StaffBreakdownRequiresTheVerifiedDiscountedOfferAndAFreeSlotThroughTheLastWait()
+    {
+        var terms = Terms();
+        var plan = new ServiceLessonRead.Plan("Берлин", "Europe/Berlin", 1, new(First, 3, 30, []), terms);
+        var read = new ServiceLessonRead(Book(terms), clock, _ => plan);
+        var page = await read.ReadAsync(Context, Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()), default);
+        Assert.NotNull(page);
+        Assert.Null(page.Calculation);
+        Assert.False(JsonSerializer.SerializeToElement(page, JsonSerializerOptions.Web).TryGetProperty("calculation", out _));
+        var option = page.Options[0];
+        Assert.Equal("1400", option.MinorUnits);
+        var claim = JsonSerializer.SerializeToElement(new object[] {
+            option.Quote, option.Start, option.End, option.Minutes, option.MinorUnits
+        });
+        var result = await read.ReadAsync(Context, Venue, claim, default);
+        Assert.NotNull(result);
+        Assert.Equal(option, Assert.Single(result.Options));
+        var calculation = Assert.IsType<ServiceLessonRead.Breakdown>(result.Calculation);
+        Assert.Equal("1500", calculation.BasePrice);
+        Assert.Equal("100", calculation.Discount);
+        Assert.Equal(["1200", "1800"], calculation.Parts.Select(p => p.HourlyRate));
+        Assert.All(calculation.Parts, p => Assert.Equal("18000000000", p.DurationTicks));
+
+        var other = Context with { Session = new(Guid.NewGuid(), Context.Session.Scope) };
+        Assert.Null(await read.ReadAsync(other, Venue, claim, default));
+        Assert.Null(await read.ReadAsync(Context, Guid.NewGuid(), claim, default));
+        source.Decision = AvailabilityDecision.Occupied;
+        Assert.Null(await read.ReadAsync(Context, Venue, claim, default));
+        source.Decision = AvailabilityDecision.Eligible;
+        source.Wait = () => clock.Now = Deadline;
+        Assert.Null(await read.ReadAsync(Context, Venue, claim, default));
+        Assert.Equal(Deadline, clock.Now);
+        Assert.Null(await read.ReadAsync(Context, Venue, claim, default));
+    }
 
     [Fact]
     public async Task OnlyTheOriginalSessionAndOriginalTermsCanRecheckASelection()
