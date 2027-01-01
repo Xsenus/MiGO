@@ -157,11 +157,30 @@ def check_tariffs(port, key, *, cutover=False):
     send(dict(enabled,policy=dict(policy,sameDay=True)),(400,))
     send(write(2,"policy","admin",policy=policy),(403,))
     add = write(2,actor="admin",band=band)
+    review = dict(actor="admin", action="preview", compare=True, revision=2, band=band)
+    send(dict(review, key=add["key"]), (400,))
+    send(dict(add, compare=True), (400,))
+    send(dict(read, compare=True), (400,))
+    unchanged = send(read)
+    calculation = send(review)
+    proposed = dict(court=157500, coach=62500, total=220000)
+    require(calculation == dict(run=api.run, actor="admin", revision=2, today=today, conflict=None, prices=[
+        dict(row=1, start=16, end=17, current=dict(court=120000, coach=80000, total=200000), proposed=proposed),
+        dict(row=1, start=17, end=18, current=dict(court=180000, coach=80000, total=260000), proposed=proposed),
+    ]) and unchanged == send(read), "Invalid hourly comparison or changed history")
     changed = send(add)
+    require(send(review,(409,))["error"]=="stale", "Old hourly preview remained valid")
     require(changed["saved"]==3 and changed["history"][0]["actor"]=="admin","Missing audit")
     require(send(add)["saved"]==3,"Missing receipt")
     require(send(write(3,band=dict(band,court=0)),(409,))["error"]=="overlap","Overlap not reported")
     current = api.read("player")
+    for part in calculation["prices"]:
+        hour = f'{part["start"]:02d}:00'
+        for view, expected in ((old, part["current"]), (current, part["proposed"])):
+            offer = slot(view,day,hour,1)
+            require((offer["price"],offer["coachedPrice"]) == (expected["court"],expected["total"]),
+                    "Player calendar disagrees with staff price comparison")
+    print("D2 compared prices: both hours match the player calendar before and after the admin change.")
     require(find(current,original)["price"]==200000 and slot(current,day,"16:00",1)["coachedPrice"]==220000
             and slot(current,day,"17:00",1)["price"]==157500 and slot(current,day,"18:00",1)["price"]==180000
             and slot(current,day,"16:00",2)["price"]==120000 and slot(current,other,"16:00",1)["price"]==120000,

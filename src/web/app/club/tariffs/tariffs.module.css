@@ -95,7 +95,14 @@
 .quotes dd:last-child { font-weight:700; }
 .quotes div:last-child { margin-top:4px; padding-top:8px; border-top:1px solid var(--line); }
 .quotes dd span { display:block; font-size:.875rem; font-weight:500; color:var(--muted); }
-.quotes div + div dd span { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; }
+.sr, .quotes div + div dd span {
+  position:absolute;
+  width:1px;
+  height:1px;
+  clip-path:inset(50%);
+  overflow:hidden;
+  white-space:nowrap;
+}
 @container (max-width: 20rem) {
   .quotes div { grid-template-columns:minmax(0,1fr); gap:2px; }
   .quotes dt { font-weight:650; }
@@ -128,7 +135,6 @@
 .days input:focus-visible + span, .history summary:focus-visible { outline:3px solid var(--ring); outline-offset:2px; }
 .editor button { width:100%; }
 .editor button[aria-disabled=true] { background:var(--line); cursor:wait; }
-.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .feedback:not(:empty) { margin-top:16px; border-radius:12px; }
 .feedback > div { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
 .feedback > p, .success { padding:12px 16px; border-radius:12px; font-weight:600; }
