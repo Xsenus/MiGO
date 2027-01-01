@@ -1,7 +1,8 @@
 // An isolated page and tab store per browser profile, with a synthetic D2 gateway.
 import assert from "node:assert/strict";
 
-export const requiredStates = ["split", "retry", "new-price", "review", "receipt", "paid-move", "reset", "trainer"];
+export const requiredStates = ["offline", "reconnected", "split", "retry", "new-price", "review",
+  "receipt", "paid-move", "reset", "trainer"];
 const fixtures = new WeakMap();
 const days = ["2028-02-28", "2028-02-29", "2028-03-01"];
 const trainer = "Александра Константинова-Разумовская";
@@ -79,6 +80,31 @@ export async function inspectStates(page, capture) {
   await date.press("Space");
   await coach.selectOption("5");
   await hour("14:00").press("Space");
+  const check = button("К проверке");
+  await check.press("Enter");
+  await dialog.waitFor();
+  await button("Забронировать корт").focus();
+  try {
+    await page.context().setOffline(true);
+    await focused(status("Нет сети."));
+    assert.equal(await dialog.count(), 0);
+    assert.ok(await check.isDisabled() && await hour("14:00").isChecked());
+    await capture("offline");
+  } finally { await page.context().setOffline(false); }
+  await focused(status("Связь восстановлена."));
+  assert.ok(await check.isDisabled());
+  await capture("reconnected");
+  state.failRead = true;
+  await page.keyboard.press("Tab");
+  await focused(button("Сверить расписание"));
+  await page.keyboard.press("Enter");
+  await focused(status("Не удалось обновить расписание."));
+  assert.ok(await check.isDisabled());
+  await button("Обновить расписание").press("Enter");
+  await focused(date);
+  assert.ok(await check.isEnabled() && await hour("14:00").isChecked());
+  assert.deepEqual(state.operations, []);
+
   state.prices = [170000, 210000];
   await page.reload();
   const split = status("Итого без изменений");

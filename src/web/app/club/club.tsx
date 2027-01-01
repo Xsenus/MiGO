@@ -279,11 +279,25 @@ export default function Club() {
   return <CalendarPage key={staff?.view}/>;
 }
 
+function ConnectionNotice({ offline, refresh }: { offline: boolean; refresh: () => void }) {
+  const message = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The trigger for a dismissed review may now be disabled. Leave active edits alone.
+    if (document.activeElement === document.body) message.current?.focus();
+  }, [offline]);
+  return <div ref={message} className={s.warning} role="status" tabIndex={-1}>
+    {offline ? "Нет сети. Данные могут устареть. После подключения обновите расписание." : <>
+      <span>Связь восстановлена. Перед подтверждением проверьте расписание.</span>
+      <button type="button" onClick={refresh}>Сверить расписание</button>
+    </>}
+  </div>;
+}
+
 function CalendarPage() {
   const staff = useStaff();
-  const club = useCalendar();
-  const { actor, calendar, draft, change, pending, busy, offline, notice } = club;
   const [review, setReview] = useState<Review>();
+  const club = useCalendar(() => setReview(undefined));
+  const { actor, calendar, draft, change, pending, busy, offline, needsRefresh, notice } = club;
   const courtFilter = useRef<HTMLSelectElement>(null);
   const [court, filterCourt] = useState("");
   const [person, filterPerson] = useState("");
@@ -293,7 +307,7 @@ function CalendarPage() {
   const trainer = actor === "coach";
   const player = !admin && !trainer;
   useAccessChange(kind => { if (player || kind === "directory") setReview(undefined); });
-  const locked = busy || !!pending || offline;
+  const locked = busy || !!pending || offline || needsRefresh;
   const reading = busy && !pending && !club.checking;
   const keepPage = club.volatile && !!pending;
   usePendingNavigation(keepPage);
@@ -368,7 +382,8 @@ function CalendarPage() {
 
       <main className={s.main} id="club" tabIndex={-1}>
         {club.volatile && <p className={s.warning} role="status">Браузер запретил сохранение. Не закрывайте вкладку до получения результата.</p>}
-        {offline && <p className={s.warning} role="status">Нет сети. Данные могут устареть. После подключения обновите расписание.</p>}
+        {(offline || (needsRefresh && calendar && !pending && !busy && !notice?.error)) &&
+          <ConnectionNotice offline={offline} refresh={club.refresh}/>}
         {busy ? !reading && <p className={s.progress} role="status">
           {club.checking ? "Проверяем результат…" : "Сохраняем изменения…"}
         </p> :

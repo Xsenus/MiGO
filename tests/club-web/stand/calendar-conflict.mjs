@@ -71,6 +71,21 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   await date(returning).press("Space");
   await returning.locator("select[name=coach]").selectOption("5");
   await hour(returning, "14:00").press("Space");
+  await press(returning, check);
+  const submitBooking = button(returning.getByRole("dialog"), "Забронировать корт");
+  await submitBooking.focus();
+  try {
+    await returning.context().setOffline(true);
+    await focused(status(returning, "Нет сети."));
+    assert.equal(await submitBooking.count(), 0);
+  } finally { await returning.context().setOffline(false); }
+  await focused(status(returning, "Связь восстановлена."));
+  assert.ok(await button(returning, check).isDisabled());
+  await press(returning, "Сверить расписание");
+  await focused(date(returning));
+  assert.ok(await button(returning, check).isEnabled() && await hour(returning, "14:00").isChecked());
+  assert.equal(tabRequests.length, 2);
+  console.log("D2 calendar offline: dismissed review, one fresh read, selection retained.");
   async function reopen(message) {
     const count = tabRequests.length;
     await returning.reload();

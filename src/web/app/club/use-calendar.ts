@@ -195,7 +195,7 @@ function reconcile(calendar: Calendar, draft: Draft) {
   return { draft: { ...draft, date } };
 }
 
-export function useCalendar() {
+export function useCalendar(closeReview: () => void) {
   const staff = useStaff();
   const stored = staff?.actor === "admin" ? adminPending(staff.calendarPartition, staff.view) : undefined;
   const [actor, setActor] = useState<Actor>("player");
@@ -208,7 +208,8 @@ export function useCalendar() {
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState<Notice>();
   const [volatile, setVolatile] = useState(false);
-  const [offline, setOffline] = useState(false);
+  const [connection, setConnection] = useState<"online" | "offline" | "reconnected">("online");
+  const disconnects = useRef(0);
   const seq = useRef(0);
   const writing = useRef(false);
   const feedback = useRef<HTMLDivElement>(null);
@@ -271,6 +272,7 @@ export function useCalendar() {
   async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false, retry = false) {
     if (writing.current) return;
     if (staff && staffView() !== staff.view) return;
+    const generation = disconnects.current;
     const token = ++seq.current;
     const command = attempt?.command;
     restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
@@ -308,6 +310,8 @@ export function useCalendar() {
       }
       if (error === "denied") setCalendar(undefined);
       else if (updated) {
+        // A response already in flight at disconnect cannot clear the need for a fresh read.
+        if (generation === disconnects.current && navigator.onLine) setConnection("online");
         session.current = current;
         setCalendar({ ...updated, run: current });
       }
@@ -414,7 +418,15 @@ export function useCalendar() {
   useEffect(() => {
     const saved = staff === null ? publicCalendarRole() : staff?.actor ?? read("role");
     switchRole(typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
-    const network = () => setOffline(!navigator.onLine);
+    const network = () => {
+      if (navigator.onLine) {
+        setConnection(current => current === "offline" ? "reconnected" : current);
+      } else {
+        disconnects.current++;
+        closeReview();
+        setConnection("offline");
+      }
+    };
     network();
     window.addEventListener("offline", network);
     window.addEventListener("online", network);
@@ -426,11 +438,15 @@ export function useCalendar() {
   }, []);
 
   return {
-    actor, calendar, draft, change, pending, checking, missing, busy, offline, volatile, feedback, notice, switchRole,
+    actor, calendar, draft, change, pending, checking, missing, busy, volatile, feedback, notice, switchRole,
+    offline: connection === "offline", needsRefresh: connection === "reconnected",
     refresh: () => run(actor, draft),
     restorePending: () => switchRole(actor),
     checkPending: () => pending && run(actor, draft, pending, true),
     retry: () => pending && missing && run(actor, draft, pending, false, true),
-    submit: (command: Command) => session.current && run(actor, draft, { command, run: session.current }),
+    submit: (command: Command) => {
+      if (session.current && connection === "online" && navigator.onLine)
+        return run(actor, draft, { command, run: session.current });
+    },
   };
 }
