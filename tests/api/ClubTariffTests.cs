@@ -363,7 +363,7 @@ public sealed class ClubTariffTests
         Assert.Equal(3,next.Sheet.Revision);
         Assert.Equal(cmd.Id,next.Sheet.Rules.Single().Id);
         Assert.Equivalent(retained,next.Sheet.Rules.Single().Band,strict:true);
-        Assert.Equal(old,plan.Sheet.Rules.Single().Band);
+        Assert.Equal(JsonSerializer.Serialize(old),JsonSerializer.Serialize(plan.Sheet.Rules.Single().Band));
         foreach (int court in new[]{1,2,3})
         {
             Assert.Equal(200000,next.Sheet.Total(ClubRules.SlotTime(Monday,18),court,true));
