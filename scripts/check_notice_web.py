@@ -11,7 +11,7 @@ from check_club_staff import staff_client
 from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
-from check_local_club import Club, command, require, slot
+from check_local_club import Club, choice, command, require, slot
 from check_notice_history import seed_review
 from inspect_notice_history import Recovery, inspect_history
 from run_local_club import HOST, ROOT, STAFF, clean_environment, port, web_server
@@ -48,11 +48,11 @@ def verify_tariffs(post, owner, admin, calendar, days):
                 "Player prices crossed courts or effective dates")
 
 
-def await_player_notices(api, day, expected):
+def await_player_notices(api, day, expected, actor="player"):
     """Wait for the worker's committed inbox rows before stopping the setup process."""
     deadline = time.monotonic() + 6
     while True:
-        rows = [(n["kind"], n["start"], n["court"]) for n in api.read("player")["notices"]
+        rows = [(n["kind"], n["start"], n["court"]) for n in api.read(actor)["notices"]
                 if n["date"] == day]
         require(all(rows.count(key) <= 1 for key in expected), "Duplicate lesson notice")
         if expected.issubset(rows):
@@ -376,6 +376,60 @@ def check_scheduled_stop(folder, clean, codes, days):
           "two bookings intact, only tariff_log changed in 13 tables.", flush=True)
 
 
+def check_client_restart(folder, clean):
+    """Keep the original Chrome tabs open while both the local API and web process restart."""
+    web = port()
+    url = f"http://{HOST}:{web}/club"
+    browser = None
+
+    def submit(api_port, key):
+        nonlocal browser
+        api = Club(api_port, key)
+        calendar = api.read("player")
+        day = calendar["days"][-1]
+        free = [s for s in calendar["slots"] if s["date"] == day and s["available"]]
+        require(len(free) >= 2 and calendar["providers"] == ["local"], "Need two free courts and a simulator")
+        first, second = free[:2]
+        guest = api.write("guest", command("book", **choice(calendar, day, second["start"], second["court"])))
+        data = dict(web=web, markers=markers, day=day, start=first["start"], court=first["court"],
+                    price=first["price"], guestNumber=guest["number"])
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            browser = subprocess.Popen(["node", "tests/club-web/stand/client-restart.mjs"], cwd=ROOT, env=clean,
+                                       stdin=subprocess.PIPE, text=True, encoding="utf-8")
+            with browser.stdin as stream:
+                stream.write(json.dumps(data))
+            deadline = time.monotonic() + 60
+            while not (Path(markers) / "submitted").exists():
+                require(browser.poll() is None, "Client tabs closed before losing both responses")
+                require(time.monotonic() < deadline, "Client submissions timed out")
+                time.sleep(0.1)
+            await_player_notices(api, day, {("book", first["start"], first["court"])})
+            await_player_notices(api, day, {("book", second["start"], second["court"]),
+                                            ("pay", second["start"], second["court"])}, "guest")
+
+    def recover(api_port, key):
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            (Path(markers) / "ready").touch(exist_ok=False)
+            require(browser.wait(timeout=60) == 0, "Client receipt recovery failed")
+
+    with TemporaryDirectory(prefix="migo-client-tabs-") as markers:
+        try:
+            run(folder, clean, submit)
+            protected = ("outbox", "inbox")
+            before = evidence(folder, clean, protected)
+            run(folder, clean, recover)
+            require(before == evidence(folder, clean, protected), "Client recovery changed protected tables")
+        finally:
+            if browser is not None and browser.poll() is None:
+                (Path(markers) / "stop").touch()
+                try:
+                    browser.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait()
+    print("D2 client restart: 13 tables unchanged after both clients signed in again and recovered receipts.", flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -472,6 +526,7 @@ def check():
         check_tariff_replacement(folder, clean, codes, days[2])
         check_historical_prices(folder, clean, codes, days[2])
         check_scheduled_stop(folder, clean, codes, days)
+        check_client_restart(folder, clean)
 
 
 if __name__ == "__main__":
