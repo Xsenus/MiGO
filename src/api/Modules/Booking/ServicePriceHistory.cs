@@ -22,6 +22,8 @@ internal sealed class PreparedServicePrice
     internal string Checksum { get; }
     internal ServicePriceOffer.PricedStart Source { get; }
     internal DateTimeOffset CheckedAt { get; }
+    // Process-local only. A receipt must remain readable after this device signs out.
+    internal ServiceOfferBook.Display? Display { get; private init; }
 
     private PreparedServicePrice(string payload, string key, ServicePriceOffer.PricedStart source, DateTimeOffset checkedAt) =>
         (Payload, Checksum, Source, CheckedAt) = (payload, Digest(payload, key), source, checkedAt);
@@ -51,9 +53,9 @@ internal sealed class PreparedServicePrice
 
     internal static async ValueTask<PreparedServicePrice?> FromSelectionAsync(ServiceOfferBook book,
         VerifiedVenueCalendarContext context, BookingSelectionRequest selection, ServicePriceTerms? current,
-        QuoteClaim claim, string key, CancellationToken ct)
+        QuoteClaim claim, string key, CancellationToken ct, ServiceOfferBook.Display? display = null)
     {
-        if (await book.VerifyAsync(context, selection, current, claim, ct) is not { } verified)
+        if (await book.VerifyAsync(context, selection, current, claim, ct, display) is not { } verified)
             return null;
         var (selected, now) = verified;
         var (slot, offer) = (selected.Slot, selected.Offer);
@@ -71,7 +73,7 @@ internal sealed class PreparedServicePrice
             price.BasePrice.Slices.Select(r =>
                 new Slice(r.Window.Start.UtcTicks, r.Window.End.UtcTicks, r.MinorUnitsPerHour)).ToArray());
         var payload = JsonSerializer.Serialize(data, Settings);
-        return payload.Length <= MaxLength ? new(payload, key, selected, now) : null;
+        return payload.Length <= MaxLength ? new(payload, key, selected, now) { Display = display } : null;
     }
 
     private static bool ValidZone(string? zone) =>

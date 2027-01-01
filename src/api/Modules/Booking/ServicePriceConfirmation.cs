@@ -13,7 +13,7 @@ internal sealed partial class ServiceOfferBook
     {
         var offer = prepared.Source.Offer;
         var now = clock.GetUtcNow();
-        var key = new Key(context, offer.Window.Venue, offer.Price.Id);
+        var key = new Key(context, offer.Window.Venue, offer.Price.Id, prepared.Display);
         return now >= prepared.CheckedAt && now < offer.Price.ExpiresAt &&
             offers.TryGetValue(key, out var stored) && ReferenceEquals(stored, prepared.Source) && Published(key, offer);
     }

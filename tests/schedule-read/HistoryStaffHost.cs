@@ -74,7 +74,7 @@ internal static class HistoryStaffHost
                 var ticket = await sessions.CurrentAsync(ClubStaff.Token(http, ClubStaff.Header),
                     ClubStaff.Token(http, ClubStaff.Page), token);
                 using var body = await JsonDocument.ParseAsync(http.Request.Body, new JsonDocumentOptions { MaxDepth = 1 }, token);
-                var page = await lessons.ReadAsync(ticket.Staff.Actor, ticket.Staff.Venue, body.RootElement, token);
+                var page = await lessons.ReadAsync(ticket.Staff.Actor, ticket.Staff.Venue, body.RootElement, token, ticket.View);
                 await sessions.RequireOpenAsync(ticket, token);
                 if (page is null)
                     return Results.StatusCode(body.RootElement.GetArrayLength() == 0 ? 503 : 409);

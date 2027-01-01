@@ -54,6 +54,48 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public async Task StaffOffersStayOnTheIssuingDeviceAndKeepTheCourtAndVenueShown()
+    {
+        var terms = Terms();
+        var plan = new ServiceLessonRead.Plan("Берлин", "Europe/Berlin", 1, new(First, 3, 30, []), terms);
+        var active = plan;
+        var book = Book(terms);
+        var read = new ServiceLessonRead(book, clock, _ => active);
+        var empty = JsonSerializer.SerializeToElement(Array.Empty<int>());
+        var original = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        Assert.Null(await read.ReadAsync(Context, Venue, empty, default, Guid.Empty));
+        var page = await read.ReadAsync(Context, Venue, empty, default, original);
+        var option = Assert.IsType<ServiceLessonRead.Reply>(page).Options[0];
+        var displayed = Displayed(option);
+        foreach (var view in new Guid?[] { other, null, Guid.Empty })
+        {
+            Assert.Null(await read.ReadAsync(Context, Venue, displayed, default, view));
+            Assert.Null(await ServiceLessonConfirmation.PrepareAsync(read, Context, Venue, displayed, "key", default, view));
+        }
+        foreach (var changed in new[] { plan with { Court = 2 }, plan with { Name = "Другая площадка" } })
+        {
+            active = changed;
+            Assert.Null(await read.ReadAsync(Context, Venue, displayed, default, original));
+            Assert.Null(await ServiceLessonConfirmation.PrepareAsync(read, Context, Venue, displayed, "key", default, original));
+        }
+        active = plan;
+        var local = Start.ToOffset(TimeSpan.FromHours(1));
+        var claim = new QuoteClaim(option.Quote, new(local, local.AddHours(1)), "XXX", 1400);
+        var request = First with { Start = local };
+        Assert.Null(await book.PreparePriceAsync(Context, request, terms, claim, "key", default));
+        Assert.Equal(0, source.Checks);
+        var pending = await ServiceLessonConfirmation.PrepareAsync(read, Context, Venue, displayed, "key", default, original);
+        Assert.NotNull(pending);
+        Assert.Equal(ServiceChoiceDocument.Encode(new(request, "key", claim)), pending.LookupDocument);
+        var prepared = await book.PreparePriceAsync(Context, request, terms, claim, "key", default, plan.ForView(original));
+        Assert.NotNull(prepared);
+        Assert.DoesNotContain(original.ToString("D"), prepared.Payload);
+        Assert.DoesNotContain(original.ToString("N"), prepared.Payload);
+        Assert.DoesNotContain(plan.Name, prepared.Payload);
+    }
+
+    [Fact]
     public async Task AnotherPageInTheSameBookCannotAcceptAnUnlistedStartOrZone()
     {
         var terms = Terms();

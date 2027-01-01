@@ -10,7 +10,10 @@ namespace MiGO.Api.Modules.Booking;
 internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider clock,
     Func<VerifiedVenueCalendarContext, ServiceLessonRead.Plan?> resolve)
 {
-    internal sealed record Plan(string Name, string Zone, int Court, ServiceStartSearch Search, ServicePriceTerms Terms);
+    internal sealed record Plan(string Name, string Zone, int Court, ServiceStartSearch Search, ServicePriceTerms Terms)
+    {
+        internal ServiceOfferBook.Display ForView(Guid? staffView) => new(staffView, Name, Zone, Court);
+    }
     internal sealed record Option(Guid Quote, string Start, string End, int Minutes, string MinorUnits);
     internal sealed record RatePart(string DurationTicks, string HourlyRate);
     internal sealed record Breakdown(string BasePrice, string Discount, RatePart[] Parts)
@@ -88,24 +91,25 @@ internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider cl
         offers.Includes(actor, active.Search, slot);
 
     internal async ValueTask<Reply?> ReadAsync(VerifiedVenueCalendarContext actor, Guid venue,
-        JsonElement body, CancellationToken ct)
+        JsonElement body, CancellationToken ct, Guid? staffView = null)
     {
         ct.ThrowIfCancellationRequested();
         var selection = Parse(body);
-        if (Current(actor, venue) is not { } plan) return null;
+        if (staffView == Guid.Empty || Current(actor, venue) is not { } plan) return null;
+        var display = plan.ForView(staffView);
         Reply Display(Option[] list) => new(plan.Name, plan.Zone, plan.Court,
             plan.Search.First.Coach.HasValue, "XXX", list);
 
         if (selection is null)
         {
-            var rows = await offers.SearchAsync(actor, plan.Search, plan.Terms, clock.GetUtcNow().AddMinutes(5), ct);
+            var rows = await offers.SearchAsync(actor, plan.Search, plan.Terms, clock.GetUtcNow().AddMinutes(5), ct, display);
             if (rows is null || rows.Any(row => row.Zone != plan.Zone || row.Currency != "XXX")) return null;
             return Display(rows.Select(row => new Option(row.QuoteId, Local(row.Start), Local(row.End),
                 row.Minutes, row.MinorUnits.ToString(Culture))).ToArray());
         }
 
         var choice = Select(plan, selection);
-        var verified = await offers.VerifyAsync(actor, choice.Request, plan.Terms, choice.Claim, ct);
+        var verified = await offers.VerifyAsync(actor, choice.Request, plan.Terms, choice.Claim, ct, display);
         if (verified is not { } check || !IsCurrent(actor, choice, check.Start.Slot)) return null;
         return Display([selection]) with { Calculation = Breakdown.From(check.Start.Offer.Price) };
     }

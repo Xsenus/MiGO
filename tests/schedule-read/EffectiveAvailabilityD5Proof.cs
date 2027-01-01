@@ -102,7 +102,7 @@ internal static class EffectiveAvailabilityD5Proof
                 await locked.RollbackAsync(ct);
             }
             Require(await AuditedSnapshotAsync(observe, ct) == new Counts(0,0,0,0,0), "Lesson read changed the ledger.");
-            Console.WriteLine("D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, stale view, club switch and changed amount denied, writes blocked.");
+            Console.WriteLine("D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, second device isolated, stale view, club switch and changed amount denied, writes blocked.");
             stage = "D5 service selection";
             var tabChoice = ServiceChoiceDocument.Encode(services.Submitted) ??
                 throw new ProofFailure("The displayed choice could not be saved before confirmation.");

@@ -70,7 +70,8 @@ PUBLISHER_RESULT = "D5 publisher: revision changed after inserts without notice,
 SELECTION_RESULT = "D5 selection: same time and price, new ID required for A, original B still valid."
 PRICES_RESULT = "D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection."
 DRAFT_STARTS_RESULT = "D5 draft starts: A 1350/1350/0 then 0, B 1800/1800/1800/1700/1500 both times, foreign route denied, live prices unchanged."
-LESSON_RESULT = "D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, stale view, club switch and changed amount denied, writes blocked."
+LESSON_RESULT = "D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, second device isolated, stale view, club switch and changed amount denied, writes blocked."
+LESSON_CONFIRMATION = "D5 lesson confirmation: West 30/45, verified 1950 - 150, one dispatch, exact receipt recovered by read."
 DURATION_RESULT = "D5 durations: A 45 only before the break then none, B 30/45/60/90 at 1200/1800/2400/3600 both times, swapped choices denied, draft checked."
 STARTS_RESULT = "D5 service starts: 3 then 1 in A, 5 then 5 in B, padded break and foreign route checked."
 SLOT_RESULT = ("D5 service slots: Berlin 09:05-09:50 +01:00, UTC 08:05-08:50, "
@@ -350,7 +351,7 @@ def run(db,dotnet,contract,d4,vault):
                    and len(line)<=230),"без безопасного сообщения")
         results = (PLACEMENT_RESULT, SERVICE_RESULT, OFFER_RESULT, RELOAD_RESULT, PUBLICATION_RESULT,
                    SLOT_RESULT, STARTS_RESULT, PRICES_RESULT, DRAFT_STARTS_RESULT, DURATION_RESULT, LESSON_RESULT,
-                   SELECTION_RESULT, TARIFF_RESULT,
+                   LESSON_CONFIRMATION, SELECTION_RESULT, TARIFF_RESULT,
                    SHARED_TARIFF_RESULT, TARIFF_HISTORY_RESULT, FUTURE_RATE_RESULT, BATCH_RATE_RESULT,
                    STAFF_DRAFT_RESULT, REPLICA_RESULT, PUBLISHER_RESULT, TARIFF_COMPARISON, HISTORY_RESULT, CONFIRM_PRICE_RESULT,
                    STORED_PRICE, CHOICE_RESULT, BOOKING_HISTORY, WEB_HISTORY, DECISIONS)
@@ -374,6 +375,7 @@ def run(db,dotnet,contract,d4,vault):
                 and sum(line.startswith("D5 draft starts:") for line in lines) == 1
                 and sum(line.startswith("D5 durations:") for line in lines) == 1
                 and sum(line.startswith("D5 web lessons:") for line in lines) == 1
+                and sum(line.startswith("D5 lesson confirmation:") for line in lines) == 1
                 and sum(line.startswith("D5 tariff comparison:") for line in lines) == 1
                 and sum(line.startswith("D5 replica:") for line in lines) == 1
                 and sum(line.startswith("D5 publisher:") for line in lines) == 1

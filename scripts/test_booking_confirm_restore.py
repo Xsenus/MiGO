@@ -346,7 +346,8 @@ class ReplicaExchangeTest(TestCase):
 
 
 class PriceSelectionEvidenceTest(TestCase):
-    lessons = "D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, stale view, club switch and changed amount denied, writes blocked."
+    lessons = "D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, second device isolated, stale view, club switch and changed amount denied, writes blocked."
+    lesson_confirmation = "D5 lesson confirmation: West 30/45, verified 1950 - 150, one dispatch, exact receipt recovered by read."
     durations = "D5 durations: A 45 only before the break then none, B 30/45/60/90 at 1200/1800/2400/3600 both times, swapped choices denied, draft checked."
     free_starts = "D5 draft starts: A 1350/1350/0 then 0, B 1800/1800/1800/1700/1500 both times, foreign route denied, live prices unchanged."
     selection = "D5 selection: same time and price, new ID required for A, original B still valid."
@@ -388,6 +389,7 @@ class PriceSelectionEvidenceTest(TestCase):
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
                   transfer=(transfer,), comparison=(comparison,), replica=(replica,), preview=(preview,),
                   free_starts=(free_starts,), durations=(durations,), lessons=(lessons,),
+                  confirmation=(lesson_confirmation,),
                   publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error="",
                   tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error="", searches=(booking_history,),
                   web=(web_history,), directory=(DIRECTORY_EVIDENCE,), orders=(ORDER_LINE,)):
@@ -396,7 +398,8 @@ class PriceSelectionEvidenceTest(TestCase):
             "Availability D5: five confirmations, five exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
-            d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *free_starts, *durations, *lessons, *selection,
+            d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *free_starts, *durations,
+            *lessons, *confirmation, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
             *transfer, *comparison, *replica, *publisher, *choice, *tab, *searches, *web, *directory, *orders, *preview,
             "ignored fixture detail",
@@ -561,9 +564,17 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def test_require_lesson_web_choice_across_two_clubs(self):
         for case in ((), (self.lessons, self.lessons), (self.lessons.replace("45/60", "45/75"),),
+                     (self.lessons.replace("second device isolated, ", ""),),
                      (self.lessons.replace("denied", "allowed"),), (self.lessons, "D5 web lessons: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, lessons=case)
+
+    def test_require_single_lesson_dispatch_and_readback(self):
+        proof = self.lesson_confirmation
+        for case in ((), (proof, proof), (proof.replace("one dispatch", "two dispatches"),),
+                     (proof.replace("1950 - 150", "1800"),), (proof, "D5 lesson confirmation: unexpected")):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, confirmation=case)
 
     def test_require_duration_search_with_exact_both_club_results(self):
         for case in ((), (self.durations, self.durations), (self.durations.replace("45 only", "45 and 90"),),
@@ -623,6 +634,7 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertEqual(logged.count(self.free_starts), 1)
         self.assertEqual(logged.count(self.durations), 1)
         self.assertEqual(logged.count(self.lessons), 1)
+        self.assertEqual(logged.count(self.lesson_confirmation), 1)
         self.assertEqual(logged.count(self.offline), 1)
         self.assertEqual(logged.count(self.comparison), 1)
         self.assertEqual(logged.count(self.replica), 1)

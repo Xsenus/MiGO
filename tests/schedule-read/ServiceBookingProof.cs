@@ -157,7 +157,8 @@ internal sealed class ServiceBookingProof
         const string key = "fixture-d5-west";
         var afternoonRates = currentOffers.CreateSource(a, b, archiveCapacity: 2);
         var lessons = laggingOffers.WestLesson(booking, afternoonRates, b);
-        var page = await lessons.ReadAsync(b, afternoon.Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()), ct);
+        var viewId = Guid.NewGuid();
+        var page = await lessons.ReadAsync(b, afternoon.Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()), ct, viewId);
         if (page is not { Zone: "UTC", WithCoach: true, Currency: "XXX", Calculation: null,
             Options: [{ Minutes: 30, MinorUnits: "1150" } shorter,
                 { Minutes: 45, MinorUnits: "1800", Start: "2044-01-15T14:05:00.000000+00:00",
@@ -167,10 +168,10 @@ internal sealed class ServiceBookingProof
         var displayed = JsonSerializer.SerializeToElement(new object[] {
             view.Quote, view.Start, view.End, view.Minutes, view.MinorUnits
         });
-        if (await lessons.ReadAsync(b, afternoon.Venue, displayed, ct) is not
+        if (await lessons.ReadAsync(b, afternoon.Venue, displayed, ct, viewId) is not
             { Calculation: { BasePrice: "1950", Discount: "150", Parts: [{ HourlyRate: "2600", DurationTicks: "27000000000" }] } })
             throw new ProofFailure("West did not verify the full discounted choice.");
-        var pending = await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct)
+        var pending = await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct, viewId)
             ?? throw new ProofFailure("West did not prepare the displayed lesson.");
         var document = pending.LookupDocument;
         var request = afternoon with { Start = afternoon.Start.ToUniversalTime() };
@@ -178,13 +179,15 @@ internal sealed class ServiceBookingProof
         var submitted = new SubmittedServiceChoice(request, key, claim);
         if (document != ServiceChoiceDocument.Encode(submitted) ||
             await ServiceChoiceDocument.CheckAsync(lookup, b, document, ct) is not null ||
-            await pending.SubmitAsync(a, booking, ct) is not null)
+            await pending.SubmitAsync(a, booking, ct, viewId) is not null ||
+            await pending.SubmitAsync(b, booking, ct, Guid.NewGuid()) is not null ||
+            await pending.SubmitAsync(b, booking, ct) is not null)
             throw new ProofFailure("West lookup existed before dispatch or another club could submit.");
-        var attempts = await Task.WhenAll(pending.SubmitAsync(b, booking, ct).AsTask(),
-            pending.SubmitAsync(b, booking, ct).AsTask());
+        var attempts = await Task.WhenAll(pending.SubmitAsync(b, booking, ct, viewId).AsTask(),
+            pending.SubmitAsync(b, booking, ct, viewId).AsTask());
         if (attempts is not [{ Phase: ConfirmBookingPhase.Committed, Result.Status: ConfirmBookingStatus.Confirmed,
-                Result.Receipt: { } receipt }, null] || await pending.SubmitAsync(b, booking, ct) is not null ||
-            await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct) is not null)
+                Result.Receipt: { } receipt }, null] || await pending.SubmitAsync(b, booking, ct, viewId) is not null ||
+            await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct, viewId) is not null)
             throw new ProofFailure("Expected one West confirmation and no further dispatch.");
         await CheckWestLookupAsync(lookup, b, a, document, receipt.Booking, ct);
         var recovered = await recovery.LookupPricedAsync(b, request, key, claim, ct);

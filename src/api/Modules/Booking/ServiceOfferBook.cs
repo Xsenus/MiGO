@@ -18,7 +18,10 @@ internal sealed partial class ServiceOfferBook
     private const int MaxOffers = 4096;
     private const int MaxPerTenant = 1024;
     private const int MaxPerAccount = 384;
-    private readonly record struct Key(VerifiedVenueCalendarContext Context, Guid Venue, Guid QuoteId);
+    // Multiple staff logins can share one D2 assignment. Keep the exact display
+    // binding in this book only, under the same account and tenant limits.
+    internal sealed record Display(Guid? StaffView, string Venue, string Zone, int Court);
+    private readonly record struct Key(VerifiedVenueCalendarContext Context, Guid Venue, Guid QuoteId, Display? Display);
     private readonly Dictionary<Key, ServicePriceOffer.PricedStart> offers = [];
     private readonly Lock gate = new();
     private readonly BookingServiceTimes calendar;
@@ -80,7 +83,8 @@ internal sealed partial class ServiceOfferBook
         SearchAsync(context, new(first, count, stepMinutes, []), terms, expiresAt, ct);
 
     internal async ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
-        ServiceStartSearch search, ServicePriceTerms? terms, DateTimeOffset expiresAt, CancellationToken ct)
+        ServiceStartSearch search, ServicePriceTerms? terms, DateTimeOffset expiresAt, CancellationToken ct,
+        Display? display = null)
     {
         ct.ThrowIfCancellationRequested();
         var first = search.First;
@@ -115,7 +119,7 @@ internal sealed partial class ServiceOfferBook
                 if (!Fits(scope, page.Length))
                     return null;
             }
-            var keys = views.Select(view => new Key(context, first.Venue, view.QuoteId)).ToArray();
+            var keys = views.Select(view => new Key(context, first.Venue, view.QuoteId, display)).ToArray();
             ct.ThrowIfCancellationRequested();
             if (keys.Distinct().Count() != keys.Length || keys.Any(offers.ContainsKey) ||
                 !CurrentTariff(terms) || Publication() != expected)
@@ -140,15 +144,16 @@ internal sealed partial class ServiceOfferBook
 
     // The final sample is taken after all waits. Preparing history grants no right to confirm.
     internal ValueTask<PreparedServicePrice?> PreparePriceAsync(VerifiedVenueCalendarContext context,
-        BookingSelectionRequest selection, ServicePriceTerms? current, QuoteClaim claim, string key, CancellationToken ct) =>
-        PreparedServicePrice.FromSelectionAsync(this, context, selection, current, claim, key, ct);
+        BookingSelectionRequest selection, ServicePriceTerms? current, QuoteClaim claim, string key, CancellationToken ct,
+        Display? display = null) =>
+        PreparedServicePrice.FromSelectionAsync(this, context, selection, current, claim, key, ct, display);
 
     internal async ValueTask<(ServicePriceOffer.PricedStart Start, DateTimeOffset CheckedAt)?> VerifyAsync(
         VerifiedVenueCalendarContext context, BookingSelectionRequest selection,
-        ServicePriceTerms? current, QuoteClaim claim, CancellationToken ct)
+        ServicePriceTerms? current, QuoteClaim claim, CancellationToken ct, Display? display = null)
     {
         ct.ThrowIfCancellationRequested();
-        var key = new Key(context, selection.Venue, claim.QuoteId);
+        var key = new Key(context, selection.Venue, claim.QuoteId, display);
         ServicePriceOffer.PricedStart? stored;
         lock (gate)
         {

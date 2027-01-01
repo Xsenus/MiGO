@@ -15,7 +15,8 @@ async function run({ api, key, codes }) {
       return result;
     };
     const devices = [];
-    for (const code of codes) {
+    // The third device signs in as the same staff member as the first one.
+    for (const code of [...codes, codes[0]]) {
       const reply = await post(home + "/data", { action: "login", code });
       const cookie = reply.headers.get("set-cookie").split(";")[0];
       assert.ok(cookie.startsWith(cookieName + "="));
@@ -24,7 +25,8 @@ async function run({ api, key, codes }) {
       assert.match(account.view, /^[a-f0-9]{32}$/);
       devices.push({ cookie, "x-club-view": account.view });
     }
-    const [a, b] = devices;
+    const [a, b, second] = devices;
+    assert.notEqual(a["x-club-view"], second["x-club-view"]);
     const path = home + "/lessons";
     const html = await fetch(path, { headers: a, redirect: "error" });
     assert.equal(html.status, 200);
@@ -65,6 +67,13 @@ async function run({ api, key, codes }) {
     const claim = row => [row.quote, row.start, row.end, row.minutes, row.minorUnits];
     const left = claim(berlin.options[0]);
     const right = claim(west.options[7]);
+    const other = await read(second);
+    const own = claim(other.options[0]);
+    assert.deepEqual(own.slice(1), left.slice(1));
+    assert.notEqual(own[0], left[0]);
+    await read(second, left, 409);
+    await read(a, own, 409);
+    assert.deepEqual((await read(second, own)).options, [other.options[0]]);
     await read(b, left, 409);
     await read(a, right, 409);
     await read(a, [...left.slice(0, 4), "1101"], 409);
