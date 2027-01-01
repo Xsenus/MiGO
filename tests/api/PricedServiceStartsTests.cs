@@ -43,6 +43,7 @@ public sealed partial class PricedServiceStartsTests
         internal Action? Wait;
         internal int[] Indices = [0, 2];
         internal bool RepeatedHour;
+        internal Func<BookingWindow, ServiceSlot>? Project;
         internal int Searches, Checks;
         internal AvailabilityDecision Decision = AvailabilityDecision.Eligible;
 
@@ -51,7 +52,7 @@ public sealed partial class PricedServiceStartsTests
         {
             Interlocked.Increment(ref Searches);
             Wait?.Invoke();
-            return ValueTask.FromResult<ServiceSlot[]?>(Indices.Select(i =>
+            return ValueTask.FromResult<ServiceSlot[]?>(Indices.Select(i => Project?.Invoke(page[i]) ??
                 ServiceSlot.Project(page[i], "Europe/Berlin", RepeatedHour && i == 0 ? 7200 : 3600, 3600)!).ToArray());
         }
 
@@ -255,6 +256,36 @@ public sealed partial class PricedServiceStartsTests
         source.Decision = AvailabilityDecision.Unavailable;
         Assert.Null(await book.CheckAsync(Context, selected, terms, claim, default));
         Assert.Equal(3, source.Checks);
+    }
+
+    [Fact]
+    public async Task RepeatedLocalEndAndEqualPriceDoNotMakeTwoDurationsInterchangeable()
+    {
+        var instant = new DateTimeOffset(2044, 10, 30, 0, 15, 0, TimeSpan.Zero);
+        var first = First with { Start = instant, Minutes = 90 };
+        var flexible = BookingServiceTimes.Parse(Manifest.Replace("[60]", "[30,90]"))!;
+        var terms = Terms();
+        var edge = instant.AddMinutes(30);
+        terms = terms with { Version = TariffVersion.Create(terms.Scope.Tariff, Guid.NewGuid(), "XXX",
+            [new(new(instant, edge), 1200), new(new(edge, instant.AddMinutes(90)), 0)])! };
+        var book = new ServiceOfferBook(flexible, source, source, clock, [terms.Version]);
+        source.Indices = [0, 1];
+        source.Project = game => ServiceSlot.Project(game, "Europe/Berlin", 7200, game.End == edge ? 7200 : 3600)!;
+        var rows = await book.SearchAsync(Context, new(first, 1, 1, [30]), terms, Deadline, default);
+        Assert.NotNull(rows);
+        Assert.Equal(new[] { 30, 90 }, rows.Select(r => r.Minutes));
+        Assert.True(rows[0].Start.EqualsExact(rows[1].Start));
+        Assert.Equal(rows[0].End.DateTime, rows[1].End.DateTime);
+        Assert.NotEqual(rows[0].End.Offset, rows[1].End.Offset);
+        Assert.Equal(rows[0].MinorUnits, rows[1].MinorUnits);
+        for (int i = 0; i < 2; i++)
+        {
+            var selection = first with { Start = rows[i].Start, Minutes = rows[i].Minutes };
+            Assert.NotNull(await book.CheckAsync(Context, selection, terms, Claim(rows[i]), default));
+            Assert.Null(await book.CheckAsync(Context, selection, terms, Claim(rows[1 - i]), default));
+            Assert.Null(await book.CheckAsync(Context, selection, terms,
+                Claim(rows[i]) with { Window = new(rows[i].Start, rows[1 - i].End) }, default));
+        }
     }
 
     [Fact]

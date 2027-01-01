@@ -35,14 +35,14 @@ internal sealed partial class ServicePriceOfferProof
             var expected = choice.Start.AddMinutes(i / lengths.Length * 30).ToUniversalTime();
             var row = utc[i];
             if (row.Zone != "UTC" || !row.Start.EqualsExact(expected) ||
-                !row.End.EqualsExact(expected.AddMinutes(minutes)) || row.MinorUnits != 40L * minutes ||
+                !row.End.EqualsExact(expected.AddMinutes(minutes)) || row.Minutes != minutes || row.MinorUnits != 40L * minutes ||
                 row.Currency != "XXX" || row.ExpiresAt != deadline)
                 throw new ProofFailure("Duration search changed a local time, price or deadline.");
         }
 
         static QuoteClaim Displayed(ServiceStartView view) =>
             new(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
-        var chosen = choice with { Start = utc[0].Start, Minutes = 30 };
+        var chosen = choice with { Start = utc[0].Start, Minutes = utc[0].Minutes };
         var claim = Displayed(utc[0]);
         if (await offers.CheckAsync(b, chosen, right, claim, ct) is null ||
             await offers.CheckAsync(b, chosen with { Minutes = 90 }, right, claim, ct) is not null ||

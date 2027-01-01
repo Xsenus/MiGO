@@ -5,7 +5,11 @@ namespace MiGO.Api.Modules.Booking;
 
 // What is shown for a start. The rate plan, buffers and account stay on the server.
 internal readonly record struct ServiceStartView(Guid QuoteId, string Zone, DateTimeOffset Start,
-    DateTimeOffset End, string Currency, long MinorUnits, DateTimeOffset ExpiresAt);
+    DateTimeOffset End, string Currency, long MinorUnits, DateTimeOffset ExpiresAt)
+{
+    // Games use whole elapsed minutes. Both local endpoint labels can coincide across the autumn shift.
+    internal int Minutes => checked((int)((End - Start).Ticks / TimeSpan.TicksPerMinute));
+}
 
 // Short-lived, process-local offers for the internal operator flow. Losing this book requires
 // a new search and explicit selection, never a replacement quote or an implicit confirmation.
