@@ -6,6 +6,6 @@ import { CabinetReceipts } from "./cabinet-receipts";
 export const metadata = { title: "Мои квитанции · MiGO" };
 
 export default async function StaffReceipts() {
-  if (!receiptStand(await headers())) notFound();
+  if (receiptStand(await headers())?.lessons !== false) notFound();
   return <CabinetReceipts />;
 }

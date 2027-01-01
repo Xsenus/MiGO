@@ -14,11 +14,11 @@ export function Wordmark() {
   );
 }
 
-export function Poster({ staff = false, multiVenue = false }: { staff?: boolean; multiVenue?: boolean }) {
+export function Poster({ staff = false, multiVenue = false, lessons = false }: { staff?: boolean; multiVenue?: boolean; lessons?: boolean }) {
   return (
     <div className={s.poster}>
       <div>
-        <span>{multiVenue ? "Пиклбол · Квитанции" : staff ? "Пиклбол · Новосибирск" : <>Пиклбол&nbsp; / &nbsp;60 минут</>}</span>
+        <span>{lessons ? "Пиклбол · Выбор занятия" : multiVenue ? "Пиклбол · Квитанции" : staff ? "Пиклбол · Новосибирск" : <>Пиклбол&nbsp; / &nbsp;60 минут</>}</span>
         <h1>{staff ? <>Кабинет<br/>клуба</> : <>Запись<br/>на корт</>}</h1>
       </div>
       <svg className={s.ball} viewBox="0 0 400 300" fill="none" aria-hidden="true" focusable="false">

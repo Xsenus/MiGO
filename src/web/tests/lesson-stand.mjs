@@ -1,0 +1,87 @@
+// Launched by the D5 pre-booking probe with disposable D2 accounts on stdin.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { withReceiptStand } from "./receipt-host.mjs";
+
+async function run({ api, key, codes }) {
+  await withReceiptStand(api, key, async ({ origin, home, url, cookieName }) => {
+    const post = async (target, payload, headers, status = 200) => {
+      const result = await fetch(target, {
+        method: "POST", redirect: "error", body: JSON.stringify(payload),
+        headers: { origin, "content-type": "application/json", ...headers },
+      });
+      assert.equal(result.status, status);
+      assert.match(result.headers.get("cache-control"), /no-store/);
+      return result;
+    };
+    const devices = [];
+    for (const code of codes) {
+      const reply = await post(home + "/data", { action: "login", code });
+      const cookie = reply.headers.get("set-cookie").split(";")[0];
+      assert.ok(cookie.startsWith(cookieName + "="));
+      const account = await reply.json();
+      assert.equal(account.actor, "admin");
+      assert.match(account.view, /^[a-f0-9]{32}$/);
+      devices.push({ cookie, "x-club-view": account.view });
+    }
+    const [a, b] = devices;
+    const path = home + "/lessons";
+    const html = await fetch(path, { headers: a, redirect: "error" });
+    assert.equal(html.status, 200);
+    assert.match(html.headers.get("cache-control"), /no-store/);
+    const markup = await html.text();
+    for (const value of [key, ...codes, ...devices.flatMap(d => [d.cookie.split("=")[1], d["x-club-view"]]),
+      "Берлин", "Запад"]) assert.ok(!markup.includes(value));
+
+    const read = async (headers, body = [], status = 200) => {
+      const reply = await post(path + "/read", body, headers, status);
+      const data = await reply.json();
+      if (status !== 200) assert.deepEqual(data, {});
+      return data;
+    };
+    await post(url + "/read", [], a, 404);
+    await read({}, [], 404);
+    await read({ ...a, "x-club-view": b["x-club-view"] }, [], 404);
+    await read({ ...a, "x-migo-site": "1" }, [], 400);
+    await read(a, { minutes: 45 }, 400);
+    const berlin = await read(a);
+    const west = await read(b);
+    const expected = (venue, zone, options) => ({ venue, zone, court: 1, withCoach: true, currency: "XXX", options });
+    assert.deepEqual(berlin, expected("Берлин", "Europe/Berlin", berlin.options));
+    assert.deepEqual(west, expected("Запад", "UTC", west.options));
+    assert.equal(berlin.options.length, 2);
+    assert.equal(west.options.length, 8);
+    assert.equal(new Set([...berlin.options, ...west.options].map(row => row.quote)).size, 10);
+    for (const [i, row] of berlin.options.entries()) {
+      assert.equal(row.start, "2044-01-15T09:" + (i ? "35" : "05") + ":00.000000+01:00");
+      assert.equal(row.minutes, 45);
+      assert.equal(row.minorUnits, i ? "1350" : "1100");
+    }
+    for (const [i, row] of west.options.entries()) {
+      assert.equal(row.start, "2044-01-15T08:" + (i >= 4 ? "35" : "05") + ":00.000000+00:00");
+      assert.equal(row.minutes, [30, 45, 60, 90][i % 4]);
+      assert.equal(row.minorUnits, String(40 * row.minutes));
+    }
+    const claim = row => [row.quote, row.start, row.end, row.minutes, row.minorUnits];
+    const left = claim(berlin.options[0]);
+    const right = claim(west.options[7]);
+    await read(b, left, 409);
+    await read(a, right, 409);
+    await read(a, [...left.slice(0, 4), "1101"], 409);
+    await read(b, [...right.slice(0, 3), 60, "3600"], 400);
+    assert.deepEqual(await read(a, left), { ...berlin, options: [berlin.options[0]] });
+    assert.deepEqual(await read(b, right), { ...west, options: [west.options[7]] });
+    for (const device of devices) {
+      await post(home + "/data", { action: "logout" }, device);
+      await read(device, [], 404);
+    }
+  }, true);
+}
+
+try {
+  await run(JSON.parse(readFileSync(0, "utf8")));
+  process.stdout.write("\nD5_WEB_LESSONS_OK\n");
+} catch {
+  // Never emit HTML, response bodies, bindings or assertion diffs to CI.
+  process.exitCode = 1;
+}

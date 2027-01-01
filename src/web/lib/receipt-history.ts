@@ -122,6 +122,57 @@ export function readReply(value: unknown, lookup: Lookup, site?: Site): Receipt 
   return r;
 }
 
+// The private D5 lesson reader shares the directory's local time and money formats.
+export type LessonOption = { quote: string; start: string; end: string; minutes: number; minorUnits: string };
+export type LessonPage = {
+  venue: string; zone: Site["zone"]; court: number; withCoach: boolean; currency: "XXX"; options: LessonOption[];
+};
+type LessonClaim = [string, string, string, number, string];
+
+export function lessonClaim(option: LessonOption): LessonClaim {
+  return [option.quote, option.start, option.end, option.minutes, option.minorUnits];
+}
+
+export function validLessonClaim(value: unknown): value is LessonClaim {
+  if (!Array.isArray(value) || value.length !== 5) return false;
+  const [id, start, end, minutes, cost] = value;
+  return validId(id) && instant(start) && instant(end) && Number.isInteger(minutes) && minutes > 0 &&
+    minutes <= 2147483647 && start.slice(20, 26) === end.slice(20, 26) &&
+    Date.parse(end) - Date.parse(start) === minutes * 60000 && typeof cost === "string" &&
+    /^(?:0|[1-9]\d{0,18})$/.test(cost) && (cost.length < 19 || cost <= "9223372036854775807");
+}
+
+function matchesZone(value: string, zone: Site["zone"]) {
+  return instant(value, zone) && project(zone, Date.parse(value)) === value.slice(0, 19);
+}
+
+export function readLessons(value: unknown, claim?: LessonClaim, previous?: LessonPage): LessonPage {
+  const page = value as LessonPage;
+  if (!page || typeof page !== "object" || Object.keys(page).length !== 6 ||
+      typeof page.venue !== "string" || !page.venue.trim() || page.venue.length > 80 ||
+      typeof page.zone !== "string" || !Object.hasOwn(offsets, page.zone) || !court(page.court, 64) ||
+      typeof page.withCoach !== "boolean" || page.currency !== "XXX" ||
+      !Array.isArray(page.options) || page.options.length > 96 ||
+      (previous && (previous.venue !== page.venue || previous.zone !== page.zone ||
+        previous.court !== page.court || previous.withCoach !== page.withCoach))) throw new Error("Invalid lesson page");
+  const ids = new Set<string>();
+  let last: LessonOption | undefined;
+  for (const row of page.options) {
+    if (!row || Object.keys(row).length !== 5 || !validLessonClaim(lessonClaim(row)) || ids.has(row.quote) ||
+        !matchesZone(row.start, page.zone) || !matchesZone(row.end, page.zone)) throw new Error("Invalid lesson");
+    if (last) {
+      const gap = Date.parse(row.start) - Date.parse(last.start) ||
+        Number(row.start.slice(23, 26)) - Number(last.start.slice(23, 26));
+      if (gap < 0 || (!gap && row.minutes <= last.minutes)) throw new Error("Unexpected order");
+    }
+    ids.add(row.quote);
+    last = row;
+  }
+  if (claim && (page.options.length !== 1 || lessonClaim(page.options[0]).some((v, i) => v !== claim[i])))
+    throw new Error("Different lesson");
+  return page;
+}
+
 function requestHistory(view: string, signal: AbortSignal, query?: { site: Site; lookup: Lookup }) {
   return fetch("/club/staff/receipts/read", {
     method: "POST", cache: "no-store", redirect: "error",

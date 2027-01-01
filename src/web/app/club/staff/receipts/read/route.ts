@@ -1,23 +1,11 @@
 import { readReply, readSites, validId, validLookup } from "../../../../../lib/receipt-history";
-import { receiptStand } from "../../../../shell/receipt/stand";
-
-function reply(status: number, body: object = {}) {
-  return Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
-}
+import { readAccess, readResponse as reply } from "../../../../shell/receipt/stand";
 
 export async function POST(request: Request) {
-  const h = request.headers;
-  const run = receiptStand(h);
-  const view = h.get("x-club-view");
-  if (!run || h.get("origin") !== run.origin || new URL(request.url).search ||
-      h.get("content-type") !== "application/json" || !view || !/^[0-9a-f]{32}$/.test(view)) return reply(404);
-  const name = "migo-staff-" + run.web + "=";
-  const matches = (h.get("cookie") ?? "").split(";").map(s => s.trim()).filter(s => s.startsWith(name));
-  const device = matches[0]?.slice(name.length);
-  if (matches.length !== 1 || !device || !/^[0-9a-f]{32}$/.test(device)) return reply(404);
-  const length = Number(h.get("content-length"));
-  if (!(length > 0 && length <= 192)) return reply(400);
-  const site = h.get("x-migo-site");
+  const access = readAccess(request, false);
+  if (access instanceof Response) return access;
+  const { run, view, device } = access;
+  const site = request.headers.get("x-migo-site");
   const lookup: unknown = await request.json().catch(() => null);
   const listing = site === null && Array.isArray(lookup) && lookup.length === 0;
   if (!listing && (!validId(site) || !validLookup(lookup))) return reply(400);

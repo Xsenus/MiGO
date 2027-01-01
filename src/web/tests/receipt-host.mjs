@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import next from "next";
 
-export async function withReceiptStand(api, key, check) {
+export async function withReceiptStand(api, key, check, lessons = false) {
   const host = "127.0.0.1";
   assert.ok(Number.isInteger(api) && api > 0 && api < 65536 && /^[a-f0-9]{64}$/.test(key));
   let handler;
@@ -16,6 +16,8 @@ export async function withReceiptStand(api, key, check) {
     await new Promise((ok, fail) => server.once("error", fail).listen(0, host, ok));
     const { port } = server.address();
     process.env.MIGO_D5_WEB = String(port);
+    if (lessons) process.env.MIGO_D5_LESSONS = String(port);
+    else delete process.env.MIGO_D5_LESSONS;
     process.env.MIGO_D5_API = String(api);
     process.env.CLUB_MODE = "staff";
     process.env.CLUB_KEY = key;

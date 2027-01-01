@@ -45,8 +45,10 @@ async function send(body: object, signal?: AbortSignal) {
   return response.json();
 }
 
-function Login({ onLogin, message, receiptsOnly }: {
-  onLogin: (user: Staff) => void; message: string; receiptsOnly: boolean;
+type Desk = "receipts" | "lessons";
+
+function Login({ onLogin, message, desk }: {
+  onLogin: (user: Staff) => void; message: string; desk?: Desk;
 }) {
   const [notice, setNotice] = useState(message);
   const channelRules = useContext(ChannelRules);
@@ -100,17 +102,18 @@ function Login({ onLogin, message, receiptsOnly }: {
     <a className={c.skip} href={alternate ? "#device-title" : "#staff-code"}>{alternate ? "К подтверждению" : "К личному коду"}</a>
     <header className={c.top}>
       <div className={c.brand}><Wordmark/><span>Тестовый клуб</span></div>
-      {!receiptsOnly && <a href="/club/login">Вход для игрока</a>}
+      {!desk && <a href="/club/login">Вход для игрока</a>}
     </header>
     <main className={s.login}>
-      <Poster staff multiVenue={receiptsOnly}/>
+      <Poster staff multiVenue={!!desk} lessons={desk === "lessons"}/>
       {alternate ? <DeviceLogin onLogin={onLogin} back={() => {
         returnToCode.current = true;
         setAlternate(false);
       }}/> : <form className={s.form} method="post" action="/club/staff/data"
         onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
         <h2>Вход для сотрудников</h2>
-        <p id="staff-code-hint">{receiptsOnly ? "Введите учебный код для доступа к своим квитанциям." :
+        <p id="staff-code-hint">{desk === "lessons" ? "Введите учебный код, чтобы выбрать занятие." :
+          desk ? "Введите учебный код для доступа к своим квитанциям." :
           "Введите последний выданный код. После замены код из файла доступа больше не действует."}</p>
         <label htmlFor="staff-code">Личный код</label>
         <input id="staff-code" name="code" ref={input} type="password" autoComplete="off" autoCapitalize="none"
@@ -134,7 +137,7 @@ function Login({ onLogin, message, receiptsOnly }: {
           setHelp(false);
           setAlternate(true);
         }}>Войти через мессенджер</button>}
-        {!receiptsOnly && <div className={s.codeHelp} onKeyDown={event => {
+        {!desk && <div className={s.codeHelp} onKeyDown={event => {
           if (help && event.key === "Escape") { event.preventDefault(); backToCode(); }
         }}>
           <button type="button" aria-expanded={help} aria-controls="staff-help" disabled={busy}
@@ -469,7 +472,7 @@ function Team({reissue,onDenied,user}:{reissue:boolean;onDenied:()=>void;user:St
   </section>;
 }
 
-export default function StaffShell({ children, receiptsOnly = false }: { children: React.ReactNode; receiptsOnly?: boolean }) {
+export default function StaffShell({ children, desk }: { children: React.ReactNode; desk?: Desk }) {
   const path = usePathname();
   const [user, setUser] = useState<Staff | null>();
   const [notice, setNotice] = useState("");
@@ -562,7 +565,7 @@ export default function StaffShell({ children, receiptsOnly = false }: { childre
       await send({ action: "logout" });
       announce();
       setUser(null);
-      setNotice(receiptsOnly ? signedOutMessage : "");
+      setNotice(desk ? signedOutMessage : "");
     } catch { setNotice("Не удалось подтвердить выход. Повторите попытку."); }
     finally { setBusy(false); }
   }
@@ -578,10 +581,11 @@ export default function StaffShell({ children, receiptsOnly = false }: { childre
       {offline && <button onClick={() => window.location.reload()}>Повторить</button>}</main>
   </div>;
 
-  if (!user && (receiptsOnly || !publicPaths.includes(path) || notice)) return <Login message={notice} receiptsOnly={receiptsOnly}
+  if (!user && (desk || !publicPaths.includes(path) || notice)) return <Login message={notice} desk={desk}
     onLogin={signedIn}/>;
 
-  const links = receiptsOnly ? (user?.actor === "admin" ? [["Мои квитанции", "/club/staff/receipts"]] : []) :
+  const section = desk === "lessons" ? ["Выбор занятия", "/club/staff/lessons"] : ["Мои квитанции", "/club/staff/receipts"];
+  const links = desk ? (user?.actor === "admin" ? [section] : []) :
     user ? sections[user.actor] : [];
   const available = links.some(([, url]) => url === path);
   return <StaffContext.Provider value={user}>
@@ -594,7 +598,7 @@ export default function StaffShell({ children, receiptsOnly = false }: { childre
         </header>
         <main className={s.dashboard}>
           <div className={s.intro}>
-            <p>{roles[user.actor]} · {receiptsOnly ? "Учебный клуб" : "Новосибирск"}</p>
+            <p>{roles[user.actor]} · {desk ? "Учебный клуб" : "Новосибирск"}</p>
             <h1 tabIndex={-1} ref={heading}>{user.name}</h1>
             <div className={s.personal}>
               <ChangeRole key={user.view} user={user} onChange={signedIn}/>
@@ -610,7 +614,7 @@ export default function StaffShell({ children, receiptsOnly = false }: { childre
                   setUser(null);
                   setReplacement(code);
                 }}/>}
-              {!receiptsOnly && <HistoryButton key={"history-"+user.view} user={user}/>}
+              {!desk && <HistoryButton key={"history-"+user.view} user={user}/>}
               {user.actor==="owner" && user.simulatedChannels && <LoginSettings key={"policy-"+user.view}
                 onDenied={()=>recheckAccess(checkSettings)} onOpen={()=>{ if (notice===checkSettings) setNotice(""); }}/>}
             </div>
