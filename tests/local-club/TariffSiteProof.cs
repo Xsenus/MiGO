@@ -299,13 +299,31 @@ internal static class TariffSiteProof
         var snapshots=new Dictionary<string,JsonElement>();
         foreach(var handle in new[]{a1,a2,b})
             snapshots.Add(handle,(await Send(handle,read)).GetProperty("history"));
-        var change=new { actor="owner",action="reprice",run=assignments[a2].Run,revision=6,
-            key=Guid.NewGuid(),id=ids[a2],band=new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},
-                start=16,end=18,court=1,price=229999,coach=0 } };
+        var prior=new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},
+            start=16,end=18,court=1,price=offers[a2],coach=0 };
+        var proposal=new { actor="owner",action="preview",run=assignments[a2].Run,revision=6,
+            id=ids[a2],original=prior,band=prior with { start=17,end=19,court=3,price=229999 } };
+        foreach (var other in new[]{b,a1})
+        {
+            await Send(a2,proposal with { id=ids[other] },409,"stale");
+            await Send(a2,proposal with { run=assignments[other].Run },409,"reset");
+        }
+        var blocked=await Send(a2,proposal with { band=proposal.band with { court=2 } });
+        Require(blocked.GetProperty("conflict").GetProperty("court").GetInt32()==2,"missing local conflict");
+        var checkedRate=await Send(a2,proposal);
+        Require(checkedRate.GetProperty("conflict").ValueKind==JsonValueKind.Null &&
+            checkedRate.GetProperty("retained").ValueKind==JsonValueKind.Null &&
+            JsonElement.DeepEquals((await Send(a2,read)).GetProperty("history"),snapshots[a2]),"preview changed history");
+        var change=new { proposal.actor,action="reprice",proposal.run,proposal.revision,
+            key=Guid.NewGuid(),proposal.id,proposal.original,proposal.band };
+        await Send(a2,change with { id=ids[b] },409,"stale");
         var update=await Send(a2,change);
         var latest=update.GetProperty("history")[0];
         Require(latest.GetProperty("previous").GetProperty("price").GetInt32()==offers[a2] &&
-            latest.GetProperty("band").GetProperty("price").GetInt32()==229999,"wrong old or new price");
+            latest.GetProperty("band").GetProperty("price").GetInt32()==229999 &&
+            JsonElement.DeepEquals(latest.GetProperty("previous"),checkedRate.GetProperty("original")) &&
+            JsonElement.DeepEquals(latest.GetProperty("band"),checkedRate.GetProperty("band")),"wrong old or new terms");
+        Console.WriteLine("D2 tariff replacement: three sites, foreign targets refused, one revision with both terms.");
         foreach (var other in new[]{b,a1})
         {
             var sheet=await Send(other,read);

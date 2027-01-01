@@ -97,12 +97,15 @@ internal sealed record TariffRequest(string Actor, string Action, Guid? Run, int
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public bool? Compare { get; init; }
 
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public RateBand? Original { get; init; }
+
     // Revision pins the visible plan. HistoryThrough selects an inclusive upper
     // bound inside that plan's immutable log. Revision 1 is the initial seed.
     internal int HistoryEnd(int current)
     {
         if (this is not { Action:"history", Revision: >1, HistoryThrough: >=2,
-            Key:null, Id:null, Policy:null, Band:null, Bands:null, Compare:null } || HistoryThrough>Revision)
+            Key:null, Id:null, Policy:null, Band:null, Bands:null, Compare:null, Original:null } || HistoryThrough>Revision)
             throw new ClubFailure("invalid");
         if (Revision!=current) throw new ClubFailure("stale");
         return HistoryThrough.Value;
@@ -122,7 +125,7 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     {
         prices = null;
         if (!CanEdit(cmd.Actor)) throw new ClubFailure("denied");
-        if (cmd is not { Action:"preview", Key:null, Policy:null, Id:null, Revision: >0, HistoryThrough:null })
+        if (cmd is not { Action:"preview", Key:null, Policy:null, Id:null, Revision: >0, HistoryThrough:null, Original:null })
             throw new ClubFailure("invalid");
         RateBand[] additions = cmd switch {
             { Band: { } one, Bands:null } => [one],
@@ -186,10 +189,40 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
         return null;
     }
 
+    internal (RateBand? Retained, RateConflict? Conflict) PreviewReplacement(TariffRequest cmd, DateOnly today)
+    {
+        if (!CanEdit(cmd.Actor)) throw new ClubFailure("denied");
+        if (cmd is not { Action:"preview", Key:null, Revision: >0 }) throw new ClubFailure("invalid");
+        if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
+        return CheckReplacement(cmd,today,ActiveRules(today));
+    }
+
+    // Work on a private copy. Exclude only the exact rule being superseded.
+    // Its surviving prefix cannot intersect the new band, but counts towards the limit.
+    private (RateBand? Retained, RateConflict? Conflict) CheckReplacement(
+        TariffRequest cmd, DateOnly today, List<ClubRate> rules)
+    {
+        if (cmd is not { Id:Guid id, Original:{ } expected, Band:{ } next, Bands:null,
+                Policy:null, Compare:null, HistoryThrough:null }) throw new ClubFailure("invalid");
+        var existing = rules.SingleOrDefault(r=>r.Id==id) ?? throw new ClubFailure("stale");
+        var old = existing.Band;
+        if (expected.Days is null || !expected.Days.SequenceEqual(old.Days) ||
+            (expected with { Days=old.Days })!=old) throw new ClubFailure("stale");
+        rules.Remove(existing);
+        var conflict = CheckAdditions(rules,[next],today);
+        if (next.From<old.From || !old.AppliesBetween(next.From,old.Through) ||
+            (next with { From=old.From, Days=old.Days })==old && next.Days.Order().SequenceEqual(old.Days.Order()))
+            throw new ClubFailure("invalid");
+        var until = next.From.AddDays(-1);
+        RateBand? retained = old.AppliesBetween(today,until) ? old with { Through=until } : null;
+        if (retained is not null && rules.Count>=31) throw new ClubFailure("limit");
+        return (retained,conflict);
+    }
+
     internal TariffPlan Change(TariffRequest cmd, DateOnly today)
     {
         if (!CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
-        if (cmd.Compare.HasValue) throw new ClubFailure("invalid");
+        if (cmd.Compare.HasValue || cmd.Original is not null && cmd.Action!="reprice") throw new ClubFailure("invalid");
         if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
         if (cmd.Bands is not null && (cmd.Action!="add" || cmd.Band is not null))
             throw new ClubFailure("invalid");
@@ -207,6 +240,12 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
                 if (CheckAdditions(rules,additions,today) is not null) throw new ClubFailure("overlap");
                 foreach (var band in additions)
                     rules.Add(new(Guid.NewGuid(),band with { Days = [.. band.Days] }));
+                break;
+            case { Action:"reprice", Id:Guid id, Original:not null, Band:{ } next }:
+                var (retained,conflict) = CheckReplacement(cmd,today,rules);
+                if (conflict is not null) throw new ClubFailure("overlap");
+                if (retained is not null) rules.Add(new(Guid.NewGuid(),retained));
+                rules.Add(new(id,next with { Days=[..next.Days] }));
                 break;
             case { Action:"reprice", Id: not null, Policy:null, Band: not null }:
                 var existing = rules.SingleOrDefault(r=>r.Id==cmd.Id);

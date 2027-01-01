@@ -40,6 +40,85 @@ public sealed class ClubTariffTests
     }
 
     private static readonly RateBand Evening = Work with { Start=17,End=21,Price=228000,Coach=0 };
+
+    private static readonly DateOnly Sunday = Monday.AddDays(-1);
+    private static readonly TariffPlan Schedule = Initial.Change(
+        new("owner","add",null,1,Guid.NewGuid(),null,Work,null),Sunday);
+    private static readonly TariffRequest Move = new("owner","preview",null,2,null,null,
+        Work with { From=Monday.AddDays(2),Through=Monday.AddDays(10),Days=[3,4],Court=2,Start=15,End=18 },
+        Schedule.Sheet.Rules.Single().Id) { Original=Work with { Days=[..Work.Days] } };
+
+    [Fact]
+    public void ReplacementPreservesOnlyTheLivePrefixAndPublishesOneRevision()
+    {
+        var (prefix,hit) = Schedule.PreviewReplacement(Move,Sunday);
+        Assert.Null(hit);
+        Assert.Equal(Work with { Through=Monday.AddDays(1) },prefix);
+        var before = ClubRules.SlotTime(Monday.AddDays(1),15);
+        var after = before.AddDays(1);
+        var cmd = Move with { Action="reprice",Key=Guid.NewGuid(),Band=Move.Band! with { Days=[3,4] } };
+        var saved = Schedule.Change(cmd,Sunday);
+        cmd.Band!.Days[0]=6;
+        Assert.Equal(3,saved.Sheet.Revision);
+        Assert.Equal(prefix,saved.Sheet.Rules[0].Band);
+        Assert.NotEqual(Move.Id,saved.Sheet.Rules[0].Id);
+        Assert.Equal(Move.Id,saved.Sheet.Rules[1].Id);
+        Assert.Equal(123456,saved.Sheet.Total(before,1,false));
+        Assert.Equal(120000,saved.Sheet.Total(after,1,false));
+        Assert.Equal(143456,saved.Sheet.Total(after,2,true));
+        Assert.Equal(123456,saved.Sheet.Total(after.AddDays(7),2,false));
+        Assert.Equal(123456,Schedule.Sheet.Total(after,1,false));
+        Assert.Single(Schedule.Sheet.Rules);
+        Assert.Null(Schedule.PreviewReplacement(Move with { Band=Move.Band! with { From=Monday } },Sunday).Retained);
+    }
+
+    [Fact]
+    public void ReplacementRequiresAnExactCurrentRuleAndRealChanges()
+    {
+        void Reject(TariffRequest cmd,string code="invalid")
+        {
+            Assert.Equal(code,Assert.Throws<ClubFailure>(()=>Schedule.PreviewReplacement(cmd,Sunday)).Code);
+            Assert.Equal(code,Assert.Throws<ClubFailure>(()=>Schedule.Change(
+                cmd with { Action="reprice",Key=Guid.NewGuid() },Sunday)).Code);
+        }
+        Reject(Move with { Actor="admin" },"denied");
+        Reject(Move with { Revision=1 },"stale");
+        Reject(Move with { Id=Guid.NewGuid() },"stale");
+        Reject(Move with { Original=Work with { Coach=0 } },"stale");
+        Reject(Move with { Original=Work with { Days=[1,2] } },"stale");
+        Reject(Move with { Compare=false });
+        Reject(Move with { Id=null });
+        Reject(Move with { Policy=Initial.Policy });
+        Reject(Move with { Bands=[Work,Evening] });
+        Reject(Move with { HistoryThrough=2 });
+        Reject(Move with { Band=Work with { Days=[5,4,3,2,1],From=Monday.AddDays(1) } });
+        Reject(Move with { Band=Work with { Days=[6],From=Monday.AddDays(5) } });
+        Reject(Move with { Band=Work with { Start=17 } });
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Schedule.PreviewReplacement(Move,Move.Band!.From)).Code);
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Schedule.PreviewReplacement(
+            Move with { Key=Guid.NewGuid() },Sunday)).Code);
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Schedule.Change(
+            Move with { Action="stop",Band=null },Sunday)).Code);
+    }
+
+    [Fact]
+    public void ReplacementExcludesOnlyItselfAndChecksTheRetainedRuleAgainstCapacity()
+    {
+        var plan = Schedule.Change(new("owner","add",null,2,Guid.NewGuid(),null,Evening,null),Sunday);
+        var draft = Move with { Revision=3, Band=Move.Band! with { Court=0 } };
+        Assert.Equal(new RateConflict(1,Monday.AddDays(2),1,17,18,17,21),
+            plan.PreviewReplacement(draft,Sunday).Conflict);
+        Assert.Equal("overlap",Assert.Throws<ClubFailure>(()=>plan.Change(
+            draft with { Action="reprice",Key=Guid.NewGuid() },Sunday)).Code);
+        Assert.Null(plan.PreviewReplacement(draft with { Band=draft.Band! with { End=17 } },Sunday).Conflict);
+        var others = Enumerable.Range(20,31).Select(i=>new ClubRate(Guid.NewGuid(),
+            Work with { From=Monday.AddDays(i),Through=Monday.AddDays(i),Days=[1,2,3,4,5,6,7] }));
+        var full = Schedule with { Sheet=new(2,[..Schedule.Sheet.Rules,..others]) };
+        Assert.Equal("limit",Assert.Throws<ClubFailure>(()=>full.PreviewReplacement(Move,Sunday)).Code);
+        Assert.Equal("limit",Assert.Throws<ClubFailure>(()=>full.Change(Move with { Action="reprice" },Sunday)).Code);
+        var noPrefix = Move with { Action="reprice",Band=Move.Band! with { From=Monday } };
+        Assert.Equal(32,full.Change(noPrefix,Sunday).Sheet.Rules.Length);
+    }
     private static readonly TariffRequest Group = new("owner","add",null,1,Guid.NewGuid(),null,null,null)
         { Bands=[Work,Evening] };
 

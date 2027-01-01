@@ -270,4 +270,36 @@ def check_tariffs(port, key, *, cutover=False):
             and again["history"][1] == result["history"][0] and additions[0] in again["rules"]
             and additions[1] not in again["rules"], "Replay rewrote a grouped tariff or restored a stopped rate")
     print("D2 tariff groups: one winner, exact replay, one independent stop and unchanged history.")
+    source = additions[0]
+    target = dict(source["band"], court=2, start=10, end=13, days=list(range(1,8)), price=95555)
+    edit = write(12, "reprice", id=source["id"], original=source["band"], band=target)
+    inspect = dict(edit, action="preview")
+    send(inspect, (400,))
+    del inspect["key"]
+    send(dict(read, original=source["band"]), (400,))
+    for request in [edit, inspect]:
+        send(dict(request, actor="admin"), (403,))
+        send(dict(request, original=dict(source["band"], court=2)), (409,))
+        send(dict(request, compare=True), (400,))
+    before_edit = send(read)
+    expected = dict(inspect, run=api.run, today=today, conflict=None, retained=None)
+    del expected["action"]
+    require(send(inspect) == expected and send(read) == before_edit,
+            "Replacement preview changed plan or exposed extra data")
+    alternate = dict(edit, key=str(uuid4()), band=dict(target, start=11, price=102222))
+    answers = race([edit, alternate])
+    require(sum(a.get("saved")==13 for a in answers)==sum(a.get("error")=="stale" for a in answers)==1,
+            "Competing replacements must publish once")
+    winner = edit if answers[0].get("saved") else alternate
+    done = send(winner)
+    send(dict(winner, original=dict(source["band"], price=1)), (400,))
+    require(send(inspect, (409,))["error"]=="stale" and done["revision"]==done["saved"]==13
+            and done["history"][0]["previous"]==source["band"] and done["history"][0]["band"]==winner["band"]
+            and done["history"][1:]==final["history"][:11] and len(done["rules"])==len(final["rules"])
+            and done["rules"][-1]==dict(source,band=winner["band"]), "Replacement lost snapshot or replay")
+    calendar = api.read("player")
+    require(slot(calendar,day,"11:00",3)["price"]==120000
+            and slot(calendar,other,"11:00",2)["price"]==winner["band"]["price"]
+            and find(calendar,paid)["price"]==157500, "Replacement calendar or paid booking price")
+    print("D2 tariff replacement: exact preview, one winner, replay, calendar and paid snapshot OK.")
     print("Tariffs: grant and revoke, replay, revision race, calendar, queue, price snapshot, payment and move OK.")
