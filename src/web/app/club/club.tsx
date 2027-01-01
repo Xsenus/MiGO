@@ -481,16 +481,18 @@ function CalendarPage() {
               {!trainer && <Schedule reveal={reveal} calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
             </fieldset>
 
-            {!trainer && <div className={s.summary} aria-label="Выбор" role="group" data-idle={!slot && !moving ? true : undefined}>
-              <div aria-live="polite">
-                <span>{draft.date && day(draft.date)}{slot && " · Корт " + slot.court}</span>
-                <strong>{slot ? period(slot.start) : moving ? "Выберите новое время" : "Выберите время"}</strong>
-                {slot && <span>{draft.repair ? "Ремонт" : draft.coach ? coachName(draft.coachId) ?? "С тренером" : "Без тренера"}</span>}
-                {total != null && <b>{price(total)}</b>}
-                {wrongPrice && <span>Выберите время за {price(moving.price)}</span>}
+            {!trainer && <div className={s.summaryArea}>
+              <div className={s.summary} aria-label="Выбор" role="group" data-idle={!slot && !moving ? true : undefined}>
+                <div aria-live="polite">
+                  <span>{draft.date && day(draft.date)}{slot && " · Корт " + slot.court}</span>
+                  <strong>{slot ? period(slot.start) : moving ? "Выберите новое время" : "Выберите время"}</strong>
+                  {slot && <span>{draft.repair ? "Ремонт" : draft.coach ? coachName(draft.coachId) ?? "С тренером" : "Без тренера"}</span>}
+                  {total != null && <b>{price(total)}</b>}
+                  {wrongPrice && <span>Выберите время за {price(moving.price)}</span>}
+                </div>
+                <button type="button" className={s.primary} disabled={locked || !slot || wrongPrice}
+                  aria-haspopup="dialog" onClick={check}>К проверке <span aria-hidden="true">→</span></button>
               </div>
-              <button type="button" className={s.primary} disabled={locked || !slot || wrongPrice}
-                aria-haspopup="dialog" onClick={check}>К проверке <span aria-hidden="true">→</span></button>
             </div>}
 
             <div className={s.records} id="records" tabIndex={-1} role="region" aria-labelledby="record-heading">

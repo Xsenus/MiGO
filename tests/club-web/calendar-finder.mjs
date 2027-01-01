@@ -55,10 +55,16 @@ export async function inspectStates(page, capture) {
   const field = panel.locator("#receipt-ref");
   const submit = button("Найти квитанцию");
   const retry = button("Повторить поиск");
+  async function checkSelection() {
+    const selection = await page.getByRole("group", { name: "Выбор", exact: true }).boundingBox();
+    const records = await page.locator("#records").boundingBox();
+    assert.ok(selection.y + selection.height <= records.y + 1, "The selection covers the player's bookings");
+  }
   async function check(text) {
     await result.filter({ hasText: text }).waitFor();
     await page.waitForFunction(node => document.activeElement === node, await result.elementHandle());
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await checkSelection();
   }
   await panel.locator("summary").press("Enter");
   await field.fill("0042");
@@ -109,6 +115,7 @@ export async function inspectStates(page, capture) {
   await card.waitFor();
   await page.waitForFunction(node => document.activeElement === node, await card.elementHandle());
   assert.match(await card.innerText(), /15:00–16:00/);
+  await checkSelection();
   await capture("card", { url: "/club#booking-" + id, ready: "article#booking-" + id });
   state.binding = null;
   await page.reload();

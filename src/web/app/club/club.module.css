@@ -421,6 +421,16 @@
   border-radius: 18px;
   background: var(--surface);
 }
+.summaryArea { display: contents; }
+@media (width > 58rem) {
+  /* The sticky selection stops before the full-width list of bookings. */
+  .layout[data-view="player"] .summaryArea {
+    display: block;
+    grid-area: summary;
+    grid-row-end: records-start;
+    align-self: stretch;
+  }
+}
 .summary { grid-area: summary; display: grid; gap: 16px; }
 .layout[data-view="player"] .summary { position: sticky; top: 16px; }
 .summary div { display: grid; gap: 4px; }
