@@ -358,6 +358,7 @@ class PriceSelectionEvidenceTest(TestCase):
         " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
         " Ordinary receipt unchanged across refusal, unpriced denied by time and ID."
         " Published history by time and ID: A 1100/1300/1400/paused, B 1950 less 150, no later rates."
+        " Stale group: 450 to 650 blocked, disjoint rows reviewed at 2 and published once at 3."
     )
     transfer = "D5 tariff transfer: YWJj"
     comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
@@ -570,6 +571,9 @@ class PriceSelectionEvidenceTest(TestCase):
                      (self.preview.split(" Published history")[0],),
                      (self.preview.replace("1950 less 150", "1800 less 0"),),
                      (self.preview.replace("1400/paused", "1400/active"),),
+                     (self.preview.split(" Stale group:")[0],),
+                     (self.preview.replace("450 to 650 blocked", "450 to 650 saved"),),
+                     (self.preview.replace("reviewed at 2", "reviewed at 1"),),
                      (self.preview.replace("unchanged across refusal", "changed after refusal"),),
                      (self.preview, "D5 staff draft: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):

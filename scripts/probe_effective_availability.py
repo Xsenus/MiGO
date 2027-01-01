@@ -60,6 +60,7 @@ STAFF_DRAFT_RESULT = (
     " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
     " Ordinary receipt unchanged across refusal, unpriced denied by time and ID."
     " Published history by time and ID: A 1100/1300/1400/paused, B 1950 less 150, no later rates."
+    " Stale group: 450 to 650 blocked, disjoint rows reviewed at 2 and published once at 3."
 )
 TARIFF_COMPARISON = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
 REPLICA_RESULT = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
