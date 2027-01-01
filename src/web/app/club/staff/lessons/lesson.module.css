@@ -45,6 +45,18 @@
 .summary strong { font: 760 1.5rem/1.2 var(--display); }
 .hint { border-top: 1px solid var(--line); padding-top: 16px; font-size: .9375rem; }
 .result { color: var(--strong); font-weight: 650; }
+.calculation { display: grid; gap: 12px; }
+.calculation dl { display: grid; gap: 8px; }
+.calculation dl > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.calculation dt { color: var(--muted); }
+.calculation dd { margin-inline-start: auto; font-weight: 650; text-align: end; }
+.calculation dl > div:nth-child(n + 51) { content-visibility: auto; contain-intrinsic-block-size: auto 1.5rem; }
+.subtotal { padding-block-start: 12px; border-block-start: 1px solid var(--line); }
 @media (hover: hover) {
   .slot:hover { border-color: var(--ring); }
 }

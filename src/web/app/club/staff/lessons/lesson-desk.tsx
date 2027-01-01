@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { fetchLessons, type LessonOption, type LessonPage } from "../../../../lib/receipt-history";
+import { fetchLessons, type LessonCalculation, type LessonOption, type LessonPage } from "../../../../lib/receipt-history";
 import { StaffHeader, useStaff } from "../access";
 import c from "../../club.module.css";
 import s from "./lesson.module.css";
@@ -11,6 +11,35 @@ const price = new Intl.NumberFormat("ru-RU");
 function units(value: string) {
   return price.format(BigInt(value)).replaceAll("\u00a0", " ") + " ед.";
 }
+
+function elapsed(value: string) {
+  const ticks = BigInt(value);
+  const minutes = ticks / 600_000_000n;
+  const seconds = ticks % 600_000_000n;
+  const labels = minutes ? [minutes + " мин"] : [];
+  if (seconds) {
+    const fraction = String(seconds % 10_000_000n).padStart(7, "0").replace(/0+$/, "");
+    labels.push(String(seconds / 10_000_000n) + (fraction ? "," + fraction : "") + " с");
+  }
+  return labels.join(" ");
+}
+
+function Calculation({ value }: { value: LessonCalculation }) {
+  return <section className={s.calculation} aria-labelledby="price-detail">
+    <h3 id="price-detail">Расчёт цены</h3>
+    <dl>
+      {value.parts.map((part, index) => <div key={index}>
+        <dt>{elapsed(part.durationTicks)}</dt>
+        <dd>{units(part.hourlyRate)}/ч</dd>
+      </div>)}
+      {value.discount !== "0" && <>
+        <div className={s.subtotal}><dt>По тарифу</dt><dd>{units(value.basePrice)}</dd></div>
+        <div><dt>Скидка</dt><dd>−{units(value.discount)}</dd></div>
+      </>}
+    </dl>
+  </section>;
+}
+
 const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" });
 type Result = "loading" | "ready" | "checking" | "checked" | "failed" | "expired" | "closed";
 
@@ -40,6 +69,7 @@ function useSchedule(view: string) {
   const [page, setPage] = useState<LessonPage>();
   const [minutes, setMinutes] = useState(0);
   const [chosen, setChosen] = useState<LessonOption>();
+  const [calculation, setCalculation] = useState<LessonCalculation>();
   const [result, setResult] = useState<Result>("loading");
   const [revision, setRevision] = useState(0);
   const active = useRef<AbortController | null>(null);
@@ -66,6 +96,7 @@ function useSchedule(view: string) {
 
   function refresh() {
     active.current?.abort();
+    setCalculation(undefined);
     setPage(undefined);
     setChosen(undefined);
     setMinutes(0);
@@ -76,6 +107,7 @@ function useSchedule(view: string) {
   async function check() {
     const signal = active.current?.signal;
     if (!page || !chosen || !signal || signal.aborted || result === "checking") return;
+    setCalculation(undefined);
     setResult("checking");
     try {
       const data = await fetchLessons(view, signal, { page, row: chosen });
@@ -85,6 +117,7 @@ function useSchedule(view: string) {
         setChosen(undefined);
         setResult(data);
       } else {
+        setCalculation(data.calculation);
         setResult("checked");
       }
     } catch {
@@ -93,6 +126,7 @@ function useSchedule(view: string) {
   }
 
   function choose(row?: LessonOption) {
+    setCalculation(undefined);
     setChosen(row);
     setResult("ready");
   }
@@ -102,11 +136,11 @@ function useSchedule(view: string) {
     choose();
   }
 
-  return { page, minutes, chosen, result, feedback, location, check, refresh, choose, changeDuration };
+  return { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration };
 }
 
-function Selection({ chosen, result, check, feedback }: Pick<ReturnType<typeof useSchedule>,
-  "chosen" | "result" | "check" | "feedback">) {
+function Selection({ chosen, calculation, result, check, feedback }: Pick<ReturnType<typeof useSchedule>,
+  "chosen" | "calculation" | "result" | "check" | "feedback">) {
   const busy = result === "checking";
   return <section className={s.summary} aria-labelledby="selection">
     <h2 id="selection">Ваш выбор</h2>
@@ -118,9 +152,10 @@ function Selection({ chosen, result, check, feedback }: Pick<ReturnType<typeof u
     <p className={s.hint}>Цены в условных единицах. Проверка не бронирует корт и не списывает деньги.</p>
     {chosen && result !== "ready" &&
       <p className={s.result} role="status" tabIndex={-1} ref={feedback}>
-        {busy ? "Проверяем время и цену…" : result === "checked" ? "Время и цена проверены."
+        {busy ? "Проверяем время и цену…" : result === "checked" ? "Время и цена проверены. Расчёт ниже."
           : "Не удалось проверить время и цену. Повторите проверку."}
       </p>}
+    {result === "checked" && calculation && <Calculation value={calculation} />}
     <button type="button" className={c.primary} onClick={check} disabled={busy || !chosen}>
       {result === "failed" ? "Повторить проверку" : "Проверить выбор"}
     </button>
@@ -128,7 +163,7 @@ function Selection({ chosen, result, check, feedback }: Pick<ReturnType<typeof u
 }
 
 function Schedule({ view }: { view: string }) {
-  const { page, minutes, chosen, result, feedback, location, check, refresh, choose, changeDuration } = useSchedule(view);
+  const { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration } = useSchedule(view);
   const busy = result === "checking" || result === "loading";
   const lengths = [...new Set(page?.options.map(row => row.minutes))].sort((a, b) => a - b);
   const duration = minutes || lengths[0];
@@ -167,7 +202,7 @@ function Schedule({ view }: { view: string }) {
               </label>)}
           </fieldset>
         </section>
-        <Selection chosen={chosen} result={result} check={check} feedback={feedback} />
+        <Selection chosen={chosen} calculation={calculation} result={result} check={check} feedback={feedback} />
       </div>}
     </>}
   </>;

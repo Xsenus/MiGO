@@ -69,8 +69,15 @@ async function run({ api, key, codes }) {
     await read(a, right, 409);
     await read(a, [...left.slice(0, 4), "1101"], 409);
     await read(b, [...right.slice(0, 3), 60, "3600"], 400);
-    assert.deepEqual(await read(a, left), { ...berlin, options: [berlin.options[0]] });
-    assert.deepEqual(await read(b, right), { ...west, options: [west.options[7]] });
+    const portion = (minutes, hourlyRate) => ({ durationTicks: String(minutes * 600000000), hourlyRate });
+    assert.deepEqual(await read(a, left), { ...berlin, options: [berlin.options[0]],
+      calculation: { basePrice: "1100", discount: "0", parts: [portion(25, "1200"), portion(20, "1800")] } });
+    assert.deepEqual(await read(b, right), { ...west, options: [west.options[7]],
+      calculation: { basePrice: "3600", discount: "0", parts: [portion(90, "2400")] } });
+    await read(a, [...left, "150"], 400);
+    const later = berlin.options[1];
+    assert.deepEqual(await read(a, claim(later)), { ...berlin, options: [later],
+      calculation: { basePrice: "1350", discount: "0", parts: [portion(45, "1800")] } });
     for (const device of devices) {
       await post(home + "/data", { action: "logout" }, device);
       await read(device, [], 404);

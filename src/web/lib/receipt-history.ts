@@ -124,8 +124,12 @@ export function readReply(value: unknown, lookup: Lookup, site?: Site): Receipt 
 
 // The private D5 lesson reader shares the directory's local time and money formats.
 export type LessonOption = { quote: string; start: string; end: string; minutes: number; minorUnits: string };
+export type LessonCalculation = {
+  basePrice: string; discount: string; parts: { durationTicks: string; hourlyRate: string }[];
+};
 export type LessonPage = {
   venue: string; zone: Site["zone"]; court: number; withCoach: boolean; currency: "XXX"; options: LessonOption[];
+  calculation?: LessonCalculation;
 };
 type LessonClaim = [string, string, string, number, string];
 
@@ -133,13 +137,37 @@ export function lessonClaim(option: LessonOption): LessonClaim {
   return [option.quote, option.start, option.end, option.minutes, option.minorUnits];
 }
 
+function unsignedAmount(value: unknown): value is string {
+  return typeof value === "string" && /^(?:0|[1-9]\d{0,18})$/.test(value) &&
+    (value.length < 19 || value <= "9223372036854775807");
+}
+
 export function validLessonClaim(value: unknown): value is LessonClaim {
   if (!Array.isArray(value) || value.length !== 5) return false;
   const [id, start, end, minutes, cost] = value;
   return validId(id) && instant(start) && instant(end) && Number.isInteger(minutes) && minutes > 0 &&
     minutes <= 2147483647 && start.slice(20, 26) === end.slice(20, 26) &&
-    Date.parse(end) - Date.parse(start) === minutes * 60000 && typeof cost === "string" &&
-    /^(?:0|[1-9]\d{0,18})$/.test(cost) && (cost.length < 19 || cost <= "9223372036854775807");
+    Date.parse(end) - Date.parse(start) === minutes * 60000 && unsignedAmount(cost);
+}
+
+// Check the integrity of the returned quote. Never offer an alternative total
+// or submit prices, rates or discounts inferred from this breakdown.
+function matchesCalculation(value: LessonCalculation | undefined, row: LessonOption) {
+  if (!value || Object.keys(value).length !== 3 || !unsignedAmount(value.basePrice) ||
+      !unsignedAmount(value.discount) || !Array.isArray(value.parts) ||
+      !value.parts.length || value.parts.length > 256) return false;
+  let ticks = 0n;
+  let weighted = 0n;
+  for (const part of value.parts) {
+    if (!part || Object.keys(part).length !== 2 || !unsignedAmount(part.hourlyRate) ||
+        !unsignedAmount(part.durationTicks) || part.durationTicks === "0") return false;
+    ticks += BigInt(part.durationTicks);
+    weighted += BigInt(part.hourlyRate) * BigInt(part.durationTicks);
+  }
+  const hour = 36_000_000_000n;
+  return ticks === BigInt(row.minutes) * (hour / 60n) &&
+    (weighted + hour / 2n) / hour === BigInt(value.basePrice) &&
+    BigInt(value.basePrice) - BigInt(value.discount) === BigInt(row.minorUnits);
 }
 
 function matchesZone(value: string, zone: Site["zone"]) {
@@ -148,7 +176,7 @@ function matchesZone(value: string, zone: Site["zone"]) {
 
 export function readLessons(value: unknown, claim?: LessonClaim, previous?: LessonPage): LessonPage {
   const page = value as LessonPage;
-  if (!page || typeof page !== "object" || Object.keys(page).length !== 6 ||
+  if (!page || typeof page !== "object" || Object.keys(page).length !== (claim ? 7 : 6) ||
       typeof page.venue !== "string" || !page.venue.trim() || page.venue.length > 80 ||
       typeof page.zone !== "string" || !Object.hasOwn(offsets, page.zone) || !court(page.court, 64) ||
       typeof page.withCoach !== "boolean" || page.currency !== "XXX" ||
@@ -168,7 +196,8 @@ export function readLessons(value: unknown, claim?: LessonClaim, previous?: Less
     ids.add(row.quote);
     last = row;
   }
-  if (claim && (page.options.length !== 1 || lessonClaim(page.options[0]).some((v, i) => v !== claim[i])))
+  if (claim && (page.options.length !== 1 || lessonClaim(page.options[0]).some((v, i) => v !== claim[i]) ||
+      !matchesCalculation(page.calculation, page.options[0])))
     throw new Error("Different lesson");
   return page;
 }

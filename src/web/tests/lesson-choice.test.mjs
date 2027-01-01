@@ -8,6 +8,9 @@ const long = { ...early, quote: "02222222-2222-2222-2222-222222222222", minutes:
   end: "2044-01-15T10:35:00.000000+01:00", minorUnits: "9223372036854775807" };
 const site = { venue: "Берлин", court: 1, withCoach: true, zone: "Europe/Berlin", currency: "XXX" };
 const page = (...options) => ({ ...site, options });
+const part = (minutes, rate) => ({ durationTicks: String(minutes * 600000000), hourlyRate: String(rate) });
+const verified = (row, parts, basePrice = row.minorUnits, discount = "0") =>
+  ({ ...page(row), calculation: { basePrice, discount, parts } });
 
 test("lesson search keeps exact money, start order and distinct lengths", () => {
   for (const data of [page(), page(early), page(early, long)]) assert.deepEqual(readLessons(data), data);
@@ -21,14 +24,43 @@ test("lesson claim and reply must agree on every field and the site", () => {
   const prior = page(early, long);
   const claim = lessonClaim(long);
   assert.ok(validLessonClaim(claim));
-  assert.deepEqual(readLessons(page(long), claim, prior), page(long));
-  for (const reply of [page(), prior, page(early), page({ ...long, minorUnits: "1" }),
-    { ...page(long), court: 2 }, { ...page(long), venue: "Запад" }, { ...page(long), withCoach: false }])
+  const result = verified(long, [part(60, long.minorUnits), part(30, 0)]);
+  assert.deepEqual(readLessons(result, claim, prior), result);
+  for (const reply of [page(), prior, page(long), resultWith(early), resultWith({ ...long, minorUnits: "1" }),
+    { ...result, court: 2 }, { ...result, venue: "Запад" }, { ...result, withCoach: false }])
     assert.throws(() => readLessons(reply, claim, prior));
+  function resultWith(row) { return { ...result, options: [row] }; }
   for (const invalid of [[], {}, [...claim, 1], claim.slice(1), lessonClaim({ ...long, minutes: 45 }),
     lessonClaim({ ...long, end: long.end.replace("000000", "000001") }),
     ...[1, "01", "-1", "9223372036854775808", "1.0"].map(minorUnits => lessonClaim({ ...long, minorUnits }))])
     assert.equal(validLessonClaim(invalid), false);
+});
+
+test("a checked quote has exact coverage, one rounding and a server deduction", () => {
+  const rates = [part(25, 1200), part(20, 1800)];
+  const normal = verified(early, rates);
+  const reduced = verified(early, [part(45, 1600)], "1200", "100");
+  const zero = { ...early, minorUnits: "0" };
+  const free = verified(zero, rates, "1100", "1100");
+  for (const data of [normal, reduced, free]) {
+    assert.deepEqual(readLessons(data, lessonClaim(data.options[0])), data);
+    assert.throws(() => readLessons(data));
+  }
+  const fractional = { ...early, minorUnits: "1", minutes: 30, end: early.end.replace("09:50", "09:35") };
+  const half = verified(fractional, [
+    { hourlyRate: "1", durationTicks: "9000000001" }, { hourlyRate: "1", durationTicks: "8999999999" },
+  ]);
+  assert.deepEqual(readLessons(half, lessonClaim(fractional)), half);
+  const rate = rates[0];
+  for (const parts of [[], null, Array(257).fill(part(1, 0)), [rate], [...rates, part(0, 0)],
+    [part(25, 1201), part(20, 1801)], [part(25, 1200), part(21, 1800)],
+    ...[{ durationTicks: "0" }, { durationTicks: "15000000001" }, { durationTicks: 15000000000 },
+      { hourlyRate: "01200" }, { hourlyRate: "9223372036854775808" }, { private: 2 }]
+      .map(change => [{ ...rate, ...change }, rates[1]])])
+    assert.throws(() => readLessons(verified(early, parts), lessonClaim(early)));
+  for (const change of [{ basePrice: "1101" }, { discount: "-1" }, { discount: 0 }, { discount: "1" },
+    { basePrice: "0", discount: "0" }, { plan: "private" }])
+    assert.throws(() => readLessons({ ...normal, calculation: { ...normal.calculation, ...change } }, lessonClaim(early)));
 });
 
 test("lesson times validate both Berlin offsets across the repeated hour", () => {
