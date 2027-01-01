@@ -25,16 +25,22 @@ function elapsed(value: string) {
 }
 
 function Calculation({ value }: { value: LessonCalculation }) {
+  const rates = [];
+  let start = 0n;
+  for (const part of value.parts) {
+    rates.push(<div key={String(start)} className={s.rate}>
+      <dt>{elapsed(part.durationTicks)}</dt>
+      <dd>{units(part.hourlyRate)}/ч</dd>
+    </div>);
+    start += BigInt(part.durationTicks);
+  }
   return <section className={s.calculation} aria-labelledby="price-detail">
     <h3 id="price-detail">Расчёт цены</h3>
     <dl>
-      {value.parts.map((part, index) => <div key={index}>
-        <dt>{elapsed(part.durationTicks)}</dt>
-        <dd>{units(part.hourlyRate)}/ч</dd>
-      </div>)}
+      {rates}
       {value.discount !== "0" && <>
-        <div className={s.subtotal}><dt>По тарифу</dt><dd>{units(value.basePrice)}</dd></div>
-        <div><dt>Скидка</dt><dd>−{units(value.discount)}</dd></div>
+        <div className={c.line + " " + s.subtotal}><dt>По тарифу</dt><dd>{units(value.basePrice)}</dd></div>
+        <div className={c.line}><dt>Скидка</dt><dd>−{units(value.discount)}</dd></div>
       </>}
     </dl>
   </section>;
