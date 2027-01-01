@@ -53,6 +53,7 @@ export async function inspectStates(page, capture) {
   assert.equal(page.url(), new URL("/club", page.url()).href);
   const calendar = page.locator("main#club [data-club-calendar]");
   assert.equal(await calendar.count(), 1);
+  const hour = calendar.locator('input[name=slot][value="14:00-1"]');
   const button = name => page.getByRole("button", { name, exact: true });
   const check = button("Проверить результат");
   const finish = button("Завершить сверку");
@@ -75,7 +76,7 @@ export async function inspectStates(page, capture) {
   async function submit() {
     await page.locator('input[name=date][value="' + days[1] + '"]').press("Space");
     await page.locator("select[name=coach]").selectOption("5");
-    await page.locator('input[name=slot][value="14:00-1"]').press("Space");
+    await hour.press("Space");
     await button("К проверке").press("Enter");
     await button("Забронировать корт").press("Enter");
   }
@@ -123,7 +124,8 @@ export async function inspectStates(page, capture) {
     assert.equal(operation.run, previous);
     const lookup = run => ({ actor: "admin", lookup: operation.command, run });
     assert.deepEqual(state.calls.slice(start), [{ actor: "admin", ...operation }, lookup(state.run)]);
-    assert.ok(await calendar.isDisabled());
+    assert.ok(await hour.isDisabled());
+    assert.ok(await button("К проверке").isDisabled());
     await page.keyboard.press("Tab");
     await focused(check);
     await page.keyboard.press("Tab");
@@ -142,7 +144,7 @@ export async function inspectStates(page, capture) {
     const pair = [lookup(previous), lookup(state.run)];
     assert.deepEqual(state.calls.slice(start + 2), late ? pair : [...pair, ...pair]);
     assert.equal(await saved(), null);
-    assert.ok(await calendar.isEnabled());
+    assert.ok(await hour.isEnabled());
   }
   assert.equal(state.calls.filter(body => body.command).length, 3);
 }

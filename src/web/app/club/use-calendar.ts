@@ -221,8 +221,15 @@ export function useCalendar(closeReview: () => void) {
   // React may commit the response after the next animation frame. Wait for the actual status node.
   useEffect(() => {
     if (busy) return;
-    if (feedback.current) feedback.current.focus();
-    else if (document.activeElement === document.body && restoreFocus.current) {
+    const node = feedback.current;
+    if (node) {
+      // WebKit can leave the outline above the viewport after the confirmation dialog closes.
+      node.focus({ preventScroll: true });
+      const { top, bottom, height } = node.getBoundingClientRect();
+      if (top < 12 || bottom > window.innerHeight - 12) {
+        node.scrollIntoView({ block: height + 24 > window.innerHeight ? "start" : "center", behavior: "instant" });
+      }
+    } else if (document.activeElement === document.body && restoreFocus.current) {
       if (restoreFocus.current.isConnected) restoreFocus.current.focus();
       // The retry button disappears on success. Resume on the selected shift or date.
       else if (actor === "coach") {
