@@ -329,7 +329,7 @@ internal static class EffectiveAvailabilityD5Proof
             Require(await AuditedSnapshotAsync(observe,ct)==baseline,"Неверное число подтверждений/квитанций.");
             stage = "D5 West priced booking after the legacy same-key pair";
             var westHistory = new ServiceDraftHistoryProof(history, existing.Booking, other.Result.Receipt!.Value.Booking);
-            var westPrice = await services.ConfirmWestAsync(a, b, confirm, westHistory, ct);
+            var westPrice = await services.ConfirmWestAsync(a, b, confirm, westHistory, history, ct);
             var west = westPrice.Receipt;
             baseline = new Counts(4,4,7,7,4);
             Require(west.Booking != existing.Booking && west.Booking != other.Result.Receipt!.Value.Booking &&

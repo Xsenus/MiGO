@@ -49,6 +49,14 @@ internal static class ServiceChoiceDocument
 
     // Only a positive match returns data. The echo binds the reply to the entire pending selection.
     internal static async ValueTask<string?> CheckAsync(IServiceSelectionLookup reader,
+        VerifiedVenueCalendarContext context, string? document, CancellationToken ct) =>
+        await FindAsync(reader, context, document, ct) is { } result ? Write(result) : null;
+
+    internal static async ValueTask<Guid?> FindBookingAsync(IServiceSelectionLookup reader,
+        VerifiedVenueCalendarContext context, string? document, CancellationToken ct) =>
+        (await FindAsync(reader, context, document, ct))?.Booking;
+
+    private static async ValueTask<Confirmation?> FindAsync(IServiceSelectionLookup reader,
         VerifiedVenueCalendarContext context, string? document, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -70,6 +78,6 @@ internal static class ServiceChoiceDocument
             receipt.Venue != data.Venue || price.QuoteId != data.Quote || price.MinorUnits != amount ||
             price.Currency != data.Currency || !submitted.Displayed.MatchesDisplay(price.Start, price.End))
             return null;
-        return Write(new Confirmation(receipt.Booking, data));
+        return new Confirmation(receipt.Booking, data);
     }
 }

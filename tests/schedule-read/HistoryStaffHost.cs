@@ -13,7 +13,8 @@ namespace MiGO.Schedule.ReadProbe;
 internal static class HistoryStaffHost
 {
     internal static void Map(WebApplication app, string key, HistoryStaffSessions sessions,
-        ServiceHistoryDirectory? directory, CancellationToken ct, ServiceLessonRead? lessons = null)
+        ServiceHistoryDirectory? directory, CancellationToken ct, ServiceLessonRead? lessons = null,
+        ServiceLessonOrder? order = null)
     {
         if ((directory is null) == (lessons is null)) throw new ArgumentException("Expected one private D5 reader.");
         var group = app.MapGroup("/local/club/staff");
@@ -78,8 +79,28 @@ internal static class HistoryStaffHost
                 await sessions.RequireOpenAsync(ticket, token);
                 if (page is null)
                     return Results.StatusCode(body.RootElement.GetArrayLength() == 0 ? 503 : 409);
+                order?.Reviewed(ticket, page);
                 return Results.Json(page);
             });
+            if (order is not null)
+            {
+                group.MapPost("/lessons/confirm", async (HttpContext http) => await RunAsync(http, true));
+                group.MapPost("/lessons/lookup", async (HttpContext http) => await RunAsync(http, false));
+
+                async Task<IResult> RunAsync(HttpContext http, bool confirm)
+                {
+                    if (http.Request.Headers.ContainsKey("X-MiGO-Site")) return Results.BadRequest();
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, http.RequestAborted);
+                    var token = timeout.Token;
+                    var ticket = await sessions.CurrentAsync(ClubStaff.Token(http, ClubStaff.Header),
+                        ClubStaff.Token(http, ClubStaff.Page), token);
+                    using var body = await JsonDocument.ParseAsync(http.Request.Body, new JsonDocumentOptions { MaxDepth = 1 }, token);
+                    var result = await order.RunAsync(ticket, body.RootElement, confirm, token);
+                    await sessions.RequireOpenAsync(ticket, token);
+                    return result.Receipt is { } receipt ? Results.Json(receipt)
+                        : Results.StatusCode(result.Changed ? 409 : 202);
+                }
+            }
             return;
         }
 

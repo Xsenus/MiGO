@@ -101,7 +101,7 @@ internal static class ServiceHistoryWebProof
         }
     }
 
-    internal static async Task RunWebAsync(string input, CancellationToken ct, bool lessons = false)
+    internal static async Task RunWebAsync(string input, CancellationToken ct, bool lessons = false, bool order = false)
     {
         var start = new ProcessStartInfo("node")
         {
@@ -109,7 +109,8 @@ internal static class ServiceHistoryWebProof
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
             RedirectStandardError = true, CreateNoWindow = true
         };
-        start.ArgumentList.Add(lessons ? "tests/lesson-stand.mjs" : "tests/receipt-stand.mjs");
+        start.ArgumentList.Add(order ? "tests/lesson-order-stand.mjs" :
+            lessons ? "tests/lesson-stand.mjs" : "tests/receipt-stand.mjs");
         start.Environment.Clear();
         start.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
         start.Environment["NODE_ENV"] = "production";
@@ -118,14 +119,16 @@ internal static class ServiceHistoryWebProof
         try
         {
             // Suppress framework diagnostics, never surface either child stream.
-            var output = HasOneResultAsync(child.StandardOutput, lessons ? "D5_WEB_LESSONS_OK" : "D5_WEB_READ_OK", ct);
+            var output = HasOneResultAsync(child.StandardOutput, order ? "D5_WEB_ORDER_OK" :
+                lessons ? "D5_WEB_LESSONS_OK" : "D5_WEB_READ_OK", ct);
             var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
             await child.StandardInput.WriteAsync(input.AsMemory(), ct);
             child.StandardInput.Close();
             await child.WaitForExitAsync(ct);
             await errors;
             if (!await output || child.ExitCode != 0)
-                throw new ProofFailure(lessons ? "D5 web lesson check failed." : "D5 web history did not pass.");
+                throw new ProofFailure(order ? "D5 web confirmation did not pass." :
+                    lessons ? "D5 web lesson check failed." : "D5 web history did not pass.");
         }
         finally
         {

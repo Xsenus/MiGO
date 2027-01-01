@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Text.Json;
+using MiGO.Api.Modules.LocalClub;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.Pricing;
@@ -152,49 +154,72 @@ internal sealed class ServiceBookingProof
     // confirmation in B has its own displayed quote and stored document.
     internal async Task<PricedReceipt> ConfirmWestAsync(VerifiedVenueCalendarContext a,
         VerifiedVenueCalendarContext b, IServiceSelectionLookup lookup, ServiceDraftHistoryProof history,
-        CancellationToken ct)
+        PostgresServiceBookingHistory access, CancellationToken ct)
     {
         const string key = "fixture-d5-west";
         var afternoonRates = currentOffers.CreateSource(a, b, archiveCapacity: 2);
         var lessons = laggingOffers.WestLesson(booking, afternoonRates, b);
-        var viewId = Guid.NewGuid();
-        var page = await lessons.ReadAsync(b, afternoon.Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()), ct, viewId);
-        if (page is not { Zone: "UTC", WithCoach: true, Currency: "XXX", Calculation: null,
-            Options: [{ Minutes: 30, MinorUnits: "1150" } shorter,
-                { Minutes: 45, MinorUnits: "1800", Start: "2044-01-15T14:05:00.000000+00:00",
-                  End: "2044-01-15T14:50:00.000000+00:00" } view] } ||
-            shorter.Start != view.Start || shorter.Quote == view.Quote || view.Quote == Offers.DisplayedClaim.QuoteId)
-            throw new ProofFailure("Unexpected afternoon selection for West.");
-        var displayed = JsonSerializer.SerializeToElement(new object[] {
-            view.Quote, view.Start, view.End, view.Minutes, view.MinorUnits
-        });
-        if (await lessons.ReadAsync(b, afternoon.Venue, displayed, ct, viewId) is not
-            { Calculation: { BasePrice: "1950", Discount: "150", Parts: [{ HourlyRate: "2600", DurationTicks: "27000000000" }] } })
-            throw new ProofFailure("West did not verify the full discounted choice.");
-        var pending = await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct, viewId)
-            ?? throw new ProofFailure("West did not prepare the displayed lesson.");
-        var document = pending.LookupDocument;
+        var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
+        var digest = StaffCodeVerifier.Digest(code);
+        var staff = new HistoryStaffSessions.Assignment(b, afternoon.Venue, "Администратор запада");
+        var sessions = new HistoryStaffSessions(TimeProvider.System, id => id == digest ? staff : null,
+            access.CheckStaffAsync);
         var request = afternoon with { Start = afternoon.Start.ToUniversalTime() };
-        var claim = new QuoteClaim(view.Quote, new(request.Start, request.Start.AddMinutes(45)), "XXX", 1800);
-        var submitted = new SubmittedServiceChoice(request, key, claim);
-        if (document != ServiceChoiceDocument.Encode(submitted) ||
-            await ServiceChoiceDocument.CheckAsync(lookup, b, document, ct) is not null ||
-            await pending.SubmitAsync(a, booking, ct, viewId) is not null ||
-            await pending.SubmitAsync(b, booking, ct, Guid.NewGuid()) is not null ||
-            await pending.SubmitAsync(b, booking, ct) is not null)
-            throw new ProofFailure("West lookup existed before dispatch or another club could submit.");
-        var attempts = await Task.WhenAll(pending.SubmitAsync(b, booking, ct, viewId).AsTask(),
-            pending.SubmitAsync(b, booking, ct, viewId).AsTask());
-        if (attempts is not [{ Phase: ConfirmBookingPhase.Committed, Result.Status: ConfirmBookingStatus.Confirmed,
-                Result.Receipt: { } receipt }, null] || await pending.SubmitAsync(b, booking, ct, viewId) is not null ||
-            await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct, viewId) is not null)
-            throw new ProofFailure("Expected one West confirmation and no further dispatch.");
-        await CheckWestLookupAsync(lookup, b, a, document, receipt.Booking, ct);
+        int dispatches = 0;
+        (SubmittedServiceChoice Choice, ConfirmBookingReceipt Receipt)? committed = null;
+        async Task DispatchAsync(ServiceLessonConfirmation pending, HistoryStaffSessions.Ticket ticket,
+            ServiceLessonRead.Option view, CancellationToken token)
+        {
+            if (Interlocked.Increment(ref dispatches) != 1 || view.Quote == Offers.DisplayedClaim.QuoteId ||
+                view is not { Minutes: 45, MinorUnits: "1800", Start: "2044-01-15T14:05:00.000000+00:00",
+                    End: "2044-01-15T14:50:00.000000+00:00" })
+                throw new ProofFailure("Unexpected afternoon selection for West.");
+            var document = pending.LookupDocument;
+            var expected = new SubmittedServiceChoice(request, key,
+                new(view.Quote, new(request.Start, request.Start.AddMinutes(45)), "XXX", 1800));
+            if (document != ServiceChoiceDocument.Encode(expected) ||
+                await ServiceChoiceDocument.CheckAsync(lookup, b, document, token) is not null ||
+                await pending.SubmitAsync(a, booking, token, ticket.View) is not null ||
+                await pending.SubmitAsync(b, booking, token, Guid.NewGuid()) is not null ||
+                await pending.SubmitAsync(b, booking, token) is not null)
+                throw new ProofFailure("West lookup existed before dispatch or another login could submit.");
+            await sessions.RequireOpenAsync(ticket, token);
+            var attempts = await Task.WhenAll(pending.SubmitAsync(b, booking, token, ticket.View).AsTask(),
+                pending.SubmitAsync(b, booking, token, ticket.View).AsTask());
+            var displayed = JsonSerializer.SerializeToElement(new object[] {
+                view.Quote, view.Start, view.End, view.Minutes, view.MinorUnits
+            });
+            if (attempts is not [{ Phase: ConfirmBookingPhase.Committed, Result.Status: ConfirmBookingStatus.Confirmed,
+                    Result.Receipt: { } saved }, null] || await pending.SubmitAsync(b, booking, token, ticket.View) is not null ||
+                await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, token, ticket.View) is not null)
+                throw new ProofFailure("Expected one West confirmation and no further dispatch.");
+            await CheckWestLookupAsync(lookup, b, a, document, saved.Booking, token);
+            committed = (expected, saved);
+        }
+
+        var order = new ServiceLessonOrder(lessons, sessions, b, afternoon.Venue, key, lookup, DispatchAsync);
+        var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        await using var app = StandReceiptHost.CreateReceiptProofHost();
+        HistoryStaffHost.Map(app, secret, sessions, null, ct, lessons, order);
+        await app.StartAsync(ct);
+        try
+        {
+            var api = StandReceiptHost.ReceiptProofAddress(app).Port;
+            await ServiceHistoryWebProof.RunWebAsync(JsonSerializer.Serialize(new { api, key = secret, code }), ct, order: true);
+        }
+        finally
+        {
+            await app.StopAsync(CancellationToken.None);
+        }
+        if (dispatches != 1 || committed is not { } result)
+            throw new ProofFailure("The staff order did not commit exactly once.");
+        var (submitted, receipt) = result;
+        var claim = submitted.Displayed;
         var recovered = await recovery.LookupPricedAsync(b, request, key, claim, ct);
         if (recovered is not { Status: ConfirmationLookupStatus.Confirmed, Price: { MinorUnits: 1800,
                 BaseMinorUnits: 1950, DiscountMinorUnits: 150,
                 Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2600 }] } } || recovered.Receipt != receipt ||
-            recovered.Price.QuoteId != view.Quote || recovered.Price.ExpiresAt != request.Start.AddMinutes(-115) ||
+            recovered.Price.QuoteId != claim.QuoteId || recovered.Price.ExpiresAt != request.Start.AddMinutes(-115) ||
             await recovery.LookupPricedAsync(a, request, key, claim, ct) is not { Receipt: null, Price: null })
             throw new ProofFailure("West price did not survive its original lookup or crossed clubs.");
         await Offers.CheckWestDraftAsync(b, lookup, submitted, afternoonRates, history, receipt.Booking, ct);
