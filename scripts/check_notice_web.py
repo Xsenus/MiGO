@@ -177,6 +177,7 @@ def check_history_pages(folder, clean, codes):
 def check_original_cost(folder, clean, codes, day):
     """After the archive checks, move an unpaid lesson through a peer's staff profile."""
     saved = {}
+    tab = {}
     original = dict(currency="RUB", court=187654, coach=43210, total=230864)
 
     def transfer(api_port, key):
@@ -192,6 +193,8 @@ def check_original_cost(folder, clean, codes, day):
                         price=offer["coachedPrice"], expectedCourtPrice=offer["price"])
 
         book = command("book", customer="player", **lesson("14:00", 1))
+        partition = post("/staff", dict(action="current"), author)["calendarPartition"]
+        tab.update(partition=partition, pending=dict(command=book, run=api.run))
         reply = post("", dict(actor="admin", run=api.run, command=book), author)
         require(reply["receiptPrice"] == original, "Missing original lesson breakdown")
         saved.update(reply["result"])
@@ -212,10 +215,14 @@ def check_original_cost(folder, clean, codes, day):
         query = dict(run=api.run, number=saved["number"])
         require(post("/staff/receipt", query, peer) == dict(run=api.run, receipt=None),
                 "Move author gained access to the first receipt")
+        require(api.run != tab["pending"]["run"], "Receipt proof requires a new process")
+        lookup = dict(actor="admin", run=api.run, lookup=tab["pending"]["command"])
+        require(post("", lookup, peer)["result"] is None, "A peer recovered the author's request")
         web = port()
         with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
             subprocess.run(["node", "tests/club-web/stand/original-cost.mjs"], cwd=ROOT, env=clean,
-                           input=json.dumps(dict(web=web, admin=codes[2], day=day, number=saved["number"])),
+                           input=json.dumps(dict(web=web, admin=codes[2], day=day, number=saved["number"],
+                                                 current=api.run, **tab)),
                            text=True, encoding="utf-8", check=True)
 
     run(folder, clean, transfer)

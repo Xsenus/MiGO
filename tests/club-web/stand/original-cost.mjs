@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { exercise, focused, press } from "./club.mjs";
 
-await exercise(async ({ origin, admin, signIn, day, number, step }) => {
+await exercise(async ({ origin, admin, signIn, day, number, step, current, pending, partition }) => {
   const page = await signIn(admin, 320, "Расписание", "/club", "main#club [data-receipt-finder]");
   const panel = page.locator("[data-receipt-finder]");
   const summary = panel.locator("summary");
@@ -52,4 +52,24 @@ await exercise(async ({ origin, admin, signIn, day, number, step }) => {
   assert.match(normalize(await card.innerText()), /16:00–17:00.*2 100 ₽/);
   assert.equal(calls.length, 2);
   console.log("D2 original cost browser: number and time agree, moved card opened, two reads and no commands.");
+
+  step("restore the original tab request after the process restart");
+  // Only the tab is reconstructed. The request, partition and both run IDs come from the real D2 API.
+  const slot = "migo.local-club.v2." + partition + ".admin.pending";
+  await page.evaluate(([key, data]) => sessionStorage.setItem(key, JSON.stringify(data)), [slot, pending]);
+  await page.reload();
+  const status = page.locator("main#club > div[role=status]").filter({ hasText: "После перезапуска найдена квитанция" });
+  await focused(status);
+  const summaryText = normalize(await status.innerText());
+  assert.ok(summaryText.includes("Запрос уже обработан · № " + number));
+  assert.match(summaryText, /Стоимость по исходной квитанции.*1 876,54 ₽.*432,1 ₽.*2 308,64 ₽/);
+  assert.match(summaryText, /После этого запись изменили.*16:00–17:00 · Корт 3/);
+  assert.equal(await page.evaluate(key => sessionStorage.getItem(key), slot), null);
+  assert.notEqual(current, pending.run);
+  assert.deepEqual(calls.slice(2), [pending.run, current].map(run => ({ actor: "admin", run, lookup: pending.command })));
+  await status.getByRole("link", { name: /К записи/ }).press("Enter");
+  await focused(card);
+  assert.match(normalize(await card.innerText()), /16:00–17:00.*2 100 ₽/);
+  assert.equal(calls.length, 4);
+  console.log("D2 calendar restart: restored tab, original receipt and current card, two exact lookups, no writes.");
 });
