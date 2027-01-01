@@ -229,6 +229,26 @@ def check_original_cost(folder, clean, codes, day):
           "peer denied, 13 tables unchanged including both inbox and outbox.", flush=True)
 
 
+def check_moved_hours(calendar, day, moved_prices):
+    for court, hour, amounts in [(2, "18:00", (180000, 260000)), (2, "19:00", (215000, 277500)),
+                                 (3, "18:00", moved_prices), (3, "19:00", moved_prices),
+                                 (3, "20:00", (180000, 260000))]:
+        offer = slot(calendar, day, hour, court)
+        require((offer["price"], offer["coachedPrice"]) == amounts, "Unexpected calendar after replacement")
+    require(sorted(row["price"] for row in calendar["bookings"]) == [210000, 220050],
+            "Replacement changed prior bookings")
+
+
+def verify_tariff_restart(folder, clean, change, reopen):
+    protected = ("outbox", "inbox")
+    before = evidence(folder, clean, protected)
+    run(folder, clean, change)
+    saved = evidence(folder, clean, protected)
+    require({k for k in saved if saved[k] != before[k]} == {"tariff_log"}, "Unexpected replacement side effects")
+    run(folder, clean, reopen)
+    require(saved == evidence(folder, clean, protected), "Restart or history read changed protected data")
+
+
 def check_tariff_replacement(folder, clean, codes, day):
     """Replace only the first grouped interval. Compare all other records after restart."""
     snapshot = {}
@@ -261,24 +281,49 @@ def check_tariff_replacement(folder, clean, codes, day):
         earlier = post("/tariffs", dict(actor="admin", action="history", run=plan["run"],
                                         revision=24, historyThrough=11), admin)
         require(earlier["history"][0]["added"] == [old, other], "Original grouped terms rewritten")
-        calendar = api.read("player")
-        for court, hour, amounts in [(2, "18:00", (180000, 260000)), (2, "19:00", (215000, 277500)),
-                                     (3, "18:00", (198075, 249075)), (3, "19:00", (198075, 249075)),
-                                     (3, "20:00", (180000, 260000))]:
-            offer = slot(calendar, day, hour, court)
-            require((offer["price"], offer["coachedPrice"]) == amounts, "Unexpected calendar after replacement")
-        require(sorted(row["price"] for row in calendar["bookings"]) == [210000, 220050],
-                "Replacement changed prior bookings")
+        check_moved_hours(api.read("player"), day, (198075, 249075))
 
-    protected = ("outbox", "inbox")
-    before = evidence(folder, clean, protected)
-    run(folder, clean, replace)
-    saved = evidence(folder, clean, protected)
-    require({k for k in saved if saved[k] != before[k]} == {"tariff_log"}, "Unexpected replacement side effects")
-    run(folder, clean, reopen)
-    require(saved == evidence(folder, clean, protected), "Restart or history read changed protected data")
+    verify_tariff_restart(folder, clean, replace, reopen)
     print("D2 tariff replacement after restart: both courts, original group, two bookings, "
           "only tariff_log changed in 13 tables.", flush=True)
+
+
+def check_historical_prices(folder, clean, codes, day):
+    """Keep the replacement schedule, using only the two prices from the original group."""
+    snapshot = {}
+
+    def select(api_port, key):
+        post, login = staff_client(Club(api_port, key), codes)
+        snapshot.update(post("/tariffs", dict(actor="owner", action="read"), login(1)))
+        require(snapshot["revision"] == 24, "Missing replacement before price selection")
+        web = port()
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
+            subprocess.run(["node", "tests/club-web/stand/tariff-previous.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(dict(web=web, owner=codes[0], admin=codes[2], day=day)),
+                           text=True, encoding="utf-8", check=True)
+
+    def reopen(api_port, key):
+        api = Club(api_port, key)
+        post, login = staff_client(api, codes)
+        admin = login(3)
+        plan = post("/tariffs", dict(actor="admin", action="read"), admin)
+        moved = snapshot["rules"][-1]
+        updated = dict(moved["band"], price=175025, coach=0)
+        row = plan["history"][0]
+        require(plan["revision"] == row["revision"] == 25 and not plan["canEdit"]
+                and plan["rules"] == snapshot["rules"][:-1] + [dict(moved, band=updated)]
+                and row["id"] == moved["id"] and row["author"] == STAFF[0][2]
+                and row["action"] == "reprice" and row["previous"] == moved["band"] and row["band"] == updated
+                and plan["history"][1:] == snapshot["history"][:-1], "Unexpected price change or history")
+        old = post("/tariffs", dict(actor="admin", action="history", run=plan["run"],
+                                    revision=25, historyThrough=11), admin)
+        original = dict(moved, band=snapshot["history"][0]["previous"])
+        require(old["history"][0]["added"] == [original, snapshot["rules"][-2]], "Source group changed")
+        check_moved_hours(api.read("player"), day, (175025, 175025))
+
+    verify_tariff_restart(folder, clean, select, reopen)
+    print("D2 historical prices after restart: current schedule, original group, zero surcharge, "
+          "two bookings intact, only tariff_log changed in 13 tables.", flush=True)
 
 
 def check():
@@ -375,6 +420,7 @@ def check():
         check_history_pages(folder, clean, codes)
         check_original_cost(folder, clean, codes, days[2])
         check_tariff_replacement(folder, clean, codes, days[2])
+        check_historical_prices(folder, clean, codes, days[2])
 
 
 if __name__ == "__main__":
