@@ -7,7 +7,7 @@ using Xunit;
 
 namespace MiGO.Api.Tests;
 
-public sealed class VenueTariffEditorTests
+public sealed partial class VenueTariffEditorTests
 {
     private static readonly Guid A = Guid.NewGuid(), B = Guid.NewGuid(), Venue = Guid.NewGuid(), Plan = Guid.NewGuid();
     private static readonly TariffScope Target = new(A, Venue, Plan);

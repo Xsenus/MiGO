@@ -1,5 +1,6 @@
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Operations;
+using MiGO.Api.Modules.Schedule;
 
 namespace MiGO.Api.Modules.Pricing;
 
@@ -97,7 +98,10 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
     // A comparison never reserves publication. For a page of free starts, the first
     // candidate must also be in the future according to the same trusted clock.
     internal IReadOnlyList<TariffPublication>? InspectDraft(TariffOperator staff, Draft draft,
-        DateTimeOffset? firstStart = null)
+        DateTimeOffset? firstStart = null) => InspectPending(staff, draft, firstStart, requireOriginalHead: true);
+
+    private IReadOnlyList<TariffPublication>? InspectPending(TariffOperator staff, Draft draft,
+        DateTimeOffset? firstStart, bool requireOriginalHead, Draft? preview = null)
     {
         lock (gate)
         {
@@ -107,8 +111,40 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
             return sessions.TryUseCurrent(staff.Session, now =>
                 ReferenceEquals(current, policy) && (firstStart is null || now < firstStart) &&
                 draft.PendingAt(policy, now) &&
-                (history = source.TryReadLocalHistory(scope, draft.Before)) is not null) ? history : null;
+                (preview is null || preview.Matches(policy, staff) && preview.PendingAt(policy, now)) &&
+                (history = source.TryReadLocalHistory(scope, requireOriginalHead ? draft.Before : null)) is not null)
+                ? history : null;
         }
+    }
+
+    // Review is read-only. The author must explicitly publish the new preview.
+    // InspectDraft and Publish continue to require the exact head of their own draft.
+    internal TariffDraftReview? ReviewChanges(TariffOperator staff, Draft draft, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var entries = InspectPending(staff, draft, null, requireOriginalHead: false);
+        if (entries is null || TariffDraftReview.Check(draft, entries, ct) is not { } conflicts ||
+            entries[^1].Active is not { } active)
+            return null;
+
+        var head = entries[^1];
+        Draft? preview = null;
+        if (conflicts.Count == 0)
+        {
+            var requests = new RateChange[draft.Replacements.Count];
+            for (var i = 0; i < requests.Length; i++)
+                requests[i] = new(scope, head.Revision, active.Id, active.Currency,
+                    new(draft.LocalWindows[i], draft.Replacements[i].MinorUnitsPerHour));
+            preview = PreviewRates(staff, requests);
+            if (preview is null || !ReferenceEquals(preview.Before, head)) return null;
+        }
+
+        // The costly interval checks run outside the session and publisher locks.
+        // A second publication, expired window or changed grant invalidates even a conflict report.
+        if (!ReferenceEquals(entries, InspectPending(staff, draft, null, requireOriginalHead: false, preview)))
+            return null;
+        ct.ThrowIfCancellationRequested();
+        return new(draft.Before.Revision, head.Revision, conflicts, preview);
     }
 
     // Reading a confirmed price does not require an editable future window. A paused
@@ -137,6 +173,7 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         internal string ZoneId => access.Zone.Id;
         internal bool MatchesLocalTime(DateTimeOffset time) => access.Zone.GetUtcOffset(time) == time.Offset;
         internal IReadOnlyList<HourlyRate> Replacements => edit.Replacements;
+        internal IReadOnlyList<ScheduleWindow> LocalWindows => edit.LocalWindows;
 
         internal bool Matches(VenueTariffAccess policy, TariffOperator staff) =>
             ReferenceEquals(access, policy) && staff == author;
