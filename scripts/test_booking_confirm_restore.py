@@ -1066,7 +1066,7 @@ class AvailabilityRecoveryTest(TestCase):
             '"coach":{"id":"30000000-0000-0000-0000-000000000003","before":120,"after":180},'
             '"start":644720763000000000,"end":644720790000000000,"zone":"UTC",'
             '"startOffsetSeconds":0,"endOffsetSeconds":0,"issued":644720691000000000,'
-            '"checked":644720691000000000,"expires":644720727000000000,"currency":"XXX","base":1950,'
+            '"checked":644720691000000000,"expires":644720694000000000,"currency":"XXX","base":1950,'
             '"discount":150,"total":1800,"rates":[{"from":644720763000000000,"to":644720790000000000,"perHour":2600}]}',
             index=1)
         for table in (d4.confirm_effects.AUDIT, d4.confirm_effects.OUTBOX):
@@ -1092,6 +1092,7 @@ class AvailabilityRecoveryTest(TestCase):
         payload = self.data[d5.PRICE][1]["payload"]
         for before, after in (("2600", "1200"), ("UTC", "Europe/Berlin"), ('Seconds":0', 'Seconds":3600'),
                               ("644720763000000000", "644720763000000010"), ("1800", "1100"),
+                              ("644720694000000000", "644720727000000000"),
                               ("41000000-0000-0000-0000-000000000007", "41000000-0000-0000-0000-000000000006")):
             altered = payload.replace(before, after)
             self.assertNotEqual(altered, payload)

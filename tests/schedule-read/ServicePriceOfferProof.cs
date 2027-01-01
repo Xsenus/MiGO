@@ -489,6 +489,14 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             ?? throw new ProofFailure("Mixed initial tariff scopes.");
     }
 
+    internal ServiceLessonRead WestLesson(ServiceBooking booking, TariffSource source, VerifiedVenueCalendarContext b)
+    {
+        var clock = new Clock(choice.Start.AddHours(-2));
+        var shared = booking.OpenOfferBook(clock, source) ?? throw new ProofFailure("No West lesson book.");
+        var plan = new ServiceLessonRead.Plan("Запад", "UTC", 1, new(choice, 1, 1, [30]), Terms(b, false));
+        return new(shared, clock, actor => actor == b ? plan : null);
+    }
+
     internal async Task<Selection> SelectAsync(ServiceOfferBook shared, VerifiedVenueCalendarContext context,
         bool split, CancellationToken ct)
     {

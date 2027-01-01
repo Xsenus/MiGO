@@ -450,7 +450,9 @@ def verify_price_fixture(payload, receipt, *, west):
         "coach": {"id": "30000000-0000-0000-0000-000000000003", "before": 120, "after": 180},
         "start": start, "end": end, "zone": "UTC" if west else "Europe/Berlin",
         "startOffsetSeconds": offset, "endOffsetSeconds": offset,
-        "issued": start - 120 * minute, "checked": start - 120 * minute, "expires": start - 60 * minute,
+        "issued": start - 120 * minute, "checked": start - 120 * minute,
+        # West uses the staff lesson page's five-minute quote. Berlin keeps its one-hour offer.
+        "expires": start - (115 if west else 60) * minute,
         "currency": "XXX", "base": 1950 if west else total, "discount": 150 if west else None, "total": total,
         "rates": [{"from": start, "to": end, "perHour": 2600}] if west else [
             {"from": start, "to": edge, "perHour": 1200}, {"from": edge, "to": end, "perHour": 1800}],

@@ -138,6 +138,8 @@ internal static class BookingAvailabilityReadProof
                 Currency: "XXX", Publication: 1, Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2600 }] } ||
             other.QuoteId == price.QuoteId || other.PlanId != Id(4,26) || other.TariffVersionId != Id(4,25) ||
             !other.Start.EqualsExact(west.Start) || !other.End.EqualsExact(west.End) ||
+            other.IssuedAt != west.Start.AddHours(-2) || other.CheckedAt != other.IssuedAt ||
+            other.ExpiresAt != other.IssuedAt.AddMinutes(5) ||
             other.Slices[0].Window != new ScheduleWindow(west.Start, west.End) ||
             await prices.ReadStoredPriceAsync(A, west, ct) is not null)
             throw new ProofFailure("D5 restored West price mismatch.");
@@ -197,6 +199,9 @@ internal static class BookingAvailabilityReadProof
         // expected fingerprint is available to this process. Compare in the controller after exit.
         var document = ServiceChoiceDocument.Encode(submitted) ??
             throw new ProofFailure("The restored selection did not encode.");
+        var westDocument = ServiceChoiceDocument.Encode(new(submitted.Selection with { Start = west.Start },
+            west.Key, westClaim)) ?? throw new ProofFailure("The restored West lesson did not encode.");
+        await ServiceBookingProof.CheckWestLookupAsync(service, B, A, westDocument, westReceipt.Booking, ct);
         var reply = await ServiceChoiceDocument.CheckAsync(service, A, document, ct);
         if (reply != "{\"booking\":\"" + receipt.Booking + "\",\"choice\":" + document + "}" ||
             await ServiceChoiceDocument.CheckAsync(service, B, document, ct) is not null ||

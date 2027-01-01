@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.Pricing;
@@ -155,27 +156,58 @@ internal sealed class ServiceBookingProof
     {
         const string key = "fixture-d5-west";
         var afternoonRates = currentOffers.CreateSource(a, b, archiveCapacity: 2);
-        var book = currentOffers.Open(booking, afternoonRates);
-        var selected = await laggingOffers.SelectAsync(book, b, false, ct);
-        var view = selected.View;
-        if (view is not { Zone: "UTC", MinorUnits: 1800 } || view.QuoteId == Offers.DisplayedClaim.QuoteId ||
-            !view.Start.EqualsExact(new DateTimeOffset(2044, 1, 15, 14, 5, 0, TimeSpan.Zero)))
+        var lessons = laggingOffers.WestLesson(booking, afternoonRates, b);
+        var page = await lessons.ReadAsync(b, afternoon.Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()), ct);
+        if (page is not { Zone: "UTC", WithCoach: true, Currency: "XXX", Calculation: null,
+            Options: [{ Minutes: 30, MinorUnits: "1150" } shorter,
+                { Minutes: 45, MinorUnits: "1800", Start: "2044-01-15T14:05:00.000000+00:00",
+                  End: "2044-01-15T14:50:00.000000+00:00" } view] } ||
+            shorter.Start != view.Start || shorter.Quote == view.Quote || view.Quote == Offers.DisplayedClaim.QuoteId)
             throw new ProofFailure("Unexpected afternoon selection for West.");
-        var document = await selected.PrepareAsync(key, ct);
-        var confirmed = await booking.ConfirmSelectionAsync(b, selected.Request, key, book, document, ct);
-        if (confirmed is not { Phase: ConfirmBookingPhase.Committed, Result.Receipt: { } receipt })
-            throw new ProofFailure("West could not confirm its own priced afternoon.");
-        var claim = new QuoteClaim(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
-        var recovered = await recovery.LookupPricedAsync(b, selected.Request, key, claim, ct);
+        var displayed = JsonSerializer.SerializeToElement(new object[] {
+            view.Quote, view.Start, view.End, view.Minutes, view.MinorUnits
+        });
+        if (await lessons.ReadAsync(b, afternoon.Venue, displayed, ct) is not
+            { Calculation: { BasePrice: "1950", Discount: "150", Parts: [{ HourlyRate: "2600", DurationTicks: "27000000000" }] } })
+            throw new ProofFailure("West did not verify the full discounted choice.");
+        var pending = await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct)
+            ?? throw new ProofFailure("West did not prepare the displayed lesson.");
+        var document = pending.LookupDocument;
+        var request = afternoon with { Start = afternoon.Start.ToUniversalTime() };
+        var claim = new QuoteClaim(view.Quote, new(request.Start, request.Start.AddMinutes(45)), "XXX", 1800);
+        var submitted = new SubmittedServiceChoice(request, key, claim);
+        if (document != ServiceChoiceDocument.Encode(submitted) ||
+            await ServiceChoiceDocument.CheckAsync(lookup, b, document, ct) is not null ||
+            await pending.SubmitAsync(a, booking, ct) is not null)
+            throw new ProofFailure("West lookup existed before dispatch or another club could submit.");
+        var attempts = await Task.WhenAll(pending.SubmitAsync(b, booking, ct).AsTask(),
+            pending.SubmitAsync(b, booking, ct).AsTask());
+        if (attempts is not [{ Phase: ConfirmBookingPhase.Committed, Result.Status: ConfirmBookingStatus.Confirmed,
+                Result.Receipt: { } receipt }, null] || await pending.SubmitAsync(b, booking, ct) is not null ||
+            await ServiceLessonConfirmation.PrepareAsync(lessons, b, afternoon.Venue, displayed, key, ct) is not null)
+            throw new ProofFailure("Expected one West confirmation and no further dispatch.");
+        await CheckWestLookupAsync(lookup, b, a, document, receipt.Booking, ct);
+        var recovered = await recovery.LookupPricedAsync(b, request, key, claim, ct);
         if (recovered is not { Status: ConfirmationLookupStatus.Confirmed, Price: { MinorUnits: 1800,
                 BaseMinorUnits: 1950, DiscountMinorUnits: 150,
                 Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2600 }] } } || recovered.Receipt != receipt ||
-            recovered.Price.QuoteId != view.QuoteId ||
-            await recovery.LookupPricedAsync(a, selected.Request, key, claim, ct) is not { Receipt: null, Price: null })
+            recovered.Price.QuoteId != view.Quote || recovered.Price.ExpiresAt != request.Start.AddMinutes(-115) ||
+            await recovery.LookupPricedAsync(a, request, key, claim, ct) is not { Receipt: null, Price: null })
             throw new ProofFailure("West price did not survive its original lookup or crossed clubs.");
-        await Offers.CheckWestDraftAsync(b, lookup, new(selected.Request, key, claim), afternoonRates,
-            history, receipt.Booking, ct);
+        await Offers.CheckWestDraftAsync(b, lookup, submitted, afternoonRates, history, receipt.Booking, ct);
+        Console.WriteLine("D5 lesson confirmation: West 30/45, verified 1950 - 150, one dispatch, exact receipt recovered by read.");
         return new(receipt, claim, recovered.Price);
+    }
+
+    internal static async Task CheckWestLookupAsync(IServiceSelectionLookup lookup, VerifiedVenueCalendarContext b,
+        VerifiedVenueCalendarContext a, string document, Guid booking, CancellationToken ct)
+    {
+        var reply = await ServiceChoiceDocument.CheckAsync(lookup, b, document, ct);
+        var changed = document.Replace("\"minorUnits\":\"1800\"", "\"minorUnits\":\"1950\"", StringComparison.Ordinal);
+        if (reply != "{\"booking\":\"" + booking + "\",\"choice\":" + document + "}" || changed == document ||
+            await ServiceChoiceDocument.CheckAsync(lookup, b, changed, ct) is not null ||
+            await ServiceChoiceDocument.CheckAsync(lookup, a, document, ct) is not null)
+            throw new ProofFailure("West lookup lost the selection, accepted the gross price or crossed clubs.");
     }
 
     internal ServiceReload Reload() => calendar.TryReload(replacement);
