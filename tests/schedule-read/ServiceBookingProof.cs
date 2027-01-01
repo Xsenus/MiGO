@@ -391,7 +391,8 @@ internal sealed class ServiceBookingProof
     internal async Task CheckRevokedSlotAsync(VerifiedVenueCalendarContext revoked, CancellationToken ct)
     {
         if (await booking.ReadSlotAsync(revoked, CurrentAfternoon, ct) is not null ||
-            await booking.ReadStartsAsync(revoked, CurrentAfternoon, 3, 15, ct) is not null)
+            await booking.ReadStartsAsync(revoked, CurrentAfternoon, 3, 15, ct) is not null ||
+            await booking.ReadStartsAsync(revoked, new(CurrentAfternoon, 3, 15, [60]), ct) is not null)
             throw new ProofFailure("A revoked session saw a venue slot.");
         Console.WriteLine("D5 service slots: Berlin 09:05-09:50 +01:00, UTC 08:05-08:50, " +
             "input offset ignored, occupied, stale and revoked denied.");

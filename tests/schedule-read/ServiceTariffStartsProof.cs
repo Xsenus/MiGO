@@ -44,6 +44,19 @@ internal sealed partial class ServicePriceOfferProof
             if (draft is null)
                 throw new ProofFailure("Could not prepare the free start comparison.");
 
+            // In B the shorter game ends just as the proposed rate takes effect.
+            if (!owner)
+            {
+                var options = new ServiceStartSearch(choice with { Start = Local(90) }, 1, 1, [75, 30, 60]);
+                var mixed = await reader.ReadAsync(actor, options, terms, editor, staff, draft, ct);
+                if (mixed is null ||
+                    !mixed.Rows.Select(r => r.Current.Amount?.MinorUnits).SequenceEqual(new long?[] { 1200, 1800, 2400, 3000 }) ||
+                    !mixed.Rows.Select(r => r.Proposed.Amount?.MinorUnits).SequenceEqual(new long?[] { 1200, 1700, 2200, 2700 }) ||
+                    mixed.Rows.Where((r, i) => !r.Slot.Start.EqualsExact(Local(90)) ||
+                        !r.Slot.End.EqualsExact(Local(120 + i * 15))).Any())
+                    throw new ProofFailure("Duration preview lost a rate boundary or changed the displayed end.");
+            }
+
             ValueTask<ServiceTariffStarts?> Read(VerifiedVenueCalendarContext context) =>
                 reader.ReadAsync(context, choice, 5, 30, terms, editor, staff, draft, ct);
             if (await Read(other) is not null ||

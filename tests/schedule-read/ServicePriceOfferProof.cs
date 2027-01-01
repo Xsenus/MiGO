@@ -48,8 +48,10 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
         }
         if (!occupied)
         {
-            saved = await book.SearchAsync(a, choice, 1, 1, Terms(a, true), deadline, ct);
-            if (saved is not [{ MinorUnits: 1100, Zone: "Europe/Berlin" }])
+            // The real confirmed and restored quote comes from a page that also requested 90 minutes.
+            saved = await book.SearchAsync(a, new(choice, 1, 1, [90]), Terms(a, true), deadline, ct);
+            if (saved is not [{ MinorUnits: 1100, Zone: "Europe/Berlin" } only] ||
+                only.End - only.Start != TimeSpan.FromMinutes(45))
                 throw new ProofFailure("Expected one stored offer.");
         }
         var view = saved![0];
@@ -65,6 +67,7 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
         var prices = booking.PricedStarts(new Clock(choice.Start.AddHours(-2)));
         var planA = Extended(a, true);
         var planB = Extended(b, false);
+        await CheckDurationsAsync(booking, a, b, planA, planB, occupied, ct);
         await CheckDraftStartsAsync(booking, a, b, planA, planB, occupied, ct);
         var left = await prices.IssueAsync(a, choice, 5, 30, planA, deadline, ct);
         var right = await prices.IssueAsync(b, choice, 5, 30, planB, deadline, ct);
@@ -87,6 +90,7 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             throw new ProofFailure("Displayed time, operator or offer failed verification.");
         if (occupied)
         {
+            Console.WriteLine("D5 durations: A 45 only before the break then none, B 30/45/60/90 at 1200/1800/2400/3600 both times, swapped choices denied, draft checked.");
             Console.WriteLine("D5 priced starts: A 1100/1350/1350 then 1350, B five at 1800, verified local selection.");
             Console.WriteLine("D5 draft starts: A 1350/1350/0 then 0, B 1800/1800/1800/1700/1500 both times, foreign route denied, live prices unchanged.");
         }
