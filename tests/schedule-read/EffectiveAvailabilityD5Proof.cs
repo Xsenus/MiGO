@@ -323,7 +323,8 @@ internal static class EffectiveAvailabilityD5Proof
                 "The additional priced booking must affect only the West afternoon.");
             Console.WriteLine("D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes." +
                 " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied." +
-                " Ordinary receipt unchanged across refusal, unpriced denied by time and ID.");
+                " Ordinary receipt unchanged across refusal, unpriced denied by time and ID." +
+                " Published history by time and ID: A 1100/1300/1400/paused, B 1950 less 150, no later rates.");
             Console.WriteLine("Availability D5: catalog IANA midnight/UTC horizons, Current empty D3 permits one pair; exact buffer adjacency " +
                 "accepted, 1 us coach break and malformed A/B pairs denied before receipt, closed/outside bounds and shared coach A1/A2 isolated.");
 

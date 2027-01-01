@@ -134,8 +134,8 @@ internal static class BookingAvailabilityReadProof
             Key = "fixture-d5-west", Start = original.Start.AddHours(6), End = original.End.AddHours(6)
         };
         var other = await prices.ReadStoredPriceAsync(B, west, ct);
-        if (other is not { MinorUnits: 1800, BaseMinorUnits: 1800, DiscountMinorUnits: null,
-                Currency: "XXX", Publication: 1, Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2400 }] } ||
+        if (other is not { MinorUnits: 1800, BaseMinorUnits: 1950, DiscountMinorUnits: 150,
+                Currency: "XXX", Publication: 1, Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2600 }] } ||
             other.QuoteId == price.QuoteId || other.PlanId != Id(4,26) || other.TariffVersionId != Id(4,25) ||
             !other.Start.EqualsExact(west.Start) || !other.End.EqualsExact(west.End) ||
             other.Slices[0].Window != new ScheduleWindow(west.Start, west.End) ||
@@ -146,6 +146,8 @@ internal static class BookingAvailabilityReadProof
                 { Status: ConfirmationLookupStatus.Confirmed, Receipt: { } westReceipt, Price: { } westPrice } ||
             westReceipt.Booking != catalog.West.Booking || !westPrice.Slices.SequenceEqual(other.Slices) ||
             westPrice with { Slices = other.Slices } != other ||
+            await prices.LookupPricedAsync(B, west, westClaim with { MinorUnits = 1950 }, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
             await prices.LookupPricedAsync(B, west, westClaim with { QuoteId = price.QuoteId }, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })
             throw new ProofFailure("D5 restored West receipt or quote mismatch.");

@@ -165,7 +165,8 @@ internal sealed class ServiceBookingProof
         var claim = new QuoteClaim(view.QuoteId, new(view.Start, view.End), view.Currency, view.MinorUnits);
         var recovered = await recovery.LookupPricedAsync(b, selected.Request, key, claim, ct);
         if (recovered is not { Status: ConfirmationLookupStatus.Confirmed, Price: { MinorUnits: 1800,
-                Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2400 }] } } || recovered.Receipt != receipt ||
+                BaseMinorUnits: 1950, DiscountMinorUnits: 150,
+                Zone: "UTC", Slices: [{ MinorUnitsPerHour: 2600 }] } } || recovered.Receipt != receipt ||
             recovered.Price.QuoteId != view.QuoteId ||
             await recovery.LookupPricedAsync(a, selected.Request, key, claim, ct) is not { Receipt: null, Price: null })
             throw new ProofFailure("West price did not survive its original lookup or crossed clubs.");
@@ -485,11 +486,14 @@ internal sealed class ServiceBookingProof
 
         var wrongA = first with { Displayed = first.Displayed with { QuoteId = west.Displayed.QuoteId } };
         var wrongB = second with { Displayed = second.Displayed with { QuoteId = berlin.Displayed.QuoteId } };
+        var gross = second with { Displayed = second.Displayed with { MinorUnits = 1950 } };
         if (berlin.Price.TariffVersionId != west.Price.TariffVersionId || berlin.Price.PlanId == west.Price.PlanId ||
             !Exact(await reader.LookupSelectionAsync(b, second, ct), west) ||
             !Exact(await reader.LookupSelectionAsync(a, first, ct), berlin) ||
             !Exact(await reader.LookupSelectionAsync(b, second, ct), west) ||
             await reader.LookupSelectionAsync(a, wrongA, ct) is not
+                { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
+            await reader.LookupSelectionAsync(b, gross, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null } ||
             await reader.LookupSelectionAsync(b, wrongB, ct) is not
                 { Status: ConfirmationLookupStatus.Indeterminate, Receipt: null, Price: null })

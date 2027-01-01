@@ -9,6 +9,31 @@ namespace MiGO.Schedule.ReadProbe;
 internal sealed class ServiceDraftHistoryProof(PostgresServiceBookingHistory history, Guid berlinBooking,
     Guid? unpricedWest = null)
 {
+    internal async Task CheckPausedAsync(VerifiedVenueCalendarContext actor, VerifiedVenueCalendarContext other,
+        VenueTariffEditor editor, TariffOperator staff, SubmittedServiceChoice original, CancellationToken ct)
+    {
+        var choice = original.Selection;
+        var byTime = new ServiceHistoryQuery(choice.Venue, null, choice.Court, choice.Start);
+        var byId = new ServiceHistoryQuery(choice.Venue, berlinBooking, null, null);
+        var receipt = await history.FindAsync(actor, byId, ct);
+        foreach (var query in new[] { byTime, byId })
+        {
+            if (await history.CompareAsync(actor, query, editor, staff, ct) is not
+                {
+                    Receipt: { MinorUnits: 1100 } found,
+                    Rates: { BookedRevision: 1, BaseMinorUnits: 1100, DiscountMinorUnits: null,
+                        BookedMinorUnits: 1100, Later: [
+                            { Revision: 2, State: LaterRateState.Priced, BaseMinorUnits: 1300 },
+                            { Revision: 3, State: LaterRateState.Priced, BaseMinorUnits: 1400 },
+                            { Revision: 4, State: LaterRateState.Paused, BaseMinorUnits: null }] }
+                } || found != receipt || await history.CompareAsync(other, query, editor, staff, ct) is not null)
+                throw new ProofFailure("Published history lost a rate, a pause or the receipt boundary.");
+        }
+        if (await history.CompareAsync(actor, byTime with { Start = choice.Start.AddMinutes(-1) },
+                editor, staff, ct) is not null || await history.FindAsync(actor, byTime, ct) != receipt)
+            throw new ProofFailure("A preparation interval matched a receipt or the receipt changed.");
+    }
+
     internal async Task CheckAsync(VerifiedVenueCalendarContext actor, VenueTariffEditor editor,
         TariffOperator staff, VenueTariffEditor.Draft draft, SubmittedServiceChoice original,
         ServiceTariffPreview? expected, CancellationToken ct, (Guid Booking, DateTimeOffset Morning)? west = null)
@@ -29,9 +54,23 @@ internal sealed class ServiceDraftHistoryProof(PostgresServiceBookingHistory his
             throw new ProofFailure("Missing original receipt before draft comparison.");
         var first = await Read(byTime);
         var second = await Read(byId);
+        if (west is not null)
+        {
+            foreach (var query in new[] { byTime, byId })
+            {
+                var published = await history.CompareAsync(actor, query, editor, staff, ct);
+                if (expected is null ? published is not null :
+                    published is not { Rates: { BookedRevision: 1, BaseMinorUnits: 1950,
+                        DiscountMinorUnits: 150, BookedMinorUnits: 1800, Later.Count: 0 } } ||
+                        published.Receipt != before)
+                    throw new ProofFailure("West lost the deduction or selected an unrelated plan.");
+            }
+        }
         if (west is { } own && (unpricedWest is not Guid legacy || legacy == booking ||
             await Read(byId with { Booking = berlinBooking }) is not null ||
             await Read(byId with { Booking = legacy }) is not null ||
+            await history.CompareAsync(actor, byId with { Booking = legacy }, editor, staff, ct) is not null ||
+            await history.CompareAsync(actor, byId with { Booking = berlinBooking }, editor, staff, ct) is not null ||
             await Read(byTime with { Start = own.Morning }) is not null))
             throw new ProofFailure("A foreign or unpriced receipt produced a West tariff comparison.");
         if (await history.FindAsync(actor, byId, ct) is not { } after || after != before || !Original(after))

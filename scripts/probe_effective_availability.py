@@ -59,6 +59,7 @@ STAFF_DRAFT_RESULT = (
     "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
     " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
     " Ordinary receipt unchanged across refusal, unpriced denied by time and ID."
+    " Published history by time and ID: A 1100/1300/1400/paused, B 1950 less 150, no later rates."
 )
 TARIFF_COMPARISON = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
 REPLICA_RESULT = "D5 replica: notice after inserts rolled back A, no old or new offers until valid data, fresh choice required at 1100, B stayed 1800."
@@ -442,8 +443,8 @@ def verify_price_fixture(payload, receipt, *, west):
         "start": start, "end": end, "zone": "UTC" if west else "Europe/Berlin",
         "startOffsetSeconds": offset, "endOffsetSeconds": offset,
         "issued": start - 120 * minute, "checked": start - 120 * minute, "expires": start - 60 * minute,
-        "currency": "XXX", "base": total, "discount": None, "total": total,
-        "rates": [{"from": start, "to": end, "perHour": 2400}] if west else [
+        "currency": "XXX", "base": 1950 if west else total, "discount": 150 if west else None, "total": total,
+        "rates": [{"from": start, "to": end, "perHour": 2600}] if west else [
             {"from": start, "to": edge, "perHour": 1200}, {"from": edge, "to": end, "perHour": 1800}],
     }
     require(payload == json.dumps(document, separators=(",", ":")), "D5: unexpected original price document.")

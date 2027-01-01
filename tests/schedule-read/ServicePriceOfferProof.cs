@@ -177,6 +177,9 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             publisher.Capture(scope) is not { } stopped ||
             publisher.Capture(foreign) is not { Manifest.Revision: 1 } neighbor)
             throw new ProofFailure("Only the shared publication may suspend the selected tariff.");
+        await history.CheckPausedAsync(a, b, editor, owner, submitted, ct);
+        if (Rows(journal, scope).Length != 2 || publisher.Read(scope) != pause)
+            throw new ProofFailure("Reading published rates changed a paused plan or the audit.");
         return new(active, stopped, neighbor);
     }
 
@@ -222,7 +225,7 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
                 [new(staff.SelectedVenue, b.Session.Scope.AccountId, staff.Role, true, StandPermit.ChangeTariff)],
                 SameDay: true);
             if (rates.Read(plan) is not { Revision: 1, Active: { Rates: [var rate] } version } head ||
-                version.Id != Initial || rate.MinorUnitsPerHour != 2400)
+                version.Id != Initial || rate.MinorUnitsPerHour != (plan == morning ? 2400 : 2600))
                 throw new ProofFailure("Missing West rate.");
             var edit = new RateChange(plan, 1, version.Id, version.Currency, rate with { MinorUnitsPerHour = 2000 });
             if (!admin.TryRefresh(policy) || admin.Preview(staff, edit) is not null ||
@@ -231,7 +234,8 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
                 throw new ProofFailure("Missing explicit venue grant for West.");
             var preview = await ServiceTariffPreview.ReadAsync(lookup, b, submitted, admin, staff, draft, ct);
             if (plan == morning ? preview is not null :
-                preview is not { History.BookedMinorUnits: 1800, Current.Amount.MinorUnits: 1800,
+                preview is not { History: { BaseMinorUnits: 1950, DiscountMinorUnits: 150, BookedMinorUnits: 1800 },
+                    Current.Amount.MinorUnits: 1950,
                     Proposed.Amount.MinorUnits: 1500, CurrentRevision: 1 })
                 throw new ProofFailure("Wrong West plan in the draft comparison.");
             await history.CheckAsync(b, admin, staff, draft, submitted, preview, ct,
@@ -437,11 +441,15 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
         var edge = start.AddMinutes(25);
         var end = start.AddMinutes(45);
         // No rates exist for either preparation interval. Charging them would make both offers unavailable.
+        // West keeps its displayed 1800 in both plans. Only the afternoon
+        // includes a server-approved fixed deduction (1950 - 150).
+        var discounted = !split && planId == Afternoon;
         HourlyRate[] rates = split
             ? [new(new(start, edge), 1200), new(new(edge, end), 1800)]
-            : [new(new(start, end), 2400)];
+            : [new(new(start, end), discounted ? 2600 : 2400)];
         var tariff = TariffVersion.Create(scope, Initial, "XXX", rates)
             ?? throw new ProofFailure("Invalid fixture tariff.");
-        return new(new(scope, session.AccountId), choice.Service, choice.Court, choice.Coach, tariff);
+        return new(new(scope, session.AccountId), choice.Service, choice.Court, choice.Coach, tariff,
+            discounted ? new ApprovedQuoteDiscount("XXX", 150) : null);
     }
 }

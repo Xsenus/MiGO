@@ -357,6 +357,7 @@ class PriceSelectionEvidenceTest(TestCase):
         "D5 staff draft: A agreed 1100, current 1300, proposed 1400. B agreed 1800, proposed 1500. Equal morning plan denied, no preview writes."
         " Without tab: time and ID matched both full previews, wrong offset, buffer, foreign and unpriced denied."
         " Ordinary receipt unchanged across refusal, unpriced denied by time and ID."
+        " Published history by time and ID: A 1100/1300/1400/paused, B 1950 less 150, no later rates."
     )
     transfer = "D5 tariff transfer: YWJj"
     comparison = "D5 tariff comparison: receipt A 1100 matched revision 1, later bases 1300 and 1400 then paused, writes blocked, B and revoked denied. A resumed at 1100 with new rates, B/A/B exact, swapped quotes denied."
@@ -566,6 +567,9 @@ class PriceSelectionEvidenceTest(TestCase):
                      (self.preview.split(" Without tab:")[0],), (self.preview.replace("and ID", "only"),),
                      (self.preview.replace("unpriced denied", "unpriced accepted"),),
                      (self.preview.split(" Ordinary receipt")[0],),
+                     (self.preview.split(" Published history")[0],),
+                     (self.preview.replace("1950 less 150", "1800 less 0"),),
+                     (self.preview.replace("1400/paused", "1400/active"),),
                      (self.preview.replace("unchanged across refusal", "changed after refusal"),),
                      (self.preview, "D5 staff draft: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
@@ -1031,8 +1035,8 @@ class AvailabilityRecoveryTest(TestCase):
             '"coach":{"id":"30000000-0000-0000-0000-000000000003","before":120,"after":180},'
             '"start":644720763000000000,"end":644720790000000000,"zone":"UTC",'
             '"startOffsetSeconds":0,"endOffsetSeconds":0,"issued":644720691000000000,'
-            '"checked":644720691000000000,"expires":644720727000000000,"currency":"XXX","base":1800,'
-            '"discount":null,"total":1800,"rates":[{"from":644720763000000000,"to":644720790000000000,"perHour":2400}]}',
+            '"checked":644720691000000000,"expires":644720727000000000,"currency":"XXX","base":1950,'
+            '"discount":150,"total":1800,"rates":[{"from":644720763000000000,"to":644720790000000000,"perHour":2600}]}',
             index=1)
         for table in (d4.confirm_effects.AUDIT, d4.confirm_effects.OUTBOX):
             self.data[table] = [{**row, "recorded_at": "2042-01-01T10:00:00+00:00",
@@ -1055,13 +1059,23 @@ class AvailabilityRecoveryTest(TestCase):
 
     def test_west_price_requires_the_original_utc_window_rate_and_distinct_quote(self):
         payload = self.data[d5.PRICE][1]["payload"]
-        for before, after in (("2400", "1200"), ("UTC", "Europe/Berlin"), ('Seconds":0', 'Seconds":3600'),
+        for before, after in (("2600", "1200"), ("UTC", "Europe/Berlin"), ('Seconds":0', 'Seconds":3600'),
                               ("644720763000000000", "644720763000000010"), ("1800", "1100"),
                               ("41000000-0000-0000-0000-000000000007", "41000000-0000-0000-0000-000000000006")):
             altered = payload.replace(before, after)
             self.assertNotEqual(altered, payload)
             self.set_document(altered, index=1)
             with self.subTest(field=before), self.assertRaises(RuntimeError):
+                d5.verify_recovery(self.data)
+
+    def test_same_west_total_cannot_hide_a_lost_or_changed_discount(self):
+        payload = self.data[d5.PRICE][1]["payload"]
+        for rate, base, discount in ((2400, 1800, "null"), (2400, 1800, "0"), (2800, 2100, "300")):
+            altered = payload.replace('"perHour":2600', f'"perHour":{rate}').replace(
+                '"base":1950,"discount":150', f'"base":{base},"discount":{discount}')
+            self.assertIn('"total":1800', altered)
+            self.set_document(altered, index=1)
+            with self.subTest(discount=discount), self.assertRaises(RuntimeError):
                 d5.verify_recovery(self.data)
 
     def test_check_full_source_price_before_comparing_the_copy(self):
