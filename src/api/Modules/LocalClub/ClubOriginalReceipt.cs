@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MiGO.Api.Modules.Access;
 using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
@@ -29,25 +30,40 @@ internal sealed record ClubReceiptSearch(Guid Run, string? Number, string? Date,
     }
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record ClientReceiptSearch(string Actor, ClubReceiptSearch Query)
+{
+    internal static async Task<ClientReceiptSearch> Read(HttpRequest request, CancellationToken ct)
+    {
+        var input = await request.ReadFromJsonAsync<ClientReceiptSearch>(ClubReceiptSearch.Settings, ct);
+        if (input?.Actor is not ("player" or "guest") || input.Query is null) throw new ClubFailure("invalid");
+        return input;
+    }
+}
+
 internal sealed record ClubOriginalReceipt(Guid Id, string Number, string Date, string Start, int Court,
     string Kind, ClubAmounts? Price, int CurrentVersion);
 
 internal sealed partial class ClubStore
 {
-    internal async Task<IResult> OriginalReceipt(HttpContext http, Guid run, CancellationToken ct)
+    internal async Task<IResult> OriginalReceipt(HttpContext http, Guid run, CancellationToken ct, bool client = false)
     {
         try
         {
-            var input = await http.Request.ReadFromJsonAsync<ClubReceiptSearch>(ClubReceiptSearch.Settings, ct)
+            var profile = client ? await ClientReceiptSearch.Read(http.Request, ct) : null;
+            var input = profile?.Query ?? await http.Request.ReadFromJsonAsync<ClubReceiptSearch>(ClubReceiptSearch.Settings, ct)
                 ?? throw new ClubFailure("invalid");
             var (number, time) = input.Parse();
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             // The common D2 admission uses FOR SHARE. Only read the original v1 and its current version.
-            var access = await BindWeb(tx, "admin", http, ct) ?? throw new ClubFailure("denied");
+            var access = profile is null ? await BindWeb(tx, "admin", http, ct)
+                : (await BindProfile(tx, profile.Actor, http, ct)).Item2;
+            if (access is null || access.Staff == client) throw new ClubFailure("denied");
             if (input.Run != run) throw new ClubFailure("reset");
-            var receipt = await ReadOriginalReceipt(c, number, time, input.Court, ct);
+            var receipt = await ReadOriginalReceipt(c, number, time, input.Court, ct, client);
             await CommitWeb(tx, access, ct);
+            if (client) return Results.Json(new { run, clientPartition = CalendarPartition.For(access.Scope), receipt });
             return Results.Json(new { run, receipt });
         }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
@@ -66,7 +82,7 @@ internal sealed partial class ClubStore
 
     // The disposable PG18 check explains this same command under club_runtime.
     internal static NpgsqlCommand OriginalReceiptQuery(NpgsqlConnection c,
-        long number, DateTimeOffset? time, int? court)
+        long number, DateTimeOffset? time, int? court, bool client = false)
     {
         const string select = """
             SELECT e.id,e.number,e.version,r.action,r.request_id,r.fingerprint,r.tariff_revision,
@@ -80,8 +96,12 @@ internal sealed partial class ClubStore
             FROM club.receipt r JOIN club.entry e
               ON (e.tenant,e.venue,e.id)=(r.tenant,r.venue,r.entry_id)
             WHERE r.tenant=1 AND r.venue=1 AND r.actor=club.actor() AND r.staff_id=club.staff_id()
-              AND r.actor='admin' AND r.version=1 AND r.action IN ('book','repair')
+              AND r.version=1
             """;
+        // Even a booking for this customer is not their own original request if a staff member made it.
+        var own = client
+            ? " AND r.actor IN ('player','guest') AND e.customer=r.actor AND r.action='book'"
+            : " AND r.actor='admin' AND r.action IN ('book','repair')";
         // Every edit advances the version. The calendar index can narrow untouched entries.
         // Keep ALL revisions even when another administrator moved the booking to a different
         // court or day. Only the original receipt can establish the requested slot.
@@ -90,14 +110,14 @@ internal sealed partial class ClubStore
             AND (r.snapshot->>'starts')::timestamptz=$1 AND (r.snapshot->>'court')::int=$2 LIMIT 2
             """;
         return time is { } start
-            ? Query(c, select + " " + slot, start.UtcDateTime, court!.Value)
-            : Query(c, select + " AND e.number=$1 LIMIT 2", number);
+            ? Query(c, select + own + " " + slot, start.UtcDateTime, court!.Value)
+            : Query(c, select + own + " AND e.number=$1 LIMIT 2", number);
     }
 
     internal static async Task<ClubOriginalReceipt?> ReadOriginalReceipt(NpgsqlConnection c,
-        long number, DateTimeOffset? time, int? court, CancellationToken ct)
+        long number, DateTimeOffset? time, int? court, CancellationToken ct, bool client = false)
     {
-        await using var q = OriginalReceiptQuery(c, number, time, court);
+        await using var q = OriginalReceiptQuery(c, number, time, court, client);
         await using var r = await q.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct) || r.IsDBNull(14) || !r.GetBoolean(14) ||
             r.IsDBNull(7) || r.IsDBNull(8) || r.IsDBNull(9) || r.IsDBNull(11)) return null;
@@ -114,13 +134,14 @@ internal sealed partial class ClubStore
         var total = r.GetInt64(11);
         var customer = r.GetString(13);
         var repair = action == "repair";
+        if (client && (action != "book" || customer is not ("player" or "guest"))) return null;
         if (id == Guid.Empty || version < 1 || r.GetInt64(1) < 1 || ClubRules.SlotTime(date, hour) != local ||
             (repair && (coached || coachId != null || customer != "admin" || total != 0 ||
                 !r.IsDBNull(6) || !r.IsDBNull(12)))) return null;
 
         var cmd = new ClubCommand(r.GetGuid(4), action, null, null, date, hour, originalCourt,
-            repair ? null : coached, repair ? null : total, repair ? null : customer, CoachId: coachId);
-        if (!cmd.ValidFor("admin")) return null;
+            repair ? null : coached, repair ? null : total, repair || client ? null : customer, CoachId: coachId);
+        if (!cmd.ValidFor(client ? customer : "admin")) return null;
         var amounts = ClubReceiptPrice.Read(r.IsDBNull(12) ? null : r.GetString(12), ClubSite.Home,
             cmd, id, 1, r.IsDBNull(6) ? null : r.GetInt32(6), true);
         if (!repair && amounts is null) return null;

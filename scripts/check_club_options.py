@@ -13,7 +13,8 @@ def check_options(port, secret):
     def send(path="/options", expected=200, **body):
         c = HTTPConnection("127.0.0.1", port, timeout=10)
         try:
-            c.request("POST", "/local/club" + path, json.dumps(body if path == "/report" else {"run": api.run, **body}), api.headers)
+            payload = body if path in ("/report", "/receipt") else {"run": api.run, **body}
+            c.request("POST", "/local/club" + path, json.dumps(payload), api.headers)
             r = c.getresponse()
             data = json.loads(r.read())
             require(r.status == expected, f"{path} {body.get('action')}: {r.status} expected {expected}")
@@ -37,6 +38,10 @@ def check_options(port, secret):
     send("", actor="admin", requireClient=True, expected=400)
     send("", actor="player", clientPartition=str(uuid4()), expected=400)
     send("", actor="player", requireClient=True, expected=403)
+    sample = dict(run=api.run, number="MG-0042")
+    send("/receipt", actor="player", query=sample, expected=403)
+    send("/receipt", actor="admin", query=sample, expected=400)
+    send("/receipt", actor="player", query=sample, clientPartition=str(uuid4()), expected=400)
     routes = dict(initial, email=False, sms=True, requireCode=True, localPay=False, yooKassa=True, tBank=True)
 
     def save(choices):
@@ -96,6 +101,14 @@ def check_options(port, secret):
         api.post("player", dict(pay, provider=route), statuses=(409,))
     paid = api.post("player", pay)
     require(find(paid["calendar"], paid["result"])["provider"] == "yookassa", "Payment provider lost")
+    query = dict(run=api.run, number=booked["number"])
+    send("/receipt", actor="guest", query=query, expected=403)
+    send("/receipt", actor="player", query=dict(query, run=str(uuid4())), expected=409)
+    original = dict(id=booked["id"], number=booked["number"], kind="book", date=book["date"],
+                    start=book["start"], court=book["court"], currentVersion=paid["result"]["version"],
+                    price=dict(currency="RUB", court=book["price"], coach=None, total=book["price"]))
+    require(send("/receipt", actor="player", query=query) ==
+            dict(run=api.run, clientPartition=partition, receipt=original), "Wrong personal receipt after move and payment")
 
     def game(slot, fee):
         terms = dict(minimum=1, capacity=2, cutoffMinutes=60, fee=fee,
@@ -155,6 +168,8 @@ def check_options(port, secret):
     send("", actor="player", requireClient=True, lookup=book, expected=403)
     send("", actor="player", requireClient=True, command=book, expected=403)
     send("", actor="player", requireClient=True, lookup=book, run=str(uuid4()), expected=403)
+    send("/receipt", actor="player", query=query, expected=403)
+    print("D2 client receipt: original price after move and pay, guest, old run and optional login after logout denied.")
     require(not api.read("player").get("clientPartition"), "Public calendar inherited a signed client slot")
     print("Payment origin: book, move, pay, move, disabled provider, replay, finance and refund OK.")
     print("LocalClub options: roles, revision conflicts, codes, sessions, provider choice, replay and refunds OK.")

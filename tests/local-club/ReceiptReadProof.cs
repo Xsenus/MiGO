@@ -16,15 +16,15 @@ internal static class ReceiptReadProof
         if (!ok) throw new InvalidOperationException(message);
     }
 
-    private static async Task Seed(NpgsqlConnection init, int from, int count, CancellationToken ct)
+    private static async Task Seed(NpgsqlConnection init, int from, int count, CancellationToken ct, bool client = false)
     {
         var items = Enumerable.Range(from, count).Select(i =>
         {
             var t = Time(i);
             var cmd = new ClubCommand(Id(i), "book", null, null, ClubRules.Date(t), ClubRules.Time(t),
-                i % 3 + 1, false, ClubRules.Price(t), "player");
+                i % 3 + 1, false, ClubRules.Price(t), client ? null : "player");
             return (Id: Id(i), Start: t.UtcDateTime, Court: cmd.Court!.Value, Price: cmd.Price!.Value,
-                Person: i % 5 == 0 ? 4 : 3,
+                Person: client ? 0 : i % 5 == 0 ? 4 : 3,
                 Hash: Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd))));
         }).ToArray();
         // Reuse the same IDs, slots and staff in A1, A2 and B. Public numbers differ.
@@ -40,7 +40,8 @@ internal static class ReceiptReadProof
             )
             INSERT INTO club.receipt(tenant,venue,staff_id,actor,request_id,fingerprint,action,entry_id,version,
                                      snapshot,tariff_revision)
-            SELECT e.tenant,e.venue,b.person,'admin',e.id,decode(b.hash,'hex'),'book',e.id,1,
+            SELECT e.tenant,e.venue,b.person,CASE WHEN b.person=0 THEN 'player' ELSE 'admin' END,
+                e.id,decode(b.hash,'hex'),'book',e.id,1,
                 to_jsonb(e)||jsonb_build_object('pricing',jsonb_build_object('format',1,'tenant',e.tenant,
                     'venue',e.venue,'entry',e.id,'version',1,'tariffRevision',1,'amounts',
                     jsonb_build_object('currency','RUB','court',e.price,'coach',null,'total',e.price))),1
@@ -106,9 +107,9 @@ internal static class ReceiptReadProof
     }
 
     private static async Task Explain(NpgsqlConnection c, long number, DateTimeOffset? time, int? court,
-        string label, CancellationToken ct)
+        string label, CancellationToken ct, bool client)
     {
-        await using var q = ClubStore.OriginalReceiptQuery(c, number, time, court);
+        await using var q = ClubStore.OriginalReceiptQuery(c, number, time, court, client);
         q.CommandText = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, TIMING OFF, FORMAT JSON) " + q.CommandText;
         using var doc = JsonDocument.Parse((string)(await q.ExecuteScalarAsync(ct))!);
         var plan = doc.RootElement[0].GetProperty("Plan");
@@ -140,7 +141,7 @@ internal static class ReceiptReadProof
     }
 
     private static async Task Measure(NpgsqlConnection c, string label, long number, int i, bool byTime,
-        CancellationToken ct, int version)
+        CancellationToken ct, int version, bool client = false)
     {
         DateTimeOffset? time = byTime ? Time(i) : null;
         int? court = byTime ? i % 3 + 1 : null;
@@ -151,14 +152,14 @@ internal static class ReceiptReadProof
         async Task<double> Read()
         {
             var start = Stopwatch.GetTimestamp();
-            var actual = await ClubStore.ReadOriginalReceipt(c, key, time, court, ct);
+            var actual = await ClubStore.ReadOriginalReceipt(c, key, time, court, ct, client);
             var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             Require(actual == expected, "Original receipt changed");
             return ms;
         }
 
         var first = await Read();
-        await Explain(c, key, time, court, label, ct);
+        await Explain(c, key, time, court, label, ct, client);
         var timings = new double[100];
         for (int pass = 1; pass <= 3; pass++)
         {
@@ -197,6 +198,36 @@ internal static class ReceiptReadProof
         await tx.RollbackAsync(ct);
     }
 
+    private static async Task ClientPhase(NpgsqlDataSource pool, NpgsqlConnection init, int pid, CancellationToken ct)
+    {
+        // Keep the earlier administrator sample intact, including all 360 later moves.
+        const int from = 210 * 36, count = 3600, target = from + count - 1;
+        await Seed(init, from, count, ct, client: true);
+        var ids = await Numbers(init, target, ct);
+        var byStaff = await Numbers(init, 1, ct);
+        await using var c = await pool.OpenConnectionAsync(ct);
+        Require(c.ProcessID == pid, "Expected the same backend after staff reads");
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await using (var bind = new NpgsqlCommand("""
+            SET TRANSACTION READ ONLY;
+            SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='guest';
+            SET LOCAL club.staff_id='0';
+            SELECT current_user='club_runtime' AND row_security_active('club.entry')
+                AND row_security_active('club.receipt') AND current_setting('transaction_read_only')='on'
+            """, c))
+            Require(await bind.ExecuteScalarAsync(ct) is true, "Expected the scoped client reader");
+        Require(await ClubStore.ReadOriginalReceipt(c, ids[0], null, null, ct, true) is null, "Another profile");
+        await using (var bind = new NpgsqlCommand("SET LOCAL club.actor='player'", c))
+            await bind.ExecuteNonQueryAsync(ct);
+        foreach (var unavailable in new[] { ids[1], ids[2], byStaff[0] })
+            Require(await ClubStore.ReadOriginalReceipt(c, unavailable, null, null, ct, true) is null,
+                "Another site or a staff-created receipt was visible");
+        await Measure(c, "client", ids[0], target, false, ct, 1, client: true);
+        await Measure(c, "client", ids[0], target, true, ct, 1, client: true);
+        await tx.RollbackAsync(ct);
+        Console.WriteLine("D2 client receipt profile: 3600 more bookings per site, guest, staff, branch and other club isolated.");
+    }
+
     internal static async Task Run(NpgsqlDataSource pool, NpgsqlConnection init, string indexes)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(110));
@@ -215,6 +246,7 @@ internal static class ReceiptReadProof
         await ReadPhase(pool, init, 3600, "large", pid, ct);
         await MoveTenth(init, ct);
         await ReadPhase(pool, init, 3600, "moved", pid, ct, 2);
+        await ClientPhase(pool, init, pid, ct);
         Console.WriteLine("D2 receipt profile: same application SELECT and backend, exact quote, peer, branch and other club isolated.");
     }
 }

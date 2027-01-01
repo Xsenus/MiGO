@@ -7,6 +7,21 @@ namespace MiGO.Api.Tests;
 public sealed class ClubReceiptSearchTests
 {
     [Fact]
+    public void ClientLookupKeepsTheRunAndSelectorInsideTheQuery()
+    {
+        var query = new ClubReceiptSearch(Guid.NewGuid(), "MG-0042", null, null, null);
+        var input = new ClientReceiptSearch("guest", query);
+        var json = JsonSerializer.Serialize(input, ClubReceiptSearch.Settings);
+        Assert.Equal(input, JsonSerializer.Deserialize<ClientReceiptSearch>(json, ClubReceiptSearch.Settings));
+        foreach (var invalid in new[] {
+            """{"actor":"player","actor":"guest","query":{}}""",
+            """{"actor":"player","query":{"number":"MG-0042","tenant":2}}""",
+            """{"actor":"player","query":{},"clientPartition":"untrusted"}""",
+            """{"actor":"player","query":{},"command":{}}"""
+        }) Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ClientReceiptSearch>(invalid, ClubReceiptSearch.Settings));
+    }
+
+    [Fact]
     public void ParseOnlyOneExactReferenceOrLocalSlot()
     {
         var query = new ClubReceiptSearch(Guid.NewGuid(), "MG-0042", null, null, null);

@@ -104,6 +104,8 @@ internal static class ClubEndpoints
         if (staff.Enabled)
             routes.MapPost("/staff/dispute", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.Dispute(http,run,ct)).ExcludeFromDescription();
+        routes.MapPost("/receipt", (HttpContext http, ClubStore store, CancellationToken ct) =>
+                store.OriginalReceipt(http,run,ct,client:true)).ExcludeFromDescription();
         if (staff.Enabled)
             routes.MapPost("/staff/receipt", (HttpContext http, ClubStore store, CancellationToken ct) =>
                 store.OriginalReceipt(http,run,ct)).ExcludeFromDescription();
