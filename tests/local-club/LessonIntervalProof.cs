@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using MiGO.Api.Modules.LocalClub;
 using Npgsql;
 
-// Last use of the disposable three-site fixture. Only the controller seeds
+// Before the three-site fixture starts changing access policy, the controller seeds
 // synthetic claims. Both the interval read and the web calendar use club_runtime.
 internal static class LessonIntervalProof
 {
@@ -50,14 +50,19 @@ internal static class LessonIntervalProof
             await seed.CommitAsync(ct);
         }
 
-        await using (var runtime = await pool.OpenConnectionAsync(ct))
-        await using (var tx = await runtime.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct))
+        foreach (var site in new[] { new ClubSite(1,2), new ClubSite(2,1), ClubSite.Home })
         {
+            await using var runtime = await pool.OpenConnectionAsync(ct);
+            await using var tx = await runtime.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
             await using var bind = new NpgsqlCommand("""
-                SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='player';
-                SELECT club.authorize()
+                SELECT set_config('club.tenant',$1::int::text,true),set_config('club.venue',$2::int::text,true),
+                       set_config('club.actor','player',true)
                 """, runtime);
-            if (await bind.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Missing player.");
+            bind.Parameters.AddWithValue(site.Tenant);
+            bind.Parameters.AddWithValue(site.Venue);
+            await bind.ExecuteNonQueryAsync(ct);
+            await using var access = new NpgsqlCommand("SELECT club.authorize()", runtime);
+            if (await access.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Missing player.");
             var calendar = await ClubStore.LoadLessons(runtime, now, true, true, ct);
             void Check(int offset, int minutes, int[] courts, int[] trainers)
             {
@@ -65,14 +70,22 @@ internal static class LessonIntervalProof
                 if (slot.Elapsed || !slot.FreeCourts.SequenceEqual(courts) ||
                     slot.AvailableCoaches is null || !slot.AvailableCoaches.SequenceEqual(trainers) ||
                     slot.WithCoach(3) != (courts.Contains(3) && trainers.Length > 0))
-                    throw new InvalidOperationException($"Unexpected lesson at +{offset} for {minutes} minutes.");
+                    throw new InvalidOperationException($"Unexpected lesson at {site} +{offset} for {minutes} minutes.");
             }
-            Check(30, 30, [2,3], [42]);
-            Check(30, 31, [3], []);
-            Check(60, 60, [1,3], [41]);
-            Check(90, 31, [3], []);
-            Check(120, 60, [2,3], []);
-            Check(180, 90, [1,2,3], [41,42]);
+            if (site == ClubSite.Home)
+            {
+                Check(30, 30, [2,3], [42]);
+                Check(30, 31, [3], []);
+                Check(60, 60, [1,3], [41]);
+                Check(90, 31, [3], []);
+                Check(120, 60, [2,3], []);
+                Check(180, 90, [1,2,3], [41,42]);
+            }
+            else
+            {
+                Check(30, 90, [1,2], site.Tenant == 1 ? [42] : [41]);
+                Check(120, 60, [1,2,3], [41,42]);
+            }
             await tx.CommitAsync(ct);
         }
 
@@ -95,6 +108,6 @@ internal static class LessonIntervalProof
                 slot.GetProperty("availableCoaches").ValueKind != JsonValueKind.Null)
                 throw new InvalidOperationException("Hourly demo calendar changed.");
         }
-        Console.WriteLine("D2 lesson intervals: A1/A2/B, 6 personal windows, 12 hourly courts, holds and guest privacy OK.");
+        Console.WriteLine("D2 lesson intervals: A1/A2/B, 10 personal windows, 12 hourly courts, holds and guest privacy OK.");
     }
 }

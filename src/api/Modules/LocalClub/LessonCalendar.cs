@@ -63,18 +63,36 @@ internal sealed partial class ClubStore
     {
         var first = ClubRules.Midnight(now);
         var last = first.AddDays(7);
+        var coaches = personal ? await Coaches(c,ct) : null;
         var taken = new HashSet<(DateTime, int)>();
         var coached = new HashSet<DateTime>();
-        await using (var busy = Query(c, "SELECT * FROM club.busy(1,1,$1,$2)", first.UtcDateTime, last.UtcDateTime))
+        HashSet<(DateTime,int)>? training = personal ? [] : null;
+
+        // held() compares expiry with statement_timestamp(). Even Repeatable
+        // Read alone cannot make separate statements share that instant.
+        const string courts = """
+            SELECT slot,court_no,coached,NULL::int
+            FROM club.busy(current_setting('club.tenant')::int,current_setting('club.venue')::int,$1,$2)
+            """;
+        const string people = """
+            UNION ALL SELECT slot,NULL,false,person FROM club.lesson_times($1,$2)
+            UNION ALL SELECT slot,NULL,false,0
+            FROM club.held(current_setting('club.tenant')::int,current_setting('club.venue')::int,$1,$2)
+            WHERE coached
+            """;
+        await using (var busy = Query(c, personal ? courts + "\n" + people : courts, first.UtcDateTime, last.UtcDateTime))
         await using (var reader = await busy.ExecuteReaderAsync(ct))
             while (await reader.ReadAsync(ct))
             {
                 var time = reader.GetDateTime(0);
+                if (reader.IsDBNull(1))
+                {
+                    training!.Add((time, reader.GetInt32(3)));
+                    continue;
+                }
                 taken.Add((time, reader.GetInt32(1)));
                 if (reader.GetBoolean(2)) coached.Add(time);
             }
-        var coaches = personal ? await Coaches(c,ct) : null;
-        var training = personal ? await Lessons(c,first,last,ct) : null;
         return new(now, offersCoaching, coaches, taken, coached, training);
     }
 }

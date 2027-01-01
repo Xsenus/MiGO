@@ -23,19 +23,6 @@ internal sealed partial class ClubStore
         return coaches;
     }
 
-    private static async Task<HashSet<(DateTime,int)>> Lessons(NpgsqlConnection c,
-        DateTimeOffset first, DateTimeOffset last, CancellationToken ct)
-    {
-        var busy = new HashSet<(DateTime,int)>();
-        await using var q = Query(c,"""
-            SELECT * FROM club.lesson_times($1,$2)
-            UNION ALL SELECT slot,0 FROM club.held(1,1,$1,$2) WHERE coached
-            """, first.UtcDateTime,last.UtcDateTime);
-        await using var r = await q.ExecuteReaderAsync(ct);
-        while (await r.ReadAsync(ct)) busy.Add((r.GetDateTime(0),r.GetInt32(1)));
-        return busy;
-    }
-
     // Zero requests automatic selection for the generic queue or an unassigned Open Play game.
     private static async Task<int> TakeCoach(NpgsqlConnection c, int person, DateTimeOffset time, Guid? moving,
         CancellationToken ct)

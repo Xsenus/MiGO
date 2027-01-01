@@ -358,8 +358,8 @@ if (args is ["--tariff-sites"])
     await using var revoker = new NpgsqlConnection(bootstrapSettings.ConnectionString);
     await TariffSiteProof.Run(pool,init,revoker);
     await InstallInbox(init);
-    await CalendarPolicyProof.Run(pool,init);
     await LessonIntervalProof.Run(pool,init);
+    await CalendarPolicyProof.Run(pool,init);
     return;
 }
 
