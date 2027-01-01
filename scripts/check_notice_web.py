@@ -376,7 +376,7 @@ def check_scheduled_stop(folder, clean, codes, days):
           "two bookings intact, only tariff_log changed in 13 tables.", flush=True)
 
 
-def check_client_restart(folder, clean):
+def check_client_restart(clean):
     """Keep the original Chrome tabs open while both the local API and web process restart."""
     web = port()
     url = f"http://{HOST}:{web}/club"
@@ -386,6 +386,8 @@ def check_client_restart(folder, clean):
         nonlocal browser
         api = Club(api_port, key)
         calendar = api.read("player")
+        require(not calendar.get("clientPartition") and not api.read("guest").get("clientPartition"),
+                "Both demo profiles must start without a personal binding")
         day = calendar["days"][-1]
         free = [s for s in calendar["slots"] if s["date"] == day and s["available"]]
         require(len(free) >= 2 and calendar["providers"] == ["local"], "Need two free courts and a simulator")
@@ -413,8 +415,10 @@ def check_client_restart(folder, clean):
             require(browser.wait(timeout=60) == 0, "Client receipt recovery failed")
 
     with TemporaryDirectory(prefix="migo-client-tabs-") as markers:
+        # seed_review deliberately archives the guest in the notice fixture. Keep that proof intact.
+        folder = Path(markers).resolve() / "clients"
         try:
-            run(folder, clean, submit)
+            run(folder, clean, submit, version=5)
             protected = ("outbox", "inbox")
             before = evidence(folder, clean, protected)
             run(folder, clean, recover)
@@ -526,7 +530,7 @@ def check():
         check_tariff_replacement(folder, clean, codes, days[2])
         check_historical_prices(folder, clean, codes, days[2])
         check_scheduled_stop(folder, clean, codes, days)
-        check_client_restart(folder, clean)
+    check_client_restart(clean)
 
 
 if __name__ == "__main__":
