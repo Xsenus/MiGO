@@ -123,28 +123,37 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
     {
         ct.ThrowIfCancellationRequested();
         var entries = InspectPending(staff, draft, null, requireOriginalHead: false);
-        if (entries is null || TariffDraftReview.Check(draft, entries, ct) is not { } conflicts ||
-            entries[^1].Active is not { } active)
+        if (entries is null ||
+            TariffDraftReview.Check(draft, entries, requests => PreviewRates(staff, requests), ct) is not { } review)
             return null;
-
-        var head = entries[^1];
-        Draft? preview = null;
-        if (conflicts.Count == 0)
-        {
-            var requests = new RateChange[draft.Replacements.Count];
-            for (var i = 0; i < requests.Length; i++)
-                requests[i] = new(scope, head.Revision, active.Id, active.Currency,
-                    new(draft.LocalWindows[i], draft.Replacements[i].MinorUnitsPerHour));
-            preview = PreviewRates(staff, requests);
-            if (preview is null || !ReferenceEquals(preview.Before, head)) return null;
-        }
 
         // The costly interval checks run outside the session and publisher locks.
         // A second publication, expired window or changed grant invalidates even a conflict report.
+        if (!ReferenceEquals(entries, InspectPending(staff, draft, null, requireOriginalHead: false, review.Preview)))
+            return null;
+        ct.ThrowIfCancellationRequested();
+        return review;
+    }
+
+    // Null means the choices could not be applied. A successful result without
+    // a preview means the author explicitly kept every row as currently published.
+    internal TariffDraftResolution? ResolveChanges(TariffOperator staff, TariffDraftReview review,
+        ReadOnlySpan<TariffConflictDecision> decisions, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var draft = review.Original;
+        var entries = InspectPending(staff, draft, null, requireOriginalHead: false);
+        if (entries is null || review.Resolve(entries, decisions) is not { } requests) return null;
+        Draft? preview = null;
+        if (requests.Length > 0)
+        {
+            preview = PreviewRates(staff, requests);
+            if (preview is null || !ReferenceEquals(preview.Before, entries[^1])) return null;
+        }
         if (!ReferenceEquals(entries, InspectPending(staff, draft, null, requireOriginalHead: false, preview)))
             return null;
         ct.ThrowIfCancellationRequested();
-        return new(draft.Before.Revision, head.Revision, conflicts, preview);
+        return new(review.CurrentRevision, draft.Replacements.Count - requests.Length, preview);
     }
 
     // Reading a confirmed price does not require an editable future window. A paused
