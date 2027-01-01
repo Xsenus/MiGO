@@ -33,12 +33,17 @@ internal sealed partial class ServicePriceOffer
 
     internal sealed class StartReader(BookingServiceTimes calendar, IServiceStartReader availability, TimeProvider clock)
     {
-        internal async ValueTask<PricedStart[]?> IssueAsync(VerifiedVenueCalendarContext context,
+        internal ValueTask<PricedStart[]?> IssueAsync(VerifiedVenueCalendarContext context,
             BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,
-            DateTimeOffset expiresAt, CancellationToken ct)
+            DateTimeOffset expiresAt, CancellationToken ct) =>
+            IssueAsync(context, new(first, count, stepMinutes, []), terms, expiresAt, ct);
+
+        internal async ValueTask<PricedStart[]?> IssueAsync(VerifiedVenueCalendarContext context,
+            ServiceStartSearch search, ServicePriceTerms? terms, DateTimeOffset expiresAt, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            if (terms is null || ServiceStarts.Create(calendar, context, first, count, stepMinutes) is not { } page ||
+            var first = search.First;
+            if (terms is null || ServiceStarts.Create(calendar, context, search) is not { } page ||
                 !terms.Matches(context, first) || expiresAt <= clock.GetUtcNow())
                 return null;
 
@@ -67,9 +72,8 @@ internal sealed partial class ServicePriceOffer
             }
 
             ct.ThrowIfCancellationRequested();
-            var last = page[page.Count - 1];
             var now = clock.GetUtcNow();
-            return now >= issued && now < expiresAt && calendar.Current(context, first with { Start = last.Start }) == last
+            return now >= issued && now < expiresAt && page.StillCurrent(calendar, context)
                 ? result : null;
         }
     }

@@ -10,16 +10,22 @@ internal sealed record ServiceTariffStarts(long CurrentRevision, string Currency
 
     internal sealed class Reader(BookingServiceTimes calendar, IServiceStartReader availability)
     {
-        internal async ValueTask<ServiceTariffStarts?> ReadAsync(VerifiedVenueCalendarContext context,
+        internal ValueTask<ServiceTariffStarts?> ReadAsync(VerifiedVenueCalendarContext context,
             BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,
+            VenueTariffEditor editor, TariffOperator staff, VenueTariffEditor.Draft draft, CancellationToken ct) =>
+            ReadAsync(context, new(first, count, stepMinutes, []), terms, editor, staff, draft, ct);
+
+        internal async ValueTask<ServiceTariffStarts?> ReadAsync(VerifiedVenueCalendarContext context,
+            ServiceStartSearch search, ServicePriceTerms? terms,
             VenueTariffEditor editor, TariffOperator staff, VenueTariffEditor.Draft draft, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
+            var first = search.First;
             // The server selects terms for this service and pair of resources. A
             // matching amount or version id alone cannot associate a plan with them.
             if (staff.Session != context.Session || terms is null || !terms.Matches(context, first) ||
                 !terms.Version.SameDefinition(draft.Before.Active) || draft.After.Active is not { } proposed ||
-                ServiceStarts.Create(calendar, context, first, count, stepMinutes) is not { } page ||
+                ServiceStarts.Create(calendar, context, search) is not { } page ||
                 editor.InspectDraft(staff, draft, page.First.Start) is not { } history)
                 return null;
 
@@ -47,10 +53,9 @@ internal sealed record ServiceTariffStarts(long CurrentRevision, string Currency
             }
 
             // Even an empty page is a statement about one schedule and one draft.
-            var last = page[page.Count - 1];
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(history, editor.InspectDraft(staff, draft, page.First.Start)) ||
-                calendar.Current(context, first with { Start = last.Start }) != last)
+                !page.StillCurrent(calendar, context))
                 return null;
             ct.ThrowIfCancellationRequested();
             return new(draft.Before.Revision, terms.Version.Currency, Array.AsReadOnly(rows));

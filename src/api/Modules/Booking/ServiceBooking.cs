@@ -34,16 +34,19 @@ internal sealed class ServiceBooking(BookingServiceTimes calendar, NpgsqlDataSou
     }
 
     // Empty means no games. Null means no complete answer (including invalid or stale input).
+    internal ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context,
+        BookingSelectionRequest request, int count, int stepMinutes, CancellationToken ct) =>
+        ReadStartsAsync(context, new(request, count, stepMinutes, []), ct);
+
     internal async ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext context,
-        BookingSelectionRequest request, int count, int stepMinutes, CancellationToken ct)
+        ServiceStartSearch search, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (ServiceStarts.Create(calendar, context, request, count, stepMinutes) is not { } page)
+        if (ServiceStarts.Create(calendar, context, search) is not { } page)
             return null;
         var slots = await availability.ReadStartsAsync(context, page, ct);
         ct.ThrowIfCancellationRequested();
-        var last = request with { Start = page[page.Count - 1].Start };
-        return calendar.Current(context, last) == page[page.Count - 1] ? slots : null;
+        return page.StillCurrent(calendar, context) ? slots : null;
     }
 
     internal ServicePriceOffer.StartReader PricedStarts(TimeProvider clock) => new(calendar, availability, clock);

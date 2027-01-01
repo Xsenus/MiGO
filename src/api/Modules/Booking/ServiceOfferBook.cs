@@ -70,11 +70,16 @@ internal sealed partial class ServiceOfferBook
     private bool CurrentTariff(ServicePriceTerms? terms) =>
         terms?.Version is { } version && version.Scope == terms.Scope.Tariff && tariffs.MatchesOffer(version);
 
-    internal async ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
+    internal ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest first, int count, int stepMinutes, ServicePriceTerms? terms,
-        DateTimeOffset expiresAt, CancellationToken ct)
+        DateTimeOffset expiresAt, CancellationToken ct) =>
+        SearchAsync(context, new(first, count, stepMinutes, []), terms, expiresAt, ct);
+
+    internal async ValueTask<ServiceStartView[]?> SearchAsync(VerifiedVenueCalendarContext context,
+        ServiceStartSearch search, ServicePriceTerms? terms, DateTimeOffset expiresAt, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        var first = search.First;
         var scope = context.Session.Scope;
         long? Publication() => calendar.Publication(scope.TenantId, first.Venue, first.Service.ServiceId);
         // Keep the publication even for an empty answer, where no individual offer carries it.
@@ -83,7 +88,7 @@ internal sealed partial class ServiceOfferBook
         lock (gate)
             if (!CurrentTariff(terms))
                 return null;
-        var page = await issuer.IssueAsync(context, first, count, stepMinutes, terms, expiresAt, ct);
+        var page = await issuer.IssueAsync(context, search, terms, expiresAt, ct);
         if (page is null)
             return null;
         var views = page.Select(item => new ServiceStartView(item.Offer.Price.Id, item.Slot.Zone,

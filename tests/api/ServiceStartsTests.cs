@@ -23,9 +23,49 @@ public sealed class ServiceStartsTests
 
     private static readonly string Initial = Rule(Version, "2044-01-01T00:00:00Z");
     private static readonly BookingServiceTimes Calendar = BookingServiceTimes.Parse($"[{Initial}]")!;
+    private static readonly BookingServiceTimes Flexible =
+        BookingServiceTimes.Parse($"[{Initial.Replace("[45]", "[45,60,90]")}]")!;
     private static ScheduleWindow Window(int lo, int hi) => new(Start.AddMinutes(lo), Start.AddMinutes(hi));
     private static readonly AvailabilityPolicy Policy = new(Tenant, Site, Window(-120, 600),
         [Window(-120, 10), Window(10, 600)], [], []);
+
+    [Fact]
+    public void DurationsShareTheCandidateLimitAndUseOneEditionEvenAtTheLastStart()
+    {
+        var options = new[] { 90, 60 };
+        var query = new ServiceStartSearch(Choice, 32, 30, options);
+        var page = ServiceStarts.Create(Flexible, Context, query)!;
+        options[1] = 15;
+        Assert.Equal(96, page.Count);
+        Assert.Equal(Start.AddMinutes(60), page[1].End);
+        Assert.Equal(Start.AddMinutes(31 * 30 + 90), page[95].End);
+        Assert.True(page.StillCurrent(Flexible, Context));
+        Assert.Null(ServiceStarts.Create(Flexible, Context, query));
+        Assert.Null(ServiceStarts.Create(Flexible, Context, query with { Count = 33, AdditionalMinutes = [60, 90] }));
+        foreach (var other in new int[][] { [45], [60, 60], [0], [-60], [int.MaxValue], [75], null! })
+            Assert.Null(ServiceStarts.Create(Flexible, Context, query with { AdditionalMinutes = other }));
+        var next = Rule(Guid.NewGuid(), "2044-01-15T09:05:00Z");
+        var changed = BookingServiceTimes.Parse("[" + Initial.Replace("[45]", "[45,90]") + "," + next + "]")!;
+        Assert.Null(ServiceStarts.Create(changed, Context, new(Choice, 3, 30, [90])));
+        var edge = Choice with { Start = DateTimeOffset.MaxValue.AddTicks(-9).AddMinutes(-110) };
+        Assert.NotNull(ServiceStarts.Create(Flexible, Context, new(edge, 2, 9, [90])));
+        Assert.Null(ServiceStarts.Create(Flexible, Context, new(edge, 2, 11, [90])));
+    }
+
+    [Fact]
+    public async Task ShortGamesFitBeforeEitherResourceBecomesBusyWithTwoLedgerReadsInTotal()
+    {
+        var page = ServiceStarts.Create(Flexible, Context, new(Choice with { Minutes = 90 }, 3, 100, [45]))!;
+        var ledger = new Ledger((resource, _) => resource.ResourceId == Court
+            ? [new(resource, Site, Window(155, 160), LedgerSource.Closure, LedgerState.Blocked)]
+            : [new(resource, Guid.NewGuid(), Window(48, 55), LedgerSource.Booking, LedgerState.Confirmed)]);
+        var result = await page.EligibleAsync(Tenant, Policy, Policy, ledger, default);
+        Assert.Equal(new[] { page[0], page[2], page[4], page[5] }, result);
+        Assert.Equal(new[] { (Court, Window(-5, 300)), (Coach, Window(-2, 293)) }, ledger.Reads);
+        Assert.Equal(new[] { 45, 45, 45, 90 }, result!.Select(g => (int)(g.End - g.Start).TotalMinutes));
+        var stale = new Ledger((_, _) => []) { Freshness = LedgerFreshness.Stale };
+        Assert.Null(await page.EligibleAsync(Tenant, Policy, Policy, stale, default));
+    }
 
     [Fact]
     public void GridUsesAbsoluteMinutesAcrossOffsetsAndRejectsAMixedEdition()

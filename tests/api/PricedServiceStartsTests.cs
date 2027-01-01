@@ -78,6 +78,52 @@ public sealed partial class PricedServiceStartsTests
             .IssueAsync(Context, First, 3, 30, terms, Deadline, ct);
 
     [Fact]
+    public async Task MixedDurationsAreIndividuallyPricedAndOnlyTheChosenEndCanBeConfirmed()
+    {
+        var flexible = BookingServiceTimes.Parse(Manifest.Replace("[60]", "[30,60,90]"))!;
+        var terms = Terms();
+        var book = new ServiceOfferBook(flexible, source, source, clock, [terms.Version]);
+        source.Indices = [0, 1, 2, 3, 5];
+        var search = new ServiceStartSearch(First, 2, 30, [90, 30]);
+        var rows = await book.SearchAsync(Context, search, terms, Deadline, default);
+        Assert.NotNull(rows);
+        Assert.Equal(1, source.Searches);
+        Assert.Equal(0, source.Checks);
+        Assert.Equal(new long[] { 500, 1400, 2300, 800, 2600 }, rows.Select(x => x.MinorUnits));
+        Assert.Equal(5, rows.Select(x => x.QuoteId).Distinct().Count());
+        var chosen = First with { Start = rows[0].Start, Minutes = 30 };
+        Assert.Null(await book.CheckAsync(Context, chosen, terms, Claim(rows[1]), default));
+        Assert.Null(await book.CheckAsync(Context, chosen, terms,
+            Claim(rows[0]) with { QuoteId = rows[1].QuoteId }, default));
+        Assert.Equal(0, source.Checks);
+        Assert.NotNull(await book.CheckAsync(Context, chosen, terms, Claim(rows[0]), default));
+        Assert.NotNull(await book.CheckAsync(Context, chosen with { Minutes = 90 }, terms, Claim(rows[2]), default));
+        Assert.Equal(2, source.Checks);
+    }
+
+    [Fact]
+    public async Task NoPartialPriceListForAnInvalidDurationRateGapOrOutOfOrderResponse()
+    {
+        var flexible = BookingServiceTimes.Parse(Manifest.Replace("[60]", "[30,60,90]"))!;
+        var reader = new ServicePriceOffer.StartReader(flexible, source, clock);
+        var search = new ServiceStartSearch(First, 1, 15, [30, 90]);
+        Assert.Null(await reader.IssueAsync(Context, search with { AdditionalMinutes = [75] }, Terms(), Deadline, default));
+        Assert.Equal(0, source.Searches);
+        source.Indices = [0, 1, 2];
+        Assert.Null(await reader.IssueAsync(Context, search, Terms(minutes: 89), Deadline, default));
+        Assert.Null(await reader.IssueAsync(Context, search, Terms(discount: 601), Deadline, default));
+        foreach (var indices in new int[][] { [0, 0], [1, 0], [2, 1, 0] })
+        {
+            source.Indices = indices;
+            Assert.Null(await reader.IssueAsync(Context, search, Terms(), Deadline, default));
+        }
+        source.Indices = [];
+        source.Wait = () => Assert.Equal(ServiceReload.Applied, flexible.TryReload(
+            Manifest.Replace("[60]", "[30,60,90]").Replace("\"scheduleRevision\":1", "\"scheduleRevision\":2")));
+        Assert.Null(await reader.IssueAsync(Context, search, Terms(), Deadline, default));
+    }
+
+    [Fact]
     public async Task OneReadForAllStartsAndSeparateQuotesForPlayOnly()
     {
         var results = await Issue(Terms());
