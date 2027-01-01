@@ -105,8 +105,16 @@ internal static class ClubRules
     internal static DateTimeOffset SlotTime(string? date, string? start)
     {
         if (!DateTime.TryParseExact($"{date} {start}", "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var time) || time.Hour is < 9 or >= 21 || time.Minute != 0 ||
-            Venue.IsInvalidTime(time) || Venue.IsAmbiguousTime(time))
+                DateTimeStyles.None, out var time) || time.Minute != 0)
+            throw new ClubFailure("invalid");
+        return SlotTime(DateOnly.FromDateTime(time),time.Hour);
+    }
+
+    internal static DateTimeOffset SlotTime(DateOnly day, int hour)
+    {
+        if (hour is < 9 or >= 21) throw new ClubFailure("invalid");
+        var time = day.ToDateTime(new TimeOnly(hour,0));
+        if (Venue.IsInvalidTime(time) || Venue.IsAmbiguousTime(time))
             throw new ClubFailure("invalid");
         return new DateTimeOffset(time, Venue.GetUtcOffset(time));
     }

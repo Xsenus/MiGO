@@ -145,12 +145,30 @@ internal static class TariffSiteProof
             band=new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=16,end=18,court,price,coach=0 }
         };
         var ids = new Dictionary<string,Guid>();
+        object Compare(string ticket,int revision,int court,int price) => new {
+            actor=assignments[ticket].Actor, action="preview",compare=true,run=assignments[ticket].Run, revision,
+            band=new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=16,end=18,court,price,coach=0 }
+        };
+        async Task CheckHours(string ticket,int revision,int court,int price)
+        {
+            var result=await Send(ticket,Compare(ticket,revision,court,price));
+            var proposed=new { court=price,coach=0,total=price };
+            Require(JsonElement.DeepEquals(result,JsonSerializer.SerializeToElement(new {
+                actor=assignments[ticket].Actor,run=assignments[ticket].Run,revision,today=first.GetProperty("today"),
+                conflict=(object?)null,prices=new[] {
+                    new { row=1,start=16,end=17,current=new { court=120000,coach=80000,total=200000 },proposed },
+                    new { row=1,start=17,end=18,current=new { court=180000,coach=80000,total=260000 },proposed }
+                }
+            })),"wrong single draft comparison or leaked plan");
+        }
         var offers = new Dictionary<string,int> { [a1]=123401, [a2]=123402, [b]=123403 };
         foreach (var (ticket,price) in offers)
         {
             var empty=await Send(ticket,read);
             Require(empty.GetProperty("revision").GetInt32()==1 &&
                 empty.GetProperty("rules").GetArrayLength()==0,"foreign initial sheet");
+            await CheckHours(ticket,1,1,price);
+            Require(JsonElement.DeepEquals(empty,await Send(ticket,read)),"preview wrote a tariff");
             var changed=await Send(ticket,Add(ticket,1,price));
             Require(changed.GetProperty("saved").GetInt32()==2,"first version");
             ids[ticket]=changed.GetProperty("rules")[0].GetProperty("id").GetGuid();
@@ -186,6 +204,9 @@ internal static class TariffSiteProof
             tenant=1,venue=1,key=Guid.NewGuid(),id=ids[a1] },400,"invalid");
         await Send(a2,Add(a1,1,offers[a1]),409,"reset");
         await Send(a2,History(b,2,2),409,"reset");
+        await Send(a2,Compare(b,2,2,123403),409,"reset");
+        await Send(a1,Compare(a1,1,2,123401),409,"stale");
+        await Send(clerk,Compare(clerk,2,2,119900),403,"denied");
         await Send(a2,new { actor="owner",action="read",run=assignments[b].Run },409,"reset");
         await Send(a2,Add(a2,1,offers[b]),400,"invalid");
         foreach (string foreign in new[] {a1,b})
@@ -206,6 +227,8 @@ internal static class TariffSiteProof
             policy=new { adminEdit=grant,sameDay=false }
         };
         await Send(a2,Policy(2,true));
+        await CheckHours(clerk,3,2,119900);
+        await Send(neighbor,Compare(neighbor,2,2,119900),403,"denied");
         Require((await Send(clerk,Group(clerk,1,17,true))).GetProperty("conflict").GetProperty("row").GetInt32()==2,
             "granted admin cannot preview this venue");
         await Send(neighbor,Group(neighbor,1,17,true,2),403,"denied");
@@ -214,6 +237,13 @@ internal static class TariffSiteProof
         await Send(neighbor,Add(neighbor,2,119900,2),403,"denied");
         await Send(clerk,Policy(4,true),403,"denied");
         await Send(a2,Policy(4,false));
+        await Send(clerk,Compare(clerk,5,3,119900),403,"denied");
+        await CheckHours(b,2,2,123403);
+        await CheckHours(a1,2,2,123401);
+        var collision=await Send(a2,Compare(a2,5,2,123402));
+        Require(!collision.TryGetProperty("prices",out _) && collision.GetProperty("conflict").GetProperty("row").GetInt32()==1,
+            "another venue's court price leaked through the overlap");
+        Console.WriteLine("D2 hourly preview: single draft, two prices, two clubs and three sites. Grant, overlap and revoke OK.");
         await Send(clerk,History(clerk,4,2),409,"stale");
         Require((await Send(clerk,History(clerk,5,2))).GetProperty("history")[0]
             .GetProperty("id").GetGuid()==ids[a2],"read-only admin could not inspect original price");

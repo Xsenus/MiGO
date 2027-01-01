@@ -34,6 +34,8 @@ internal sealed record RateBand(DateOnly From, DateOnly Through, int[] Days, int
     internal bool AppliesBetween(DateOnly first, DateOnly last) =>
         FirstDay(From>first ? From : first, Through<last ? Through : last, Days) is not null;
 
+    internal DateOnly FirstApplicableDate() => FirstDay(From,Through,Days) ?? throw new ClubFailure("invalid");
+
     internal bool Overlaps(RateBand other) => FirstOverlap(other) is not null;
 
     internal DateOnly? FirstOverlap(RateBand other)
@@ -51,6 +53,11 @@ internal sealed record RateBand(DateOnly From, DateOnly Through, int[] Days, int
 
 internal sealed record ClubRate(Guid Id, RateBand Band);
 internal sealed record RateConflict(int Row, DateOnly Date, int Court, int Start, int End, int RuleStart, int RuleEnd);
+internal sealed record HourPrice(long Court, long Coach)
+{
+    public long Total => Court + Coach;
+}
+internal sealed record HourComparison(int Row, int Start, int End, HourPrice Current, HourPrice Proposed);
 internal sealed record TariffBaseline(long Day,long Evening,int EveningFrom,long Coach);
 internal sealed record TariffSheet(int Revision, ClubRate[] Rules)
 {
@@ -87,12 +94,15 @@ internal sealed record TariffRequest(string Actor, string Action, Guid? Run, int
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public int? HistoryThrough { get; init; }
 
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Compare { get; init; }
+
     // Revision pins the visible plan. HistoryThrough selects an inclusive upper
     // bound inside that plan's immutable log. Revision 1 is the initial seed.
     internal int HistoryEnd(int current)
     {
         if (this is not { Action:"history", Revision: >1, HistoryThrough: >=2,
-            Key:null, Id:null, Policy:null, Band:null, Bands:null } || HistoryThrough>Revision)
+            Key:null, Id:null, Policy:null, Band:null, Bands:null, Compare:null } || HistoryThrough>Revision)
             throw new ClubFailure("invalid");
         if (Revision!=current) throw new ClubFailure("stale");
         return HistoryThrough.Value;
@@ -106,13 +116,46 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     private List<ClubRate> ActiveRules(DateOnly today) =>
         Sheet.Rules.Where(r=>r.Band.AppliesBetween(today,r.Band.Through)).ToList();
 
-    internal RateConflict? Preview(TariffRequest cmd, DateOnly today)
+    internal RateConflict? Preview(TariffRequest cmd, DateOnly today) => Preview(cmd,today,out _);
+
+    internal RateConflict? Preview(TariffRequest cmd, DateOnly today, out HourComparison[]? prices)
     {
+        prices = null;
         if (!CanEdit(cmd.Actor)) throw new ClubFailure("denied");
-        if (cmd is not { Action:"preview", Key:null, Policy:null, Band:null, Id:null, Revision: >0,
-            Bands: { Length: >=2 and <=12 } group }) throw new ClubFailure("invalid");
+        if (cmd is not { Action:"preview", Key:null, Policy:null, Id:null, Revision: >0, HistoryThrough:null })
+            throw new ClubFailure("invalid");
+        RateBand[] additions = cmd switch {
+            { Band: { } one, Bands:null } => [one],
+            { Band:null, Bands:{ Length: >=2 and <=12 } group } => group,
+            _ => throw new ClubFailure("invalid")
+        };
         if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
-        return CheckAdditions(ActiveRules(today),group,today);
+        var conflict = CheckAdditions(ActiveRules(today),additions,today);
+        if (conflict is null && cmd.Compare is true) prices = CompareHours(additions);
+        return conflict;
+    }
+
+    // A validated addition overlaps no special rate on ANY selected day or court.
+    // D2 base rates depend only on the local hour. Quote one applicable date, at
+    // most twelve hours in total, and keep the original input order and boundaries.
+    private HourComparison[] CompareHours(RateBand[] additions)
+    {
+        var rows = new List<HourComparison>();
+        var date = additions[0].FirstApplicableDate();
+        for (int i=0; i<additions.Length; i++)
+        {
+            var band = additions[i];
+            var proposed = new HourPrice(band.Price,band.Coach);
+            for (int h=band.Start; h<band.End; h++)
+            {
+                var quote = Sheet.Quote(ClubRules.SlotTime(date,h),band.Court==0 ? 1 : band.Court);
+                var current = new HourPrice(quote.Court,quote.Coach);
+                if (rows.Count>0 && rows[^1].Row==i+1 && rows[^1].Current==current)
+                    rows[^1] = rows[^1] with { End=h+1 };
+                else rows.Add(new(i+1,h,h+1,current,proposed));
+            }
+        }
+        return rows.ToArray();
     }
 
     // Both paths check the current sheet. A preview never allocates rule IDs or reserves a revision.
@@ -146,6 +189,7 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     internal TariffPlan Change(TariffRequest cmd, DateOnly today)
     {
         if (!CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
+        if (cmd.Compare.HasValue) throw new ClubFailure("invalid");
         if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
         if (cmd.Bands is not null && (cmd.Action!="add" || cmd.Band is not null))
             throw new ClubFailure("invalid");

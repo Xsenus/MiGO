@@ -97,6 +97,7 @@ internal sealed partial class ClubStore
             bool paging = cmd.Action=="history";
             bool editor = cmd.Action!="read" && !paging;
             bool write = editor && !preview;
+            if (!preview && cmd.Compare.HasValue) throw new ClubFailure("invalid");
             if (!paging && cmd.HistoryThrough.HasValue) throw new ClubFailure("invalid");
             if (!editor && cmd.Bands is not null) throw new ClubFailure("invalid");
             if ((editor || paging || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
@@ -119,9 +120,11 @@ internal sealed partial class ClubStore
             var today = DateOnly.FromDateTime(day.Date);
             if (preview)
             {
-                var conflict = plan.Preview(cmd,today);
+                var conflict = plan.Preview(cmd,today,out var prices);
                 if (admission is null) await RequireStaff(c,true,ct);
                 await CommitWeb(tx,admission,ct,true);
+                if (prices is not null)
+                    return Results.Json(new { run, actor=cmd.Actor, plan.Sheet.Revision, today, conflict, prices });
                 return Results.Json(new { run, actor=cmd.Actor, plan.Sheet.Revision, today, conflict });
             }
             int? saved = null;

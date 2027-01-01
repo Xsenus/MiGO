@@ -62,6 +62,72 @@ public sealed class ClubTariffTests
     }
 
     [Fact]
+    public void OneBandSpanningDayAndEveningMatchesOriginalAndNewBookingQuotes()
+    {
+        var today = Monday.AddDays(-1);
+        var band = Afternoon with { Start=14,End=21,Court=0,Price=150000,Coach=50000 };
+        var request = Group with { Action="preview",Band=band,Bands=null,Key=null,Compare=true };
+        Assert.Null(Initial.Preview(request,today,out var rows));
+        Assert.Equal(new HourComparison[] {
+            new(1,14,17,new(120000,80000),new(150000,50000)),
+            new(1,17,21,new(180000,80000),new(150000,50000))
+        },rows);
+        Assert.Empty(Initial.Sheet.Rules);
+        Assert.Equal(1,Initial.Sheet.Revision);
+        var saved = Initial.Change(Group with { Band=band,Bands=null },today);
+        foreach (var row in rows!)
+            for (int h=row.Start;h<row.End;h++)
+                foreach (int court in new[] {1,2,3})
+                {
+                    var slot = ClubRules.SlotTime(Monday,h);
+                    Assert.Equal(Initial.Sheet.Total(slot,court,false),row.Current.Court);
+                    Assert.Equal(Initial.Sheet.Total(slot,court,true),row.Current.Total);
+                    Assert.Equal(saved.Sheet.Total(slot,court,false),row.Proposed.Court);
+                    Assert.Equal(saved.Sheet.Total(slot,court,true),row.Proposed.Total);
+                }
+        Assert.Equal("stale",Assert.Throws<ClubFailure>(()=>saved.Preview(request,today)).Code);
+    }
+
+    [Fact]
+    public void CompareUsesSelectedWeekdayAndKeepsAdjacentRowsEvenWithIdenticalPrices()
+    {
+        var today = Monday.AddDays(-1);
+        var later = Late with { Start=19,End=21,Days=[3],Coach=0,Price=100_000_000 };
+        var request = TuesdayGroup with { Action="preview",Key=null,Compare=true,
+            Bands=[later,later with { Start=17,End=19 }] };
+        Assert.Null(Tuesdays.Preview(request,today,out var rows));
+        Assert.Equal(new HourComparison[] {
+            new(1,19,21,new(180000,80000),new(100_000_000,0)),
+            new(2,17,19,new(180000,80000),new(100_000_000,0))
+        },rows);
+        Assert.Null(Tuesdays.Preview(request with { Compare=null },today,out var legacy));
+        Assert.Null(legacy);
+        var one = request with { Bands=null,Band=Late };
+        Assert.Equal(new RateConflict(1,Monday.AddDays(1),0,18,19,18,20),Tuesdays.Preview(one,today,out var denied));
+        Assert.Null(denied);
+        Assert.NotNull(Tuesdays.Preview(request with { Bands=TuesdayGroup.Bands },today,out denied));
+        Assert.Null(denied);
+    }
+
+    [Fact]
+    public void HourlyPreviewRequiresEditAccessAndNoWriteFields()
+    {
+        var today = Monday.AddDays(-1);
+        var request = Group with { Action="preview",Band=Work,Bands=null,Key=null,Compare=true };
+        var admin = request with { Actor="admin" };
+        Assert.Equal("denied",Assert.Throws<ClubFailure>(()=>Initial.Preview(admin,today)).Code);
+        var allowed = Initial with { Policy=new(true,false) };
+        Assert.Null(allowed.Preview(admin,today,out var rows));
+        Assert.Single(rows!);
+        foreach (var bad in new[] { request with { Band=null }, request with { Bands=[Work,Evening] },
+            request with { HistoryThrough=1 }, request with { Id=Guid.NewGuid() }, request with { Key=Group.Key },
+            request with { Band=Work with { Days=[] } } })
+            Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Initial.Preview(bad,today)).Code);
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Initial.Change(Group with { Compare=true },today)).Code);
+        Assert.DoesNotContain("Compare",JsonSerializer.Serialize(Group));
+    }
+
+    [Fact]
     public void PreviewIdentifiesFirstCommonLocalDateAndTheAffectedRowWithoutPublishing()
     {
         var today = Monday.AddDays(-1);
