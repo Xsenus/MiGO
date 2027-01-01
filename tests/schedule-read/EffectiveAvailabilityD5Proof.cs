@@ -88,6 +88,22 @@ internal static class EffectiveAvailabilityD5Proof
             stage="D5 service selection";
             await services.CheckBeforeAsync(a,b,ct);
             await services.CheckStartsAsync(a, b, false, ct);
+            stage = "D5 web lesson selection before confirmation";
+            await using (var locked = await publisher.BeginTransactionAsync(ct))
+            {
+                await using var fence = new NpgsqlCommand("""
+                    LOCK TABLE migo_booking.booking,migo_booking.booking_snapshot,
+                        migo_booking.snapshot_requirement,migo_booking.allocation,migo_d4_confirm.receipt,
+                        migo_d4_effect.audit_transition,migo_d4_effect.outbox_event,
+                        migo_d5_availability.service_price IN SHARE MODE
+                    """, publisher, locked);
+                await fence.ExecuteNonQueryAsync(ct);
+                await services.CheckLessonWebAsync(history, a, b, ct);
+                await locked.RollbackAsync(ct);
+            }
+            Require(await AuditedSnapshotAsync(observe, ct) == new Counts(0,0,0,0,0), "Lesson read changed the ledger.");
+            Console.WriteLine("D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, stale view, club switch and changed amount denied, writes blocked.");
+            stage = "D5 service selection";
             var tabChoice = ServiceChoiceDocument.Encode(services.Submitted) ??
                 throw new ProofFailure("The displayed choice could not be saved before confirmation.");
             static Guid Partition(VerifiedVenueCalendarContext actor, Guid venue) =>

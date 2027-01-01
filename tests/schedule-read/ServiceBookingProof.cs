@@ -27,6 +27,9 @@ internal sealed class ServiceBookingProof
 
     internal ServicePriceOfferProof Offers { get; }
 
+    internal Task CheckLessonWebAsync(PostgresServiceBookingHistory history, VerifiedVenueCalendarContext a,
+        VerifiedVenueCalendarContext b, CancellationToken ct) => Offers.CheckLessonWebAsync(booking, history, a, b, ct);
+
     internal ServiceBookingProof(NpgsqlDataSource resolver, NpgsqlDataSource writer, IBookingConfirmationLookup lookup,
         Guid tenantA, Guid tenantB, Guid site, Guid court, Guid coach, DateTimeOffset occupiedFrom)
     {

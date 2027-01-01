@@ -1,0 +1,70 @@
+using System.Globalization;
+using System.Text.Json;
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Pricing;
+
+namespace MiGO.Api.Modules.Booking;
+
+// A server-configured lesson on the private D5 stand. No writer, reservation key or publication API.
+internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider clock,
+    Func<VerifiedVenueCalendarContext, ServiceLessonRead.Plan?> resolve)
+{
+    internal sealed record Plan(string Name, string Zone, int Court, ServiceStartSearch Search, ServicePriceTerms Terms);
+    internal sealed record Option(Guid Quote, string Start, string End, int Minutes, string MinorUnits);
+    internal sealed record Reply(string Venue, string Zone, int Court, bool WithCoach, string Currency, Option[] Options);
+    private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
+    private const string Format = "yyyy-MM-dd'T'HH:mm:ss.ffffffzzz";
+    private static string Local(DateTimeOffset value) => value.ToString(Format, Culture);
+
+    // Empty array for the page or exactly the five values displayed for one choice.
+    internal static Option? Parse(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Array) throw new JsonException();
+        if (body.GetArrayLength() == 0) return null;
+        if (body.GetArrayLength() != 5 || body[0].ValueKind != JsonValueKind.String ||
+            !body[0].TryGetGuid(out var id) || id == Guid.Empty || body[0].GetString() != id.ToString("D") ||
+            !ReadTime(body[1], out var start) || !ReadTime(body[2], out var end) ||
+            body[3].ValueKind != JsonValueKind.Number || !body[3].TryGetInt32(out int minutes) || minutes < 1 ||
+            (end - start).Ticks != minutes * TimeSpan.TicksPerMinute ||
+            body[4].ValueKind != JsonValueKind.String ||
+            !long.TryParse(body[4].GetString(), NumberStyles.None, Culture, out long cost) ||
+            cost.ToString(Culture) != body[4].GetString()) throw new JsonException();
+        return new(id, Local(start), Local(end), minutes, cost.ToString(Culture));
+
+        static bool ReadTime(JsonElement element, out DateTimeOffset value)
+        {
+            value = default;
+            return element.ValueKind == JsonValueKind.String &&
+                DateTimeOffset.TryParseExact(element.GetString(), Format, Culture, DateTimeStyles.None, out value)
+                && Local(value) == element.GetString();
+        }
+    }
+
+    internal async ValueTask<Reply?> ReadAsync(VerifiedVenueCalendarContext actor, Guid venue,
+        JsonElement body, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var selection = Parse(body);
+        var plan = resolve(actor);
+        if (plan is null || plan.Search.First.Venue != venue || !plan.Terms.Matches(actor, plan.Search.First) ||
+            plan.Terms.Version.Currency != "XXX" || plan.Court is < 1 or > 64 ||
+            string.IsNullOrWhiteSpace(plan.Name) || plan.Name.Length > 80) return null;
+        Reply Display(Option[] list) => new(plan.Name, plan.Zone, plan.Court,
+            plan.Search.First.Coach.HasValue, "XXX", list);
+
+        if (selection is null)
+        {
+            var rows = await offers.SearchAsync(actor, plan.Search, plan.Terms, clock.GetUtcNow().AddMinutes(5), ct);
+            if (rows is null || rows.Any(row => row.Zone != plan.Zone || row.Currency != "XXX")) return null;
+            return Display(rows.Select(row => new Option(row.QuoteId, Local(row.Start), Local(row.End),
+                row.Minutes, row.MinorUnits.ToString(Culture))).ToArray());
+        }
+
+        var start = DateTimeOffset.ParseExact(selection.Start, Format, Culture);
+        var end = DateTimeOffset.ParseExact(selection.End, Format, Culture);
+        var chosen = plan.Search.First with { Start = start, Minutes = selection.Minutes };
+        var claim = new QuoteClaim(selection.Quote, new(start, end), "XXX", long.Parse(selection.MinorUnits, Culture));
+        var verified = await offers.CheckAsync(actor, chosen, plan.Terms, claim, ct);
+        return verified is null ? null : Display([selection]);
+    }
+}

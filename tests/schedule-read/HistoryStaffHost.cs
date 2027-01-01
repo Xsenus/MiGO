@@ -13,8 +13,9 @@ namespace MiGO.Schedule.ReadProbe;
 internal static class HistoryStaffHost
 {
     internal static void Map(WebApplication app, string key, HistoryStaffSessions sessions,
-        ServiceHistoryDirectory directory, CancellationToken ct)
+        ServiceHistoryDirectory? directory, CancellationToken ct, ServiceLessonRead? lessons = null)
     {
+        if ((directory is null) == (lessons is null)) throw new ArgumentException("Expected one private D5 reader.");
         var group = app.MapGroup("/local/club/staff");
         var expected = Encoding.ASCII.GetBytes(key);
         group.AddEndpointFilter(async (context, next) =>
@@ -63,6 +64,26 @@ internal static class HistoryStaffHost
                 view = ticket.View.ToString("N") });
         });
 
+        if (lessons is not null)
+        {
+            group.MapPost("/lessons", async (HttpContext http) =>
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, http.RequestAborted);
+                var token = timeout.Token;
+                if (http.Request.Headers.ContainsKey("X-MiGO-Site")) return Results.BadRequest();
+                var ticket = await sessions.CurrentAsync(ClubStaff.Token(http, ClubStaff.Header),
+                    ClubStaff.Token(http, ClubStaff.Page), token);
+                using var body = await JsonDocument.ParseAsync(http.Request.Body, new JsonDocumentOptions { MaxDepth = 1 }, token);
+                var page = await lessons.ReadAsync(ticket.Staff.Actor, ticket.Staff.Venue, body.RootElement, token);
+                await sessions.RequireOpenAsync(ticket, token);
+                if (page is null)
+                    return Results.StatusCode(body.RootElement.GetArrayLength() == 0 ? 503 : 409);
+                return Results.Json(page);
+            });
+            return;
+        }
+
+        ArgumentNullException.ThrowIfNull(directory);
         group.MapPost("/receipts", async (HttpContext http) =>
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, http.RequestAborted);

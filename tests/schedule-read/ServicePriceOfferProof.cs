@@ -95,17 +95,18 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             Console.WriteLine("D5 draft starts: A 1350/1350/0 then 0, B 1800/1800/1800/1700/1500 both times, foreign route denied, live prices unchanged.");
         }
 
-        ServicePriceTerms Extended(VerifiedVenueCalendarContext context, bool split)
-        {
-            var terms = Terms(context, split);
-            var rates = terms.Version.Rates.ToArray();
-            var last = rates[^1];
-            rates[^1] = last with { Window = last.Window with { End = choice.Start.AddMinutes(165) } };
-            var scope = terms.Scope.Tariff with { PlanId = Page };
-            var tariff = TariffVersion.Create(scope, Initial, "XXX", rates)
-                ?? throw new ProofFailure("Invalid page tariff.");
-            return terms with { Scope = new(scope, terms.Scope.SubjectId), Version = tariff };
-        }
+    }
+
+    private ServicePriceTerms Extended(VerifiedVenueCalendarContext context, bool split)
+    {
+        var terms = Terms(context, split);
+        var rates = terms.Version.Rates.ToArray();
+        var last = rates[^1];
+        rates[^1] = last with { Window = last.Window with { End = choice.Start.AddMinutes(165) } };
+        var scope = terms.Scope.Tariff with { PlanId = Page };
+        var tariff = TariffVersion.Create(scope, Initial, "XXX", rates)
+            ?? throw new ProofFailure("Invalid page tariff.");
+        return terms with { Scope = new(scope, terms.Scope.SubjectId), Version = tariff };
     }
 
     internal ServiceOfferBook ActiveBook => book ?? throw new ProofFailure("No operator book.");
