@@ -98,7 +98,8 @@ internal sealed partial class ClubStore
             bool editor = cmd.Action!="read" && !paging;
             bool write = editor && !preview;
             if (!preview && cmd.Compare.HasValue) throw new ClubFailure("invalid");
-            if (!preview && cmd.Action!="reprice" && cmd.Original is not null) throw new ClubFailure("invalid");
+            if (!preview && (cmd.StopFrom.HasValue ? cmd.Action!="stop" || cmd.Original is null :
+                    cmd.Action!="reprice" && cmd.Original is not null)) throw new ClubFailure("invalid");
             if (!paging && cmd.HistoryThrough.HasValue) throw new ClubFailure("invalid");
             if (!editor && cmd.Bands is not null) throw new ClubFailure("invalid");
             if ((editor || paging || cmd.Run.HasValue) && cmd.Run!=run) throw new ClubFailure("reset");
@@ -121,6 +122,14 @@ internal sealed partial class ClubStore
             var today = DateOnly.FromDateTime(day.Date);
             if (preview)
             {
+                if (cmd.StopFrom.HasValue)
+                {
+                    var check = plan.PreviewStop(cmd,today);
+                    if (admission is null) await RequireStaff(c,true,ct);
+                    await CommitWeb(tx,admission,ct,true);
+                    return Results.Json(new { run, actor=cmd.Actor, plan.Sheet.Revision, today,
+                        cmd.Id, cmd.Original, cmd.StopFrom, check.Effective, check.Retained, check.Prices });
+                }
                 if (cmd.Original is not null)
                 {
                     var check = plan.PreviewReplacement(cmd,today);
@@ -153,7 +162,10 @@ internal sealed partial class ClubStore
                      WHERE item->>'Id'=h.rule_id::text),
                     (SELECT item->'Band' FROM jsonb_array_elements(prev.rules) item
                      WHERE h.action='reprice' AND item->>'Id'=h.rule_id::text), h.author,
-                    CASE WHEN h.action='add' THEN h.rules END
+                    CASE WHEN h.action='add' THEN h.rules END,
+                    CASE WHEN h.action='stop' THEN
+                        (SELECT item->'Band'->>'Through' FROM jsonb_array_elements(h.rules) item
+                         WHERE item->>'Id'=h.rule_id::text) END
                 FROM club.tariff_log h
                 LEFT JOIN club.tariff_log prev ON h.action IN ('stop','reprice') AND
                     (prev.tenant,prev.venue,prev.revision)=(h.tenant,h.venue,h.revision-1)
@@ -167,7 +179,7 @@ internal sealed partial class ClubStore
                         adminEdit=r.GetBoolean(5),sameDay=r.GetBoolean(6),
                         band=r.IsDBNull(7) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(7)),
                         previous=r.IsDBNull(8) ? null : JsonSerializer.Deserialize<RateBand>(r.GetString(8)),
-                        added=AddedRates(r) });
+                        added=AddedRates(r), retainedThrough=r.IsDBNull(11) ? null : r.GetString(11) });
             if (paging)
             {
                 if (history.Count!=through-after) throw new ClubFailure("stale");

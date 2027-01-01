@@ -34,7 +34,10 @@ internal sealed record RateBand(DateOnly From, DateOnly Through, int[] Days, int
     internal bool AppliesBetween(DateOnly first, DateOnly last) =>
         FirstDay(From>first ? From : first, Through<last ? Through : last, Days) is not null;
 
-    internal DateOnly FirstApplicableDate() => FirstDay(From,Through,Days) ?? throw new ClubFailure("invalid");
+    internal DateOnly FirstApplicableDate() => FirstOnOrAfter(From);
+
+    internal DateOnly FirstOnOrAfter(DateOnly date) =>
+        FirstDay(date>From ? date : From,Through,Days) ?? throw new ClubFailure("invalid");
 
     internal bool Overlaps(RateBand other) => FirstOverlap(other) is not null;
 
@@ -100,12 +103,15 @@ internal sealed record TariffRequest(string Actor, string Action, Guid? Run, int
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public RateBand? Original { get; init; }
 
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public DateOnly? StopFrom { get; init; }
+
     // Revision pins the visible plan. HistoryThrough selects an inclusive upper
     // bound inside that plan's immutable log. Revision 1 is the initial seed.
     internal int HistoryEnd(int current)
     {
         if (this is not { Action:"history", Revision: >1, HistoryThrough: >=2,
-            Key:null, Id:null, Policy:null, Band:null, Bands:null, Compare:null, Original:null } || HistoryThrough>Revision)
+            Key:null, Id:null, Policy:null, Band:null, Bands:null, Compare:null, Original:null, StopFrom:null } || HistoryThrough>Revision)
             throw new ClubFailure("invalid");
         if (Revision!=current) throw new ClubFailure("stale");
         return HistoryThrough.Value;
@@ -125,7 +131,7 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     {
         prices = null;
         if (!CanEdit(cmd.Actor)) throw new ClubFailure("denied");
-        if (cmd is not { Action:"preview", Key:null, Policy:null, Id:null, Revision: >0, HistoryThrough:null, Original:null })
+        if (cmd is not { Action:"preview", Key:null, Policy:null, Id:null, Revision: >0, HistoryThrough:null, Original:null, StopFrom:null })
             throw new ClubFailure("invalid");
         RateBand[] additions = cmd switch {
             { Band: { } one, Bands:null } => [one],
@@ -139,23 +145,25 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     }
 
     // A validated addition overlaps no special rate on ANY selected day or court.
+    // Stopping is the reverse comparison against the shortened sheet.
     // D2 base rates depend only on the local hour. Quote one applicable date, at
     // most twelve hours in total, and keep the original input order and boundaries.
-    private HourComparison[] CompareHours(RateBand[] additions)
+    private HourComparison[] CompareHours(RateBand[] additions, TariffSheet? afterStop=null)
     {
         var rows = new List<HourComparison>();
         var date = additions[0].FirstApplicableDate();
         for (int i=0; i<additions.Length; i++)
         {
             var band = additions[i];
-            var proposed = new HourPrice(band.Price,band.Coach);
+            var special = new HourPrice(band.Price,band.Coach);
             for (int h=band.Start; h<band.End; h++)
             {
-                var quote = Sheet.Quote(ClubRules.SlotTime(date,h),band.Court==0 ? 1 : band.Court);
-                var current = new HourPrice(quote.Court,quote.Coach);
-                if (rows.Count>0 && rows[^1].Row==i+1 && rows[^1].Current==current)
+                var quote = (afterStop ?? Sheet).Quote(ClubRules.SlotTime(date,h),band.Court==0 ? 1 : band.Court);
+                var other = new HourPrice(quote.Court,quote.Coach);
+                var (before,after) = afterStop is null ? (other,special) : (special,other);
+                if (rows.Count>0 && rows[^1].Row==i+1 && rows[^1].Current==before && rows[^1].Proposed==after)
                     rows[^1] = rows[^1] with { End=h+1 };
-                else rows.Add(new(i+1,h,h+1,current,proposed));
+                else rows.Add(new(i+1,h,h+1,before,after));
             }
         }
         return rows.ToArray();
@@ -202,13 +210,9 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     private (RateBand? Retained, RateConflict? Conflict) CheckReplacement(
         TariffRequest cmd, DateOnly today, List<ClubRate> rules)
     {
-        if (cmd is not { Id:Guid id, Original:{ } expected, Band:{ } next, Bands:null,
+        if (cmd is not { Id:Guid id, Original:{ } expected, Band:{ } next, Bands:null, StopFrom:null,
                 Policy:null, Compare:null, HistoryThrough:null }) throw new ClubFailure("invalid");
-        var existing = rules.SingleOrDefault(r=>r.Id==id) ?? throw new ClubFailure("stale");
-        var old = existing.Band;
-        if (expected.Days is null || !expected.Days.SequenceEqual(old.Days) ||
-            (expected with { Days=old.Days })!=old) throw new ClubFailure("stale");
-        rules.Remove(existing);
+        var old = TakeOriginal(rules,id,expected);
         var conflict = CheckAdditions(rules,[next],today);
         if (next.From<old.From || !old.AppliesBetween(next.From,old.Through) ||
             (next with { From=old.From, Days=old.Days })==old && next.Days.Order().SequenceEqual(old.Days.Order()))
@@ -219,10 +223,49 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
         return (retained,conflict);
     }
 
+    private static RateBand TakeOriginal(List<ClubRate> rules, Guid id, RateBand expected)
+    {
+        var existing = rules.SingleOrDefault(r=>r.Id==id) ?? throw new ClubFailure("stale");
+        var old = existing.Band;
+        if (expected.Days is null || !expected.Days.SequenceEqual(old.Days) ||
+            (expected with { Days=old.Days })!=old) throw new ClubFailure("stale");
+        rules.Remove(existing);
+        return old;
+    }
+
+    // Both operations shorten the same private copy. No new rule, ID or override is needed.
+    private (DateOnly Effective, RateBand? Retained) ScheduleStop(TariffRequest cmd, DateOnly today, List<ClubRate> rules)
+    {
+        if (cmd is not { Id:Guid id, Original:{ } expected, StopFrom:DateOnly from,
+                Band:null, Bands:null, Policy:null, Compare:null, HistoryThrough:null })
+            throw new ClubFailure("invalid");
+        var old = TakeOriginal(rules,id,expected);
+        if (from<old.From || from<(Policy.SameDay ? today : today.AddDays(1))) throw new ClubFailure("invalid");
+        var effective = old.FirstOnOrAfter(from);
+        var until = from.AddDays(-1);
+        if (!old.AppliesBetween(today,until)) return (effective,null);
+        var kept = old with { Through=until };
+        rules.Add(new(id,kept));
+        return (effective,kept);
+    }
+
+    internal (DateOnly Effective, RateBand? Retained, HourComparison[] Prices) PreviewStop(TariffRequest cmd, DateOnly today)
+    {
+        if (!CanEdit(cmd.Actor)) throw new ClubFailure("denied");
+        if (cmd is not { Action:"preview", Key:null, Revision: >0 }) throw new ClubFailure("invalid");
+        if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
+        var rules = ActiveRules(today);
+        var (effective,kept) = ScheduleStop(cmd,today,rules);
+        var removed = cmd.Original! with { From=effective };
+        return (effective,kept,CompareHours([removed],Sheet with { Rules=rules.ToArray() }));
+    }
+
     internal TariffPlan Change(TariffRequest cmd, DateOnly today)
     {
         if (!CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
-        if (cmd.Compare.HasValue || cmd.Original is not null && cmd.Action!="reprice") throw new ClubFailure("invalid");
+        if (cmd.Compare.HasValue || cmd.HistoryThrough.HasValue ||
+            (cmd.StopFrom.HasValue ? cmd.Action!="stop" : cmd.Original is not null && cmd.Action!="reprice"))
+            throw new ClubFailure("invalid");
         if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");
         if (cmd.Bands is not null && (cmd.Action!="add" || cmd.Band is not null))
             throw new ClubFailure("invalid");
@@ -267,6 +310,9 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
                     rules.Add(new(Guid.NewGuid(),original with { Through=until }));
                 }
                 rules.Add(existing with { Band=replacement });
+                break;
+            case { Action:"stop", StopFrom:not null }:
+                ScheduleStop(cmd,today,rules);
                 break;
             case { Action:"stop", Id: not null, Policy:null, Band:null }:
                 var rule = rules.SingleOrDefault(r=>r.Id==cmd.Id);

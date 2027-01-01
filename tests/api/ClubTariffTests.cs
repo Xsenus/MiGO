@@ -346,6 +346,70 @@ public sealed class ClubTariffTests
     }
 
     [Fact]
+    public void ScheduledStopQuotesTheFirstAffectedWeekdayAndKeepsTheOriginalIdUntilThen()
+    {
+        var old = Work with { Court=0,Days=[1,3,5],Start=15,End=20,Coach=0,Price=200000 };
+        var plan = Initial.Change(new("owner","add",null,1,Guid.NewGuid(),null,old,null),Sunday);
+        var cmd = Move with { Id=plan.Sheet.Rules.Single().Id, Original=old, Band=null, StopFrom=Monday.AddDays(1) };
+        var (effective,retained,prices) = plan.PreviewStop(cmd,Sunday);
+        Assert.Equal(Monday.AddDays(2),effective);
+        Assert.Equivalent(old with { Through=Monday },retained,strict:true);
+        Assert.Equal(new HourComparison[] {
+            new(1,15,17,new(200000,0),new(120000,80000)),
+            new(1,17,20,new(200000,0),new(180000,80000))
+        },prices);
+        var write = cmd with { Action="stop", Key=Guid.NewGuid() };
+        var next = plan.Change(write,Sunday);
+        Assert.Equal(3,next.Sheet.Revision);
+        Assert.Equal(cmd.Id,next.Sheet.Rules.Single().Id);
+        Assert.Equivalent(retained,next.Sheet.Rules.Single().Band,strict:true);
+        Assert.Equal(old,plan.Sheet.Rules.Single().Band);
+        foreach (int court in new[]{1,2,3})
+        {
+            Assert.Equal(200000,next.Sheet.Total(ClubRules.SlotTime(Monday,18),court,true));
+            Assert.Equal(260000,next.Sheet.Total(ClubRules.SlotTime(effective,18),court,true));
+        }
+        Assert.Equal("stale",Assert.Throws<ClubFailure>(()=>next.Change(write,Sunday)).Code);
+        Assert.Empty(plan.Change(write with { StopFrom=Monday },Sunday).Sheet.Rules);
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>plan.PreviewStop(
+            cmd with { StopFrom=Monday.AddDays(5) },Sunday)).Code);
+        Assert.NotEqual(JsonSerializer.Serialize(write),JsonSerializer.Serialize(write with { StopFrom=Monday }));
+    }
+
+    [Fact]
+    public void ScheduledStopChecksTheExactTargetPolicyAndCommandBeforePreviewAndWrite()
+    {
+        var cmd = Move with { Band=null,StopFrom=Monday };
+        void Refuse(TariffRequest request,string reason)
+        {
+            Assert.Equal(reason,Assert.Throws<ClubFailure>(()=>Schedule.PreviewStop(request,Monday)).Code);
+            Assert.Equal(reason,Assert.Throws<ClubFailure>(()=>Schedule.Change(
+                request with { Action="stop",Key=Guid.NewGuid() },Monday)).Code);
+        }
+        Refuse(cmd,"invalid");
+        var valid = cmd with { StopFrom=Monday.AddDays(1) };
+        Refuse(valid with { Actor="admin" },"denied");
+        Refuse(valid with { Id=Guid.NewGuid() },"stale");
+        Refuse(valid with { Revision=1 },"stale");
+        Refuse(valid with { Original=Work with { Coach=0 } },"stale");
+        Refuse(valid with { Original=Work with { Days=[2] } },"stale");
+        Refuse(valid with { Original=null },"invalid");
+        Refuse(valid with { StopFrom=Monday.AddDays(7) },"invalid");
+        Refuse(valid with { Band=Work },"invalid");
+        Refuse(valid with { Bands=[Work,Evening] },"invalid");
+        Refuse(valid with { Policy=new(true,true) },"invalid");
+        Refuse(valid with { Compare=true },"invalid");
+        Refuse(valid with { HistoryThrough=2 },"invalid");
+        var allowed = Schedule with { Policy=new(true,true) };
+        var admin = cmd with { Actor="admin" };
+        Assert.Null(allowed.PreviewStop(admin,Monday).Retained);
+        Assert.Empty(allowed.Change(admin with { Action="stop",Key=Guid.NewGuid() },Monday).Sheet.Rules);
+        Assert.Throws<ClubFailure>(()=>allowed.PreviewStop(admin with { Key=Guid.NewGuid() },Monday));
+        Assert.Throws<ClubFailure>(()=>allowed.PreviewReplacement(Move with { StopFrom=Monday },Sunday));
+        Assert.Throws<ClubFailure>(()=>allowed.Change(Move with { Action="reprice",StopFrom=Monday },Sunday));
+    }
+
+    [Fact]
     public void StopKeepsTodayWhenChangesMustStartTomorrow()
     {
         var key = Guid.NewGuid();

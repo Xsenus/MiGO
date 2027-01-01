@@ -174,6 +174,32 @@ internal static class TariffSiteProof
             ids[ticket]=changed.GetProperty("rules")[0].GetProperty("id").GetGuid();
         }
         Require(ids.Values.Distinct().Count()==3,"separate rule identities");
+        object Finish(string ticket, string source, bool write=false) => new {
+            actor=assignments[ticket].Actor, action=write ? "stop" : "preview", run=assignments[ticket].Run,
+            revision=2, id=ids[source], stopFrom=day, key=write ? Guid.NewGuid() : (Guid?)null,
+            original=new { from=day,through=day,days=new[]{1,2,3,4,5,6,7},start=16,end=18,court=1,
+                price=offers[source],coach=0 }
+        };
+        foreach (var ticket in offers.Keys)
+        {
+            var beforeStop=await Send(ticket,read);
+            var preview=await Send(ticket,Finish(ticket,ticket));
+            var hours=preview.GetProperty("prices");
+            Require(preview.GetProperty("effective").GetString()==day &&
+                preview.GetProperty("retained").ValueKind==JsonValueKind.Null && hours.GetArrayLength()==2 &&
+                hours[0].GetProperty("current").GetProperty("total").GetInt32()==offers[ticket] &&
+                hours[0].GetProperty("proposed").GetProperty("total").GetInt32()==200000 &&
+                hours[1].GetProperty("proposed").GetProperty("total").GetInt32()==260000,
+                "wrong stop preview at tariff boundary");
+            foreach (var foreign in offers.Keys.Where(other=>other!=ticket))
+            {
+                await Send(ticket,Finish(ticket,foreign),409,"stale");
+                await Send(ticket,Finish(ticket,foreign,true),409,"stale");
+            }
+            Require(JsonElement.DeepEquals(beforeStop,await Send(ticket,read)),"stop preview or foreign write changed plan");
+        }
+        await Send(clerk,Finish(clerk,a2),403,"denied");
+        await Send(clerk,Finish(clerk,a2,true),403,"denied");
         object History(string ticket,int revision,int through) => new {
             actor=assignments[ticket].Actor, action="history", run=assignments[ticket].Run,
             revision,historyThrough=through
