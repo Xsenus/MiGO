@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
+import { available } from "./coach-options";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
 import { adminPending, clientPending, type StorageProblem } from "./admin-pending";
@@ -35,6 +36,7 @@ type Notice = {
   id?: string;
   shifted?: boolean;
   slotConflict?: boolean;
+  lostLesson?: { date: string; start: string };
   previousPrice?: number;
   previousCourtPrice?: number;
   receiptVersion?: number;
@@ -42,15 +44,6 @@ type Notice = {
 };
 
 export const amount = (slot: Slot, draft: Draft) => draft.coach ? slot.coachedPrice : slot.price;
-
-export function available(slot: Slot, draft: Draft, moving?: Booking) {
-  if (slot.elapsed || !slot.available) return false;
-  const sameLesson = moving?.coach && moving.date === slot.date && moving.start === slot.start &&
-    (moving.coachId ?? undefined) === draft.coachId;
-  const free = slot.availableCoaches == null ? slot.withCoach :
-    draft.coachId != null && slot.availableCoaches.includes(draft.coachId);
-  return !draft.coach || free || !!sameLesson;
-}
 
 function chosenSlot(calendar: Calendar, draft: Draft) {
   if (!draft.start) return;
@@ -65,6 +58,11 @@ function selectable(calendar: Calendar, draft: Draft, slot: Slot) {
 export function selected(calendar: Calendar, draft: Draft) {
   const slot = chosenSlot(calendar, draft);
   return slot && selectable(calendar, draft, slot) ? slot : undefined;
+}
+
+// Retain the hour only as a search filter, never as the new draft or a retry command.
+function lostLesson(draft: Draft) {
+  if (draft.coach && draft.date && draft.start) return { date: draft.date, start: draft.start };
 }
 
 // A busy response may refer to a coach. The club clock and roster come from the same read.
@@ -411,7 +409,8 @@ export function useCalendar(closeReview: () => void) {
         const text = error === "busy" && updated && command && matchesChoice(command, choice)
           ? slotProblem(updated, choice) : problems[error];
         setNotice(row && conflict ? { text: "Данные изменились. " + conflict, error: true, id: row.id }
-          : { text, error: true, slotConflict: error === "busy" });
+          : { text, error: true, slotConflict: error === "busy",
+            lostLesson: error === "busy" ? lostLesson(choice) : undefined });
         if (error === "busy") next = { ...choice, start: undefined };
         if (error === "reset") next = initial;
       }
@@ -434,7 +433,8 @@ export function useCalendar(closeReview: () => void) {
         const lostSlot = error === "stale" && slotConflict && command && matchesChoice(command, next);
         if (warning && !result && (!error || lostSlot)) {
           const id = !checked.move ? changedBooking(role, updated, next.move)?.id : undefined;
-          setNotice({ text: warning, error: true, id, slotConflict });
+          setNotice({ text: warning, error: true, id, slotConflict,
+            lostLesson: slotConflict ? lostLesson(next) : undefined });
         } else if (shifted && !result && !error) {
           setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
         } else if (!warning && role !== "coach" &&

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Booking, Calendar, ReceiptPrice, Slot, Trainer } from "./contract";
-import { amount, available, type Draft } from "./use-calendar";
+import { amount, type Draft } from "./use-calendar";
+import { available, coachOptions } from "./coach-options";
 import s from "./club.module.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", {
@@ -60,6 +61,8 @@ type Props = {
   draft: Draft;
   change: (next: Draft) => void;
   admin: boolean;
+  locked: boolean;
+  lostHour?: string;
   moving?: Booking;
   reveal: (booking: Booking) => void;
 };
@@ -201,7 +204,63 @@ function SlotCell({ slot, booking, draft, change, moving, reveal }: Pick<Props, 
   );
 }
 
-export function Schedule({ calendar, draft, change, admin, moving, reveal }: Props) {
+function CoachOptions({ slots, trainers, draft, change, moving, date, locked, lostHour }: Pick<Props,
+  "draft" | "change" | "moving" | "locked" | "lostHour"> & {
+  slots: Slot[]; trainers: Trainer[]; date: string;
+}) {
+  const panel = useRef<HTMLDetailsElement>(null);
+  const picked = useRef(false);
+  const [filter, setFilter] = useState("");
+  const hours = [...new Set(slots.map(slot => slot.start))].sort();
+  const start = filter || draft.start || lostHour || hours[0];
+  const options = coachOptions(slots, trainers, date, start, moving);
+  useLayoutEffect(() => {
+    if (!picked.current || !panel.current) return;
+    picked.current = false;
+    const target = panel.current.closest("[data-club-calendar]")?.querySelector<HTMLInputElement>('input[name="slot"]:checked');
+    panel.current.open = false;
+    target?.focus({ preventScroll: true });
+    target?.closest("label")?.scrollIntoView({ block: "center" });
+  }, [draft]);
+
+  function choose(slot: Slot, coachId: number) {
+    picked.current = true;
+    change({ ...draft, coach: true, coachId, date: slot.date, start: slot.start, court: slot.court });
+  }
+
+  return <details className={s.coachOptions} ref={panel} data-coach-options=""
+    onToggle={event => { if (!event.currentTarget.open) setFilter(""); }}>
+    <summary>Свободные тренеры · <time dateTime={date}>{day(date)}</time></summary>
+    {locked ? <p role="status">Для подбора тренера обновите расписание.</p> : !hours.length ?
+      <p role="status">День завершён. Выберите другую дату.</p> : <>
+      <label className={s.coachHour}>Время занятия
+        <select name="lesson-time" value={hours.includes(start) ? start : ""} onChange={event => setFilter(event.target.value)}>
+          {!hours.includes(start) && <option value="" disabled>Выберите время</option>}
+          {hours.map(time => <option key={time} value={time}>{period(time)}</option>)}
+        </select>
+      </label>
+      <p role="status">{options.length
+        ? <>Свободных тренеров · {options.length}. В цену входят корт и тренер.</>
+        : "Нет подходящих занятий. Выберите другое время или дату."}
+        {moving?.payment === "paid" && <> Для переноса подходят только варианты за {price(moving.price)}.</>}
+      </p>
+      {options.map(({ trainer, courts }) => (
+        <div className={s.coachRow} role="group" key={trainer.id} aria-label={trainer.name}>
+          <strong>{trainer.name}</strong>
+          <div className={s.coachCourts}>
+            {courts.map(slot =>
+              <button type="button" key={slot.court} onClick={() => choose(slot, trainer.id)}
+                aria-label={trainer.name + " · " + slot.start + " · Корт " + slot.court + " · " + price(slot.coachedPrice)}>
+                <span>Корт {slot.court}</span><b>{price(slot.coachedPrice)}</b>
+              </button>)}
+          </div>
+        </div>
+      ))}
+    </>}
+  </details>;
+}
+
+export function Schedule({ calendar, draft, change, admin, moving, reveal, locked, lostHour }: Props) {
   const slots = calendar.slots.filter(slot => slot.date === draft.date && (admin || !slot.elapsed));
   const courts = [...new Set(slots.map(slot => slot.court))].sort((a, b) => a - b);
   const hours = [...new Set(slots.map(slot => slot.start))].sort();
@@ -260,6 +319,9 @@ export function Schedule({ calendar, draft, change, admin, moving, reveal }: Pro
         </label>
       </div>}
       {trainer && draft.date && <p className={s.shiftNote} role="status">{trainer.name} · {shift(trainer, draft.date)}</p>}
+      {!admin && draft.date && calendar.coachAvailable !== false && calendar.coaches?.some(t => t.enabled) &&
+        <CoachOptions date={draft.date} slots={slots} trainers={calendar.coaches}
+          draft={draft} change={change} locked={locked} moving={moving} lostHour={lostHour}/>}
       {(!admin || draft.repair || moving || calendar.players?.length !== 0) &&
         <WeekOptions calendar={calendar} draft={draft} change={change} moving={moving}/>}
       <div className={s.line}>

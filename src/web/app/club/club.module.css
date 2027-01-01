@@ -275,8 +275,31 @@
 .options button[aria-pressed="true"] { color: var(--strong-ink); background: var(--strong); }
 .filters label { min-width: 0; display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: 8px; font-size: .875rem; font-weight: 600; }
 .shiftNote { margin-bottom: 16px; color: var(--strong); font-weight: 600; }
+.coachOptions { border-top: 1px solid var(--line); }
+.coachOptions[open] { padding-bottom: 16px; }
+.coachHour {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-weight: 600;
+}
+.coachOptions p { margin-top: 8px; color: var(--muted); font-size: .9375rem; }
+.coachRow { display: grid; align-items: center; gap: 8px 16px; margin-top: 16px; }
+.coachCourts { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(7rem,100%),1fr)); }
+.coachCourts button {
+  display: grid;
+  justify-items: center;
+  gap: 0;
+  padding: 8px;
+}
+.coachCourts span { font-size: .875rem; color: var(--muted); }
+.coachCourts b { color: var(--ring); }
+@container calendar-schedule (min-width: 39rem) {
+  .coachRow { grid-template-columns: minmax(0,1fr) minmax(0,2fr); }
+}
 .weekOptions { margin-bottom: 16px; border-block: 1px solid var(--line); }
-.weekOptions summary {
+.weekOptions summary, .coachOptions summary {
   padding-block: 12px;
   min-height: 44px;
   font-weight: 650;

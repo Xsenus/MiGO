@@ -274,10 +274,26 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
 
   step("replacement hour and exact price receipt");
   const replacement = hour(player, "15:00");
-  await replacement.press("Space");
+  const chooser = player.locator("[data-coach-options]");
+  assert.equal(await desk.locator("[data-coach-options]").count(), 0);
+  const trainerName = await coach.locator('option[value="5"]').innerText();
+  await chooser.locator("summary").press("Enter");
+  const lessonTime = chooser.locator('select[name="lesson-time"]');
+  assert.equal(await lessonTime.inputValue(), "14:00");
+  assert.equal(await chooser.getByRole("button", { name: /Корт 2 ·/ }).count(), 0);
+  assert.ok(await button(player, check).isDisabled());
+  await lessonTime.selectOption("15:00");
+  const trainerGroup = chooser.getByRole("group", { name: trainerName, exact: true });
+  const courtChoice = trainerGroup.getByRole("button", { name: /15:00 · Корт 2 ·/ });
+  assert.match(await courtChoice.innerText(), /2\s?200,5\s?₽/);
+  await courtChoice.press("Enter");
   await focused(replacement);
+  assert.ok(await replacement.isChecked() && await date(player).isChecked());
+  assert.equal(await coach.inputValue(), "5");
+  assert.equal(commandLog.length, 3);
   assert.equal(await conflict.count(), 0);
   await review(check, ["1575,5", "625", "2200,5"]);
+  assert.ok((await dialog.innerText()).includes(trainerName));
   await submit(3, "15:00", 157550, 220050);
   await focused(status(player, "Бронь подтверждена"));
   await player.reload();
@@ -285,6 +301,7 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   await booking.waitFor();
   assert.match(await booking.innerText(), /2\s?200,5\s?₽/);
   assert.equal(commandLog.length, 4);
+  console.log("D2 trainer selection: busy court excluded, same hour retained for comparison, exact new time, coach and court price after reload.");
 
   step("busy coach does not imply a busy court");
   const rejected = desk.waitForResponse(r => r.url() === origin + "/club/gateway" &&

@@ -478,7 +478,9 @@ function CalendarPage() {
                   </svg>Обновить
                 </button>
               </div>
-              {!trainer && <Schedule reveal={reveal} calendar={calendar} draft={draft} change={change} admin={admin} moving={moving}/>}
+              {!trainer && <Schedule reveal={reveal} calendar={calendar} draft={draft} change={change}
+                admin={admin} moving={moving} locked={locked}
+                lostHour={notice?.lostLesson?.date === draft.date ? notice?.lostLesson?.start : undefined}/>}
             </fieldset>
 
             {!trainer && <div className={s.summaryArea}>
