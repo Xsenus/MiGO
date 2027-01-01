@@ -61,16 +61,47 @@ export function historyRows(request: HistoryRequest, response: Pick<Plan,"run"|"
   return rows;
 }
 
-export type PreviewRequest = { action:"preview"; actor:Actor; run:string; revision:number; bands:Band[] };
-export type PreviewResult = "ready" | "stale" | { row?:number; text:string };
+export type PreviewRequest = { action:"preview"; actor:Actor; run:string; revision:number; compare:true }
+  & ({ band:Band } | { bands:Band[] });
+type HourPrice = { court:number; coach:number; total:number };
+export type HourComparison = { row:number; start:number; end:number; current:HourPrice; proposed:HourPrice };
+export type PreviewResult = { prices:HourComparison[] } | "stale" | { row?:number; text:string };
 type Conflict = { row:number; date:string; court:number; start:number; end:number; ruleStart:number; ruleEnd:number };
 
-export function previewResult(bands: Band[], conflict: Conflict | null): PreviewResult {
-  if (conflict===null) return "ready";
+function validPrice(value: HourPrice | undefined) {
+  return value && Number.isSafeInteger(value.court) && value.court>0 && value.court<=100_000_000 &&
+    Number.isSafeInteger(value.coach) && value.coach>=0 && value.coach<=100_000_000 &&
+    value.total===value.court+value.coach;
+}
+
+// Each quoted hour must be present once and match the exact proposed amounts.
+function checkedPrices(bands: Band[], prices?: HourComparison[]) {
+  if (!Array.isArray(prices) || !prices.length || prices.length>12) throw new Error("invalid prices");
+  let index=0;
+  for (const [i,band] of bands.entries()) {
+    let start=band.start;
+    while (start<band.end) {
+      const part=prices[index++];
+      if (part?.row!==i+1 || part.start!==start || !Number.isInteger(part.end) || part.end<=start ||
+          part.end>band.end || !validPrice(part.current) || !validPrice(part.proposed) ||
+          part.proposed.court!==band.price || part.proposed.coach!==band.coach)
+        throw new Error("inconsistent comparison");
+      start=part.end;
+    }
+  }
+  if (index!==prices.length) throw new Error("unexpected prices");
+  return prices;
+}
+
+export function previewResult(bands: Band[], conflict: Conflict | null, prices?: HourComparison[]): PreviewResult {
+  if (conflict===null) return {prices:checkedPrices(bands,prices)};
+  if (prices!==undefined) throw new Error("conflicting prices");
   const {row,date,court,start,end,ruleStart,ruleEnd}=conflict;
   const band=bands[row-1];
   if (!band || ![row,court,start,end,ruleStart,ruleEnd].every(Number.isInteger) ||
       typeof date!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date<band.from || date>band.through ||
+      !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10)!==date ||
+      !band.days.includes(new Date(date).getUTCDay() || 7) ||
       court<0 || court>3 || (band.court && court && court!==band.court) || ruleStart<9 || ruleEnd>21 ||
       start!==Math.max(band.start,ruleStart) || end!==Math.min(band.end,ruleEnd) || start>=end)
     throw new Error("invalid preview");

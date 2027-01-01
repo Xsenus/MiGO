@@ -1,5 +1,6 @@
 // Isolated browser exercise. The D2 stand repeats the publication against the real club.
 import assert from "node:assert/strict";
+import { comparisons } from "./tariff-prices.mjs";
 
 export const requiredStates = ["intervals","overlap","review","stale","compare","renewed","retry","saved"];
 const sessions = new WeakMap();
@@ -24,7 +25,7 @@ export async function prepare(page) {
       return route.fulfill({json:state.plan});
     }
     if (incoming.action==="preview") return route.fulfill({
-      json:{run,actor,revision:state.plan.revision,today:state.plan.today,conflict:null}
+      json:{run,actor,revision:state.plan.revision,today:state.plan.today,conflict:null,prices:comparisons(incoming)}
     });
     state.writes.push(incoming);
     if (state.writes.length===1) {

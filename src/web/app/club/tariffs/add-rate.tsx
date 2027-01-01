@@ -4,10 +4,10 @@ import c from "../club.module.css";
 import s from "./tariffs.module.css";
 import { Amounts, RateSummary } from "./rate-fields";
 import { amount, courtName, earliest, hour, weekdays, when,
-  type Band, type Plan, type PreviewResult, type Write } from "./rate-model";
+  type Band, type HourComparison, type Plan, type PreviewResult, type Write } from "./rate-model";
 
 type Interval = { id: number; start: number; end: number; evening: boolean };
-type Review = { revision: number; today: string; bands: Band[]; stale: boolean };
+type Review = { revision: number; today: string; bands: Band[]; stale: boolean; prices?:HourComparison[] };
 
 function availableInterval(rows: Interval[]) {
   // Suggest a continuous free range. Never adjust an amount the user already typed.
@@ -36,14 +36,30 @@ function outdated(review: Review, plan: Plan) {
   return review.revision!==plan.revision || review.today!==plan.today;
 }
 
+function Comparison({ part, numbered }: { part:HourComparison; numbered:boolean }) {
+  const { current, proposed } = part;
+  return <li>
+    <strong>{numbered && part.row+". "}{hour(part.start)}–{hour(part.end)} · за час</strong>
+    <dl className={s.quotes}>
+      {([["court","Корт"],["coach","Тренер"],["total","Итого"]] as const).map(([field,label])=>
+        <div key={field}>
+          <dt>{label}</dt>
+          <dd><span>Сейчас</span>{price(current[field])}</dd>
+          <dd><span>По тарифу</span>{price(proposed[field])}</dd>
+        </div>)}
+    </dl>
+  </li>;
+}
+
 function Preview({ review, plan, busy }: { review: Review; plan: Plan; busy: boolean }) {
   const b = review.bands[0];
+  const multiple = review.bands.length>1;
   const changed = outdated(review,plan);
   const current = changed ? plan.rules.filter(({band:r})=>
     (!b.court || !r.court || r.court===b.court) && r.from<=b.through && r.through>=b.from) : [];
   return <>
     <h3 id="rate-preview" tabIndex={-1}>{changed ? "Сравните тарифы" :
-      review.stale ? "Ваш черновик" : "Проверьте интервалы"}</h3>
+      review.stale ? "Ваш черновик" : multiple ? "Проверьте интервалы" : "Проверьте тариф"}</h3>
     {!changed && !review.stale && !busy && <p>Пересечений нет. Изменения ещё не сохранены.</p>}
     {changed && <div className={s.comparison}>
       <strong>Сейчас · версия {plan.revision}</strong>
@@ -54,14 +70,16 @@ function Preview({ review, plan, busy }: { review: Review; plan: Plan; busy: boo
     </div>}
     <p>{courtName(b.court)} · {when(b.from)}{b.from!==b.through && " — "+when(b.through)}
       <br/>{b.days.length===7 ? "Каждый день" : b.days.map(n=>weekdays[n-1]).join(", ")}</p>
-    <ol className={s.preview}>{review.bands.map((row,i)=><li key={row.start}>
+    <ol className={s.preview}>{!changed && review.prices
+      ? review.prices.map(part=><Comparison key={part.start} part={part} numbered={multiple}/>)
+      : review.bands.map((row,i)=><li key={row.start}>
       <strong>{i+1}. {hour(row.start)}–{hour(row.end)}</strong>
       <p>Корт <span>{price(row.price)}/ч</span></p>
       <p>Тренер <span>+{price(row.coach)}</span></p>
     </li>)}</ol>
     <p>{changed ? "Вернитесь к правке и проверьте интервалы заново." :
       review.stale ? "Сравните черновик с текущей версией." :
-      "Все интервалы сохранятся вместе в одной версии."} Существующие брони сохранят свою цену.</p>
+      multiple ? "Все интервалы сохранятся вместе в одной версии." : ""} Существующие брони сохранят свою цену.</p>
   </>;
 }
 
@@ -100,7 +118,7 @@ export function AddRate({ plan, busy, save, warn, check }: {
   function back() {
     if (busy) return;
     setReview(undefined);
-    focus(expired ? "[name=from]" : changed ? "[name=start]" : "button[type=submit]");
+    focus(expired ? "[name=from]" : changed ? "[name=start]" : "button[name=preview]");
   }
   return <form ref={form} className={s.editor} onChange={keepDraft}
     onKeyDown={event=>{ if (event.key==="Escape" && review) back(); }}
@@ -113,15 +131,17 @@ export function AddRate({ plan, busy, save, warn, check }: {
       if (!days.length) return warn("Выберите хотя бы один день недели.");
       const bands = rows.map(({start,end},i)=>({from,through,days,start,end,court:Number(values.get("court")),
         price:amount(values,"amount",i),coach:amount(values,"coach",i)}));
-      if (!multiple) return save({action:"add",band:bands[0]});
+      if (!multiple && (event.nativeEvent as SubmitEvent).submitter?.getAttribute("name")==="add")
+        return save({action:"add",band:bands[0]});
       setError(undefined);
       const result = firstOverlap(bands) ?? await check(bands);
       if (!result) return;
-      if (typeof result==="object") {
+      if (typeof result==="object" && "text" in result) {
         setError({...result,revision:plan.revision,today:plan.today});
         return;
       }
-      setReview({bands,revision:plan.revision,today:plan.today,stale:result==="stale"});
+      setReview({bands,revision:plan.revision,today:plan.today,stale:result==="stale",
+        prices:result==="stale" ? undefined : result.prices});
     }}>
     <h2>Новый тариф</h2>
     <div hidden={!!review}>
@@ -180,18 +200,24 @@ export function AddRate({ plan, busy, save, warn, check }: {
         }}>Добавить интервал</button>}
       </fieldset>
       {unavailable && <p id="rate-check-error" role="alert" tabIndex={-1} className={c.warning}>{error.text}</p>}
-      <button className={c.primary} aria-disabled={busy} type={expired ? "button" : "submit"} disabled={!!review}
+      <button name="preview" className={multiple ? c.primary : undefined} aria-disabled={busy}
+        type={expired ? "button" : "submit"} disabled={!!review}
         aria-describedby={unavailable ? "rate-check-error" : undefined}
         onClick={expired && !busy ? ()=>firstDate.current?.focus() : undefined}>
-        {multiple ? "Проверить тарифы" : "Добавить тариф"}
+        {multiple ? "Проверить тарифы" : "Проверить тариф"}
       </button>
+      {!multiple && <button name="add" className={c.primary} aria-disabled={busy} disabled={!!review}
+        type={expired ? "button" : "submit"} onClick={expired && !busy ? ()=>firstDate.current?.focus() : undefined}>
+        Добавить тариф
+      </button>}
       <p>Уже созданные брони сохранят свою цену.</p>
     </div>
     {review && <div className={s.review}>
       <Preview review={review} plan={plan} busy={busy}/>
       <button type="button" disabled={busy} onClick={back}>Вернуться к правке</button>
       {!changed && !review.stale && <button type="button" className={c.primary} disabled={busy}
-        onClick={()=>save({action:"add",bands:review.bands})}>Сохранить тарифы</button>}
+        onClick={()=>save(multiple ? {action:"add",bands:review.bands} : {action:"add",band:review.bands[0]})}>
+        {multiple ? "Сохранить тарифы" : "Сохранить тариф"}</button>}
     </div>}
   </form>;
 }

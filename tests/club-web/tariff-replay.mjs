@@ -1,6 +1,7 @@
 // The first write is accepted but its reply is lost. A colleague then stops the second rate.
 // The receipt stays at 11, while the sheet and history returned with it are at 12.
 import assert from "node:assert/strict";
+import { comparisons } from "./tariff-prices.mjs";
 
 export const requiredStates=["unknown","late","history","closed"];
 const sessions=new WeakMap();
@@ -19,7 +20,7 @@ export async function prepare(page) {
     const incoming=route.request().postDataJSON();
     if (incoming.action==="read") return route.fulfill({json:base});
     if (incoming.action==="preview") return route.fulfill({
-      json:{run,actor,revision:base.revision,today:base.today,conflict:null}
+      json:{run,actor,revision:base.revision,today:base.today,conflict:null,prices:comparisons(incoming)}
     });
     writes.push(incoming);
     if (writes.length===1) return route.fulfill({status:503,json:{error:"unavailable"}});

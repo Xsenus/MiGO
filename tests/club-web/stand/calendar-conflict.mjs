@@ -67,8 +67,35 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   await add.locator("[name=through]").fill(day);
   await add.locator("[name=amount]").fill("1400");
   await add.locator("[name=coach]").fill("600");
-  await press(add, "Добавить тариф");
+  step("preview changes in both components before publishing the single rate");
+  const tariffPath = origin + "/club/tariffs/data";
+  const singleRequests = [];
+  function collectSingle(r) {
+    if (r.url()===tariffPath && r.method()==="POST") singleRequests.push(r.postDataJSON());
+  }
+  rates.on("request",collectSingle);
+  const pendingSingle = rates.waitForResponse(r=>r.url()===tariffPath && r.request().postDataJSON().action==="preview");
+  await press(add,"Проверить тариф");
+  const single = await (await pendingSingle).json();
+  assert.equal(single.revision,7);
+  assert.equal(single.conflict,null);
+  assert.ok(!("saved" in single));
+  assert.deepEqual(single.prices,[{row:1,start:9,end:17,current:{court:120000,coach:80000,total:200000},
+    proposed:{court:140000,coach:60000,total:200000}}]);
+  await focused(add.getByRole("heading",{name:"Проверьте тариф",exact:true}));
+  const numbers = async root=>(await root.locator("dd").allTextContents()).map(s=>s.replace(/[^\d,]/g,""));
+  assert.deepEqual(await numbers(add),["1200","1400","800","600","2000","2000"]);
+  assert.equal(singleRequests.length,1);
+  assert.ok(singleRequests[0].compare && !("key" in singleRequests[0]));
+  await press(add,"Сохранить тариф");
   await focused(status(rates, "Тариф добавлен · версия 8"));
+  rates.off("request",collectSingle);
+  assert.equal(singleRequests.length,2);
+  const {compare,...draft} = singleRequests[0];
+  const {key:singleKey,...published} = singleRequests[1];
+  assert.ok(singleKey && compare);
+  assert.deepEqual(published,{...draft,action:"add"});
+  console.log("D2 single tariff preview: 1200 + 800 to 1400 + 600, same total, one explicit publication.");
   await submit(0, "14:00", 120000, 200000, "stale");
   const split = status(player, "Изменились цена корта и доплата за тренера. Бронь не создана.");
   await focused(split);
@@ -306,6 +333,14 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
     assert.equal(result.revision, 10);
     assert.deepEqual(result.conflict, expected);
     assert.ok(!("saved" in result));
+    if (expected) assert.ok(!("prices" in result));
+    else {
+      const current = {court:180000,coach:80000,total:260000};
+      assert.deepEqual(result.prices,[
+        {row:1,start:17,end:19,current,proposed:{court:175025,coach:0,total:175025}},
+        {row:2,start:19,end:21,current,proposed:{court:215000,coach:62500,total:277500}}
+      ]);
+    }
   }
   await second.locator("[name=start]").selectOption("16");
   await second.locator("[name=end]").selectOption("17");
@@ -318,6 +353,8 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   await second.locator("[name=end]").selectOption("21");
   await checkGroup(null);
   await focused(add.getByRole("heading", { name: "Проверьте интервалы" }));
+  assert.deepEqual(await numbers(add),["1800","1750,25","800","0","2600","1750,25",
+    "1800","2150","800","625","2600","2775"]);
   assert.deepEqual(writes.map(r => r.action), ["preview", "preview"]);
   assert.ok(writes.every(r => !("key" in r)));
   assert.deepEqual(writes[0].bands[0], writes[1].bands[0]);

@@ -1,5 +1,6 @@
 // Isolate read failures and a concurrent edit. The stand repeats the overlap against D2.
 import assert from "node:assert/strict";
+import { comparisons } from "./tariff-prices.mjs";
 
 export const requiredStates=["conflict","offline","malformed","stale","compare","review","saved"];
 const sessions=new WeakMap();
@@ -36,7 +37,7 @@ export async function prepare(page) {
         state.plan.history.unshift({actor,author,at,revision:3,action:"policy",...state.plan.policy});
         return route.fulfill({status:409,json:{error:"stale"}});
       }
-      return route.fulfill({json:reply});
+      return route.fulfill({json:{...reply,prices:comparisons(incoming)}});
     }
     state.writes.push(incoming);
     const added=corrected.map((band,i)=>({band,id:"40000000-0000-0000-0000-00000000000"+i}));
@@ -80,7 +81,7 @@ export async function inspectStates(page,capture) {
   assert.equal(await field("start").getAttribute("aria-invalid"),null);
   assert.equal(await field("start",1).getAttribute("aria-describedby"),"rate-overlap");
   assert.equal(await button(save).count(),0);
-  assert.deepEqual(state.checks,[{actor,run,revision:2,action:"preview",bands:[first,second]}]);
+  assert.deepEqual(state.checks,[{actor,run,revision:2,action:"preview",compare:true,bands:[first,second]}]);
   await capture("conflict");
   await press("К интервалу 2");
   await focus(field("start",1));
@@ -93,7 +94,7 @@ export async function inspectStates(page,capture) {
     assert.equal(await button("Повторить").count(),0);
     assert.equal(await field("amount",1).inputValue(),"1000000");
     assert.equal(await field("coach",1).inputValue(),"654,32");
-    assert.deepEqual(state.checks.at(-1),{actor,run,revision:2,action:"preview",bands:corrected});
+    assert.deepEqual(state.checks.at(-1),{actor,run,revision:2,action:"preview",compare:true,bands:corrected});
     await capture(phase);
     await page.keyboard.press("Tab");
     await focus(button(check));
@@ -113,7 +114,7 @@ export async function inspectStates(page,capture) {
   await press(check);
   await focus(add.getByRole("heading",{name:"Проверьте интервалы"}));
   assert.match(await add.innerText(),/Пересечений нет. Изменения ещё не сохранены/);
-  assert.deepEqual(state.checks.at(-1),{actor,run,revision:3,action:"preview",bands:corrected});
+  assert.deepEqual(state.checks.at(-1),{actor,run,revision:3,action:"preview",compare:true,bands:corrected});
   assert.equal(state.checks.length,5);
   assert.equal(state.writes.length,0);
   await capture("review");

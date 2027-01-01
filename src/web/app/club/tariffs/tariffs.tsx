@@ -198,7 +198,7 @@ export default function Tariffs() {
         if (!Object.hasOwn(issues,error)) throw new Error("unavailable");
         if (request.action==="history" && !["stale","denied","reset"].includes(error))
           throw new Error("unavailable");
-        if ("bands" in request && error==="stale") {
+        if ((request.action==="preview" || "bands" in request) && error==="stale") {
           notify({ text:"Тарифы изменились. Ваши интервалы не сохранены. Черновик остался в форме.",
             error:true, refresh:true, compare:true });
           return "stale";
@@ -225,7 +225,7 @@ export default function Tariffs() {
             error:true, refresh:true, compare:true });
           return "stale";
         }
-        return previewResult(request.bands,value.conflict);
+        return previewResult("band" in request ? [request.band] : request.bands,value.conflict,value.prices);
       }
       if (value.actor!==request.actor || !Array.isArray(value.rules) || (request.action!=="read" &&
         (value.run!==request.run || value.saved!==request.revision+1))) throw new Error("unavailable");
@@ -312,7 +312,8 @@ export default function Tariffs() {
           </dl>
         </section>
         {plan.canEdit && <AddRate key={added} plan={plan} busy={blocked} save={save}
-          check={bands=>send({action:"preview",actor,run:plan.run,revision:plan.revision,bands})}
+          check={bands=>send({action:"preview",actor,run:plan.run,revision:plan.revision,compare:true,
+            ...(bands.length===1 ? {band:bands[0]} : {bands})})}
           warn={text=>notify({text,error:true})}/>}
         <div className={s.column}>
           <Rates plan={plan} busy={blocked} save={save} panel={panel} show={next=>{
