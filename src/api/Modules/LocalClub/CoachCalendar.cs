@@ -4,7 +4,7 @@ namespace MiGO.Api.Modules.LocalClub;
 
 internal sealed partial class ClubStore
 {
-    private sealed record Trainer(int Id, string Name, int[] Hours, bool Enabled)
+    internal sealed record Trainer(int Id, string Name, int[] Hours, bool Enabled)
     {
         internal bool Works(DateTimeOffset local)
         {

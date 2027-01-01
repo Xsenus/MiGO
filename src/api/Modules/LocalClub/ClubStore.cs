@@ -73,20 +73,6 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             await using var reader = await bookings.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct)) entries.Add(Read(reader).Show(actor, now, reader.IsDBNull(11) ? null : reader.GetString(11)));
         }
-        var taken = new HashSet<(DateTime, int)>();
-        var lessons = new HashSet<DateTime>();
-        await using (var busy = new NpgsqlCommand("SELECT * FROM club.busy(1,1,$1,$2)",c))
-        {
-            busy.Parameters.AddWithValue(first.UtcDateTime);
-            busy.Parameters.AddWithValue(last.UtcDateTime);
-            await using var reader = await busy.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                var time = reader.GetDateTime(0);
-                taken.Add((time, reader.GetInt32(1)));
-                if (reader.GetBoolean(2)) lessons.Add(time);
-            }
-        }
         var notices = new List<object>();
         await using (var inbox = Query(c, """
             SELECT i.kind,i.starts,i.court,i.created,(
@@ -114,9 +100,9 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             }
         var profiles = await Profiles(c, ct);
         bool personal = http.RequestServices.GetRequiredService<ClubStaff>().Enabled;
-        var coaches = personal ? await Coaches(c,ct) : null;
-        var training = personal ? await Lessons(c,first,last,ct) : null;
-        var coachAvailable = profiles.Contains("coach") && (coaches is null || coaches.Any(x => x.Enabled));
+        var lessons = await LoadLessons(c,now,personal,profiles.Contains("coach"),ct);
+        var coaches = lessons.Coaches;
+        var coachAvailable = lessons.CoachAvailable;
         var sheet = await Prices(c,ClubSite.Home,ct);
         var players = actor == "admin" ? profiles.Where(p => p != "coach").ToArray() : null;
         await CommitWeb(tx,admission,ct);
@@ -144,20 +130,15 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             for (int h = 9; h < 21; h++)
             {
                 var start = day.AddHours(h);
-                int[]? availableCoaches = coaches is null ? null :
-                    !coachAvailable || start <= now || training!.Contains((start.UtcDateTime,0)) ? [] :
-                    coaches.Where(x => x.Works(start) && !training.Contains((start.UtcDateTime,x.Id)))
-                        .Select(x => x.Id).ToArray();
+                var lesson = lessons.Read(start,60);
                 for (int court = 1; court <= 3; court++)
                 {
                     var (price,supplement) = sheet.Quote(start,court);
-                    bool available = start > now && !taken.Contains((start.UtcDateTime, court));
                     slots.Add(new
                     {
-                        date, start = ClubRules.Time(start), court, available, price, elapsed = start <= now,
-                        availableCoaches,
-                        withCoach = coachAvailable && available &&
-                            (availableCoaches?.Length > 0 || !personal && !lessons.Contains(start.UtcDateTime)),
+                        date, start = ClubRules.Time(start), court, available = lesson.Available(court),
+                        price, elapsed = lesson.Elapsed, availableCoaches = lesson.AvailableCoaches,
+                        withCoach = lesson.WithCoach(court),
                         coachedPrice = price + supplement
                     });
                 }
@@ -171,10 +152,19 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
 
     // Queue and game locks share one hour gate for all trainers (0) and separate courts 1..3.
     // Include both ends of a move, even when only the court changes.
-    internal static int[] SlotKeys(DateTimeOffset starts, int court, bool coach)
+    internal static int[] SlotKeys(DateTimeOffset starts, int court, bool coach, int minutes = 60)
     {
-        int hour = checked((int)(starts.ToUnixTimeSeconds() / 3600 * 4));
-        return coach ? [hour, hour + court] : [hour + court];
+        if (court is < 1 or > 3) throw new ClubFailure("invalid");
+        var hours = LessonHours(starts, minutes);
+        var keys = new int[hours.Length * (coach ? 2 : 1)];
+        int index = 0;
+        foreach (var time in hours)
+        {
+            int hour = checked((int)(time.ToUnixTimeSeconds() / 3600 * 4));
+            if (coach) keys[index++] = hour;
+            keys[index++] = hour + court;
+        }
+        return keys;
     }
 
     internal static int[] ResourceKeys(ClubEntry? old, ClubCommand cmd)
