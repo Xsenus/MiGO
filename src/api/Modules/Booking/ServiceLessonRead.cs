@@ -57,15 +57,42 @@ internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider cl
         }
     }
 
+    private Plan? Current(VerifiedVenueCalendarContext actor, Guid venue)
+    {
+        var plan = resolve(actor);
+        if (plan is null || plan.Search.First.Venue != venue || !plan.Terms.Matches(actor, plan.Search.First) ||
+            plan.Terms.Version.Currency != "XXX" || plan.Court is < 1 or > 64 ||
+            string.IsNullOrWhiteSpace(plan.Name) || plan.Name.Length > 80) return null;
+        return plan;
+    }
+
+    internal sealed record Choice(Plan Plan, BookingSelectionRequest Request, QuoteClaim Claim, ServiceOfferBook Book);
+
+    private Choice Select(Plan plan, Option selection)
+    {
+        var start = DateTimeOffset.ParseExact(selection.Start, Format, Culture);
+        var end = DateTimeOffset.ParseExact(selection.End, Format, Culture);
+        var chosen = plan.Search.First with { Start = start, Minutes = selection.Minutes };
+        var claim = new QuoteClaim(selection.Quote, new(start, end), "XXX", long.Parse(selection.MinorUnits, Culture));
+        return new(plan, chosen, claim, offers);
+    }
+
+    internal Choice? Select(VerifiedVenueCalendarContext actor, Guid venue, JsonElement body) =>
+        Parse(body) is { } option && Current(actor, venue) is { } plan ? Select(plan, option) : null;
+
+    internal bool IsCurrent(VerifiedVenueCalendarContext actor, Choice choice, ServiceSlot slot) =>
+        slot.Zone == choice.Plan.Zone && Current(actor, choice.Request.Venue) is { } active &&
+        active.Name == choice.Plan.Name && active.Court == choice.Plan.Court &&
+        active.Zone == choice.Plan.Zone && active.Terms.Version.SameDefinition(choice.Plan.Terms.Version) &&
+        active.Terms with { Version = choice.Plan.Terms.Version } == choice.Plan.Terms &&
+        offers.Includes(actor, active.Search, slot);
+
     internal async ValueTask<Reply?> ReadAsync(VerifiedVenueCalendarContext actor, Guid venue,
         JsonElement body, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var selection = Parse(body);
-        var plan = resolve(actor);
-        if (plan is null || plan.Search.First.Venue != venue || !plan.Terms.Matches(actor, plan.Search.First) ||
-            plan.Terms.Version.Currency != "XXX" || plan.Court is < 1 or > 64 ||
-            string.IsNullOrWhiteSpace(plan.Name) || plan.Name.Length > 80) return null;
+        if (Current(actor, venue) is not { } plan) return null;
         Reply Display(Option[] list) => new(plan.Name, plan.Zone, plan.Court,
             plan.Search.First.Coach.HasValue, "XXX", list);
 
@@ -77,11 +104,9 @@ internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider cl
                 row.Minutes, row.MinorUnits.ToString(Culture))).ToArray());
         }
 
-        var start = DateTimeOffset.ParseExact(selection.Start, Format, Culture);
-        var end = DateTimeOffset.ParseExact(selection.End, Format, Culture);
-        var chosen = plan.Search.First with { Start = start, Minutes = selection.Minutes };
-        var claim = new QuoteClaim(selection.Quote, new(start, end), "XXX", long.Parse(selection.MinorUnits, Culture));
-        var verified = await offers.CheckAsync(actor, chosen, plan.Terms, claim, ct);
-        return verified is null ? null : Display([selection]) with { Calculation = Breakdown.From(verified.Price) };
+        var choice = Select(plan, selection);
+        var verified = await offers.VerifyAsync(actor, choice.Request, plan.Terms, choice.Claim, ct);
+        if (verified is not { } check || !IsCurrent(actor, choice, check.Start.Slot)) return null;
+        return Display([selection]) with { Calculation = Breakdown.From(check.Start.Offer.Price) };
     }
 }

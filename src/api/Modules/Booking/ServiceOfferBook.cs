@@ -130,6 +130,14 @@ internal sealed partial class ServiceOfferBook
         BookingSelectionRequest selection, ServicePriceTerms? current, QuoteClaim claim, CancellationToken ct) =>
         (await VerifyAsync(context, selection, current, claim, ct))?.Start.Offer;
 
+    // A book may serve several pages. Reuse the search rules, including all
+    // durations and publication boundaries, when checking a displayed slot.
+    internal bool Includes(VerifiedVenueCalendarContext context, ServiceStartSearch search, ServiceSlot slot)
+    {
+        int index = 0;
+        return ServiceStarts.Create(calendar, context, search)?.MatchNext(slot, ref index) is not null;
+    }
+
     // The final sample is taken after all waits. Preparing history grants no right to confirm.
     internal ValueTask<PreparedServicePrice?> PreparePriceAsync(VerifiedVenueCalendarContext context,
         BookingSelectionRequest selection, ServicePriceTerms? current, QuoteClaim claim, string key, CancellationToken ct) =>
