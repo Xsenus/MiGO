@@ -13,9 +13,12 @@ const verified = (row, parts, basePrice = row.minorUnits, discount = "0") =>
   ({ ...page(row), calculation: { basePrice, discount, parts } });
 
 test("staff confirmation exposes only an exact receipt for the displayed selection", () => {
-  const found = { booking: "43000000-0000-0000-0000-000000000001", choice: long };
+  const found = { booking: "43000000-0000-0000-0000-000000000001", choice: long,
+    venue: site.venue, zone: site.zone, court: site.court, withCoach: site.withCoach };
   const claim = lessonClaim(long);
   assert.deepEqual(readLessonReceipt(found, claim), found);
+  assert.throws(() => readLessonReceipt({ ...found, court: 2 }, claim, page(long)));
+  assert.throws(() => readLessonReceipt({ ...found, zone: "UTC" }, claim));
   for (const bad of [null, {}, { ...found, booking: "" }, { ...found, key: "unexpected" },
     ...[early, { ...long, quote: early.quote }, { ...long, minutes: 45 }, { ...long, minorUnits: "1" },
       { ...long, start: early.end }, { ...long, extra: true }].map(choice => ({ ...found, choice }))])

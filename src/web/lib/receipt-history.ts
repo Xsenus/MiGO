@@ -150,16 +150,19 @@ export function validLessonClaim(value: unknown): value is LessonClaim {
     Date.parse(end) - Date.parse(start) === minutes * 60000 && unsignedAmount(cost);
 }
 
-export function readLessonReceipt(value: unknown, claim: LessonClaim) {
-  const receipt = value as { booking: string; choice: LessonOption };
-  if (!receipt || Object.keys(receipt).length !== 2 || !validId(receipt.booking) ||
-      !receipt.choice || Object.keys(receipt.choice).length !== 5 ||
-      !validLessonClaim(lessonClaim(receipt.choice)) ||
-      lessonClaim(receipt.choice).some((part, i) => part !== claim[i])) throw new Error("Unmatched receipt");
+export type LessonPlace = Pick<LessonPage, "venue" | "zone" | "court" | "withCoach">;
+
+export function readLessonReceipt(value: unknown, claim: LessonClaim, previous?: LessonPage) {
+  const receipt = value as LessonPlace & { booking: string; choice: LessonOption };
+  if (!receipt || Object.keys(receipt).length !== 6 || !validId(receipt.booking)) throw new Error("Missing receipt");
+  const { venue, zone, court, withCoach, choice } = receipt;
+  readLessons({ venue, zone, court, withCoach, currency: "XXX", options: [choice] }, undefined, previous);
+  if (lessonClaim(choice).some((part, i) => part !== claim[i])) throw new Error("Unmatched receipt");
   return receipt;
 }
 
-export async function sendLesson(view: string, signal: AbortSignal, action: "confirm" | "lookup", row: LessonOption) {
+export async function sendLesson(view: string, signal: AbortSignal, action: "confirm" | "lookup", row: LessonOption,
+  previous?: LessonPage) {
   const claim = lessonClaim(row);
   const reply = await fetch("/club/staff/lessons/booking", {
     method: "POST", cache: "no-store", redirect: "error", body: JSON.stringify([action, ...claim]),
@@ -169,7 +172,7 @@ export async function sendLesson(view: string, signal: AbortSignal, action: "con
   if (reply.status === 404) return "closed" as const;
   if (reply.status === 409 && action === "confirm") return "expired" as const;
   if (reply.status !== 200) return "unknown" as const;
-  return readLessonReceipt(await reply.json(), claim);
+  return readLessonReceipt(await reply.json(), claim, previous);
 }
 
 // Check the integrity of the returned quote. Never offer an alternative total

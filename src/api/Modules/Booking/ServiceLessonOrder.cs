@@ -11,10 +11,11 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
     VerifiedVenueCalendarContext actor, Guid venue, string key, IServiceSelectionLookup lookup,
     Func<ServiceLessonConfirmation, HistoryStaffSessions.Ticket, ServiceLessonRead.Option, CancellationToken, Task> dispatch)
 {
-    internal sealed record Receipt(Guid Booking, ServiceLessonRead.Option Choice);
+    internal sealed record Receipt(Guid Booking, ServiceLessonRead.Option Choice, string Venue, string Zone,
+        int Court, bool WithCoach);
     internal sealed record Result(bool Changed, Receipt? Receipt);
-    private sealed record Attempt(Guid View, ServiceLessonRead.Option Choice, string Document);
-    private readonly ConditionalWeakTable<HistoryStaffSessions.Ticket, ServiceLessonRead.Option> reviewed = new();
+    private sealed record Attempt(Guid View, ServiceLessonRead.Reply Checked, string Document);
+    private readonly ConditionalWeakTable<HistoryStaffSessions.Ticket, ServiceLessonRead.Reply> reviewed = new();
     private readonly Lock gate = new();
     private Attempt? sent;
 
@@ -22,8 +23,8 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
     internal void Reviewed(HistoryStaffSessions.Ticket ticket, ServiceLessonRead.Reply reply)
     {
         if (ticket.Staff.Actor != actor || ticket.Staff.Venue != venue ||
-            reply is not { Calculation: not null, Options: [var option] }) return;
-        lock (gate) reviewed.AddOrUpdate(ticket, option);
+            reply is not { Calculation: not null, Options: [_] }) return;
+        lock (gate) reviewed.AddOrUpdate(ticket, reply with { Options = [reply.Options[0]], Calculation = null });
     }
 
     internal async Task<Result> RunAsync(HistoryStaffSessions.Ticket ticket, JsonElement displayed, bool confirm,
@@ -37,7 +38,7 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
         {
             original = sent;
             if (original is null && confirm &&
-                (!reviewed.TryGetValue(ticket, out var checkedChoice) || checkedChoice != choice))
+                (!reviewed.TryGetValue(ticket, out var checkedPage) || checkedPage.Options[0] != choice))
                 return new(true, null);
         }
         if (original is null && confirm)
@@ -49,10 +50,10 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
             {
                 if (sent is null)
                 {
-                    if (pending is null || !reviewed.TryGetValue(ticket, out var latest) || latest != choice)
+                    if (pending is null || !reviewed.TryGetValue(ticket, out var latest) || latest.Options[0] != choice)
                         return new(true, null);
                     // Publish the exact recovery document before the first I/O with the writer.
-                    sent = new(ticket.View, choice, pending.LookupDocument);
+                    sent = new(ticket.View, latest, pending.LookupDocument);
                     send = true;
                 }
                 original = sent;
@@ -63,8 +64,9 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
         // A missing receipt is inconclusive, including while another request is still in flight.
         // Never initiate or repeat a write from this path.
         if (original is null) return new(false, null);
-        if (ticket.View != original.View || original.Choice != choice) throw new ClubFailure("denied");
+        var page = original.Checked;
+        if (ticket.View != original.View || page.Options[0] != choice) throw new ClubFailure("denied");
         var booking = await ServiceChoiceDocument.FindBookingAsync(lookup, actor, original.Document, ct);
-        return new(false, booking is { } id ? new(id, choice) : null);
+        return new(false, booking is { } id ? new(id, choice, page.Venue, page.Zone, page.Court, page.WithCoach) : null);
     }
 }

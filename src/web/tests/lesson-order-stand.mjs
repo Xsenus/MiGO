@@ -59,7 +59,8 @@ async function run({ api, key, code }) {
     await post(url, [...lookup.slice(0, -1), "1950"], device, 404);
     const found = await (await post(url, lookup, device)).json();
     assert.match(found.booking, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
-    assert.deepEqual(found, { booking: found.booking, choice: row });
+    assert.deepEqual(found, { booking: found.booking, choice: row, venue: "Запад",
+      zone: "UTC", court: 1, withCoach: true });
     assert.deepEqual(await (await post(url, confirm, device)).json(), found);
     assert.deepEqual((await (await post(path + "/read", [], device)).json()).options, []);
     for (const login of [device, second]) {

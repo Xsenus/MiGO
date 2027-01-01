@@ -25,7 +25,7 @@ export async function prepare(page) {
     const [quote, start, end, minutes, minorUnits] = claim;
     const choice = { quote, start, end, minutes, minorUnits };
     if (state.reply === "mismatch") choice.minorUnits = "1";
-    return route.fulfill({ json: { booking, choice } });
+    return route.fulfill({ json: { booking, choice, venue: "Запад", zone: "UTC", court: 1, withCoach: true } });
   });
 }
 
@@ -90,6 +90,7 @@ export async function inspectStates(page, capture) {
   assert.equal(await confirm.count(), 0);
   assert.ok((await root.innerText()).includes(booking));
   assert.ok((await root.innerText()).includes("2 025 ед."));
+  assert.ok((await root.innerText()).includes("Запад · Корт 1 · С тренером"));
   await capture("recovered");
   await page.reload();
   await review();

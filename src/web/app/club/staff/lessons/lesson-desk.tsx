@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { fetchLessons, lessonClaim, sendLesson, validLessonClaim,
-  type LessonCalculation, type LessonOption, type LessonPage } from "../../../../lib/receipt-history";
+  type LessonCalculation, type LessonOption, type LessonPage, type LessonPlace } from "../../../../lib/receipt-history";
 import { StaffHeader, useStaff } from "../access";
 import c from "../../club.module.css";
 import s from "./lesson.module.css";
@@ -50,7 +51,7 @@ function Calculation({ value }: { value: LessonCalculation }) {
 const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" });
 type Result = "loading" | "ready" | "checking" | "checked" | "failed" | "expired" | "closed" | "storage";
 type Order = { row: LessonOption } & ({ status: "sending" | "looking" | "unknown" } |
-  { status: "booked"; booking: string });
+  { status: "booked"; booking: string; place: LessonPlace });
 
 function Moment({ value, day, offset }: { value: string; day?: boolean; offset?: boolean }) {
   return <time dateTime={value}>
@@ -84,6 +85,16 @@ function savedChoice(key: string) {
   return { quote, start, end, minutes, minorUnits };
 }
 
+async function openSchedule(view: string, storage: string, signal: AbortSignal) {
+  if (storage) {
+    try {
+      const row = savedChoice(storage);
+      if (row) return { row, status: "unknown" as const };
+    } catch { return "storage" as const; }
+  }
+  return fetchLessons(view, signal);
+}
+
 function useSchedule(view: string, confirm: boolean) {
   const [page, setPage] = useState<LessonPage>();
   const [minutes, setMinutes] = useState(0);
@@ -102,26 +113,24 @@ function useSchedule(view: string, confirm: boolean) {
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
-    async function load() {
-      if (storage) {
-        try {
-          const row = savedChoice(storage);
-          if (row) return setOrder({ row, status: "unknown" });
-        } catch { return setResult("storage"); }
-      }
-      const data = await fetchLessons(view, signal);
+    openSchedule(view, storage, signal).then(data => {
       if (signal.aborted) return;
       if (typeof data === "string") return setResult(data);
+      if ("row" in data) return setOrder(data);
       setPage(data);
       setResult("ready");
-    }
-    load().catch(() => { if (!signal.aborted) setResult("failed"); });
+    }).catch(() => { if (!signal.aborted) setResult("failed"); });
     return () => controller.abort();
   }, [revision, storage, view]);
 
   useEffect(() => {
     if (result === "ready" && revision > 0 && !chosen && !minutes) location.current?.focus();
-    if (order || result !== "loading" && result !== "checking" && result !== "ready") feedback.current?.focus();
+    if (order || result !== "loading" && result !== "checking" && result !== "ready") {
+      // Bring the full outline and scroll margin into view when the action
+      // moves below the calculation or the page shrinks to a receipt.
+      feedback.current?.focus({ preventScroll: true });
+      feedback.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
   }, [result, revision, chosen, minutes, order]);
 
   async function submit() {
@@ -141,7 +150,7 @@ function useSchedule(view: string, confirm: boolean) {
         }
       }
       setOrder({ row, status: order ? "looking" : "sending" });
-      const reply = await sendLesson(view, signal, order ? "lookup" : "confirm", row);
+      const reply = await sendLesson(view, signal, order ? "lookup" : "confirm", row, page);
       if (signal.aborted) return;
       if (reply === "unknown") return setOrder({ row, status: "unknown" });
       if (reply !== "closed") {
@@ -152,7 +161,7 @@ function useSchedule(view: string, confirm: boolean) {
         setPage(undefined);
         setChosen(undefined);
         setResult(reply);
-      } else setOrder({ row: reply.choice, status: "booked", booking: reply.booking });
+      } else setOrder({ row: reply.choice, status: "booked", booking: reply.booking, place: reply });
     } catch {
       if (!signal.aborted) setOrder({ row, status: "unknown" });
     } finally { lock.current = false; }
@@ -236,24 +245,30 @@ const progress = {
   booked: "Бронь подтверждена. Оплата не проводилась.",
 };
 
-function Schedule({ view, confirm }: { view: string; confirm: boolean }) {
-  const { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration,
-    order, submit } = useSchedule(view, confirm);
-  if (order) return <>
+function BookingResult({ page, order, feedback, submit }: Pick<ReturnType<typeof useSchedule>,
+  "page" | "feedback" | "submit"> & { order: Order }) {
+  const place = order.status === "booked" ? order.place : page;
+  return <>
     <h1 id="lesson-title">Бронь занятия</h1>
     <section className={s.summary + " " + s.order} aria-label="Результат бронирования">
       <p className={s.result} role="status" tabIndex={-1} ref={feedback}>{progress[order.status]}</p>
-      {page && <span>{page.venue} · Корт {page.court} · {page.withCoach ? "С тренером" : "Без тренера"}</span>}
+      {place && <span>{place.venue} · Корт {place.court} · {place.withCoach ? "С тренером" : "Без тренера"}</span>}
       <Interval row={order.row} />
       <div className={c.line}><span>{order.row.minutes} мин</span><strong>{units(order.row.minorUnits)}</strong></div>
       {order.status === "booked" && <>
         <p className={s.hint}>Номер брони<br /><span className={s.number}>{order.booking}</span></p>
-        <a href="/club/staff">В кабинет</a>
+        <Link prefetch={false} href="/club/staff">В кабинет</Link>
       </>}
       {order.status === "unknown" &&
         <button type="button" className={c.primary} onClick={submit}>Проверить бронь</button>}
     </section>
   </>;
+}
+
+function Schedule({ view, confirm }: { view: string; confirm: boolean }) {
+  const { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration,
+    order, submit } = useSchedule(view, confirm);
+  if (order) return <BookingResult page={page} order={order} feedback={feedback} submit={submit} />;
   const busy = result === "checking" || result === "loading";
   const lengths = [...new Set(page?.options.map(row => row.minutes))].sort((a, b) => a - b);
   const duration = minutes || lengths[0];
