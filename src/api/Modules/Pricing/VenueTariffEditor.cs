@@ -11,7 +11,7 @@ internal sealed record VenueTariffAccess(TariffScope Scope, long Revision, TimeZ
 internal readonly record struct TariffOperator(StandSessionSelection Session, RoleScope SelectedVenue, StandRole Role);
 
 // One shared editor for the plan. A new roster, policy or zone invalidates every pending draft.
-internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, StandIdentityBoundary sessions,
+internal sealed partial class VenueTariffEditor(TariffScope scope, TariffSource source, StandIdentityBoundary sessions,
     StandAuditJournal audit)
 {
     private readonly Lock gate = new();
@@ -47,17 +47,21 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
 
     // Validate both wall readings, including the occurrence of a repeated hour.
     // The local date test is separate from the strict future-instant test in FutureTariff.
-    private static bool ValidDates(VenueTariffAccess policy, FutureTariff edit, DateTimeOffset now)
+    private static bool ValidDates(VenueTariffAccess policy, FutureTariff edit, DateTimeOffset now,
+        ScheduleWindow? historyWindow)
     {
         var zone = policy.Zone;
         try
         {
             var today = now.ToOffset(zone.GetUtcOffset(now)).Date;
+            bool Allowed(ScheduleWindow window) =>
+                (window.Start.Date > today || policy.SameDay && window.Start.Date == today) &&
+                zone.GetUtcOffset(window.Start) == window.Start.Offset &&
+                zone.GetUtcOffset(window.End) == window.End.Offset;
+            // A request from history may start with an unchanged interval.
+            if (historyWindow is { } range && (range.Start <= now || !Allowed(range))) return false;
             foreach (var window in edit.LocalWindows)
-                if (window.Start.Date < today || !policy.SameDay && window.Start.Date == today ||
-                    zone.GetUtcOffset(window.Start) != window.Start.Offset ||
-                    zone.GetUtcOffset(window.End) != window.End.Offset)
-                    return false;
+                if (!Allowed(window)) return false;
             return true;
         }
         catch (ArgumentOutOfRangeException) { return false; }
@@ -65,7 +69,10 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
 
     internal Draft? Preview(TariffOperator staff, RateChange request) => PreviewRates(staff, [request]);
 
-    internal Draft? PreviewRates(TariffOperator staff, ReadOnlySpan<RateChange> requests)
+    internal Draft? PreviewRates(TariffOperator staff, ReadOnlySpan<RateChange> requests) =>
+        PrepareRates(staff, requests, null);
+
+    private Draft? PrepareRates(TariffOperator staff, ReadOnlySpan<RateChange> requests, ScheduleWindow? historyWindow)
     {
         VenueTariffAccess? policy;
         lock (gate) policy = current;
@@ -77,8 +84,8 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         lock (gate)
         {
             return sessions.TryUseCurrent(staff.Session, now =>
-                ReferenceEquals(current, policy) && edit.StillFuture(now) && ValidDates(policy, edit, now))
-                ? new Draft(policy, staff, edit) : null;
+                ReferenceEquals(current, policy) && edit.StillFuture(now) && ValidDates(policy, edit, now, historyWindow))
+                ? new Draft(policy, staff, edit, historyWindow) : null;
         }
     }
 
@@ -124,7 +131,8 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         ct.ThrowIfCancellationRequested();
         var entries = InspectPending(staff, draft, null, requireOriginalHead: false);
         if (entries is null ||
-            TariffDraftReview.Check(draft, entries, requests => PreviewRates(staff, requests), ct) is not { } review)
+            TariffDraftReview.Check(draft, entries, requests => PrepareRates(staff, requests, draft.HistoryWindow), ct)
+                is not { } review)
             return null;
 
         // The costly interval checks run outside the session and publisher locks.
@@ -147,7 +155,7 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         Draft? preview = null;
         if (requests.Length > 0)
         {
-            preview = PreviewRates(staff, requests);
+            preview = PrepareRates(staff, requests, draft.HistoryWindow);
             if (preview is null || !ReferenceEquals(preview.Before, entries[^1])) return null;
         }
         if (!ReferenceEquals(entries, InspectPending(staff, draft, null, requireOriginalHead: false, preview)))
@@ -174,9 +182,11 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
         }
     }
 
-    internal sealed class Draft(VenueTariffAccess access, TariffOperator author, FutureTariff edit)
+    internal sealed class Draft(VenueTariffAccess access, TariffOperator author, FutureTariff edit,
+        ScheduleWindow? historyWindow)
     {
         private bool published;
+        internal ScheduleWindow? HistoryWindow { get; } = historyWindow;
         internal TariffPublication Before => edit.Before;
         internal TariffPublication After => edit.After;
         internal string ZoneId => access.Zone.Id;
@@ -188,7 +198,8 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
             ReferenceEquals(access, policy) && staff == author;
 
         internal bool PendingAt(VenueTariffAccess policy, DateTimeOffset now) =>
-            !published && ReferenceEquals(access, policy) && edit.StillFuture(now) && ValidDates(access, edit, now);
+            !published && ReferenceEquals(access, policy) && edit.StillFuture(now) &&
+            ValidDates(access, edit, now, HistoryWindow);
 
         internal bool TryPublish(VenueTariffAccess policy, TariffSource source, StandAuditJournal audit, DateTimeOffset now)
         {
