@@ -84,8 +84,12 @@ internal static class HistoryStaffHost
             });
             if (order is not null)
             {
-                group.MapPost("/lessons/confirm", async (HttpContext http) => await RunAsync(http, true));
-                group.MapPost("/lessons/lookup", async (HttpContext http) => await RunAsync(http, false));
+                // Force the result-producing route overload. A RequestDelegate
+                // can discard the IResult and turn a conflict into an empty 200.
+                Func<HttpContext, Task<IResult>> submit = http => RunAsync(http, true);
+                Func<HttpContext, Task<IResult>> read = http => RunAsync(http, false);
+                group.MapPost("/lessons/confirm", submit);
+                group.MapPost("/lessons/lookup", read);
 
                 async Task<IResult> RunAsync(HttpContext http, bool confirm)
                 {

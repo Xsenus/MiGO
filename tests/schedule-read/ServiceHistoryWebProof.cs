@@ -113,21 +113,25 @@ internal static class ServiceHistoryWebProof
             lessons ? "tests/lesson-stand.mjs" : "tests/receipt-stand.mjs");
         start.Environment.Clear();
         start.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
+        // Node on Windows needs SystemRoot to initialise before the script can run.
+        if (OperatingSystem.IsWindows())
+            start.Environment["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot");
         start.Environment["NODE_ENV"] = "production";
         start.Environment["NEXT_TELEMETRY_DISABLED"] = "1";
         using var child = Process.Start(start) ?? throw new ProofFailure("D5 web failed to launch.");
+        string? failure = null;
         try
         {
             // Suppress framework diagnostics, never surface either child stream.
             var output = HasOneResultAsync(child.StandardOutput, order ? "D5_WEB_ORDER_OK" :
-                lessons ? "D5_WEB_LESSONS_OK" : "D5_WEB_READ_OK", ct);
+                lessons ? "D5_WEB_LESSONS_OK" : "D5_WEB_READ_OK", ct, value => failure = value);
             var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
             await child.StandardInput.WriteAsync(input.AsMemory(), ct);
             child.StandardInput.Close();
             await child.WaitForExitAsync(ct);
             await errors;
             if (!await output || child.ExitCode != 0)
-                throw new ProofFailure(order ? "D5 web confirmation did not pass." :
+                throw new ProofFailure(order ? $"D5 web confirmation: {failure ?? "no checkpoint"}, exit {child.ExitCode}." :
                     lessons ? "D5 web lesson check failed." : "D5 web history did not pass.");
         }
         finally
@@ -141,13 +145,18 @@ internal static class ServiceHistoryWebProof
     }
 
     // Framework startup lines vary with the platform. Only accept one exact probe marker.
-    private static async Task<bool> HasOneResultAsync(StreamReader stream, string expected, CancellationToken ct)
+    private static async Task<bool> HasOneResultAsync(StreamReader stream, string expected, CancellationToken ct,
+        Action<string> failure)
     {
         int markers = 0;
         bool passed = false;
         while (await stream.ReadLineAsync(ct) is { } line)
         {
             if (!line.StartsWith("D5_WEB_", StringComparison.Ordinal)) continue;
+            if (line.Split(' ') is ["D5_WEB_ORDER_FAIL", var n, var http, var phase] &&
+                int.TryParse(n, out var step) && step is >= 0 and <= 25 &&
+                int.TryParse(http, out var status) && status is >= 0 and <= 599 && phase is "0" or "1")
+                failure($"step {step}, HTTP {status}, status matched {phase}");
             markers++;
             passed = line == expected;
         }

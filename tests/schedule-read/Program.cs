@@ -2,6 +2,16 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--lesson-order-local"])
+{
+    try { return await ServicePriceOfferProof.CheckLocalOrderAsync(); }
+    catch (ProofFailure error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
 if (args is ["--publish-history-order"])
     return HistoryOrderProcess.Publish();
 

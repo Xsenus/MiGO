@@ -3,15 +3,25 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { withReceiptStand } from "./receipt-host.mjs";
 
+// A numeric checkpoint is safe to report even when an assertion contains a private reply.
+let step = 0;
+let expectedStatus = false;
+let actual = 0;
+
 async function run({ api, key, code }) {
   await withReceiptStand(api, key, async ({ origin, home, cookieName }) => {
     const path = home + "/lessons";
     async function post(url, data, headers, status = 200) {
+      step++;
+      expectedStatus = false;
+      actual = 0;
       const result = await fetch(url, {
         method: "POST", redirect: "error", body: JSON.stringify(data),
         headers: { origin, "content-type": "application/json", ...headers },
       });
+      actual = result.status;
       assert.equal(result.status, status);
+      expectedStatus = true;
       assert.match(result.headers.get("cache-control"), /no-store/);
       if (status !== 200) assert.deepEqual(await result.json(), {});
       return result;
@@ -75,5 +85,6 @@ try {
   process.stdout.write("\nD5_WEB_ORDER_OK\n");
 } catch {
   // Do not surface response bodies, login data or any credentials in the workflow.
+  process.stdout.write("\nD5_WEB_ORDER_FAIL " + step + " " + actual + " " + Number(expectedStatus) + "\n");
   process.exitCode = 1;
 }
