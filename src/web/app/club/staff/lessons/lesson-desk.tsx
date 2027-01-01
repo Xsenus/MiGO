@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { lessonClaim, readLessons, type LessonOption, type LessonPage } from "../../../../lib/receipt-history";
+import { fetchLessons, type LessonOption, type LessonPage } from "../../../../lib/receipt-history";
 import { StaffHeader, useStaff } from "../access";
 import c from "../../club.module.css";
 import s from "./lesson.module.css";
@@ -25,20 +25,14 @@ function Interval({ row }: { row: LessonOption }) {
   </span>;
 }
 
-async function request(view: string, signal: AbortSignal, choice?: { row: LessonOption; page: LessonPage }) {
-  const claim = choice && lessonClaim(choice.row);
-  const reply = await fetch("/club/staff/lessons/read", {
-    method: "POST", cache: "no-store", redirect: "error", body: JSON.stringify(claim ?? []),
-    headers: { "Content-Type": "application/json", "X-Club-View": view },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8500)]),
-  });
-  if (reply.status === 404) return "closed";
-  if (reply.status === 409) return "expired";
-  if (reply.status !== 200) throw new Error("Unavailable");
-  return readLessons(await reply.json(), claim, choice?.page);
-}
+const messages: Partial<Record<Result, string>> = {
+  closed: "Доступ закрыт. Войдите в кабинет заново.",
+  expired: "Время или цена изменились. Обновите время и выберите занятие заново.",
+  failed: "Не удалось загрузить занятия. Обновите время, чтобы повторить.",
+  loading: "Ищем свободное время…",
+};
 
-function Schedule({ view }: { view: string }) {
+function useSchedule(view: string) {
   const [page, setPage] = useState<LessonPage>();
   const [minutes, setMinutes] = useState(0);
   const [chosen, setChosen] = useState<LessonOption>();
@@ -52,7 +46,7 @@ function Schedule({ view }: { view: string }) {
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
-    request(view, signal).then(data => {
+    fetchLessons(view, signal).then(data => {
       if (signal.aborted) return;
       if (typeof data === "string") return setResult(data);
       setPage(data);
@@ -80,7 +74,7 @@ function Schedule({ view }: { view: string }) {
     if (!page || !chosen || !signal || signal.aborted || result === "checking") return;
     setResult("checking");
     try {
-      const data = await request(view, signal, { page, row: chosen });
+      const data = await fetchLessons(view, signal, { page, row: chosen });
       if (signal.aborted) return;
       if (typeof data === "string") {
         setPage(undefined);
@@ -94,6 +88,43 @@ function Schedule({ view }: { view: string }) {
     }
   }
 
+  function choose(row?: LessonOption) {
+    setChosen(row);
+    setResult("ready");
+  }
+
+  function changeDuration(value: number) {
+    setMinutes(value);
+    choose();
+  }
+
+  return { page, minutes, chosen, result, feedback, location, check, refresh, choose, changeDuration };
+}
+
+function Selection({ chosen, result, check, feedback }: Pick<ReturnType<typeof useSchedule>,
+  "chosen" | "result" | "check" | "feedback">) {
+  const busy = result === "checking";
+  return <section className={s.summary} aria-labelledby="selection">
+    <h2 id="selection">Ваш выбор</h2>
+    {chosen ? <>
+      <Interval row={chosen} />
+      <div className={c.line}><span>{chosen.minutes} мин</span>
+        <strong>{price.format(BigInt(chosen.minorUnits))} ед.</strong></div>
+    </> : <p>Выберите время занятия.</p>}
+    <p className={s.hint}>Цены в условных единицах. Проверка не бронирует корт и не списывает деньги.</p>
+    {chosen && result !== "ready" &&
+      <p className={s.result} role="status" tabIndex={-1} ref={feedback}>
+        {busy ? "Проверяем время и цену…" : result === "checked" ? "Время и цена проверены."
+          : "Не удалось проверить время и цену. Повторите проверку."}
+      </p>}
+    <button type="button" className={c.primary} onClick={check} disabled={busy || !chosen}>
+      {result === "failed" ? "Повторить проверку" : "Проверить выбор"}
+    </button>
+  </section>;
+}
+
+function Schedule({ view }: { view: string }) {
+  const { page, minutes, chosen, result, feedback, location, check, refresh, choose, changeDuration } = useSchedule(view);
   const busy = result === "checking" || result === "loading";
   const lengths = [...new Set(page?.options.map(row => row.minutes))].sort((a, b) => a - b);
   const duration = minutes || lengths[0];
@@ -104,12 +135,10 @@ function Schedule({ view }: { view: string }) {
     </div>
     {!page ? <div className={s.notice}>
       <p role="status" tabIndex={-1} ref={feedback}>
-        {result === "closed" ? "Доступ закрыт. Войдите в кабинет заново."
-          : result === "expired" ? "Время или цена изменились. Обновите время и выберите занятие заново."
-          : result === "failed" ? "Не удалось загрузить занятия. Обновите время, чтобы повторить."
-          : "Ищем свободное время…"}
+        {messages[result]}
       </p>
-      {result === "closed" && <a href="/club/staff">В кабинет</a>}
+      {result === "closed" &&
+        <button type="button" onClick={() => window.location.replace("/club/staff")}>В кабинет</button>}
     </div> : <>
       <p className={s.location} tabIndex={-1} ref={location}>
         {page.venue} · Корт {page.court} · {page.withCoach ? "С тренером" : "Без тренера"} · Местное время клуба
@@ -121,42 +150,20 @@ function Schedule({ view }: { view: string }) {
           <div className={s.lengths} role="group" aria-labelledby="duration">
             {lengths.map(value => <button key={value} type="button" disabled={busy}
               aria-pressed={duration === value} onClick={() => {
-                if (duration === value) return;
-                setMinutes(value);
-                setChosen(undefined);
-                setResult("ready");
+                if (duration !== value) changeDuration(value);
               }}>{value} мин</button>)}
           </div>
           <fieldset className={s.times} disabled={busy}>
             <legend>Свободное время</legend>
             {page.options.filter(row => row.minutes === duration).map(row =>
               <label key={row.quote} className={s.slot}>
-                <input type="radio" name="lesson" checked={chosen === row} onChange={() => {
-                  setChosen(row);
-                  setResult("ready");
-                }} />
+                <input type="radio" name="lesson" checked={chosen === row} onChange={() => choose(row)} />
                 <Interval row={row} />
                 <strong>{price.format(BigInt(row.minorUnits))} ед.</strong>
               </label>)}
           </fieldset>
         </section>
-        <section className={s.summary} aria-labelledby="selection">
-          <h2 id="selection">Ваш выбор</h2>
-          {chosen ? <>
-            <Interval row={chosen} />
-            <div className={c.line}><span>{chosen.minutes} мин</span>
-              <strong>{price.format(BigInt(chosen.minorUnits))} ед.</strong></div>
-          </> : <p>Выберите время занятия.</p>}
-          <p className={s.hint}>Цены в условных единицах. Проверка не бронирует корт и не списывает деньги.</p>
-          {chosen && result !== "ready" &&
-            <p className={s.result} role="status" tabIndex={-1} ref={feedback}>
-              {busy ? "Проверяем время и цену…" : result === "checked" ? "Время и цена проверены."
-                : "Не удалось проверить время и цену. Повторите проверку."}
-            </p>}
-          <button type="button" className={c.primary} onClick={check} disabled={busy || !chosen}>
-            {result === "failed" ? "Повторить проверку" : "Проверить выбор"}
-          </button>
-        </section>
+        <Selection chosen={chosen} result={result} check={check} feedback={feedback} />
       </div>}
     </>}
   </>;

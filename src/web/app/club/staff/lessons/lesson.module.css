@@ -5,7 +5,7 @@
   grid-template-columns: minmax(0, 1.75fr) minmax(18rem, 1fr);
   align-items: start;
   gap: clamp(16px, 3vw, 32px);
-  margin-top: 24px;
+  margin-top: 8px;
 }
 .schedule, .summary, .notice {
   min-width: 0;
@@ -15,6 +15,7 @@
   border-radius: 18px;
 }
 .lengths { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 16px 28px; }
+.lengths button[aria-pressed] { transition: none; }
 .lengths button[aria-pressed="true"] {
   background: var(--strong);
   border-color: var(--strong);
@@ -37,9 +38,10 @@
 .slot input { width: 20px; height: 20px; margin: 0; accent-color: var(--ring); cursor: inherit; }
 .slot small, .summary small { font-size: .875rem; white-space: nowrap; }
 .slot strong { max-width: 13ch; }
+.slot input:focus-visible { outline: none; }
 .slot:has(:checked) { background: var(--selected); border-color: var(--ring); }
-.slot:has(:focus-visible) { outline: 3px solid var(--ring); outline-offset: 3px; }
-.summary { display: grid; gap: 16px; border-top: 5px solid var(--strong); }
+.slot:focus-within { outline: 3px solid var(--ring); outline-offset: 3px; }
+.summary { display: grid; gap: 16px; }
 .summary strong { font: 760 1.5rem/1.2 var(--display); }
 .hint { border-top: 1px solid var(--line); padding-top: 16px; font-size: .9375rem; }
 .result { color: var(--strong); font-weight: 650; }

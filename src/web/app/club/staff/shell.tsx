@@ -46,6 +46,10 @@ async function send(body: object, signal?: AbortSignal) {
 }
 
 type Desk = "receipts" | "lessons";
+const deskHints = {
+  lessons: "Введите учебный код, чтобы выбрать занятие.",
+  receipts: "Введите учебный код для доступа к своим квитанциям.",
+};
 
 function Login({ onLogin, message, desk }: {
   onLogin: (user: Staff) => void; message: string; desk?: Desk;
@@ -112,8 +116,7 @@ function Login({ onLogin, message, desk }: {
       }}/> : <form className={s.form} method="post" action="/club/staff/data"
         onSubmit={event => { event.preventDefault(); void enter(); }} aria-busy={busy}>
         <h2>Вход для сотрудников</h2>
-        <p id="staff-code-hint">{desk === "lessons" ? "Введите учебный код, чтобы выбрать занятие." :
-          desk ? "Введите учебный код для доступа к своим квитанциям." :
+        <p id="staff-code-hint">{desk ? deskHints[desk] :
           "Введите последний выданный код. После замены код из файла доступа больше не действует."}</p>
         <label htmlFor="staff-code">Личный код</label>
         <input id="staff-code" name="code" ref={input} type="password" autoComplete="off" autoCapitalize="none"

@@ -173,6 +173,19 @@ export function readLessons(value: unknown, claim?: LessonClaim, previous?: Less
   return page;
 }
 
+export async function fetchLessons(view: string, signal: AbortSignal, choice?: { row: LessonOption; page: LessonPage }) {
+  const claim = choice && lessonClaim(choice.row);
+  const reply = await fetch("/club/staff/lessons/read", {
+    method: "POST", cache: "no-store", redirect: "error", body: JSON.stringify(claim ?? []),
+    headers: { "Content-Type": "application/json", "X-Club-View": view },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8500)]),
+  });
+  if (reply.status === 404) return "closed" as const;
+  if (reply.status === 409) return "expired" as const;
+  if (reply.status !== 200) throw new Error("Unavailable");
+  return readLessons(await reply.json(), claim, choice?.page);
+}
+
 function requestHistory(view: string, signal: AbortSignal, query?: { site: Site; lookup: Lookup }) {
   return fetch("/club/staff/receipts/read", {
     method: "POST", cache: "no-store", redirect: "error",

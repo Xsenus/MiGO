@@ -62,11 +62,17 @@ export async function inspectStates(page, capture) {
   await radio.first().waitFor();
   assert.equal(await radio.count(), 3);
   assert.ok(await check.isDisabled());
+  await radio.first().press("Space");
+  assert.ok(await check.isEnabled());
   await button("45 мин").press("Space");
   await root.locator("button[aria-pressed=true]").filter({ hasText: "45 мин" }).waitFor();
+  assert.ok(await check.isDisabled());
+  assert.equal(await root.getByRole("radio", { checked: true }).count(), 0);
+  assert.equal(await button("45 мин").evaluate(node => getComputedStyle(node).transitionDuration), "0s");
   await radio.first().press("Space");
   await radio.first().press("ArrowDown");
   assert.ok(await radio.nth(1).isChecked());
+  assert.equal(await radio.nth(1).evaluate(node => getComputedStyle(node.closest("label")).outlineWidth), "3px");
   await capture("selected");
   await check.press("Enter");
   await status.filter({ hasText: "Не удалось проверить" }).waitFor();
@@ -100,6 +106,7 @@ export async function inspectStates(page, capture) {
   assert.equal(await radio.count(), 0);
   assert.ok(!(await root.innerText()).includes("Северный"));
   await capture("closed");
+  assert.equal(page.url(), new URL("/club/staff/lessons", page.url()).href);
   assert.equal(state.ok, true);
   assert.equal(state.calls.length, 3);
   assert.deepEqual(state.calls[0], state.calls[1]);
