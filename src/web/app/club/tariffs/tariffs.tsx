@@ -15,12 +15,12 @@ import { ReplaceRate, type CheckTerms } from "./replace-rate";
 import { RateHistory } from "./rate-history";
 import { amount, courtName, earliest, historyRows, hour, previewResult, weekdays, when,
   replacementResult, sameBand, sameSchedule, type ReplaceRequest, type HistoryPage, type HistoryRequest,
-  type Actor, type Band, type Plan, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
+  type Actor, type Band, type Plan, type PriceDraft, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
 
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
 type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean; compare?: boolean };
 type Panel = { kind:"stop"; id:string } |
-  { kind:"edit"|"schedule"; id:string; initial:Band; since:string; review:boolean };
+  { kind:"edit"|"schedule"; id:string; initial:Band; since:string; review:boolean; copied?:PriceDraft["copied"] };
 
 const issues: Record<string,string> = {
   stale: "Список изменился. Обновите тарифы и проверьте условия перед сохранением.",
@@ -47,6 +47,8 @@ function afterRefresh(previous: Plan | undefined, next: Plan, panel?: Panel): {p
   const changed = !sameBand(before,current) || earliest(previous)!==earliest(next);
   if (panel.kind==="stop")
     return {panel:changed || previous.revision!==next.revision ? undefined : panel,note:normal};
+  if (panel.copied && (changed || previous.revision!==next.revision || previous.today!==next.today))
+    return {note:{text:"Условия изменились. Выберите цены в истории заново.",error:true}};
   if (panel.review || changed) return {panel:{...panel,review:true},note:{
     text:"Условия тарифа изменились. Сверьте черновик перед сохранением.",error:true,review:true
   }};
@@ -106,7 +108,10 @@ function Rates({ plan, busy, save, panel, show, check }: {
         </div>
         {schedule?.id===id && <ReplaceRate draft={schedule} plan={plan} current={b} busy={busy} check={check}
           save={terms=>save({action:"reprice",...terms})} resume={()=>show({...schedule,review:false})}
-          cancel={()=>{ show(); requestAnimationFrame(()=>document.getElementById("terms-"+id)?.focus()); }}/>}
+          cancel={()=>{ show(); requestAnimationFrame(()=>{
+            const trigger=schedule.copied && document.getElementById(schedule.copied.trigger);
+            (trigger?.getClientRects().length ? trigger : document.getElementById("terms-"+id))?.focus();
+          }); }}/>}
         {edit?.id===id && <form className={s.edit} aria-label="Изменить цену" onSubmit={event=>{
           event.preventDefault();
           if (busy || edit.review || !plan.canEdit) return;
@@ -343,7 +348,8 @@ export default function Tariffs() {
             <button type="submit" disabled={blocked}>Сохранить настройки</button>
           </form> : <p className={s.admin}>{plan.canEdit ? "Права и сроки задаёт владелец клуба." :
             "Доступен только просмотр. Для изменения тарифов проверьте свои права."}</p>}
-          <RateHistory plan={plan} page={history} blocked={blocked} load={historyThrough=>
+          <RateHistory plan={plan} page={history} blocked={blocked}
+            copy={panel ? undefined : draft=>setPanel({...draft,kind:"schedule",review:false})} load={historyThrough=>
             void send({action:"history",actor,run:plan.run,revision:plan.revision,historyThrough})}/>
         </div>
       </div>}

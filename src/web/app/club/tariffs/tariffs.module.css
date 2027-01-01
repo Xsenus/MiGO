@@ -53,6 +53,8 @@
 .snapshot { width:100%; min-width:0; }
 .snapshot strong { font-size:.9375rem; }
 .snapshot p { margin-top:8px; }
+.copy { margin-block:8px; }
+.source { padding:0 0 8px; font-weight:650; }
 .history li p { width:100%; }
 .editor h2 + div > p, .list h2 + p, .editor button + p { margin-top:8px; }
 .actions { display:flex; flex-wrap:wrap; gap:8px; }

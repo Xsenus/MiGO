@@ -70,10 +70,13 @@ export type ReplaceRequest = Replacement & { action:"preview"; actor:Actor; run:
 export type PreviewResult = { prices:HourComparison[] } | { retained:Band|null } | "stale" | { row?:number; text:string };
 type Conflict = { row:number; date:string; court:number; start:number; end:number; ruleStart:number; ruleEnd:number };
 
+function validAmounts(court:number, coach:number) {
+  return Number.isSafeInteger(court) && court>0 && court<=100_000_000 &&
+    Number.isSafeInteger(coach) && coach>=0 && coach<=100_000_000;
+}
+
 function validPrice(value: HourPrice | undefined) {
-  return value && Number.isSafeInteger(value.court) && value.court>0 && value.court<=100_000_000 &&
-    Number.isSafeInteger(value.coach) && value.coach>=0 && value.coach<=100_000_000 &&
-    value.total===value.court+value.coach;
+  return value && validAmounts(value.court,value.coach) && value.total===value.court+value.coach;
 }
 
 // Each quoted hour must be present once and match the exact proposed amounts.
@@ -121,19 +124,46 @@ export function sameBand(a: Band, b: Band) {
   return sameSchedule(a,b) && a.from===b.from && a.price===b.price && a.coach===b.coach;
 }
 
-// Only non-expired days before the cutover can survive as a separate rule.
-function prefix(old:Band, today:string, from:string) {
-  const date=new Date(today>old.from ? today : old.from);
-  const days=new Set(old.days);
-  for (let i=0;i<7 && date.toISOString().slice(0,10)<from;i++) {
-    if (days.has(date.getUTCDay() || 7)) {
-      const last=new Date(from);
-      last.setUTCDate(last.getUTCDate()-1);
-      return {...old,through:last.toISOString().slice(0,10)};
-    }
+function firstDay(band:Band, start:string) {
+  const date=new Date(start>band.from ? start : band.from);
+  const days=new Set(band.days);
+  for (let i=0;i<7 && date.toISOString().slice(0,10)<=band.through;i++) {
+    if (days.has(date.getUTCDay() || 7)) return date.toISOString().slice(0,10);
     date.setUTCDate(date.getUTCDate()+1);
   }
-  return null;
+}
+
+// Only non-expired days before the cutover can survive as a separate rule.
+function prefix(old:Band, today:string, from:string) {
+  const first=firstDay(old,today);
+  if (!first || first>=from) return null;
+  const last=new Date(from);
+  last.setUTCDate(last.getUTCDate()-1);
+  return {...old,through:last.toISOString().slice(0,10)};
+}
+
+export type PriceDraft = {
+  id:string; initial:Band; since:string;
+  copied:{revision:number; trigger:string; price:number; coach:number};
+};
+
+// A split gives the retained prefix a new ID. Never match it by court or hours.
+export function historicalPrices(plan:Plan, item:Plan["history"][number], index=0):PriceDraft|undefined {
+  if (!plan.canEdit || !Number.isInteger(item.revision) || item.revision<2 || item.revision>plan.revision) return;
+  const group=item.action==="add" ? item.added : null;
+  const id=group ? group[index]?.id : item.id;
+  const source=item.action==="reprice" ? item.previous :
+    item.action==="add" ? (group ? group[index]?.band : item.band) : null;
+  if (!id || !source || !validAmounts(source.price,source.coach) ||
+      group && group.filter(r=>r.id===id).length!==1) return;
+  const targets=plan.rules.filter(rule=>rule.id===id);
+  if (targets.length!==1) return;
+  const initial=targets[0].band;
+  if (initial.price===source.price && initial.coach===source.coach) return;
+  const since=firstDay(initial,earliest(plan));
+  if (!since) return;
+  return {id,initial,since,copied:{revision:item.revision,trigger:"prices-"+item.revision+"-"+index,
+    price:source.price,coach:source.coach}};
 }
 
 export function replacementResult(request:Replacement,

@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { price } from "../club-schedule";
 import { Amounts, RateSummary } from "./rate-fields";
 import { amount, courtName, earliest, hour, weekdays, when,
-  type Band, type Plan, type PreviewResult, type Replacement } from "./rate-model";
+  type Band, type Plan, type PreviewResult, type PriceDraft, type Replacement } from "./rate-model";
 import c from "../club.module.css";
 import s from "./tariffs.module.css";
 
 export type CheckTerms = (terms:Replacement)=>Promise<PreviewResult|undefined>;
-type Draft = { id:string; initial:Band; since:string; review:boolean };
+type Draft = { id:string; initial:Band; since:string; review:boolean; copied?:PriceDraft["copied"] };
 type Review = { terms:Replacement; retained:Band|null; revision:number; today:string };
 
 function TermsFields({draft,plan,current,disabled}:{
@@ -15,6 +16,15 @@ function TermsFields({draft,plan,current,disabled}:{
   const b=draft.initial;
   const days=new Set(b.days);
   const first=current.from>earliest(plan) ? current.from : earliest(plan);
+  if (draft.copied) return <fieldset disabled={disabled} className={s.inputs}>
+    <legend className={s.source}>Цены из записи № {draft.copied.revision}</legend>
+    <div className={s.wide}>
+      <strong>Корт {price(draft.copied.price)}/ч · тренер +{price(draft.copied.coach)}</strong>
+      <p>Корт, дни и часы останутся как в текущем тарифе.</p>
+    </div>
+    <label className={s.wide}>Дата перехода<input type="date" name="from" min={first} max={current.through}
+      defaultValue={draft.since} required/></label>
+  </fieldset>;
   return <fieldset disabled={disabled} className={s.inputs}>
     <legend className={s.sr}>Новые условия</legend>
     <label className={s.wide}>Корт
@@ -43,17 +53,20 @@ function TermsFields({draft,plan,current,disabled}:{
   </fieldset>;
 }
 
-function Comparison({review,busy,back,save}:{
-  review:Review;busy:boolean;back:()=>void;save:(terms:Replacement)=>void;
+function Comparison({review,busy,back,save,source}:{
+  review:Review;busy:boolean;back:()=>void;save:(terms:Replacement)=>void;source?:number;
 }) {
+  const {original,band}=review.terms;
   return <div className={s.terms}>
     <h3 tabIndex={-1}>Проверьте изменения</h3>
     <strong>Сейчас</strong>
-    <RateSummary band={review.terms.original}/>
+    <RateSummary band={original}/>
+    {source && <p>С тренером за час · {price(original.price+original.coach)}</p>}
     {review.retained && <p>Прежние условия сохранятся по {when(review.retained.through)} включительно.</p>}
-    <strong>После перехода</strong>
-    <RateSummary band={review.terms.band}/>
-    <p>Для часов, которые выйдут из тарифа, вернутся базовые цены. Стоимость созданных броней сохранится.</p>
+    <strong>После перехода{source && " · цены из записи № "+source}</strong>
+    <RateSummary band={band}/>
+    {source && <p>С тренером за час · {price(band.price+band.coach)}</p>}
+    <p>{!source && "Для часов, которые выйдут из тарифа, вернутся базовые цены. "}Стоимость созданных броней сохранится.</p>
     <div className={s.actions}>
       <button type="button" disabled={busy} onClick={back}>Вернуться к условиям</button>
       <button type="button" disabled={busy} className={c.primary}
@@ -77,7 +90,7 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
   const [review,setReview]=useState<Review>();
   const [error,setError]=useState<{text:string}>();
   const ready=!draft.review && review?.revision===plan.revision && review.today===plan.today;
-  const pendingFocus=useRef<string|null>(null);
+  const pendingFocus=useRef<string|null>(draft.copied ? "[name=from]" : null);
   useLayoutEffect(()=>{
     if (busy || draft.review || !pendingFocus.current) return;
     const target=form.current?.querySelector<HTMLElement>(pendingFocus.current);
@@ -96,7 +109,8 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
     setError({text});
   }
   async function preview(values:FormData) {
-    const band=readTerms(values);
+    const band=draft.copied ? {...current,from:String(values.get("from")),
+      price:draft.copied.price,coach:draft.copied.coach} : readTerms(values);
     if (!band.days.length) return warn("Выберите хотя бы один день недели.");
     if (band.start>=band.end) return warn("Окончание должно быть позже начала.");
     if (band.through<band.from) return warn("Последний день раньше даты перехода.");
@@ -109,7 +123,7 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
     pendingFocus.current="h3";
     setReview({terms,retained:result.retained,revision:plan.revision,today:plan.today});
   }
-  return <form ref={form} className={s.edit} aria-label="Изменить условия"
+  return <form ref={form} className={s.edit} aria-label={draft.copied ? "Цены из истории" : "Изменить условия"}
     onKeyDown={event=>{ if (!busy && event.key==="Escape") { if (ready) back(); else cancel(); } }}
     onSubmit={event=>{
       event.preventDefault();
@@ -124,8 +138,11 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
       <TermsFields draft={draft} plan={plan} current={current} disabled={busy || ready || draft.review}/>
       {error && !draft.review && <div className={c.warning} role="alert" tabIndex={-1}>{error.text}</div>}
       <p>До даты перехода сохранятся прежние условия. Проверка не изменит тариф.</p>
-      <button type="submit" className={c.primary} disabled={busy || ready || draft.review}>Проверить условия</button>
+      <div className={s.actions}>
+        <button type="submit" className={c.primary} disabled={busy || ready || draft.review}>Проверить условия</button>
+        {draft.copied && <button type="button" disabled={busy} onClick={cancel}>К истории</button>}
+      </div>
     </div>
-    {ready && <Comparison review={review} busy={busy} back={back} save={save}/>}
+    {ready && <Comparison review={review} busy={busy} back={back} save={save} source={draft.copied?.revision}/>}
   </form>;
 }
