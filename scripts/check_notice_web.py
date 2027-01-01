@@ -391,10 +391,16 @@ def check_client_restart(clean):
         day = calendar["days"][-1]
         free = [s for s in calendar["slots"] if s["date"] == day and s["available"]]
         require(len(free) >= 2 and calendar["providers"] == ["local"], "Need two free courts and a simulator")
-        first, second = free[:2]
+        offered = [s for s in free if s["withCoach"] and s.get("availableCoaches")]
+        require(offered, "A signed player needs a lesson with a named trainer")
+        first = offered[0]
+        second = next(s for s in free if s != first)
+        coach_id = first["availableCoaches"][0]
+        trainer, = [t for t in calendar["coaches"] if t["id"] == coach_id and t["enabled"]]
         guest = api.write("guest", command("book", **choice(calendar, day, second["start"], second["court"])))
         data = dict(web=web, markers=markers, day=day, start=first["start"], court=first["court"],
-                    price=first["price"], guestNumber=guest["number"])
+                    price=first["coachedPrice"], courtPrice=first["price"], coachId=coach_id,
+                    coachName=trainer["name"], guestNumber=guest["number"], guestPrice=second["price"])
         with web_server(clean, "staff", True, key, api_port, web, url):
             browser = subprocess.Popen(["node", "tests/club-web/stand/client-restart.mjs"], cwd=ROOT, env=clean,
                                        stdin=subprocess.PIPE, text=True, encoding="utf-8")
@@ -406,6 +412,10 @@ def check_client_restart(clean):
                 require(time.monotonic() < deadline, "Client submissions timed out")
                 time.sleep(0.1)
             await_player_notices(api, day, {("book", first["start"], first["court"])})
+            saved, = api.read("player")["bookings"]
+            require((saved["date"], saved["start"], saved["court"], saved["coachId"], saved["price"]) ==
+                    (day, first["start"], first["court"], coach_id, first["coachedPrice"]),
+                    "The committed lesson differs from the signed player's selection")
             await_player_notices(api, day, {("book", second["start"], second["court"]),
                                             ("pay", second["start"], second["court"])}, "guest")
 

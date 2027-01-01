@@ -6,11 +6,16 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { button, exercise, focused, press } from "./club.mjs";
 
-await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber, day, start, court, price }) => {
+await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber, day, start, court, price,
+  courtPrice, coachId, coachName, guestPrice }) => {
   const tabs = [];
   const target = "main#club [data-club-calendar]";
   const gateway = origin + "/club/gateway";
   const status = (page, hasText) => page.locator("main#club > div[role=status]").filter({ hasText });
+  const amounts = async area => (await area.locator('dl[aria-label="Стоимость занятия"] dd').allInnerTexts())
+    .map(value => value.replace(/[\s₽]/g, ""));
+  const money = units => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(units / 100).replace(/\s/g, "");
+  const lesson = [courtPrice, price - courtPrice, price].map(money);
 
   async function signIn(page, actor) {
     step(actor + " test login");
@@ -47,8 +52,21 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     await page.locator(target).waitFor();
     if (actor === "player") {
       await page.locator('input[name=date][value="' + day + '"]').press("Space");
-      await page.locator('input[name=slot][value="' + start + '-' + court + '"]').press("Space");
+      const chooser = page.locator("[data-coach-options]");
+      await chooser.locator("summary").press("Enter");
+      await chooser.locator("select[name=lesson-time]").selectOption(start);
+      const trainer = chooser.getByRole("group", { name: coachName, exact: true });
+      await trainer.getByRole("button", { name: new RegExp("^Корт " + court + " ") }).press("Enter");
+      const choice = page.locator('input[name=slot][value="' + start + '-' + court + '"]');
+      await focused(choice);
+      assert.ok(await choice.isChecked());
+      assert.equal(await page.locator("select[name=coach]").inputValue(), String(coachId));
       await press(page, "К проверке");
+      const review = page.getByRole("dialog");
+      await review.waitFor();
+      assert.ok((await review.innerText()).includes(coachName));
+      assert.deepEqual(await amounts(review), lesson);
+      assert.equal(calls.length, 0);
       await press(page, "Забронировать корт");
     } else {
       await press(page.getByRole("article").filter({ hasText: guestNumber }), "Оплатить");
@@ -60,8 +78,9 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     assert.equal(calls.length, 1);
     assert.ok(accepted?.result && accepted.run === run && accepted.key === command.key);
     if (actor === "player") {
-      assert.equal(command.action, "book");
-      assert.equal(accepted.receiptPrice.total, price);
+      assert.deepEqual(command, { key: command.key, action: "book", date: day, start, court, price,
+        coach: true, coachId, expectedCourtPrice: courtPrice });
+      assert.deepEqual(accepted.receiptPrice, { currency: "RUB", court: courtPrice, coach: price - courtPrice, total: price });
     } else {
       assert.equal(command.action, "pay");
       assert.equal(command.provider, "local");
@@ -108,7 +127,8 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     await card.waitFor();
     if (actor === "player") {
       assert.match(await restored.innerText(), /Бронь подтверждена/);
-      assert.equal(await restored.locator("dl dd").count(), 1);
+      assert.deepEqual(await amounts(restored), lesson);
+      assert.ok((await card.innerText()).includes(coachName));
     } else {
       assert.match(await restored.innerText(), /Тестовая оплата прошла/);
       assert.match((await card.innerText()).replace(/\s+/g, " "), /Оплачено · Симулятор клуба/);
@@ -152,9 +172,8 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     await field.press("Enter");
     const found = status.filter({ hasText: "Бронь № " + number });
     await focused(found);
-    const amount = found.locator('dl[aria-label="Стоимость занятия"] dd');
-    assert.equal(await amount.count(), 1);
-    const original = await amount.innerText();
+    const original = await amounts(found);
+    assert.deepEqual(original, actor === "player" ? lesson : [money(guestPrice)]);
     step(actor + " original receipt by local slot");
     await press(panel, "По времени");
     await panel.locator("#receipt-date").fill(slot.date);
@@ -162,7 +181,7 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     await panel.locator("[name=original-court]").selectOption(String(slot.court));
     await press(panel, "Найти квитанцию");
     await focused(found);
-    assert.equal(await amount.innerText(), original);
+    assert.deepEqual(await amounts(found), original);
     const run = calls[1].run;
     assert.deepEqual(searches, [{ actor, query: { run, number: other } },
       { actor, query: { run, number } }, { actor, query: { run, ...slot } }]);
@@ -172,4 +191,5 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     assert.deepEqual(unexpected, []);
   }
   console.log("D2 fresh clients: both tabs closed, signed in again, other profile hidden, own number and slot agree, no commands.");
+  console.log("D2 signed lesson: named trainer, court and total agreed at review and commit. Price split survived restart, number and time lookups.");
 });
