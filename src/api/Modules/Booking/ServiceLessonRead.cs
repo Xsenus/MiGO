@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Pricing;
 
@@ -11,7 +12,23 @@ internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider cl
 {
     internal sealed record Plan(string Name, string Zone, int Court, ServiceStartSearch Search, ServicePriceTerms Terms);
     internal sealed record Option(Guid Quote, string Start, string End, int Minutes, string MinorUnits);
-    internal sealed record Reply(string Venue, string Zone, int Court, bool WithCoach, string Currency, Option[] Options);
+    internal sealed record RatePart(string DurationTicks, string HourlyRate);
+    internal sealed record Breakdown(string BasePrice, string Discount, RatePart[] Parts)
+    {
+        // Only the slices actually charged, in elapsed time even across a clock
+        // change. The quote rounds the sum once, never an individual slice.
+        internal static Breakdown From(QuoteSnapshot quote) =>
+            new(quote.BasePrice.MinorUnits.ToString(Culture), (quote.Discount?.MinorUnits ?? 0).ToString(Culture),
+                quote.BasePrice.Slices.Select(s => new RatePart(
+                    (s.Window.End - s.Window.Start).Ticks.ToString(Culture),
+                    s.MinorUnitsPerHour.ToString(Culture))).ToArray());
+    }
+
+    internal sealed record Reply(string Venue, string Zone, int Court, bool WithCoach, string Currency, Option[] Options)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Breakdown? Calculation { get; init; }
+    }
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
     private const string Format = "yyyy-MM-dd'T'HH:mm:ss.ffffffzzz";
     private static string Local(DateTimeOffset value) => value.ToString(Format, Culture);
@@ -65,6 +82,6 @@ internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider cl
         var chosen = plan.Search.First with { Start = start, Minutes = selection.Minutes };
         var claim = new QuoteClaim(selection.Quote, new(start, end), "XXX", long.Parse(selection.MinorUnits, Culture));
         var verified = await offers.CheckAsync(actor, chosen, plan.Terms, claim, ct);
-        return verified is null ? null : Display([selection]);
+        return verified is null ? null : Display([selection]) with { Calculation = Breakdown.From(verified.Price) };
     }
 }
