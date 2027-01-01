@@ -1,7 +1,22 @@
 import { price } from "../club-schedule";
 
-import { courtName, hour, weekdays, when, type Band } from "./rate-model";
+import { courtName, hour, weekdays, when, type Band, type HourComparison } from "./rate-model";
 import s from "./tariffs.module.css";
+
+export function Comparison({ part, numbered=false, after="По тарифу" }: { part:HourComparison; numbered?:boolean; after?:string }) {
+  const { current, proposed } = part;
+  return <li>
+    <strong>{numbered && part.row+". "}{hour(part.start)}–{hour(part.end)} · за час</strong>
+    <dl className={s.quotes}>
+      {([["court","Корт"],["coach","Тренер"],["total","Итого"]] as const).map(([field,label])=>
+        <div key={field}>
+          <dt>{label}</dt>
+          <dd><small className={field==="court" ? undefined : s.repeatLabel}>Сейчас</small>{price(current[field])}</dd>
+          <dd><small className={field==="court" ? undefined : s.repeatLabel}>{after}</small>{price(proposed[field])}</dd>
+        </div>)}
+    </dl>
+  </li>;
+}
 
 export function Amounts({ court, coach }: { court: number; coach: number }) {
   return <>

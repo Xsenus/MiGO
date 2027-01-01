@@ -4,14 +4,15 @@ export type Band = {
   court: number; price: number; coach: number;
 };
 export type Policy = { adminEdit: boolean; sameDay: boolean };
+export type ScheduledStop = {id:string; original:Band; stopFrom:string};
 export type Write = { action: "add"; band: Band } | { action: "add"; bands: Band[] }
   | { action: "reprice"; band: Band; id: string; original?:Band }
-  | { action: "stop"; id: string } | { action: "policy"; policy: Policy };
+  | { action: "stop"; id: string } | ({action:"stop"} & ScheduledStop) | { action: "policy"; policy: Policy };
 export type Plan = {
   run: string; actor: Actor; revision: number; canEdit: boolean; today: string; last: string;
   policy: Policy; defaults: { day: number; evening: number; coach: number };
   rules: { id: string; band: Band }[];
-  history: (Policy & { added?: { id: string; band: Band }[] | null;
+  history: (Policy & { added?: { id: string; band: Band }[] | null; retainedThrough?: string | null;
     author: string; revision: number; actor: Actor; action: Write["action"]; at: string; band: Band | null; previous: Band | null; id: string | null })[];
 };
 
@@ -40,6 +41,9 @@ function historyEntry(item: Plan["history"][number]) {
   if (item.added!=null && (item.action!=="add" || !Array.isArray(item.added) || item.added.length<2 ||
       !item.added.every(rule=>typeof rule?.id==="string" && historyBand(rule.band)))) return false;
   if (item.previous!=null && item.action!=="reprice") return false;
+  if (item.retainedThrough!=null && (item.action!=="stop" || !item.band ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(item.retainedThrough) || !Number.isFinite(Date.parse(item.retainedThrough)) ||
+      item.retainedThrough<item.band.from || item.retainedThrough>=item.band.through)) return false;
   switch (item.action) {
     case "policy": return !item.band && typeof item.adminEdit==="boolean" && typeof item.sameDay==="boolean";
     case "reprice": return historyBand(item.band) && historyBand(item.previous);
@@ -66,8 +70,9 @@ export type PreviewRequest = { action:"preview"; actor:Actor; run:string; revisi
 type HourPrice = { court:number; coach:number; total:number };
 export type HourComparison = { row:number; start:number; end:number; current:HourPrice; proposed:HourPrice };
 export type Replacement = { id:string; original:Band; band:Band };
-export type ReplaceRequest = Replacement & { action:"preview"; actor:Actor; run:string; revision:number };
-export type PreviewResult = { prices:HourComparison[] } | { retained:Band|null } | "stale" | { row?:number; text:string };
+export type ReplaceRequest = (Replacement|ScheduledStop) & { action:"preview"; actor:Actor; run:string; revision:number };
+export type StopReview = { effective:string; retained:Band|null; prices:HourComparison[] };
+export type PreviewResult = { prices:HourComparison[] } | { retained:Band|null } | StopReview | "stale" | { row?:number; text:string };
 type Conflict = { row:number; date:string; court:number; start:number; end:number; ruleStart:number; ruleEnd:number };
 
 function validAmounts(court:number, coach:number) {
@@ -80,7 +85,7 @@ function validPrice(value: HourPrice | undefined) {
 }
 
 // Each quoted hour must be present once and match the exact proposed amounts.
-function checkedPrices(bands: Band[], prices?: HourComparison[]) {
+function checkedPrices(bands: Band[], prices?: HourComparison[], baseline?:Plan["defaults"]) {
   if (!Array.isArray(prices) || !prices.length || prices.length>12) throw new Error("invalid prices");
   let index=0;
   for (const [i,band] of bands.entries()) {
@@ -88,9 +93,15 @@ function checkedPrices(bands: Band[], prices?: HourComparison[]) {
     while (start<band.end) {
       const part=prices[index++];
       if (part?.row!==i+1 || part.start!==start || !Number.isInteger(part.end) || part.end<=start ||
-          part.end>band.end || !validPrice(part.current) || !validPrice(part.proposed) ||
-          part.proposed.court!==band.price || part.proposed.coach!==band.coach)
+          part.end>band.end || !validPrice(part.current) || !validPrice(part.proposed))
         throw new Error("inconsistent comparison");
+      const special=baseline ? part.current : part.proposed;
+      if (special.court!==band.price || special.coach!==band.coach) throw new Error("wrong tariff");
+      if (baseline) {
+        for (let h=start;h<part.end;h++)
+          if (part.proposed.court!==(h<17 ? baseline.day : baseline.evening) || part.proposed.coach!==baseline.coach)
+            throw new Error("wrong base rate");
+      }
       start=part.end;
     }
   }
@@ -174,6 +185,19 @@ export function replacementResult(request:Replacement,
       (expected ? !reply.retained || !historyBand(reply.retained) || !sameBand(expected,reply.retained) : reply.retained!==null))
     throw new Error("invalid replacement");
   return reply.conflict===null ? {retained:expected} : previewResult([request.band],reply.conflict);
+}
+
+export function stopResult(request:ScheduledStop,plan:Plan,
+  reply:ScheduledStop & StopReview):StopReview {
+  const {id,original,stopFrom}=request;
+  const effective=firstDay(original,stopFrom);
+  const retained=prefix(original,plan.today,stopFrom);
+  if (!effective || stopFrom<earliest(plan) || stopFrom<original.from || reply.id!==id ||
+      reply.stopFrom!==stopFrom || reply.effective!==effective || !historyBand(reply.original) ||
+      !sameBand(original,reply.original) || "band" in reply || "conflict" in reply ||
+      (retained ? !historyBand(reply.retained) || !sameBand(retained,reply.retained!) : reply.retained!==null))
+    throw new Error("invalid stop preview");
+  return {effective,retained,prices:checkedPrices([original],reply.prices,plan.defaults)};
 }
 
 export function earliest(plan: Plan) {

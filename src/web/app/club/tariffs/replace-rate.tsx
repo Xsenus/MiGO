@@ -7,7 +7,7 @@ import { amount, courtName, earliest, hour, weekdays, when,
 import c from "../club.module.css";
 import s from "./tariffs.module.css";
 
-export type CheckTerms = (terms:Replacement)=>Promise<PreviewResult|undefined>;
+type CheckTerms = (terms:Replacement)=>Promise<PreviewResult|undefined>;
 type Draft = { id:string; initial:Band; since:string; review:boolean; copied?:PriceDraft["copied"] };
 type Review = { terms:Replacement; retained:Band|null; revision:number; today:string };
 

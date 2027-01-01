@@ -63,10 +63,12 @@ export function RateHistory({ plan, page, blocked, load, copy }: {
         <p>Стало</p>
         <RateSummary band={item.band}/>
       </div> : <>
-        <p>{item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
+        <p>{item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ?
+          (item.retainedThrough ? "Срок тарифа сокращён по "+when(item.retainedThrough)+" включительно" : "Завершён тариф") :
           (item.adminEdit ? "Владелец и администратор" : "Только владелец") +
           (item.sameDay ? " · с сегодняшнего дня" : " · со следующего дня")}</p>
         {item.previous && <p>Было {price(item.previous.price)}/ч · тренер +{price(item.previous.coach)}</p>}
+        {item.retainedThrough && <strong>Прежние условия</strong>}
         {item.band && <RateSummary band={item.band}/>}
       </>}
       {!item.added && priceButton(item)}

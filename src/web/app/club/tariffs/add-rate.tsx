@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { price } from "../club-schedule";
 import c from "../club.module.css";
 import s from "./tariffs.module.css";
-import { Amounts, RateSummary } from "./rate-fields";
+import { Amounts, Comparison, RateSummary } from "./rate-fields";
 import { amount, courtName, earliest, hour, weekdays, when,
   type Band, type HourComparison, type Plan, type PreviewResult, type Write } from "./rate-model";
 
@@ -34,21 +34,6 @@ function firstOverlap(bands: Band[]) {
 
 function outdated(review: Review, plan: Plan) {
   return review.revision!==plan.revision || review.today!==plan.today;
-}
-
-function Comparison({ part, numbered }: { part:HourComparison; numbered:boolean }) {
-  const { current, proposed } = part;
-  return <li>
-    <strong>{numbered && part.row+". "}{hour(part.start)}–{hour(part.end)} · за час</strong>
-    <dl className={s.quotes}>
-      {([["court","Корт"],["coach","Тренер"],["total","Итого"]] as const).map(([field,label])=>
-        <div key={field}>
-          <dt>{label}</dt>
-          <dd><small className={field==="court" ? undefined : s.repeatLabel}>Сейчас</small>{price(current[field])}</dd>
-          <dd><small className={field==="court" ? undefined : s.repeatLabel}>По тарифу</small>{price(proposed[field])}</dd>
-        </div>)}
-    </dl>
-  </li>;
 }
 
 function CurrentTerms({ review, plan }: { review: Review; plan: Plan }) {

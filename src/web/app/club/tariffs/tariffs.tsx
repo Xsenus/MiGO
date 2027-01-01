@@ -12,10 +12,12 @@ import s from "./tariffs.module.css";
 import { AddRate } from "./add-rate";
 import { Amounts, RateSummary } from "./rate-fields";
 import { focusRate } from "./rate-focus";
-import { ReplaceRate, type CheckTerms } from "./replace-rate";
+import { ReplaceRate } from "./replace-rate";
+import { StopRate } from "./stop-rate";
 import { RateHistory } from "./rate-history";
 import { amount, courtName, earliest, historyRows, hour, previewResult, weekdays, when,
-  replacementResult, sameBand, sameSchedule, type ReplaceRequest, type HistoryPage, type HistoryRequest,
+  replacementResult, stopResult, sameBand, sameSchedule, type ReplaceRequest, type HistoryPage, type HistoryRequest,
+  type Replacement, type ScheduledStop,
   type Actor, type Band, type Plan, type PriceDraft, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
 
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
@@ -61,7 +63,8 @@ function afterSave(previous: Plan | undefined, next: Plan, panel: Panel | undefi
   const text = saved<next.revision
     ? "Подтверждено прежнее сохранение версии "+saved+". Текущая версия — "+next.revision+". Повтор ничего не изменил."
     : { policy:"Настройки сохранены",add:"bands" in request ? "Тарифы добавлены" : "Тариф добавлен",
-        reprice:"original" in request ? "Условия тарифа изменены" : "Цена изменена",stop:"Тариф завершён" }[action] + " · версия " + saved;
+        reprice:"original" in request ? "Условия тарифа изменены" : "Цена изменена",
+        stop:"stopFrom" in request ? "Завершение тарифа сохранено" : "Тариф завершён" }[action] + " · версия " + saved;
   // Only the form that submitted its draft can consume it.
   if (panel && panel.kind!=="stop" && (action==="add" || action==="policy")) {
     const fresh = afterRefresh(previous,next,panel);
@@ -71,7 +74,7 @@ function afterSave(previous: Plan | undefined, next: Plan, panel: Panel | undefi
 }
 
 function Rates({ plan, busy, save, panel, show, check }: {
-  check: CheckTerms;
+  check: (terms:Replacement|ScheduledStop)=>Promise<PreviewResult|undefined>;
   plan: Plan; busy: boolean; save: (write: Write) => void;
   panel?: Panel; show: (panel?: Panel) => void;
 }) {
@@ -101,7 +104,7 @@ function Rates({ plan, busy, save, panel, show, check }: {
                 since:b.from>earliest(plan) ? b.from : earliest(plan)})}>
               {schedule?.id===id ? "Отменить изменение" : "Изменить условия"}
             </button>
-            <button type="button" disabled={busy} aria-expanded={stop===id}
+            <button type="button" id={"stop-"+id} disabled={busy} aria-expanded={stop===id}
               onClick={()=>show(stop===id ? undefined : {kind:"stop",id})}>
               {stop===id ? "Оставить" : "Завершить"}
             </button>
@@ -142,13 +145,8 @@ function Rates({ plan, busy, save, panel, show, check }: {
             <button type="submit" className={c.primary} aria-disabled={busy}>Сохранить цену</button>
           </>}
         </form>}
-        {stop===id && <div className={s.confirm}>
-          <p>С {when(b.from>earliest(plan) ? b.from : earliest(plan))} для этих часов вернутся базовые цены.
-            Стоимость существующих броней сохранится.</p>
-          <button type="button" className={c.cancel} disabled={busy} onClick={()=>save({ action:"stop",id })}>
-            Подтвердить завершение
-          </button>
-        </div>}
+        {stop===id && <StopRate plan={plan} id={id} original={b} busy={busy} check={check} save={save}
+          cancel={()=>{ show(); requestAnimationFrame(()=>focusRate(document.getElementById("stop-"+id))); }}/>}
       </li>)}</ul>}
   </section>;
 }
@@ -210,6 +208,8 @@ export default function Tariffs() {
         if (!Object.hasOwn(issues,error)) throw new Error("unavailable");
         if (request.action==="history" && !["stale","denied","reset"].includes(error))
           throw new Error("unavailable");
+        if (request.action==="preview" && "stopFrom" in request && error==="invalid")
+          return {text:"В оставшемся сроке нет подходящих дней. Выберите более раннюю дату."};
         if (request.action==="preview" && "original" in request && error==="invalid")
           return {text:"Измените условия. Проверьте сумму, даты и дни недели. Дата перехода должна попадать в срок действия прежнего тарифа."};
         if ((request.action==="preview" && !("original" in request) || "bands" in request) && error==="stale") {
@@ -239,7 +239,9 @@ export default function Tariffs() {
             error:true, refresh:true, compare:!("original" in request) });
           return "stale";
         }
-        if ("original" in request) return replacementResult(request,value);
+        if ("stopFrom" in request && plan) return stopResult(request,plan,value);
+        if ("original" in request && "band" in request) return replacementResult(request,value);
+        if (!("compare" in request)) throw new Error("invalid preview");
         return previewResult("band" in request ? [request.band] : request.bands,value.conflict,value.prices);
       }
       if (value.actor!==request.actor || !Array.isArray(value.rules) || (request.action!=="read" &&
