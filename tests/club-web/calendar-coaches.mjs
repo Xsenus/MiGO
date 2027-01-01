@@ -96,6 +96,7 @@ export async function inspectStates(page, capture) {
   assert.equal(await section.getByRole("button").count(), 0);
   await hour.selectOption("15:00");
   assert.equal(await section.getByRole("button").count(), 4);
+  assert.equal(await main.locator("#times").innerText(), "Корты без тренера");
   assert.ok(!(await section.innerText()).includes(coaches[2].name));
   assert.equal(await section.getByRole("button", { name: /Корт 3/ }).count(), 0);
   assert.match(await choose(5).innerText(), /2\s?200,5\s?₽/);
@@ -113,6 +114,8 @@ export async function inspectStates(page, capture) {
   assert.match(await hour.locator('option[value="15:00"]').innerText(), /1 тренер/);
   assert.equal(await choose(5).count(), 0);
   assert.equal(await section.getByRole("button").count(), 2);
+  const gridStatus = await main.getByText(/На этот день нет свободных часов/).innerText();
+  assert.ok(gridStatus.includes(coaches[0].name) && gridStatus.includes("Свободные тренеры"));
   await capture("alternatives");
   await review(6);
   assert.equal(state.calls.length, 1);

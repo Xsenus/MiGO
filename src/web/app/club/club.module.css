@@ -277,6 +277,8 @@
 .shiftNote { margin-bottom: 16px; color: var(--strong); font-weight: 600; }
 .coachOptions { border-top: 1px solid var(--line); }
 .coachOptions[open] { padding-bottom: 16px; }
+.coachOptions[open] summary { margin-bottom: 10px; }
+.gridCoach { margin-top: 8px; color: var(--muted); }
 .coachHour {
   display: flex;
   align-items: center;

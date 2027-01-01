@@ -295,6 +295,7 @@ export function Schedule({ calendar, draft, change, admin, moving, reveal, locke
     .filter(b => b.date === draft.date && b.status !== "cancelled")
     .map(b => [b.start + "/" + b.court, b]));
   const trainer = calendar.coaches?.find(t => t.id === draft.coachId);
+  const compare = !admin && calendar.coachAvailable !== false && calendar.coaches?.some(t => t.enabled);
   // A new selection must never relabel the confirmed lesson.
   const bookedCoach = moving?.coach && (moving.coachId == null && !calendar.coaches
     ? calendar.coachName : calendar.coaches?.find(t => t.id === moving.coachId)?.name);
@@ -345,16 +346,18 @@ export function Schedule({ calendar, draft, change, admin, moving, reveal, locke
         </label>
       </div>}
       {trainer && draft.date && <p className={s.shiftNote} role="status">{trainer.name} · {shift(trainer, draft.date)}</p>}
-      {!admin && draft.date && calendar.coachAvailable !== false && calendar.coaches?.some(t => t.enabled) &&
+      {compare && draft.date && calendar.coaches &&
         <CoachOptions date={draft.date} slots={slots} trainers={calendar.coaches}
           draft={draft} change={change} locked={locked} moving={moving} lostHour={lostHour}/>}
       {(!admin || draft.repair || moving || calendar.players?.length !== 0) &&
         <WeekOptions calendar={calendar} draft={draft} change={change} moving={moving}/>}
       <div className={s.line}>
-        <h2 id="times">{admin ? "Расписание кортов" : "Доступное время"}</h2>
+        <h2 id="times">{admin ? "Расписание кортов" : compare && !trainer ? "Корты без тренера" : "Доступное время"}</h2>
         <span role="status">{slots.length > 0 ? count + " из " + slots.length + " свободно" : "День завершён"}</span>
       </div>
-      {!count && <p className={s.empty}>Нет свободного времени. Выберите другой день{draft.coach && " или игру без тренера"}.</p>}
+      {compare && trainer ? <p className={s.gridCoach}>
+        Тренер · {trainer.name}{!count && ". На этот день нет свободных часов. Откройте «Свободные тренеры» или выберите другую дату."}
+      </p> : !count && <p className={s.empty}>Нет свободного времени. Выберите другой день{draft.coach && " или игру без тренера"}.</p>}
       <div className={s.matrix} role="group" aria-labelledby="times">
         <div className={s.columns} aria-hidden="true">
           <span>Время</span>{courts.map(court => <span key={court}>Корт {court}</span>)}
