@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
-import { adminPending, type StorageProblem } from "./admin-pending";
+import { adminPending, clientPending, type StorageProblem } from "./admin-pending";
 import { comparisonPrice, draftPrice, readDraftPrice, type Draft } from "./draft-price";
 import type { Actor, Booking, Calendar, Command, Pending, ReceiptPrice, Slot } from "./contract";
 
@@ -193,13 +193,15 @@ function reconcile(calendar: Calendar, draft: Draft) {
   return { draft: { ...draft, date } };
 }
 
+type Operation = { request: Pending; clientPartition?: string };
+
 export function useCalendar(closeReview: () => void) {
   const staff = useStaff();
-  const stored = staff?.actor === "admin" ? adminPending(staff.calendarPartition, staff.view) : undefined;
+  const adminStore = staff?.actor === "admin" ? adminPending(staff.calendarPartition, staff.view) : undefined;
   const [actor, setActor] = useState<Actor>("player");
   const [calendar, setCalendar] = useState<Calendar & { run?: string }>();
   const [draft, setDraft] = useState<Draft>(initial);
-  const [pending, setPending] = useState<Pending>();
+  const [pending, setPending] = useState<Operation>();
   const [checking, setChecking] = useState(false);
   const [missing, setMissing] = useState<false | "retry" | "previous">(false);
   const session = useRef<string | undefined>(undefined);
@@ -279,9 +281,13 @@ export function useCalendar(closeReview: () => void) {
     setNotice({ error: true, storage: problem, text: (beforeSend ? "Новый запрос не отправлен. " : "") + text });
   }
 
-  async function run(role: Actor, choice: Draft, attempt?: Pending, mode: "send" | "retry" | "check" | "finish" = "send") {
+  async function run(role: Actor, choice: Draft, operation?: Operation,
+    mode: "send" | "retry" | "check" | "finish" = "send", observedRun?: string): Promise<void> {
     if (writing.current) return;
     if (staff && staffView() !== staff.view) return;
+    const attempt = operation?.request;
+    const partition = operation?.clientPartition;
+    const stored = partition && (role === "player" || role === "guest") ? clientPending(partition, role) : adminStore;
     const lookup = mode === "check" || mode === "finish";
     const finishRun = mode === "finish" ? session.current : undefined;
     const generation = disconnects.current;
@@ -300,22 +306,39 @@ export function useCalendar(closeReview: () => void) {
     if (attempt && !lookup) {
       writing.current = true;
       if (!stored && !save(key, attempt)) setVolatile(true);
-      setPending(attempt);
+      setPending(operation);
     }
     setBusy(true);
     setNotice(undefined);
-    let restarted = false;
+    // A personal client calendar was just read before opening its private tab slot.
+    // An observed run may replace the old one for lookup only, never on a write.
+    const recovered = partition && lookup && attempt && observedRun && observedRun !== attempt.run
+      ? { run: observedRun, command: attempt.command } : undefined;
+    let restarted = !!recovered;
     try {
-      let reply = await requestClub(role, attempt, lookup);
+      let reply = await requestClub(role, recovered ?? attempt, lookup, partition);
       if (!active()) return;
+      if (!attempt && reply.calendar?.clientPartition && (role === "player" || role === "guest")) {
+        const clientPartition = reply.calendar.clientPartition;
+        const request = clientPending(clientPartition, role).load();
+        if (typeof request === "string") return storageIssue(request);
+        if (request) {
+          const saved = { request, clientPartition };
+          setPending(saved);
+          setCalendar(undefined);
+          session.current = undefined;
+          return run(role, choice, saved, "check", reply.run);
+        }
+      }
       // D2 receipts survive a process restart. Only a read may cross that boundary.
       // Leave the original run on the saved command, even when the read finds nothing.
-      if (stored && role === "admin" && attempt && reply.error === "reset" && reply.run) {
+      if (stored && attempt && reply.error === "reset" && reply.run) {
+        if (restarted) throw new Error("club restarted during receipt lookup");
         const problem = stored.verify(attempt, false);
         if (problem) return storageIssue(problem);
         restarted = true;
         setChecking(true);
-        reply = await requestClub("admin", { run: reply.run, command: attempt.command }, true);
+        reply = await requestClub(role, { run: reply.run, command: attempt.command }, true, partition);
         if (!active()) return;
         if (reply.error === "reset") throw new Error("club restarted during receipt lookup");
       }
@@ -331,8 +354,10 @@ export function useCalendar(closeReview: () => void) {
       if (unresolved) {
         setCalendar(undefined);
         session.current = undefined;
-        setNotice({ error: true, text: error === "denied"
-          ? "Доступ ограничен. После восстановления доступа проверьте результат исходного запроса."
+        const denied = partition
+          ? "Для сверки откройте «Вход» и подтвердите тот же профиль по коду. Затем вернитесь к расписанию в этой вкладке."
+          : "Доступ ограничен. После восстановления доступа проверьте результат исходного запроса.";
+        setNotice({ error: true, text: error === "denied" ? denied
           : "Статус запроса не подтверждён. Проверьте результат без повторной отправки." });
         return;
       }
@@ -448,13 +473,14 @@ export function useCalendar(closeReview: () => void) {
     rememberCalendarRole(role);
     setCalendar(undefined);
     session.current = undefined;
-    const existing = stored?.load();
+    const existing = adminStore?.load();
     if (typeof existing === "string") return storageIssue(existing);
-    const previous = stored ? existing : read(role + ".pending");
+    const previous = adminStore ? existing : read(role + ".pending");
     // Older builds stored a bare command. It has no valid run and can only be checked, never resubmitted.
     const command = previous?.command ?? previous;
-    const saved = stored ? existing : command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
+    const request = adminStore ? existing : command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
       ? { command, run: previous?.run ?? "00000000-0000-0000-0000-000000000000" } : undefined;
+    const saved = request ? { request } : undefined;
     setPending(saved);
     const choice = restore(role);
     setDraft(choice);
@@ -489,7 +515,7 @@ export function useCalendar(closeReview: () => void) {
   }, []);
 
   return {
-    actor, calendar, draft, change, pending, checking, missing, busy, volatile, feedback, notice, switchRole,
+    actor, calendar, draft, change, pending: pending?.request, checking, missing, busy, volatile, feedback, notice, switchRole,
     offline: connection === "offline", needsRefresh: connection === "reconnected",
     refresh: () => run(actor, draft),
     restorePending: () => switchRole(actor),
@@ -498,7 +524,8 @@ export function useCalendar(closeReview: () => void) {
     retry: () => pending && missing === "retry" && run(actor, draft, pending, "retry"),
     submit: (command: Command) => {
       if (session.current && connection === "online" && navigator.onLine)
-        return run(actor, draft, { command, run: session.current });
+        return run(actor, draft, { request: { command, run: session.current },
+          clientPartition: calendar?.clientPartition ?? undefined });
     },
   };
 }

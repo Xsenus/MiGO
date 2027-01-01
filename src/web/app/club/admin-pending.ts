@@ -7,33 +7,39 @@ const guid = (v: unknown) => typeof v === "string" && /^[a-f\d]{8}-(?:[a-f\d]{4}
 const time = ["date", "start", "court"];
 const quote = [...time, "price", "coach", "coachId", "expectedCourtPrice"];
 const row = new Set(["id", "version"]);
-const fields = {
+const adminFields = {
   book: new Set([...quote, "customer"]), move: new Set([...quote, ...row]),
   repair: new Set(time), cancel: row, attend: row,
 };
+const clientFields = {
+  book: new Set(quote), move: new Set([...quote, ...row]), cancel: row, pay: new Set([...row, "provider"]),
+};
 const positive = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 
-function validCommand(cmd: Command) {
+function validCommand(cmd: Command, client: boolean) {
   const action = cmd.action;
-  if (!guid(cmd.key) || action === "pay" || typeof action !== "string" || !Object.hasOwn(fields, action) ||
-      Object.keys(cmd).some(k => k !== "action" && k !== "key" && !fields[action].has(k))) return false;
+  const fields: Partial<Record<Command["action"], Set<string>>> = client ? clientFields : adminFields;
+  if (!guid(cmd.key) || typeof action !== "string" || !Object.hasOwn(fields, action)) return false;
+  const allowed = fields[action];
+  if (!allowed || Object.keys(cmd).some(k => k !== "action" && k !== "key" && !allowed.has(k))) return false;
   if (action !== "book" && action !== "repair" && (!guid(cmd.id) || !positive(cmd.version))) return false;
+  if (action === "pay") return cmd.provider === "local" || cmd.provider === "tbank" || cmd.provider === "yookassa";
   if (action === "attend" || action === "cancel") return true;
   if (typeof cmd.date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(cmd.date) ||
       typeof cmd.start !== "string" || !/^\d\d:\d\d$/.test(cmd.start) || !positive(cmd.court)) return false;
   if (action === "repair") return true;
-  if (action === "book" && cmd.customer !== "player" && cmd.customer !== "guest") return false;
+  if (!client && action === "book" && cmd.customer !== "player" && cmd.customer !== "guest") return false;
   return typeof cmd.coach === "boolean" && typeof cmd.price === "number" && Number.isSafeInteger(cmd.price) && cmd.price >= 0 &&
     (cmd.coachId === undefined || cmd.coach && positive(cmd.coachId)) &&
     (cmd.expectedCourtPrice === undefined || cmd.coach && positive(cmd.expectedCourtPrice));
 }
 
 // Validate the stored format only. Time, price, permission and the receipt are verified by the API.
-function decode(raw: string): Pending | undefined {
+function decode(raw: string, client: boolean): Pending | undefined {
   if (!raw || raw.length > 2048) return;
   try {
     const value = JSON.parse(raw);
-    if (!guid(value.run) || Object.keys(value).length !== 2 || !validCommand(value.command) ||
+    if (!guid(value.run) || Object.keys(value).length !== 2 || !validCommand(value.command, client) ||
         JSON.stringify(value) !== raw) return;
     return value;
   } catch {
@@ -47,16 +53,27 @@ export function adminPending(partition: string | undefined, view: string, storag
   const valid = guid(partition) && /^[a-f\d]{32}$/.test(view);
   const slot = "migo.local-club.v2." + partition + ".admin.pending";
   const legacy = "migo.local-club.v1." + view + "admin.pending";
+  return pendingStore(storage, valid, slot, legacy);
+}
+
+// Signed profiles never import or replace a request from the public role picker.
+export function clientPending(partition: string, actor: "player" | "guest", storage: () => Store = () => sessionStorage) {
+  const valid = guid(partition) && (actor === "player" || actor === "guest");
+  return pendingStore(storage, valid, "migo.local-club.v2." + partition + "." + actor + ".pending");
+}
+
+function pendingStore(storage: () => Store, valid: boolean, slot: string, legacy?: string) {
+  const client = legacy === undefined;
 
   function inspect(tab: Store) {
     const current = tab.getItem(slot);
-    const previous = tab.getItem(legacy);
+    const previous = legacy ? tab.getItem(legacy) : null;
     if (current !== null && previous !== null) return "damaged";
     const raw = current ?? previous;
     if (raw === null) return;
-    const pending = decode(raw);
+    const pending = decode(raw, client);
     if (!pending) return "damaged";
-    return { pending, raw, key: current !== null ? slot : legacy };
+    return { pending, raw, key: current !== null || !legacy ? slot : legacy };
   }
 
   function load(): Pending | StorageProblem | undefined {
@@ -72,7 +89,7 @@ export function adminPending(partition: string | undefined, view: string, storag
     if (!valid) return "unavailable";
     try {
       const raw = JSON.stringify(attempt);
-      if (!decode(raw)) return "damaged";
+      if (!decode(raw, client)) return "damaged";
       const tab = storage();
       const item = inspect(tab);
       if (item === "damaged") return item;

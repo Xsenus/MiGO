@@ -12,6 +12,17 @@ const booking = { ...result, date: "2026-12-31", start: "20:00", price: 180000, 
 const calendar = { days: [booking.date], slots: [], bookings: [booking], zone: "Asia/Novosibirsk", coachName: "Алексей" };
 const reply = { run, key, lookup: true, result, calendar };
 
+test("a personal calendar rejects malformed partitions and inconsistent payment providers", () => {
+  const intent = { run, command: { ...pending.command, provider: "tbank" } };
+  const verified = { ...calendar, clientPartition: id, bookings: [{ ...booking, provider: "tbank" }] };
+  assert.equal(checkedReply(200, { ...reply, calendar: verified }, intent, true).result, result);
+  for (const clientPartition of ["", 1, {}, "00000000-0000-0000-0000-000000000000"])
+    assert.throws(() => checkedReply(200, { ...reply, calendar: { ...verified, clientPartition } }, intent, true));
+  for (const provider of [null, undefined, "local", "yookassa"])
+    assert.throws(() => checkedReply(200, { ...reply, calendar: { ...verified,
+      bookings: [{ ...booking, provider }] } }, intent, true));
+});
+
 test("an unbound rejection cannot discard a saved write or expose cached data", () => {
   for (const [status, error] of [[400, "invalid"], [403, "denied"]]) {
     for (const lookup of [true, false]) {
