@@ -347,7 +347,7 @@ class ReplicaExchangeTest(TestCase):
 
 class PriceSelectionEvidenceTest(TestCase):
     lessons = "D5 web lessons: D2 and Next.js read A 45 and B 30/45/60/90, exact choice verified, second device isolated, stale view, club switch and changed amount denied, writes blocked."
-    lesson_confirmation = "D5 lesson confirmation: West 30/45, verified 1950 - 150, one dispatch, exact receipt recovered by read."
+    lesson_confirmation = "D5 lesson confirmation: Next.js West 30/45, verified 1950 - 150, one dispatch, discarded reply, exact receipt recovered by read, second device denied."
     durations = "D5 durations: A 45 only before the break then none, B 30/45/60/90 at 1200/1800/2400/3600 both times, swapped choices denied, draft checked."
     free_starts = "D5 draft starts: A 1350/1350/0 then 0, B 1800/1800/1800/1700/1500 both times, foreign route denied, live prices unchanged."
     selection = "D5 selection: same time and price, new ID required for A, original B still valid."
@@ -572,6 +572,8 @@ class PriceSelectionEvidenceTest(TestCase):
     def test_require_single_lesson_dispatch_and_readback(self):
         proof = self.lesson_confirmation
         for case in ((), (proof, proof), (proof.replace("one dispatch", "two dispatches"),),
+                     (proof.replace("Next.js ", ""),), (proof.replace("discarded reply, ", ""),),
+                     (proof.replace("second device denied", "second device allowed"),),
                      (proof.replace("1950 - 150", "1800"),), (proof, "D5 lesson confirmation: unexpected")):
             with self.subTest(case=case), self.assertRaises(RuntimeError):
                 self.check_run(self.selection, confirmation=case)
