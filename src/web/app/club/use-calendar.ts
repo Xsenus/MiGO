@@ -201,7 +201,7 @@ export function useCalendar(closeReview: () => void) {
   const [draft, setDraft] = useState<Draft>(initial);
   const [pending, setPending] = useState<Pending>();
   const [checking, setChecking] = useState(false);
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState<false | "retry" | "previous">(false);
   const session = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState<Notice>();
@@ -272,11 +272,14 @@ export function useCalendar(closeReview: () => void) {
     setNotice({ error: true, storage: problem, text: (beforeSend ? "Новый запрос не отправлен. " : "") + text });
   }
 
-  async function run(role: Actor, choice: Draft, attempt?: Pending, lookup = false, retry = false) {
+  async function run(role: Actor, choice: Draft, attempt?: Pending, mode: "send" | "retry" | "check" | "finish" = "send") {
     if (writing.current) return;
     if (staff && staffView() !== staff.view) return;
+    const lookup = mode === "check" || mode === "finish";
+    const finishRun = mode === "finish" ? session.current : undefined;
     const generation = disconnects.current;
     const token = ++seq.current;
+    const active = () => token === seq.current && (!staff || staffView() === staff.view);
     const command = attempt?.command;
     restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
       ? document.activeElement : null;
@@ -284,8 +287,8 @@ export function useCalendar(closeReview: () => void) {
     setChecking(lookup);
     setMissing(false);
     if (attempt && stored) {
-      const problem = lookup ? stored.verify(attempt, false) : stored.stage(attempt, retry);
-      if (problem) return storageIssue(problem, !lookup && !retry);
+      const problem = lookup ? stored.verify(attempt, false) : stored.stage(attempt, mode === "retry");
+      if (problem) return storageIssue(problem, mode === "send");
     }
     if (attempt && !lookup) {
       writing.current = true;
@@ -294,11 +297,26 @@ export function useCalendar(closeReview: () => void) {
     }
     setBusy(true);
     setNotice(undefined);
+    let restarted = false;
     try {
-      const { calendar: updated, error, result, receiptPrice, run: current, unresolved } = await requestClub(role, attempt, lookup);
-      if (token !== seq.current || (staff && staffView() !== staff.view)) return;
+      let reply = await requestClub(role, attempt, lookup);
+      if (!active()) return;
+      // D2 receipts survive a process restart. Only a read may cross that boundary.
+      // Leave the original run on the saved command, even when the read finds nothing.
+      if (stored && role === "admin" && attempt && reply.error === "reset" && reply.run) {
+        const problem = stored.verify(attempt, false);
+        if (problem) return storageIssue(problem);
+        restarted = true;
+        setChecking(true);
+        reply = await requestClub("admin", { run: reply.run, command: attempt.command }, true);
+        if (!active()) return;
+        if (reply.error === "reset") throw new Error("club restarted during receipt lookup");
+      }
+      const { calendar: updated, error, result, receiptPrice, run: current, unresolved } = reply;
+      const absent = (lookup || restarted) && !error && result === null;
+      const finished = absent && restarted && !!finishRun && current === finishRun;
       if (attempt && stored) {
-        const complete = !unresolved && !(lookup && !error && !result);
+        const complete = !unresolved && (!absent || finished);
         const problem = stored.verify(attempt, complete);
         if (problem) return storageIssue(problem);
       }
@@ -318,9 +336,19 @@ export function useCalendar(closeReview: () => void) {
         session.current = current;
         setCalendar({ ...updated, run: current });
       }
-      if (lookup && !error && !result) {
-        setMissing(true);
-        saveDraft(reconcile(updated!, choice).draft, role);
+      if (absent && updated) {
+        if (restarted) {
+          const date = command?.date ?? updated.bookings.find(b => b.id === command?.id)?.date;
+          saveDraft(reconcile(updated, { ...initial, date }).draft, role);
+          if (finished) setPending(undefined);
+          else setMissing("previous");
+          setNotice({ error: true, text: finished
+            ? "Сверка завершена. Квитанция не найдена. Запрос не повторялся."
+            : "После перезапуска квитанция не найдена. Сверьте расписание. Завершение сверки уберёт заявку из вкладки без повторной отправки." });
+        } else {
+          setMissing("retry");
+          saveDraft(reconcile(updated, choice).draft, role);
+        }
         return;
       }
       if (command) {
@@ -336,7 +364,8 @@ export function useCalendar(closeReview: () => void) {
             "Запись отменена. Возврат запрошен. Обновите расписание через несколько секунд" :
           command.action === "cancel" && row.payment === "refunded" ? "Запись отменена. Тестовая сумма возвращена" :
           outcomes[command.action];
-        setNotice({ text: outcome + " · № " + result.number, id: result.id, receiptVersion: result.version, receiptPrice });
+        const prefix = restarted ? "После перезапуска найдена квитанция. " : "";
+        setNotice({ text: prefix + outcome + " · № " + result.number, id: result.id, receiptVersion: result.version, receiptPrice });
         if (command.date) next = { ...initial, date: command.date };
       } else if (error) {
         const row = error === "stale" ? changedBooking(role, updated, command) : undefined;
@@ -386,7 +415,12 @@ export function useCalendar(closeReview: () => void) {
         }
       }
     } catch {
-      if (token === seq.current && !command) {
+      if (!active()) return;
+      if (restarted) {
+        setCalendar(undefined);
+        session.current = undefined;
+        setNotice({ error: true, text: "Не удалось сверить квитанцию после перезапуска. Заявка сохранена. Проверьте результат ещё раз." });
+      } else if (!command) {
         setNotice({ text: "Не удалось обновить расписание. Проверьте соединение и повторите запрос.", error: true });
       }
     } finally {
@@ -417,7 +451,7 @@ export function useCalendar(closeReview: () => void) {
     setPending(saved);
     const choice = restore(role);
     setDraft(choice);
-    void run(role, choice, saved, !!saved);
+    void run(role, choice, saved, saved ? "check" : "send");
   }
 
   const restoreRole = useEffectEvent(() => {
@@ -452,8 +486,9 @@ export function useCalendar(closeReview: () => void) {
     offline: connection === "offline", needsRefresh: connection === "reconnected",
     refresh: () => run(actor, draft),
     restorePending: () => switchRole(actor),
-    checkPending: () => pending && run(actor, draft, pending, true),
-    retry: () => pending && missing && run(actor, draft, pending, false, true),
+    checkPending: () => pending && run(actor, draft, pending, "check"),
+    finishCheck: () => pending && missing === "previous" && run(actor, draft, pending, "finish"),
+    retry: () => pending && missing === "retry" && run(actor, draft, pending, "retry"),
     submit: (command: Command) => {
       if (session.current && connection === "online" && navigator.onLine)
         return run(actor, draft, { command, run: session.current });

@@ -398,7 +398,8 @@ function CalendarPage() {
                     : "Ответ не получен. Проверьте результат без повторной отправки.")}</p>
                 </div>
                 <button type="button" disabled={offline} onClick={club.checkPending}>Проверить результат</button>
-                {club.missing && <button type="button" disabled={offline} onClick={club.retry}>Повторить запрос</button>}
+                {club.missing === "retry" && <button type="button" disabled={offline} onClick={club.retry}>Повторить запрос</button>}
+                {club.missing === "previous" && <button type="button" disabled={offline} onClick={club.finishCheck}>Завершить сверку</button>}
               </> : notice?.shifted && draft.date ? (
                 <p>{notice.text} Показываем {day(draft.date)}.</p>
               ) : <>
