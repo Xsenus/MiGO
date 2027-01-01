@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { price } from "../club-schedule";
 import { RateSummary } from "./rate-fields";
-import { historyPageSize, when, type HistoryPage, type Plan } from "./rate-model";
+import { historyPageSize, sameSchedule, when, type HistoryPage, type Plan } from "./rate-model";
 import s from "./tariffs.module.css";
 
 export function RateHistory({ plan, page, blocked, load }: {
@@ -44,7 +44,13 @@ export function RateHistory({ plan, page, blocked, load }: {
         <summary>Версия {item.revision} · {item.added.length} {item.added.length<=4 ? "интервала" : "интервалов"}</summary>
         <strong>Условия на момент сохранения</strong>
         {item.added.map(r=><RateSummary key={r.id} band={r.band}/>)}
-      </details> : <>
+      </details> : item.previous && item.band && !sameSchedule(item.previous,item.band) ? <div className={s.snapshot}>
+        <strong>Условия тарифа изменены</strong>
+        <p>Было</p>
+        <RateSummary band={item.previous}/>
+        <p>Стало</p>
+        <RateSummary band={item.band}/>
+      </div> : <>
         <p>{item.action==="add" ? "Добавлен тариф" : item.action==="reprice" ? "Цена изменена" : item.action==="stop" ? "Завершён тариф" :
           (item.adminEdit ? "Владелец и администратор" : "Только владелец") +
           (item.sameDay ? " · с сегодняшнего дня" : " · со следующего дня")}</p>

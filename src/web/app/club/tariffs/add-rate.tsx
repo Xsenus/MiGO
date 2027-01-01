@@ -155,7 +155,7 @@ export function AddRate({ plan, busy, save, warn, check }: {
         return;
       }
       setReview({bands,revision:plan.revision,today:plan.today,stale:result==="stale",
-        prices:result==="stale" ? undefined : result.prices});
+        prices:result!=="stale" && "prices" in result ? result.prices : undefined});
     }}>
     <h2>Новый тариф</h2>
     <div hidden={!!review}>

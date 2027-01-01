@@ -116,7 +116,12 @@
 .preview p { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 8px; margin-top:4px; }
 .preview span { color:var(--ink); font-weight:650; }
 .preview span, .summary span { white-space:nowrap; }
-.editor .days div { display:grid; grid-template-columns:repeat(auto-fit,minmax(3rem,1fr)); gap:6px; margin-top:6px; }
+.days div { display:grid; grid-template-columns:repeat(auto-fit,minmax(3rem,1fr)); gap:6px; margin-top:6px; }
+.terms { margin-top:16px; }
+.terms h3 { margin:0 0 12px; }
+.terms strong { display:block; margin-top:12px; }
+.terms p { margin-block:4px 8px; }
+.terms :focus { scroll-margin-block:16px; }
 .days label { position:relative; }
 .days span {
   display:flex;
@@ -150,13 +155,13 @@
   .base dl { grid-template-columns:1fr; gap:8px; margin-top:16px; }
   .base dl div { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding-top:8px; }
   .base dd { margin:0; }
-  .editor .days div { gap:4px; }
+  .days div { gap:4px; }
   :is(.editor, .edit) .inputs { gap:12px; }
   .days span { border-radius:8px; }
 }
 @media (max-width:28rem) {
   :is(.editor, .edit) .inputs, .editor .interval { grid-template-columns:minmax(0,1fr); }
-  .editor .days div { grid-template-columns:repeat(auto-fit,minmax(max(21%,3rem),1fr)); }
+  .days div { grid-template-columns:repeat(auto-fit,minmax(max(21%,3rem),1fr)); }
 }
 @media (prefers-reduced-motion:reduce) { .days span { transition:none; } }
 @media (forced-colors:active) { .days input:checked + span { outline:2px solid Highlight; } }

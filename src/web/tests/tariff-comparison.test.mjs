@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { previewResult } from "../app/club/tariffs/rate-model.ts";
+import { previewResult, replacementResult } from "../app/club/tariffs/rate-model.ts";
 
 const band={court:2,from:"2027-01-04",through:"2027-01-10",days:[1,2],start:16,end:19,price:140000,coach:60000};
 const proposed={court:140000,coach:60000,total:200000};
@@ -8,6 +8,25 @@ const first={row:1,start:16,end:17,current:{court:120000,coach:80000,total:20000
 const second={row:1,start:17,end:19,current:{court:180000,coach:80000,total:260000},proposed};
 const prices=[first,second];
 const conflict={row:1,date:"2027-01-05",court:0,start:16,end:18,ruleStart:14,ruleEnd:18};
+
+test("replacement pins target, both schedules and the last day of the retained period",()=>{
+  const request={id:"target",original:{...band,court:1},band:{...band,from:"2027-01-05"}};
+  const retained={...request.original,through:"2027-01-04"};
+  const reply={...request,retained,today:"2027-01-03",conflict:null};
+  assert.deepEqual(replacementResult(request,reply),{retained});
+  assert.match(replacementResult(request,{...reply,conflict}).text,/16:00–18:00/);
+  for (const bad of [{id:"other"},{original:band},{band},{retained:null},{retained:undefined},
+    {retained:{...retained,days:[1]}},{retained:{...retained,through:band.through}},
+    {prices:[]},{conflict:undefined},{conflict:{...conflict,row:2}}])
+    assert.throws(()=>replacementResult(request,{...reply,...bad}));
+});
+
+test("the prefix disappears when the only applicable day is already past",()=>{
+  const request={id:"target",original:{...band,from:"2027-01-02",days:[6,2]},band:{...band,from:"2027-01-05"}};
+  const reply={...request,today:"2027-01-03",retained:null,conflict:null};
+  assert.deepEqual(replacementResult(request,reply),{retained:null});
+  assert.throws(()=>replacementResult(request,{...reply,retained:{...request.original,through:"2027-01-04"}}));
+});
 
 test("one band may span multiple different hourly prices, including an unchanged total",()=>{
   assert.deepEqual(previewResult([band],null,prices),{prices});

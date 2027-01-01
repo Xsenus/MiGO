@@ -5,7 +5,7 @@ export type Band = {
 };
 export type Policy = { adminEdit: boolean; sameDay: boolean };
 export type Write = { action: "add"; band: Band } | { action: "add"; bands: Band[] }
-  | { action: "reprice"; band: Band; id: string }
+  | { action: "reprice"; band: Band; id: string; original?:Band }
   | { action: "stop"; id: string } | { action: "policy"; policy: Policy };
 export type Plan = {
   run: string; actor: Actor; revision: number; canEdit: boolean; today: string; last: string;
@@ -65,7 +65,9 @@ export type PreviewRequest = { action:"preview"; actor:Actor; run:string; revisi
   & ({ band:Band } | { bands:Band[] });
 type HourPrice = { court:number; coach:number; total:number };
 export type HourComparison = { row:number; start:number; end:number; current:HourPrice; proposed:HourPrice };
-export type PreviewResult = { prices:HourComparison[] } | "stale" | { row?:number; text:string };
+export type Replacement = { id:string; original:Band; band:Band };
+export type ReplaceRequest = Replacement & { action:"preview"; actor:Actor; run:string; revision:number };
+export type PreviewResult = { prices:HourComparison[] } | { retained:Band|null } | "stale" | { row?:number; text:string };
 type Conflict = { row:number; date:string; court:number; start:number; end:number; ruleStart:number; ruleEnd:number };
 
 function validPrice(value: HourPrice | undefined) {
@@ -108,6 +110,40 @@ export function previewResult(bands: Band[], conflict: Conflict | null, prices?:
   return {row:row-1,text:"Интервал "+row+" · пересечение "+hour(start)+"–"+hour(end)+
     ". "+when(date)+" уже действует тариф «"+courtName(court)+"» с "+hour(ruleStart)+" до "+hour(ruleEnd)+
     ". Измените время. Ничего не сохранено."};
+}
+
+export function sameSchedule(a: Band, b: Band) {
+  return a.court===b.court && a.through===b.through && a.start===b.start && a.end===b.end &&
+    a.days.length===b.days.length && a.days.every((day,i)=>day===b.days[i]);
+}
+
+export function sameBand(a: Band, b: Band) {
+  return sameSchedule(a,b) && a.from===b.from && a.price===b.price && a.coach===b.coach;
+}
+
+// Only non-expired days before the cutover can survive as a separate rule.
+function prefix(old:Band, today:string, from:string) {
+  const date=new Date(today>old.from ? today : old.from);
+  const days=new Set(old.days);
+  for (let i=0;i<7 && date.toISOString().slice(0,10)<from;i++) {
+    if (days.has(date.getUTCDay() || 7)) {
+      const last=new Date(from);
+      last.setUTCDate(last.getUTCDate()-1);
+      return {...old,through:last.toISOString().slice(0,10)};
+    }
+    date.setUTCDate(date.getUTCDate()+1);
+  }
+  return null;
+}
+
+export function replacementResult(request:Replacement,
+  reply:Replacement & {today:string;retained:Band|null;conflict:Conflict|null}): PreviewResult {
+  const expected=prefix(request.original,reply.today,request.band.from);
+  if (reply.id!==request.id || !historyBand(reply.original) || !sameBand(request.original,reply.original) ||
+      !historyBand(reply.band) || !sameBand(request.band,reply.band) || "prices" in reply ||
+      (expected ? !reply.retained || !historyBand(reply.retained) || !sameBand(expected,reply.retained) : reply.retained!==null))
+    throw new Error("invalid replacement");
+  return reply.conflict===null ? {retained:expected} : previewResult([request.band],reply.conflict);
 }
 
 export function earliest(plan: Plan) {

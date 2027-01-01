@@ -10,16 +10,17 @@ import c from "../club.module.css";
 import s from "./tariffs.module.css";
 
 import { AddRate } from "./add-rate";
-import { Amounts } from "./rate-fields";
+import { Amounts, RateSummary } from "./rate-fields";
+import { ReplaceRate, type CheckTerms } from "./replace-rate";
 import { RateHistory } from "./rate-history";
 import { amount, courtName, earliest, historyRows, hour, previewResult, weekdays, when,
-  type HistoryPage, type HistoryRequest,
+  replacementResult, sameBand, sameSchedule, type ReplaceRequest, type HistoryPage, type HistoryRequest,
   type Actor, type Band, type Plan, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
 
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
 type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean; compare?: boolean };
 type Panel = { kind:"stop"; id:string } |
-  { kind:"edit"; id:string; initial:Band; since:string; review:boolean };
+  { kind:"edit"|"schedule"; id:string; initial:Band; since:string; review:boolean };
 
 const issues: Record<string,string> = {
   stale: "Список изменился. Обновите тарифы и проверьте условия перед сохранением.",
@@ -29,12 +30,6 @@ const issues: Record<string,string> = {
   limit: "Можно назначить до 32 тарифов. Уберите лишние интервалы или завершите ненужный тариф.",
   denied: "Доступ изменился. Обновите тарифы, чтобы проверить свои права.",
 };
-
-function sameBand(a: Band, b: Band) {
-  return a.court===b.court && a.from===b.from && a.through===b.through &&
-    a.start===b.start && a.end===b.end && a.price===b.price && a.coach===b.coach &&
-    a.days.length===b.days.length && a.days.every((day,i)=>day===b.days[i]);
-}
 
 function afterRefresh(previous: Plan | undefined, next: Plan, panel?: Panel): {panel?:Panel; note:Note} {
   const normal = { text:next.rules.length ? "Тарифы загружены" : "Действуют только базовые цены" };
@@ -63,21 +58,23 @@ function afterSave(previous: Plan | undefined, next: Plan, panel: Panel | undefi
   const text = saved<next.revision
     ? "Подтверждено прежнее сохранение версии "+saved+". Текущая версия — "+next.revision+". Повтор ничего не изменил."
     : { policy:"Настройки сохранены",add:"bands" in request ? "Тарифы добавлены" : "Тариф добавлен",
-        reprice:"Цена изменена",stop:"Тариф завершён" }[action] + " · версия " + saved;
+        reprice:"original" in request ? "Условия тарифа изменены" : "Цена изменена",stop:"Тариф завершён" }[action] + " · версия " + saved;
   // Only the form that submitted its draft can consume it.
-  if (panel?.kind==="edit" && (action==="add" || action==="policy")) {
+  if (panel && panel.kind!=="stop" && (action==="add" || action==="policy")) {
     const fresh = afterRefresh(previous,next,panel);
     return {panel:fresh.panel,note:fresh.note.error ? {...fresh.note,text:text+". "+fresh.note.text} : {text}};
   }
   return {panel:undefined,note:{text}};
 }
 
-function Rates({ plan, busy, save, panel, show }: {
+function Rates({ plan, busy, save, panel, show, check }: {
+  check: CheckTerms;
   plan: Plan; busy: boolean; save: (write: Write) => void;
   panel?: Panel; show: (panel?: Panel) => void;
 }) {
   const stop = panel?.kind==="stop" ? panel.id : undefined;
   const edit = panel?.kind==="edit" ? panel : undefined;
+  const schedule = panel?.kind==="schedule" ? panel : undefined;
   const since = useRef<HTMLInputElement>(null);
   return <section className={s.list} aria-labelledby="rules">
     <h2 id="rules">Особые тарифы</h2>
@@ -96,12 +93,20 @@ function Rates({ plan, busy, save, panel, show }: {
                 since:b.from>earliest(plan) ? b.from : earliest(plan)})}>
               {edit?.id===id ? "Отменить правку" : "Изменить цену"}
             </button>
+            <button type="button" id={"terms-"+id} disabled={busy} aria-expanded={schedule?.id===id}
+              onClick={()=>show(schedule?.id===id ? undefined : {kind:"schedule",id,initial:b,review:false,
+                since:b.from>earliest(plan) ? b.from : earliest(plan)})}>
+              {schedule?.id===id ? "Отменить изменение" : "Изменить условия"}
+            </button>
             <button type="button" disabled={busy} aria-expanded={stop===id}
               onClick={()=>show(stop===id ? undefined : {kind:"stop",id})}>
               {stop===id ? "Оставить" : "Завершить"}
             </button>
           </div>}
         </div>
+        {schedule?.id===id && <ReplaceRate draft={schedule} plan={plan} current={b} busy={busy} check={check}
+          save={terms=>save({action:"reprice",...terms})} resume={()=>show({...schedule,review:false})}
+          cancel={()=>{ show(); requestAnimationFrame(()=>document.getElementById("terms-"+id)?.focus()); }}/>}
         {edit?.id===id && <form className={s.edit} aria-label="Изменить цену" onSubmit={event=>{
           event.preventDefault();
           if (busy || edit.review || !plan.canEdit) return;
@@ -119,6 +124,7 @@ function Rates({ plan, busy, save, panel, show }: {
           </fieldset>
           {edit.review ? <div className={c.warning}>
             <strong>Черновик не сохранён</strong>
+            {!sameSchedule(b,edit.initial) && <RateSummary band={b}/>}
             <p>Тариф с {when(b.from)} — {price(b.price)}/ч. Доплата за тренера — {price(b.coach)}.
               Проверьте дату начала и обе суммы.</p>
             <button id="review-rate" type="button" disabled={busy} onClick={()=>{
@@ -174,7 +180,7 @@ export default function Tariffs() {
     requestAnimationFrame(()=>message.current?.focus());
   }
 
-  async function send(request: Request | PreviewRequest | HistoryRequest, signal?: AbortSignal): Promise<PreviewResult | undefined> {
+  async function send(request: Request | PreviewRequest | ReplaceRequest | HistoryRequest, signal?: AbortSignal): Promise<PreviewResult | undefined> {
     const visible = history?.rows ?? plan?.history;
     if (request.action==="history" && (!visible || busy)) return;
     const id = ++sequence.current;
@@ -198,7 +204,9 @@ export default function Tariffs() {
         if (!Object.hasOwn(issues,error)) throw new Error("unavailable");
         if (request.action==="history" && !["stale","denied","reset"].includes(error))
           throw new Error("unavailable");
-        if ((request.action==="preview" || "bands" in request) && error==="stale") {
+        if (request.action==="preview" && "original" in request && error==="invalid")
+          return {text:"Измените условия. Проверьте сумму, даты и дни недели. Дата перехода должна попадать в срок действия прежнего тарифа."};
+        if ((request.action==="preview" && !("original" in request) || "bands" in request) && error==="stale") {
           notify({ text:"Тарифы изменились. Ваши интервалы не сохранены. Черновик остался в форме.",
             error:true, refresh:true, compare:true });
           return "stale";
@@ -222,9 +230,10 @@ export default function Tariffs() {
             typeof value.today!=="string" || "saved" in value) throw new Error("invalid preview");
         if (value.today!==plan?.today) {
           notify({ text:"В клубе начался новый день. Обновите тарифы и проверьте даты черновика.",
-            error:true, refresh:true, compare:true });
+            error:true, refresh:true, compare:!("original" in request) });
           return "stale";
         }
+        if ("original" in request) return replacementResult(request,value);
         return previewResult("band" in request ? [request.band] : request.bands,value.conflict,value.prices);
       }
       if (value.actor!==request.actor || !Array.isArray(value.rules) || (request.action!=="read" &&
@@ -316,7 +325,8 @@ export default function Tariffs() {
             ...(bands.length===1 ? {band:bands[0]} : {bands})})}
           warn={text=>notify({text,error:true})}/>}
         <div className={s.column}>
-          <Rates plan={plan} busy={blocked} save={save} panel={panel} show={next=>{
+          <Rates plan={plan} busy={blocked} save={save} panel={panel}
+            check={terms=>send({action:"preview",actor,run:plan.run,revision:plan.revision,...terms})} show={next=>{
             if (note?.review) setNote(undefined);
             setPanel(next);
           }}/>
