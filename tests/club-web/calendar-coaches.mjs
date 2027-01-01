@@ -58,7 +58,7 @@ export async function inspectStates(page, capture) {
   const next = main.getByRole("button", { name: "К проверке", exact: true });
   const dialog = page.getByRole("dialog");
   const choose = id => section.getByRole("group", { name: coaches[id - 5].name, exact: true })
-    .getByRole("button", { name: /15:00 · Корт 2 ·/ });
+    .getByRole("button", { name: /^Корт 2 .*15:00/ });
   async function review(id) {
     await choose(id).press("Enter");
     await page.waitForFunction(el => document.activeElement === el, await radio.elementHandle());
@@ -89,6 +89,11 @@ export async function inspectStates(page, capture) {
   await section.getByText(/Нет подходящих занятий/).waitFor();
   await capture("empty");
   await main.locator('input[name=date][value="' + days[1] + '"]').press("Space");
+  assert.equal(await hour.inputValue(), "15:00");
+  assert.match(await hour.locator('option[value="15:00"]').innerText(), /2 тренера/);
+  assert.match(await hour.locator('option[value="09:00"]').innerText(), /нет вариантов/);
+  await hour.selectOption("09:00");
+  assert.equal(await section.getByRole("button").count(), 0);
   await hour.selectOption("15:00");
   assert.equal(await section.getByRole("button").count(), 4);
   assert.ok(!(await section.innerText()).includes(coaches[2].name));
@@ -105,6 +110,7 @@ export async function inspectStates(page, capture) {
   await capture("conflict");
   await summary.press("Enter");
   assert.equal(await hour.inputValue(), "15:00");
+  assert.match(await hour.locator('option[value="15:00"]').innerText(), /1 тренер/);
   assert.equal(await choose(5).count(), 0);
   assert.equal(await section.getByRole("button").count(), 2);
   await capture("alternatives");

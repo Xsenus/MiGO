@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Booking, Calendar, ReceiptPrice, Slot, Trainer } from "./contract";
 import { amount, type Draft } from "./use-calendar";
-import { available, coachOptions } from "./coach-options";
+import { available, coachHours, type coachOptions } from "./coach-options";
 import s from "./club.module.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", {
@@ -204,16 +204,64 @@ function SlotCell({ slot, booking, draft, change, moving, reveal }: Pick<Props, 
   );
 }
 
+const plural = new Intl.PluralRules("ru-RU");
+function coachCount(count: number) {
+  if (!count) return "нет вариантов";
+  const form = plural.select(count);
+  return count + " " + (form === "one" ? "тренер" : form === "few" ? "тренера" : "тренеров");
+}
+
+function CoachCourts({ options, choose }: {
+  options: ReturnType<typeof coachOptions>; choose: (slot: Slot, coachId: number) => void;
+}) {
+  return options.map(({ trainer, courts }) => (
+    <div className={s.coachRow} role="group" key={trainer.id} aria-label={trainer.name}>
+      <strong>{trainer.name}</strong>
+      <div className={s.coachCourts}>
+        {courts.map(slot =>
+          <button type="button" key={slot.court} onClick={() => choose(slot, trainer.id)}>
+            <span>Корт {slot.court}</span><b>{price(slot.coachedPrice)}</b>
+            <span className={s.hiddenLabel}> · {slot.start} · {trainer.name}</span>
+          </button>)}
+      </div>
+    </div>
+  ));
+}
+
+function CoachSearch({ day, moving, choose, setFilter }: {
+  day: ReturnType<typeof coachHours>; moving?: Booking; setFilter: (value: string) => void;
+  choose: (slot: Slot, coachId: number) => void;
+}) {
+  const { hours, results, start, options } = day;
+  if (!hours.length) return <p role="status">День завершён. Выберите другую дату.</p>;
+  return <>
+    <label className={s.coachHour}>Время занятия
+      <select name="lesson-time" value={hours.includes(start) ? start : ""} onChange={event => setFilter(event.target.value)}>
+        {!hours.includes(start) && <option value="" disabled>Выберите время</option>}
+        {hours.map(time => <option key={time} value={time}>
+          {period(time)} · {coachCount(results.get(time)?.length ?? 0)}
+        </option>)}
+      </select>
+    </label>
+    <p role="status">{options.length
+      ? <>Свободных тренеров · {options.length}. В цену входят корт и тренер.</>
+      : "Нет подходящих занятий. Выберите другое время или дату."}
+      {moving?.payment === "paid" && <> Для переноса подходят только варианты за {price(moving.price)}.</>}
+    </p>
+    <CoachCourts options={options} choose={choose}/>
+  </>;
+}
+
 function CoachOptions({ slots, trainers, draft, change, moving, date, locked, lostHour }: Pick<Props,
   "draft" | "change" | "moving" | "locked" | "lostHour"> & {
   slots: Slot[]; trainers: Trainer[]; date: string;
 }) {
   const panel = useRef<HTMLDetailsElement>(null);
   const picked = useRef(false);
+  const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState("");
-  const hours = [...new Set(slots.map(slot => slot.start))].sort();
-  const start = filter || draft.start || lostHour || hours[0];
-  const options = coachOptions(slots, trainers, date, start, moving);
+  const search = coachHours(expanded && !locked ? slots : [], trainers, date,
+    filter || draft.start || lostHour, moving);
   useLayoutEffect(() => {
     if (!picked.current || !panel.current) return;
     picked.current = false;
@@ -228,35 +276,13 @@ function CoachOptions({ slots, trainers, draft, change, moving, date, locked, lo
     change({ ...draft, coach: true, coachId, date: slot.date, start: slot.start, court: slot.court });
   }
 
-  return <details className={s.coachOptions} ref={panel} data-coach-options=""
-    onToggle={event => { if (!event.currentTarget.open) setFilter(""); }}>
+  return <details className={s.coachOptions} ref={panel} data-coach-options="" onToggle={event => {
+    setExpanded(event.currentTarget.open);
+    if (!event.currentTarget.open) setFilter("");
+  }}>
     <summary>Свободные тренеры · <time dateTime={date}>{day(date)}</time></summary>
-    {locked ? <p role="status">Для подбора тренера обновите расписание.</p> : !hours.length ?
-      <p role="status">День завершён. Выберите другую дату.</p> : <>
-      <label className={s.coachHour}>Время занятия
-        <select name="lesson-time" value={hours.includes(start) ? start : ""} onChange={event => setFilter(event.target.value)}>
-          {!hours.includes(start) && <option value="" disabled>Выберите время</option>}
-          {hours.map(time => <option key={time} value={time}>{period(time)}</option>)}
-        </select>
-      </label>
-      <p role="status">{options.length
-        ? <>Свободных тренеров · {options.length}. В цену входят корт и тренер.</>
-        : "Нет подходящих занятий. Выберите другое время или дату."}
-        {moving?.payment === "paid" && <> Для переноса подходят только варианты за {price(moving.price)}.</>}
-      </p>
-      {options.map(({ trainer, courts }) => (
-        <div className={s.coachRow} role="group" key={trainer.id} aria-label={trainer.name}>
-          <strong>{trainer.name}</strong>
-          <div className={s.coachCourts}>
-            {courts.map(slot =>
-              <button type="button" key={slot.court} onClick={() => choose(slot, trainer.id)}
-                aria-label={trainer.name + " · " + slot.start + " · Корт " + slot.court + " · " + price(slot.coachedPrice)}>
-                <span>Корт {slot.court}</span><b>{price(slot.coachedPrice)}</b>
-              </button>)}
-          </div>
-        </div>
-      ))}
-    </>}
+    {!expanded ? null : locked ? <p role="status">Для подбора тренера обновите расписание.</p> :
+      <CoachSearch day={search} moving={moving} choose={choose} setFilter={setFilter}/>}
   </details>;
 }
 

@@ -23,3 +23,11 @@ export function coachOptions(slots: Slot[], coaches: Trainer[], date: string, st
     return courts.length ? [{ trainer, courts }] : [];
   });
 }
+
+export function coachHours(slots: Slot[], coaches: Trainer[], date: string, preferred?: string, moving?: Booking) {
+  const hours = [...new Set(slots.filter(slot => slot.date === date && !slot.elapsed).map(slot => slot.start))].sort();
+  const results = new Map(hours.map(hour => [hour, coachOptions(slots, coaches, date, hour, moving)]));
+  // Default to the first possible lesson only when there was no explicit choice or conflict.
+  const start = preferred || hours.find(hour => results.get(hour)?.length) || hours[0];
+  return { hours, results, start, options: results.get(start) ?? [] };
+}

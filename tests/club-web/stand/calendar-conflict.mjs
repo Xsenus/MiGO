@@ -280,11 +280,11 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   await chooser.locator("summary").press("Enter");
   const lessonTime = chooser.locator('select[name="lesson-time"]');
   assert.equal(await lessonTime.inputValue(), "14:00");
-  assert.equal(await chooser.getByRole("button", { name: /Корт 2 ·/ }).count(), 0);
+  assert.equal(await chooser.getByRole("button", { name: /^Корт 2 / }).count(), 0);
   assert.ok(await button(player, check).isDisabled());
   await lessonTime.selectOption("15:00");
   const trainerGroup = chooser.getByRole("group", { name: trainerName, exact: true });
-  const courtChoice = trainerGroup.getByRole("button", { name: /15:00 · Корт 2 ·/ });
+  const courtChoice = trainerGroup.getByRole("button", { name: /^Корт 2 .*15:00/ });
   assert.match(await courtChoice.innerText(), /2\s?200,5\s?₽/);
   await courtChoice.press("Enter");
   await focused(replacement);

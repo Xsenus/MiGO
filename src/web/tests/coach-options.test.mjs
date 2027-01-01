@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { coachOptions } from "../app/club/coach-options.ts";
+import { coachHours, coachOptions } from "../app/club/coach-options.ts";
 
 const day = "2044-04-04";
 const coaches = [5, 6, 9].map(id => ({ id, name: "Тренер " + id, hours: Array(14).fill(0), enabled: id !== 9 }));
@@ -32,4 +32,18 @@ test("a refreshed hour cannot reuse a stale trainer or switch to another court",
   assert.deepEqual(result([slot(1, [5])]), [[5, [[1, 200000]]]]);
   assert.deepEqual(result([slot(1, []), slot(3, [6])]), [[6, [[3, 200000]]]]);
   assert.deepEqual(result([slot(1, [], { withCoach: false })]), []);
+});
+
+test("the first suggested hour does not replace an explicit filter or an unavailable hour", () => {
+  const slots = [slot(3, [5, 6]), slot(1, [5, 6]), slot(2, [], { start: "09:00" }),
+    slot(2, [6], { start: "08:00", elapsed: true }), slot(2, [5], { date: "2044-04-05", start: "13:00" })];
+  const list = coachHours(slots, coaches, day);
+  assert.deepEqual(list.hours, ["09:00", "14:00"]);
+  assert.equal(list.start, "14:00");
+  assert.equal(list.options.length, 2);
+  for (const hour of ["09:00", "08:00"]) {
+    const filter = coachHours(slots, coaches, day, hour);
+    assert.equal(filter.start, hour);
+    assert.deepEqual(filter.options, []);
+  }
 });

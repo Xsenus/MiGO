@@ -236,7 +236,7 @@
   cursor: pointer;
   transition: background-color var(--fast), border-color var(--fast);
 }
-.day { flex-direction: column; min-height: 72px; }
+.day { flex-direction: column; min-height: 72px; transition-property: border-color; }
 .day span { text-transform: capitalize; font-size: .875rem; }
 .day b { font-size: 1.375rem; font-weight: 650; line-height: 1.28; }
 .day:has(:checked) {
