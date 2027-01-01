@@ -120,7 +120,7 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             new(new(start.AddMinutes(10), start.AddMinutes(30)), 1950));
         var oldFree = request with { Replacement = new(new(start.AddMinutes(5), start.AddMinutes(10)), 0) };
         var oldPeak = request with { Replacement = new(new(start.AddMinutes(35), start.AddMinutes(45)), 3000) };
-        var (edit, editor, owner, journal, pending) = CheckStaffPublication(publisher, request, other.Terms.Scope.Tariff,
+        var (edit, editor, owner, journal, pending, review) = CheckStaffPublication(publisher, request, other.Terms.Scope.Tariff,
             saved![0].Zone, a.Session, oldFree, oldPeak);
         var revised = edit.After.Active!;
         // Ten minutes at 1200, twenty at 1950 and fifteen at 1800. The booked slot stays occupied.
@@ -140,12 +140,27 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
         var free = oldFree with { Revision = 2, VersionId = revised.Id };
         var peak = oldPeak with { Revision = 2, VersionId = revised.Id };
         var foreign = other.Terms.Scope.Tariff;
+        var conflict = review.Conflicts[0];
+        TariffConflictDecision[] keep = [new(conflict, TariffConflictChoice.KeepPublished)];
+        if (editor.ResolveChanges(owner, review, [], ct) is not null ||
+            editor.ResolveChanges(owner, review, [new(conflict, TariffConflictChoice.UseRequested)], ct) is not
+                { CurrentRevision: 2, KeptPublished: 0, Preview: { } alternate } ||
+            await ServiceTariffPreview.ReadAsync(lookup, b, submitted, editor, owner, alternate, ct) is not null ||
+            await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, alternate, ct) is not
+                { History.BookedMinorUnits: 1100, Current.Amount.MinorUnits: 1300,
+                  Proposed.Amount: { MinorUnits: 1250, Slices: [{ MinorUnitsPerHour: 1200 }, { MinorUnitsPerHour: 0 },
+                      { MinorUnitsPerHour: 1500 }, { MinorUnitsPerHour: 1800 }, { MinorUnitsPerHour: 3000 }] } } comparison)
+            throw new ProofFailure("The alternative draft was not independently checked against the D5 receipt.");
+        await history.CheckAsync(a, editor, owner, alternate, submitted, comparison, ct);
         if (editor.PreviewRates(owner, [free, peak with { Scope = foreign }]) is not null ||
             editor.PreviewRates(owner, [peak, request]) is not null ||
             editor.PreviewRates(owner, [peak, free]) is not { } manual ||
             editor.Publish(owner, pending) is not null ||
             editor.ReviewChanges(owner, pending, ct) is not
-                { OriginalRevision: 1, CurrentRevision: 2, Conflicts.Count: 0, Preview: { } batch } ||
+                { OriginalRevision: 1, CurrentRevision: 2, Conflicts.Count: 0, Preview: { } disjoint } ||
+            editor.ResolveChanges(owner, review, keep, ct) is not
+                { CurrentRevision: 2, KeptPublished: 1, Preview: { } batch } ||
+            !disjoint.After.Active!.Rates.SequenceEqual(batch.After.Active!.Rates) ||
             !manual.After.Active!.Rates.SequenceEqual(batch.After.Active!.Rates) ||
             await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, pending, ct) is not null ||
             await ServiceTariffPreview.ReadAsync(lookup, b, submitted, editor, owner, batch, ct) is not null ||
@@ -159,6 +174,9 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
         await history.CheckAsync(a, editor, owner, batch, submitted, preview, ct);
         if (batch.Before != edit.After || publisher.Read(scope) != edit.After || Rows(journal, scope).Length != 1 ||
             editor.Publish(owner, batch) != batch.After || editor.Publish(owner, batch) != batch.After ||
+            editor.Publish(owner, alternate) is not null || editor.Publish(owner, disjoint) is not null ||
+            editor.ResolveChanges(owner, review, keep, ct) is not null ||
+            await ServiceTariffPreview.ReadAsync(lookup, a, submitted, editor, owner, alternate, ct) is not null ||
             editor.ReviewChanges(owner, batch, ct) is not null ||
             editor.ReviewChanges(owner, pending, ct) is not
                 { Preview: null, Conflicts: [{ FirstChangedRevision: 3 }, { FirstChangedRevision: 3 }] } ||
@@ -256,7 +274,8 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
     }
 
     // An additional in-memory tariff assignment is required for the selected D2 session.
-    private static (VenueTariffEditor.Draft, VenueTariffEditor, TariffOperator, StandAuditJournal, VenueTariffEditor.Draft)
+    private static (VenueTariffEditor.Draft, VenueTariffEditor, TariffOperator, StandAuditJournal,
+        VenueTariffEditor.Draft, TariffDraftReview)
         CheckStaffPublication(TariffSource publisher, RateChange request, TariffScope other, string zone,
             StandSessionSelection author, RateChange free, RateChange peak)
     {
@@ -290,7 +309,7 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
         // Two other open drafts still reference revision 1. Only one is disjoint.
         var overlap = request with { Replacement = new(request.Replacement.Window, 1500) };
         if (editor.PreviewRates(owner, [peak, free]) is not { } pending ||
-            editor.PreviewRates(owner, [overlap, free]) is not { } mixed ||
+            editor.PreviewRates(owner, [peak, overlap, free]) is not { } mixed ||
             editor.ReviewChanges(owner, pending) is not null)
             throw new ProofFailure("Expected two original drafts before the first publication.");
         sessions.RevokeSession(admin.Session.SessionId);
@@ -302,11 +321,13 @@ internal sealed partial class ServicePriceOfferProof(BookingServiceTimes calenda
             throw new ProofFailure("Unexpected staff publication or audit.");
         if (editor.ReviewChanges(admin, denied) is not null || editor.ReviewChanges(foreign, pending) is not null ||
             editor.ReviewChanges(owner, mixed) is not { Preview: null, Conflicts: [
-                { FirstChangedRevision: 2, Original.Amount.MinorUnits: 450, Current.Amount.MinorUnits: 650 }] } ||
+                { Row: 2, FirstChangedRevision: 2, Original.Amount.MinorUnits: 450, Current.Amount.MinorUnits: 650 }] } review ||
+            editor.ResolveChanges(foreign, review, [new(review.Conflicts[0], TariffConflictChoice.KeepPublished)]) is not null ||
+            editor.ResolveChanges(admin, review, [new(review.Conflicts[0], TariffConflictChoice.UseRequested)]) is not null ||
             editor.Publish(owner, mixed) is not null || publisher.Read(scope) != edit.After ||
             Rows(journal, scope).Length != 1)
             throw new ProofFailure("Mixed stale draft not isolated from publication.");
-        return (edit, editor, owner, journal, pending);
+        return (edit, editor, owner, journal, pending, review);
     }
 
     private static StandAuditRow[] Rows(StandAuditJournal journal, TariffScope plan) =>

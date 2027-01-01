@@ -157,6 +157,57 @@ public sealed partial class VenueTariffEditorTests
     }
 
     [Fact]
+    public void MissingCoverageCannotBeFilledByDroppingOnlyTheInvalidEdit()
+    {
+        var (shared, rates, log) = WithHistory();
+        var draft = shared.PreviewRates(owner, [change, Later()])!;
+        // The current publication no longer sells the last half of the disputed hour.
+        var middle = Spring.Start.AddMinutes(30).ToUniversalTime();
+        var partial = TariffVersion.Create(Target, Guid.NewGuid(), "XXX",
+            [new(new(Spring.Start, middle), 1500), new(Later().Replacement.Window, 1200)])!;
+        Assert.True(rates.TryPublish(Target, 1, partial));
+        var review = shared.ReviewChanges(owner, draft)!;
+        var row = Assert.Single(review.Conflicts);
+        Assert.Equal(TariffStatus.MissingRate, row.Current.Status);
+        Assert.Null(shared.ResolveChanges(owner, review, [new(row, UseRequested)]));
+        Assert.Empty(Rows(A, log));
+        Assert.Equal(2, rates.Read(Target)!.Revision);
+        var preview = shared.ResolveChanges(owner, review, [new(row, KeepPublished)])!.Preview!;
+        Assert.Equal(Later().Replacement.Window.Start, Assert.Single(preview.LocalWindows).Start);
+        Assert.NotNull(shared.Publish(owner, preview));
+        var version = rates.Read(Target)!.Active;
+        Assert.Equal(TariffStatus.MissingRate, TariffCalculator.Calculate(Target, version, Spring).Status);
+        Assert.Equal(900, TariffCalculator.Calculate(Target, version, Later().Replacement.Window).Amount!.MinorUnits);
+        Assert.Single(Rows(A, log));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ChangesWhilePreparingTheResolvedPreviewInvalidateEveryRow(bool revoke)
+    {
+        var (shared, rates, log) = WithHistory();
+        var review = TwoConflicts(shared);
+        var calls = 0;
+        clock.Sample = () =>
+        {
+            if (++calls != 3) return;
+            if (revoke) sessions.RevokeSession(owner.Session.SessionId);
+            else Assert.True(rates.TryPublish(Target, 2, null));
+        };
+        try
+        {
+            Assert.Null(shared.ResolveChanges(owner, review,
+                [new(review.Conflicts[0], KeepPublished), new(review.Conflicts[1], UseRequested)]));
+        }
+        finally { clock.Sample = null; }
+        Assert.True(calls >= 3);
+        Assert.Equal(revoke ? 2 : 3, rates.Read(Target)!.Revision);
+        Assert.Single(Rows(A, log));
+        Assert.Empty(Rows(B, log));
+    }
+
+    [Fact]
     public void ARepeatedLocalHourKeepsItsOwnOffsetWhenTheOtherOccurrenceIsDropped()
     {
         var (shared, rates, log) = WithHistory();
