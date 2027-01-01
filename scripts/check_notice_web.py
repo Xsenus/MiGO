@@ -326,6 +326,49 @@ def check_historical_prices(folder, clean, codes, day):
           "two bookings intact, only tariff_log changed in 13 tables.", flush=True)
 
 
+def check_scheduled_stop(folder, clean, codes, days):
+    """Keep earlier hours on court three, leaving the adjacent rate and both prior bookings intact."""
+    snapshot = {}
+    until, day = days[-2:]
+
+    def stop(api_port, key):
+        post, login = staff_client(Club(api_port, key), codes)
+        snapshot.update(post("/tariffs", dict(actor="owner", action="read"), login(1)))
+        require(snapshot["revision"] == 25, "Missing price selection before scheduled stop")
+        web = port()
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
+            subprocess.run(["node", "tests/club-web/stand/tariff-stop.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(dict(web=web, owner=codes[0], day=day, until=until)),
+                           text=True, encoding="utf-8", check=True)
+
+    def reopen(api_port, key):
+        api = Club(api_port, key)
+        post, login = staff_client(api, codes)
+        admin = login(3)
+        plan = post("/tariffs", dict(actor="admin", action="read"), admin)
+        old, = [r for r in snapshot["rules"] if r["band"]["court"] == 3 and r["band"]["start"] == 9]
+        kept = dict(old, band=dict(old["band"], through=until))
+        row = plan["history"][0]
+        require(plan["revision"] == row["revision"] == 26 and not plan["canEdit"]
+                and plan["rules"] == [r for r in snapshot["rules"] if r != old] + [kept]
+                and row["action"] == "stop" and row["author"] == STAFF[0][2] and row["id"] == old["id"]
+                and row["band"] == old["band"] and row["retainedThrough"] == until
+                and plan["history"][1:] == snapshot["history"][:-1], "Wrong rule, cutover or history after restart")
+        history = post("/tariffs", dict(actor="admin", action="history", run=plan["run"],
+                                        revision=26, historyThrough=26), admin)
+        require(history["history"] == plan["history"], "Paged history lost the scheduled stop")
+        calendar = api.read("player")
+        for date in days:
+            offer = slot(calendar, date, "14:00", 3)
+            expected = (120000, 200000) if date == day else (160000, 210000)
+            require((offer["price"], offer["coachedPrice"]) == expected, "Wrong effective day for base prices")
+        check_moved_hours(calendar, until, (175025, 175025))
+
+    verify_tariff_restart(folder, clean, stop, reopen)
+    print("D2 scheduled stop after restart: four club dates, base price on the last day, adjacent rate, "
+          "two bookings intact, only tariff_log changed in 13 tables.", flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -421,6 +464,7 @@ def check():
         check_original_cost(folder, clean, codes, days[2])
         check_tariff_replacement(folder, clean, codes, days[2])
         check_historical_prices(folder, clean, codes, days[2])
+        check_scheduled_stop(folder, clean, codes, days)
 
 
 if __name__ == "__main__":
