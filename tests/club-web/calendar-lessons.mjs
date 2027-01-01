@@ -103,6 +103,9 @@ export async function inspectStates(page, capture) {
   await reload.press("Enter");
   await status.filter({ hasText: "Доступ закрыт" }).waitFor();
   await focus(status);
+  const message = await status.boundingBox();
+  const back = await button("В кабинет").boundingBox();
+  assert.ok(back.y >= message.y + message.height + 12);
   assert.equal(await radio.count(), 0);
   assert.ok(!(await root.innerText()).includes("Северный"));
   await capture("closed");

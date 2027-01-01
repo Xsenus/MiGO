@@ -7,6 +7,10 @@ import c from "../../club.module.css";
 import s from "./lesson.module.css";
 
 const price = new Intl.NumberFormat("ru-RU");
+// Keep digit groups intact when a large amount wraps on a phone.
+function units(value: string) {
+  return price.format(BigInt(value)).replaceAll("\u00a0", " ") + " ед.";
+}
 const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" });
 type Result = "loading" | "ready" | "checking" | "checked" | "failed" | "expired" | "closed";
 
@@ -109,7 +113,7 @@ function Selection({ chosen, result, check, feedback }: Pick<ReturnType<typeof u
     {chosen ? <>
       <Interval row={chosen} />
       <div className={c.line}><span>{chosen.minutes} мин</span>
-        <strong>{price.format(BigInt(chosen.minorUnits))} ед.</strong></div>
+        <strong>{units(chosen.minorUnits)}</strong></div>
     </> : <p>Выберите время занятия.</p>}
     <p className={s.hint}>Цены в условных единицах. Проверка не бронирует корт и не списывает деньги.</p>
     {chosen && result !== "ready" &&
@@ -159,7 +163,7 @@ function Schedule({ view }: { view: string }) {
               <label key={row.quote} className={s.slot}>
                 <input type="radio" name="lesson" checked={chosen === row} onChange={() => choose(row)} />
                 <Interval row={row} />
-                <strong>{price.format(BigInt(row.minorUnits))} ед.</strong>
+                <strong>{units(row.minorUnits)}</strong>
               </label>)}
           </fieldset>
         </section>

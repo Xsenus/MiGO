@@ -1,5 +1,6 @@
 .location, .notice, .hint, .slot small { color: var(--muted); }
 .location, .notice { margin-top: 12px; }
+.notice { display: grid; justify-items: start; gap: 16px; }
 .columns {
   display: grid;
   grid-template-columns: minmax(0, 1.75fr) minmax(18rem, 1fr);
@@ -38,7 +39,6 @@
 .slot input { width: 20px; height: 20px; margin: 0; accent-color: var(--ring); cursor: inherit; }
 .slot small, .summary small { font-size: .875rem; white-space: nowrap; }
 .slot strong { max-width: 13ch; }
-.slot input:focus-visible { outline: none; }
 .slot:has(:checked) { background: var(--selected); border-color: var(--ring); }
 .slot:focus-within { outline: 3px solid var(--ring); outline-offset: 3px; }
 .summary { display: grid; gap: 16px; }
