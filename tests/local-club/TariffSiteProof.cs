@@ -308,8 +308,8 @@ internal static class TariffSiteProof
             await Send(a2,proposal with { id=ids[other] },409,"stale");
             await Send(a2,proposal with { run=assignments[other].Run },409,"reset");
         }
-        var blocked=await Send(a2,proposal with { band=proposal.band with { court=2 } });
-        Require(blocked.GetProperty("conflict").GetProperty("court").GetInt32()==2,"missing local conflict");
+        var termsConflict=await Send(a2,proposal with { band=proposal.band with { court=2 } });
+        Require(termsConflict.GetProperty("conflict").GetProperty("court").GetInt32()==2,"missing local conflict");
         var checkedRate=await Send(a2,proposal);
         Require(checkedRate.GetProperty("conflict").ValueKind==JsonValueKind.Null &&
             checkedRate.GetProperty("retained").ValueKind==JsonValueKind.Null &&
