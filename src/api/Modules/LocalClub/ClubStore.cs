@@ -150,6 +150,9 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             notices, coachName = personal ? "Тренер клуба" : "Алексей", zone = ClubRules.Zone, clientPartition };
     }
 
+    private static int CoachHourKey(DateTimeOffset hour) =>
+        checked((int)(hour.ToUnixTimeSeconds() / 3600 * 4));
+
     // Queue and game locks share one hour gate for all trainers (0) and separate courts 1..3.
     // Include both ends of a move, even when only the court changes.
     internal static int[] SlotKeys(DateTimeOffset starts, int court, bool coach, int minutes = 60)
@@ -160,7 +163,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         int index = 0;
         foreach (var time in hours)
         {
-            int hour = checked((int)(time.ToUnixTimeSeconds() / 3600 * 4));
+            int hour = CoachHourKey(time);
             if (coach) keys[index++] = hour;
             keys[index++] = hour + court;
         }

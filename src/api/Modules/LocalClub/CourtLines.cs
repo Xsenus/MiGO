@@ -119,6 +119,11 @@ internal sealed partial class ClubStore
 
     private sealed record Occupancy(int[] Keys, DateTimeOffset? Expires);
 
+    // club.occupied emits (hour,0,true) when no trainer remains on shift.
+    // Multi-day ranges also contain overnight markers. Neither is a court claim.
+    internal static int[] OccupancyKeys(DateTimeOffset hour, int court, bool coached) =>
+        court == 0 && coached ? [CoachHourKey(hour)] : SlotKeys(hour, court, coached);
+
     private static async Task<List<Occupancy>> ReadOccupancy(NpgsqlConnection c, DateTimeOffset from,
         DateTimeOffset until, CancellationToken ct)
     {
@@ -138,7 +143,7 @@ internal sealed partial class ClubStore
         var rows = new List<Occupancy>();
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
-            rows.Add(new(SlotKeys(new(r.GetDateTime(0)), r.GetInt32(1), r.GetBoolean(2)),
+            rows.Add(new(OccupancyKeys(new(r.GetDateTime(0)), r.GetInt32(1), r.GetBoolean(2)),
                 r.IsDBNull(3) ? null : new DateTimeOffset(r.GetDateTime(3))));
         return rows;
     }

@@ -134,6 +134,24 @@ public sealed class LessonCalendarTests
     }
 
     [Fact]
+    public void NoTrainerMarkerBlocksOnlyCoachingAndSurvivesMultiDayQueueReads()
+    {
+        var marker = ClubStore.OccupancyKeys(Next, 0, true);
+        int trainer = Assert.Single(marker);
+        foreach (int court in new[] { 1, 2, 3 })
+        {
+            Assert.Contains(trainer, ClubStore.SlotKeys(Noon, court, true, 61));
+            Assert.DoesNotContain(trainer, ClubStore.SlotKeys(Noon, court, false, 61));
+            Assert.DoesNotContain(trainer, ClubStore.SlotKeys(Noon, court, true, 60));
+            Assert.Equal(ClubStore.SlotKeys(Noon, court, true), ClubStore.OccupancyKeys(Noon, court, true));
+        }
+        var midnight = Noon.AddHours(12);
+        Assert.Equal(trainer + 11 * 4, Assert.Single(ClubStore.OccupancyKeys(midnight, 0, true)));
+        Assert.Throws<ClubFailure>(() => ClubStore.OccupancyKeys(Noon, 0, false));
+        Assert.Throws<ClubFailure>(() => ClubStore.SlotKeys(Noon, 0, true));
+    }
+
+    [Fact]
     public void RejectSubMinuteRequestsAndInvalidCourtInsteadOfLockingTheCoachKey()
     {
         var calendar = new ClubStore.LessonCalendar(Noon.AddHours(-1), true, [Full], [], [], []);
