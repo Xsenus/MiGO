@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 from uuid import uuid4
 
 from check_club_finance_copy import evidence
@@ -47,6 +48,19 @@ def verify_tariffs(post, owner, admin, calendar, days):
                 "Player prices crossed courts or effective dates")
 
 
+def await_player_notices(api, day, expected):
+    """Wait for the worker's committed inbox rows before stopping the setup process."""
+    deadline = time.monotonic() + 6
+    while True:
+        rows = [(n["kind"], n["start"], n["court"]) for n in api.read("player")["notices"]
+                if n["date"] == day]
+        require(all(rows.count(key) <= 1 for key in expected), "Duplicate lesson notice")
+        if expected.issubset(rows):
+            return
+        require(time.monotonic() < deadline, "Lesson notices not delivered during setup")
+        time.sleep(0.1)
+
+
 def check_booking_conflict(folder, clean, codes, day):
     """Run after the protected comparisons, on the same disposable club."""
     def conflict(api_port, key):
@@ -67,6 +81,7 @@ def check_booking_conflict(folder, clean, codes, day):
                 and slot(calendar, day, "16:00", 2)["available"]
                 and slot(calendar, day, "16:00", 2)["coachedPrice"] == 200050,
                 "Calendar disagrees with maintenance or the replacement booking")
+        await_player_notices(api, day, {("book", "15:00", 2)})
 
     run(folder, clean, conflict)
 
@@ -185,6 +200,9 @@ def check_original_cost(folder, clean, codes, day):
         require(moved["result"] == dict(saved, version=2) and
                 moved["receiptPrice"] == dict(currency="RUB", court=160000, coach=50000, total=210000),
                 "Peer did not move the original lesson to the second price")
+        # Claiming a job updates outbox. Delivery and the acknowledgement commit
+        # together, so both visible notices are a barrier for the comparison.
+        await_player_notices(api, day, {("book", "14:00", 1), ("move", "16:00", 3)})
 
     def read(api_port, key):
         api = Club(api_port, key)
@@ -201,11 +219,14 @@ def check_original_cost(folder, clean, codes, day):
                            text=True, encoding="utf-8", check=True)
 
     run(folder, clean, transfer)
-    pinned = evidence(folder, clean, ("outbox",))
+    protected = ("outbox", "inbox")
+    pinned = evidence(folder, clean, protected)
     run(folder, clean, read)
-    require(pinned == evidence(folder, clean, ("outbox",)), "Receipt lookup changed protected data")
+    after = evidence(folder, clean, protected)
+    changed = [name for name in pinned if pinned[name] != after[name]]
+    require(not changed, "Receipt lookup changed protected data in " + ", ".join(changed))
     print("D2 original cost: 187654 + 43210 preserved after peer move to 210000 and restart, "
-          "peer denied, 12 tables unchanged.", flush=True)
+          "peer denied, 13 tables unchanged including both inbox and outbox.", flush=True)
 
 
 def check():
