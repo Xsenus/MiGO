@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedOriginal, receiptBooking, receiptNumber } from "../app/club/contract.ts";
+import { checkedClientOriginal, checkedOriginal, receiptBooking, receiptNumber } from "../app/club/contract.ts";
 
 const run = "00000000-0000-0000-0000-000000000001";
 const id = "00000000-0000-0000-0000-000000000002";
@@ -8,6 +8,21 @@ const slot = { date: "2044-01-15", start: "09:00", court: 2 };
 const byNumber = { number: "MG-0008" };
 const price = { currency: "RUB", court: 110050, coach: 0, total: 110050 };
 const receipt = { ...byNumber, ...slot, id, kind: "book", price, currentVersion: 3 };
+
+test("personal search binds both selectors and empty answers to this profile and launch", () => {
+  const partition = "00000000-0000-0000-0000-000000000003";
+  const reply = { run, clientPartition: partition, receipt };
+  for (const query of [slot, byNumber]) {
+    const check = patch => checkedClientOriginal({ ...reply, ...patch }, run, query, partition);
+    assert.equal(check({}), receipt);
+    assert.equal(check({ receipt: null }), null);
+    for (const patch of [{ run: id }, { clientPartition: id }, { clientPartition: undefined }, { actor: "guest" },
+      { clientPartition: id, receipt: null }, { receipt: { ...receipt, kind: "repair", price: null } }])
+      assert.throws(() => check(patch));
+    for (const value of ["", "other", "00000000-0000-0000-0000-000000000000"])
+      assert.throws(() => checkedClientOriginal({ ...reply, clientPartition: value }, run, query, value));
+  }
+});
 
 test("the current card must be unique, at least as recent and independent of the original split", () => {
   const moved = { ...slot, ...byNumber, id, start: "12:00", price: 180000, version: 3,

@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { checkedOriginal, clubFetch, receiptBooking, receiptNumber, staffView } from "./contract";
+import { checkedClientOriginal, checkedOriginal, clubFetch, receiptBooking, receiptNumber, staffView } from "./contract";
 import type { Booking, OriginalReceipt, ReceiptQuery } from "./contract";
 import { BookingCost, period, price } from "./club-schedule";
 import s from "./club.module.css";
 import r from "./receipt-finder.module.css";
 
-type Props = {
-  view: string; run: string; bookings: Booking[];
+type Client = { actor: "player" | "guest"; partition: string };
+type Props = ({ view: string; client?: never } | { view?: never; client: Client }) & {
+  run: string; bookings: Booking[];
   statuses: Record<Booking["status"], string>; locked: boolean; chosenDay?: string;
   reveal: (row: Booking) => void; refresh: () => void;
 };
@@ -80,7 +81,7 @@ function Search(props: Props) {
     const controller = new AbortController();
     current.current = controller;
     setState("loading");
-    const next = await requestOriginal(run, query, controller.signal);
+    const next = await requestOriginal(run, query, controller.signal, props.client);
     if (current.current !== controller) return;
     current.current = null;
     if (staffView() !== view || !form.current?.closest("details")?.open) {
@@ -93,7 +94,8 @@ function Search(props: Props) {
 
   const original = answer && "receipt" in answer && answer.run === run ? answer.receipt : undefined;
   return <form ref={form} autoComplete="off" role="search" aria-label="Поиск своей квитанции" className={r.search} onSubmit={find}>
-    <p>Только брони и ремонт, которые вы оформили в этом клубе.</p>
+    <p>{props.client ? "Здесь можно найти бронь, которую вы сами оформили в этом профиле. Если её перенесли, укажите первоначальное время."
+      : "Только брони и ремонт, которые вы оформили в этом клубе."}</p>
     <div role="group" aria-label="Способ поиска" className={r.modes}>
       <button type="button" aria-pressed={!slot} onClick={() => { if (slot) { clear(); setSlot(false); } }}>По номеру</button>
       <button type="button" aria-pressed={slot} onClick={() => { if (!slot) { clear(); setSlot(true); } }}>По времени</button>
@@ -137,22 +139,27 @@ function Search(props: Props) {
   </form>;
 }
 
-async function requestOriginal(run: string, query: ReceiptQuery, signal: AbortSignal): Promise<Answer> {
+async function requestOriginal(run: string, query: ReceiptQuery, signal: AbortSignal, client?: Client): Promise<Answer> {
   try {
-    const response = await clubFetch("/club/staff/receipt", {
+    const selector = { run, ...query };
+    const response = await clubFetch(client ? "/club/receipt" : "/club/staff/receipt", {
       method: "POST", cache: "no-store", redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run, ...query }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(client ? { actor: client.actor, query: selector } : selector),
     });
     if (response.status === 200) {
       try {
-        return { run, receipt: checkedOriginal(await response.json(), run, query) };
+        const reply = await response.json();
+        return { run, receipt: client ? checkedClientOriginal(reply, run, query, client.partition)
+          : checkedOriginal(reply, run, query) };
       } catch {
         return { error: "Не удалось сверить квитанцию. Повторите поиск.", retry: true };
       }
     }
     if (response.status === 403 || response.status === 409)
-      return { error: "Не удалось подтвердить доступ. Откройте кабинет и войдите снова." };
+      return { error: client ? "Не удалось подтвердить доступ. Войдите в свой профиль ещё раз."
+        : "Не удалось подтвердить доступ. Откройте кабинет и войдите снова." };
     if (response.status === 400) return { error: "Проверьте данные для поиска и попробуйте ещё раз." };
     return { error: unavailable, retry: true };
   } catch {

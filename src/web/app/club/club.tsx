@@ -504,6 +504,10 @@ function CalendarPage() {
                 key={calendar.run} view={staff.view} run={calendar.run} bookings={calendar.bookings}
                 statuses={statuses} locked={locked} chosenDay={draft.start ? draft.date : undefined}
                 reveal={reveal} refresh={club.refresh}/>}
+              {(actor === "player" || actor === "guest") && !pending && calendar.run && calendar.clientPartition &&
+                <ReceiptFinder key={calendar.run + actor + calendar.clientPartition}
+                  client={{ actor, partition: calendar.clientPartition }} run={calendar.run} bookings={calendar.bookings}
+                  statuses={statuses} locked={locked} reveal={reveal} refresh={club.refresh}/>}
               {admin && <div className={s.filters} role="group" aria-label="Фильтры записей">
                 <label>Корт
                   <select ref={courtFilter} name="record-court" value={selectedCourt ?? ""}
