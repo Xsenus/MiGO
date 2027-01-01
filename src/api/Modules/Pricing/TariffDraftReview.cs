@@ -43,6 +43,11 @@ internal sealed class TariffDraftReview
             if (publication.Scope != before.Scope || publication.Revision != revision + 1 ||
                 publication.Active is not { } next || next.Currency != original.Currency)
                 return null;
+            // History corrections omit stretches already matching the selected rate.
+            // If one of them changes there is no editable row to resolve. Rebuild the
+            // comparison from the current journal to include the new difference.
+            if (draft.HistoryWindow is { } range &&
+                !SameRetainedRates(range, draft.LocalWindows, original.Rates, next.Rates)) return null;
             // Compare every intervening version, even if a later one restores the old rates.
             int left = 0, right = 0;
             for (var i = 0; i < changed.Length; i++)
@@ -102,6 +107,20 @@ internal sealed class TariffDraftReview
                 changes[index++] = new(head.Scope, head.Revision, active.Id, active.Currency,
                     new(draft.LocalWindows[i], draft.Replacements[i].MinorUnitsPerHour));
         return changes;
+    }
+
+    private static bool SameRetainedRates(ScheduleWindow range, IReadOnlyList<ScheduleWindow> edits,
+        IReadOnlyList<HourlyRate> original, IReadOnlyList<HourlyRate> next)
+    {
+        int left = 0, right = 0;
+        var start = range.Start;
+        foreach (var edit in edits)
+        {
+            if (start < edit.Start && !SameSlices(new(start, edit.Start), original, next, ref left, ref right))
+                return false;
+            start = edit.End;
+        }
+        return start == range.End || SameSlices(new(start, range.End), original, next, ref left, ref right);
     }
 
     // Ordered, disjoint draft windows let both cursors advance monotonically within

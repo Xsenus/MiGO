@@ -6,6 +6,62 @@ namespace MiGO.Api.Tests;
 
 public sealed partial class VenueTariffEditorTests
 {
+    [Fact]
+    public void AnEditedRowStillOffersBothDecisionsAndKeepsTheOriginalTimeLimit()
+    {
+        var (shared, rates, log) = WithHistory();
+        var range = new ScheduleWindow(Spring.Start.AddDays(-1), Later().Replacement.Window.End);
+        var first = shared.Publish(admin, shared.PreviewRates(admin, [change, Later()])!)!;
+        var draft = shared.PreviewFromHistory(owner, shared.InspectPublished(owner)!, 1, range)!.Preview;
+        var competing = Later(1500) with { Revision = 2, VersionId = first.Active!.Id };
+        Assert.NotNull(shared.Publish(admin, shared.Preview(admin, competing)!));
+        var review = shared.ReviewChanges(owner, draft)!;
+        var conflict = Assert.Single(review.Conflicts);
+        Assert.Equal(2, conflict.Row);
+        var kept = shared.ResolveChanges(owner, review, [new(conflict, TariffConflictChoice.KeepPublished)])!.Preview!;
+        var restored = shared.ResolveChanges(owner, review, [new(conflict, TariffConflictChoice.UseRequested)])!.Preview!;
+        Assert.Single(kept.Replacements);
+        Assert.Equal(2, restored.Replacements.Count);
+        Assert.Equal(1500, TariffCalculator.Calculate(Target, kept.After.Active, Later().Replacement.Window).Amount!.MinorUnits);
+        Assert.Equal(1200, TariffCalculator.Calculate(Target, restored.After.Active, Later().Replacement.Window).Amount!.MinorUnits);
+        clock.Now = range.Start;
+        Assert.Null(shared.Publish(owner, kept));
+        Assert.Null(shared.Publish(owner, restored));
+        Assert.Equal(3, rates.Read(Target)!.Revision);
+        Assert.Equal(2, Rows(A, log).Length);
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(20, 2)]
+    [InlineData(50, 3)]
+    public void ChangesToAnInitiallyMatchingStretchRequireANewHistoryComparison(int offset, int rows)
+    {
+        var (shared, rates, log) = WithHistory();
+        var start = Later().Replacement.Window.Start;
+        ScheduleWindow Minutes(int minute) => new(start.AddMinutes(minute), start.AddMinutes(minute + 10));
+        var changed = shared.Publish(admin, shared.PreviewRates(admin, [
+            change with { Replacement = new(Minutes(10), 0) },
+            change with { Replacement = new(Minutes(35), 2400) }])!)!;
+        var range = new ScheduleWindow(start, start.AddHours(1));
+        var draft = shared.PreviewFromHistory(owner, shared.InspectPublished(owner)!, 1, range)!.Preview;
+        Assert.Equal(2, draft.Replacements.Count);
+        var request = new RateChange(Target, 2, changed.Active!.Id, "XXX", new(Minutes(offset), 900));
+        var next = shared.Publish(admin, shared.Preview(admin, request)!)!;
+        Assert.Null(shared.Publish(owner, draft));
+        Assert.Null(shared.ReviewChanges(owner, draft));
+        var fresh = shared.PreviewFromHistory(owner, shared.InspectPublished(owner)!, 1, range)!;
+        Assert.Equal(rows, fresh.Preview.Replacements.Count);
+        Assert.Contains(fresh.Preview.LocalWindows, window => window.Covers(Minutes(offset)));
+        Assert.Equal(30, fresh.Preview.LocalWindows.Sum(window => (window.End - window.Start).TotalMinutes));
+        Assert.Equal(1200, fresh.Proposed.MinorUnits);
+        Assert.NotNull(shared.Publish(admin, shared.Preview(admin, request with {
+            Revision = 3, VersionId = next.Active!.Id, Replacement = new(Minutes(offset), 1200) })!));
+        Assert.Null(shared.ReviewChanges(owner, draft));
+        Assert.Equal(4, rates.Read(Target)!.Revision);
+        Assert.Equal(3, Rows(A, log).Length);
+    }
+
     [Theory]
     [InlineData("role")]
     [InlineData("session")]
