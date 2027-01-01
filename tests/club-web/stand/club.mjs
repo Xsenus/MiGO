@@ -57,6 +57,14 @@ export async function exercise(scenario) {
       return page;
     }
 
+    async function closePage(page) {
+      const index = pages.indexOf(page);
+      assert.ok(index >= 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.context().close();
+      pages.splice(index, 1);
+    }
+
     async function signInOn(page, code, label, path, target) {
       step(label + " sign-in");
       await page.goto(origin + "/club/staff");
@@ -75,7 +83,7 @@ export async function exercise(scenario) {
     }
 
     try {
-      await scenario({ ...fixture, origin, step, signIn, signInOn, openPage });
+      await scenario({ ...fixture, origin, step, signIn, signInOn, openPage, closePage });
       step("browser checks");
       for (const page of pages)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

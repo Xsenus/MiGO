@@ -109,8 +109,9 @@ export async function inspectStates(page, capture) {
   await card.waitFor();
   await page.waitForFunction(node => document.activeElement === node, await card.elementHandle());
   assert.match(await card.innerText(), /15:00–16:00/);
-  await capture("card");
+  await capture("card", { url: "/club#booking-" + id, ready: "article#booking-" + id });
   state.binding = null;
+  await page.reload();
   await page.goto(new URL("/club", page.url()).href);
   await page.locator("main#club [data-club-calendar]").waitFor();
   assert.equal(await panel.count(), 0);
