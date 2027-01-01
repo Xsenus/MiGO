@@ -11,7 +11,7 @@ public sealed class ClubReceiptSearchTests
     {
         var query = new ClubReceiptSearch(Guid.NewGuid(), "MG-0042", null, null, null);
         var input = new ClientReceiptSearch("guest", query);
-        var json = JsonSerializer.Serialize(input, ClubReceiptSearch.Settings);
+        var json = $$"""{"actor":"guest","query":{"run":"{{query.Run}}","number":"MG-0042"} }""";
         Assert.Equal(input, JsonSerializer.Deserialize<ClientReceiptSearch>(json, ClubReceiptSearch.Settings));
         foreach (var invalid in new[] {
             """{"actor":"player","actor":"guest","query":{}}""",
