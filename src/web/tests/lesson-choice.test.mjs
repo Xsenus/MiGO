@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readLessons, validLessonClaim, lessonClaim } from "../lib/receipt-history.ts";
+import { readLessons, validLessonClaim, lessonClaim, readLessonReceipt, sendLesson } from "../lib/receipt-history.ts";
 
 const early = { quote: "01111111-1111-1111-1111-111111111111", minutes: 45, minorUnits: "1100",
   start: "2044-01-15T09:05:00.000000+01:00", end: "2044-01-15T09:50:00.000000+01:00" };
@@ -11,6 +11,34 @@ const page = (...options) => ({ ...site, options });
 const part = (minutes, rate) => ({ durationTicks: String(minutes * 600000000), hourlyRate: String(rate) });
 const verified = (row, parts, basePrice = row.minorUnits, discount = "0") =>
   ({ ...page(row), calculation: { basePrice, discount, parts } });
+
+test("staff confirmation exposes only an exact receipt for the displayed selection", () => {
+  const found = { booking: "43000000-0000-0000-0000-000000000001", choice: long };
+  const claim = lessonClaim(long);
+  assert.deepEqual(readLessonReceipt(found, claim), found);
+  for (const bad of [null, {}, { ...found, booking: "" }, { ...found, key: "unexpected" },
+    ...[early, { ...long, quote: early.quote }, { ...long, minutes: 45 }, { ...long, minorUnits: "1" },
+      { ...long, start: early.end }, { ...long, extra: true }].map(choice => ({ ...found, choice }))])
+    assert.throws(() => readLessonReceipt(bad, claim));
+});
+
+test("uncertain staff replies never dispatch another confirmation", async t => {
+  const statuses = [503, 202, 409, 404, 409];
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "/club/staff/lessons/booking");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    requests.push(JSON.parse(init.body));
+    return Response.json({}, { status: statuses.shift() });
+  });
+  for (const [action, expected] of [["confirm", "unknown"], ["lookup", "unknown"],
+    ["lookup", "unknown"], ["lookup", "closed"], ["confirm", "expired"]]) {
+    assert.equal(await sendLesson("a".repeat(32), new AbortController().signal, action, early), expected);
+    assert.deepEqual(requests.at(-1), [action, ...lessonClaim(early)]);
+  }
+  assert.equal(requests.length, 5);
+});
 
 test("lesson search keeps exact money, start order and distinct lengths", () => {
   for (const data of [page(), page(early), page(early, long)]) assert.deepEqual(readLessons(data), data);

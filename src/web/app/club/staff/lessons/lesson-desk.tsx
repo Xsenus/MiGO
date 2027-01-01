@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { fetchLessons, type LessonCalculation, type LessonOption, type LessonPage } from "../../../../lib/receipt-history";
+import { fetchLessons, lessonClaim, sendLesson, validLessonClaim,
+  type LessonCalculation, type LessonOption, type LessonPage } from "../../../../lib/receipt-history";
 import { StaffHeader, useStaff } from "../access";
 import c from "../../club.module.css";
 import s from "./lesson.module.css";
@@ -47,7 +48,9 @@ function Calculation({ value }: { value: LessonCalculation }) {
 }
 
 const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" });
-type Result = "loading" | "ready" | "checking" | "checked" | "failed" | "expired" | "closed";
+type Result = "loading" | "ready" | "checking" | "checked" | "failed" | "expired" | "closed" | "storage";
+type Order = { row: LessonOption } & ({ status: "sending" | "looking" | "unknown" } |
+  { status: "booked"; booking: string });
 
 function Moment({ value, day, offset }: { value: string; day?: boolean; offset?: boolean }) {
   return <time dateTime={value}>
@@ -69,9 +72,19 @@ const messages: Partial<Record<Result, string>> = {
   expired: "Время или цена изменились. Обновите время и выберите занятие заново.",
   failed: "Не удалось загрузить занятия. Обновите время, чтобы повторить.",
   loading: "Ищем свободное время…",
+  storage: "Не удалось прочитать или сохранить выбор в этой вкладке. Проверьте настройки браузера и обновите время.",
 };
 
-function useSchedule(view: string) {
+function savedChoice(key: string) {
+  const saved = sessionStorage.getItem(key);
+  if (saved === null) return;
+  const data: unknown = JSON.parse(saved);
+  if (!validLessonClaim(data)) throw new Error("Invalid saved choice");
+  const [quote, start, end, minutes, minorUnits] = data;
+  return { quote, start, end, minutes, minorUnits };
+}
+
+function useSchedule(view: string, confirm: boolean) {
   const [page, setPage] = useState<LessonPage>();
   const [minutes, setMinutes] = useState(0);
   const [chosen, setChosen] = useState<LessonOption>();
@@ -81,24 +94,69 @@ function useSchedule(view: string) {
   const active = useRef<AbortController | null>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
   const location = useRef<HTMLParagraphElement>(null);
+  const [order, setOrder] = useState<Order>();
+  const lock = useRef(false);
+  const storage = confirm ? "migo.d5.lesson." + view : "";
 
   useEffect(() => {
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
-    fetchLessons(view, signal).then(data => {
+    async function load() {
+      if (storage) {
+        try {
+          const row = savedChoice(storage);
+          if (row) return setOrder({ row, status: "unknown" });
+        } catch { return setResult("storage"); }
+      }
+      const data = await fetchLessons(view, signal);
       if (signal.aborted) return;
       if (typeof data === "string") return setResult(data);
       setPage(data);
       setResult("ready");
-    }).catch(() => { if (!signal.aborted) setResult("failed"); });
+    }
+    load().catch(() => { if (!signal.aborted) setResult("failed"); });
     return () => controller.abort();
-  }, [revision, view]);
+  }, [revision, storage, view]);
 
   useEffect(() => {
     if (result === "ready" && revision > 0 && !chosen && !minutes) location.current?.focus();
-    if (result !== "loading" && result !== "checking" && result !== "ready") feedback.current?.focus();
-  }, [result, revision, chosen, minutes]);
+    if (order || result !== "loading" && result !== "checking" && result !== "ready") feedback.current?.focus();
+  }, [result, revision, chosen, minutes, order]);
+
+  async function submit() {
+    const signal = active.current?.signal;
+    const row = order?.row ?? chosen;
+    if (!confirm || !signal || signal.aborted || lock.current || !row ||
+        (order ? order.status !== "unknown" : result !== "checked")) return;
+    lock.current = true;
+    try {
+      if (!order) {
+        try { sessionStorage.setItem(storage, JSON.stringify(lessonClaim(row))); }
+        catch {
+          setPage(undefined);
+          setChosen(undefined);
+          setResult("storage");
+          return;
+        }
+      }
+      setOrder({ row, status: order ? "looking" : "sending" });
+      const reply = await sendLesson(view, signal, order ? "lookup" : "confirm", row);
+      if (signal.aborted) return;
+      if (reply === "unknown") return setOrder({ row, status: "unknown" });
+      if (reply !== "closed") {
+        try { sessionStorage.removeItem(storage); } catch { /* A retained choice only allows a lookup. */ }
+      }
+      if (typeof reply === "string") {
+        setOrder(undefined);
+        setPage(undefined);
+        setChosen(undefined);
+        setResult(reply);
+      } else setOrder({ row: reply.choice, status: "booked", booking: reply.booking });
+    } catch {
+      if (!signal.aborted) setOrder({ row, status: "unknown" });
+    } finally { lock.current = false; }
+  }
 
   function refresh() {
     active.current?.abort();
@@ -142,11 +200,12 @@ function useSchedule(view: string) {
     choose();
   }
 
-  return { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration };
+  return { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration,
+    order, submit };
 }
 
-function Selection({ chosen, calculation, result, check, feedback }: Pick<ReturnType<typeof useSchedule>,
-  "chosen" | "calculation" | "result" | "check" | "feedback">) {
+function Selection({ chosen, calculation, result, check, feedback, onConfirm }: Pick<ReturnType<typeof useSchedule>,
+  "chosen" | "calculation" | "result" | "check" | "feedback"> & { onConfirm?: () => void }) {
   const busy = result === "checking";
   return <section className={s.summary} aria-labelledby="selection">
     <h2 id="selection">Ваш выбор</h2>
@@ -162,14 +221,39 @@ function Selection({ chosen, calculation, result, check, feedback }: Pick<Return
           : "Не удалось проверить время и цену. Повторите проверку."}
       </p>}
     {result === "checked" && calculation && <Calculation value={calculation} />}
-    <button type="button" className={c.primary} onClick={check} disabled={busy || !chosen}>
+    {onConfirm && result === "checked" && calculation ?
+      <button type="button" className={c.primary} onClick={onConfirm}>Подтвердить бронь</button> :
+      <button type="button" className={c.primary} onClick={check} disabled={busy || !chosen}>
       {result === "failed" ? "Повторить проверку" : "Проверить выбор"}
-    </button>
+      </button>}
   </section>;
 }
 
-function Schedule({ view }: { view: string }) {
-  const { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration } = useSchedule(view);
+const progress = {
+  sending: "Подтверждаем бронь…",
+  looking: "Ищем квитанцию…",
+  unknown: "Результат пока неизвестен. Проверьте, появилась ли квитанция. Повторно отправлять бронь не нужно.",
+  booked: "Бронь подтверждена. Оплата не проводилась.",
+};
+
+function Schedule({ view, confirm }: { view: string; confirm: boolean }) {
+  const { page, minutes, chosen, calculation, result, feedback, location, check, refresh, choose, changeDuration,
+    order, submit } = useSchedule(view, confirm);
+  if (order) return <>
+    <h1 id="lesson-title">Бронь занятия</h1>
+    <section className={s.summary + " " + s.order} aria-label="Результат бронирования">
+      <p className={s.result} role="status" tabIndex={-1} ref={feedback}>{progress[order.status]}</p>
+      {page && <span>{page.venue} · Корт {page.court} · {page.withCoach ? "С тренером" : "Без тренера"}</span>}
+      <Interval row={order.row} />
+      <div className={c.line}><span>{order.row.minutes} мин</span><strong>{units(order.row.minorUnits)}</strong></div>
+      {order.status === "booked" && <>
+        <p className={s.hint}>Номер брони<br /><span className={s.number}>{order.booking}</span></p>
+        <a href="/club/staff">В кабинет</a>
+      </>}
+      {order.status === "unknown" &&
+        <button type="button" className={c.primary} onClick={submit}>Проверить бронь</button>}
+    </section>
+  </>;
   const busy = result === "checking" || result === "loading";
   const lengths = [...new Set(page?.options.map(row => row.minutes))].sort((a, b) => a - b);
   const duration = minutes || lengths[0];
@@ -208,19 +292,20 @@ function Schedule({ view }: { view: string }) {
               </label>)}
           </fieldset>
         </section>
-        <Selection chosen={chosen} calculation={calculation} result={result} check={check} feedback={feedback} />
+        <Selection chosen={chosen} calculation={calculation} result={result} check={check} feedback={feedback}
+          onConfirm={confirm ? submit : undefined} />
       </div>}
     </>}
   </>;
 }
 
-export function LessonDesk() {
+export function LessonDesk({ confirm }: { confirm: boolean }) {
   const staff = useStaff();
   if (staff?.actor !== "admin") return null;
   return <div className={c.club}>
     <StaffHeader user={staff} />
     <main className={c.main} aria-labelledby="lesson-title" data-lesson-desk="">
-      <Schedule key={staff.view} view={staff.view} />
+      <Schedule key={staff.view} view={staff.view} confirm={confirm} />
     </main>
   </div>;
 }

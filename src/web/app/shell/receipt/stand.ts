@@ -9,7 +9,9 @@ export function receiptStand(headers: Pick<Headers, "get">) {
   if (CLUB_MODE !== "staff" || !port(web) || !port(api) || web === api ||
       process.env.MIGO_D5_WEB !== web || process.env.MIGO_D5_API !== api ||
       !key || !/^[0-9a-f]{64}$/.test(key) || headers.get("host") !== host) return null;
-  return { api, web, key, origin: "http://" + host, lessons: process.env.MIGO_D5_LESSONS === web };
+  const lessons = process.env.MIGO_D5_LESSONS === web;
+  return { api, web, key, origin: "http://" + host, lessons,
+    confirm: lessons && process.env.MIGO_D5_CONFIRM === web };
 }
 
 export function readResponse(status: number, body: object = {}) {

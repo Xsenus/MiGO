@@ -131,7 +131,7 @@ export type LessonPage = {
   venue: string; zone: Site["zone"]; court: number; withCoach: boolean; currency: "XXX"; options: LessonOption[];
   calculation?: LessonCalculation;
 };
-type LessonClaim = [string, string, string, number, string];
+export type LessonClaim = [string, string, string, number, string];
 
 export function lessonClaim(option: LessonOption): LessonClaim {
   return [option.quote, option.start, option.end, option.minutes, option.minorUnits];
@@ -148,6 +148,28 @@ export function validLessonClaim(value: unknown): value is LessonClaim {
   return validId(id) && instant(start) && instant(end) && Number.isInteger(minutes) && minutes > 0 &&
     minutes <= 2147483647 && start.slice(20, 26) === end.slice(20, 26) &&
     Date.parse(end) - Date.parse(start) === minutes * 60000 && unsignedAmount(cost);
+}
+
+export function readLessonReceipt(value: unknown, claim: LessonClaim) {
+  const receipt = value as { booking: string; choice: LessonOption };
+  if (!receipt || Object.keys(receipt).length !== 2 || !validId(receipt.booking) ||
+      !receipt.choice || Object.keys(receipt.choice).length !== 5 ||
+      !validLessonClaim(lessonClaim(receipt.choice)) ||
+      lessonClaim(receipt.choice).some((part, i) => part !== claim[i])) throw new Error("Unmatched receipt");
+  return receipt;
+}
+
+export async function sendLesson(view: string, signal: AbortSignal, action: "confirm" | "lookup", row: LessonOption) {
+  const claim = lessonClaim(row);
+  const reply = await fetch("/club/staff/lessons/booking", {
+    method: "POST", cache: "no-store", redirect: "error", body: JSON.stringify([action, ...claim]),
+    headers: { "Content-Type": "application/json", "X-Club-View": view },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8500)]),
+  });
+  if (reply.status === 404) return "closed" as const;
+  if (reply.status === 409 && action === "confirm") return "expired" as const;
+  if (reply.status !== 200) return "unknown" as const;
+  return readLessonReceipt(await reply.json(), claim);
 }
 
 // Check the integrity of the returned quote. Never offer an alternative total

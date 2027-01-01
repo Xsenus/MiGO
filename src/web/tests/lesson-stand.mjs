@@ -66,6 +66,8 @@ async function run({ api, key, codes }) {
     }
     const claim = row => [row.quote, row.start, row.end, row.minutes, row.minorUnits];
     const left = claim(berlin.options[0]);
+    await post(path + "/booking", ["confirm", ...left], a, 404);
+    await post(path + "/booking", ["lookup", ...left], a, 404);
     const right = claim(west.options[7]);
     const other = await read(second);
     const own = claim(other.options[0]);

@@ -6,6 +6,7 @@ import { LessonDesk } from "./lesson-desk";
 export const metadata = { title: "Выбор занятия · MiGO" };
 
 export default async function Lessons() {
-  if (!receiptStand(await headers())?.lessons) notFound();
-  return <LessonDesk />;
+  const stand = receiptStand(await headers());
+  if (!stand?.lessons) notFound();
+  return <LessonDesk confirm={stand.confirm} />;
 }

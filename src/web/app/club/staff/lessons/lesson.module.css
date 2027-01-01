@@ -42,6 +42,8 @@
 .slot:has(:checked) { background: var(--selected); border-color: var(--ring); }
 .slot:focus-within { outline: 3px solid var(--ring); outline-offset: 3px; }
 .summary { display: grid; gap: 16px; }
+.order { margin-top: 20px; max-width: 36rem; }
+.number { font-variant-numeric: tabular-nums; color: var(--ink); }
 .summary strong { font: 760 1.5rem/1.2 var(--display); }
 .hint { border-top: 1px solid var(--line); padding-top: 16px; font-size: .9375rem; }
 .result { color: var(--strong); font-weight: 650; }

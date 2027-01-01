@@ -49,6 +49,7 @@ export async function prepare(page) {
         parts: [part("15000000000", "3000"), part("12000000000", "2700")] };
     return route.fulfill({ json: { ...site, venue: row === long ? longName : site.venue, options: [row], calculation } });
   });
+  return state;
 }
 
 export async function inspectStates(page, capture) {
