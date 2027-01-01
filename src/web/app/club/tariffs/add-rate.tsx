@@ -44,42 +44,56 @@ function Comparison({ part, numbered }: { part:HourComparison; numbered:boolean 
       {([["court","Корт"],["coach","Тренер"],["total","Итого"]] as const).map(([field,label])=>
         <div key={field}>
           <dt>{label}</dt>
-          <dd><span>Сейчас</span>{price(current[field])}</dd>
-          <dd><span>По тарифу</span>{price(proposed[field])}</dd>
+          <dd><small className={field==="court" ? undefined : s.repeatLabel}>Сейчас</small>{price(current[field])}</dd>
+          <dd><small className={field==="court" ? undefined : s.repeatLabel}>По тарифу</small>{price(proposed[field])}</dd>
         </div>)}
     </dl>
   </li>;
 }
 
+function CurrentTerms({ review, plan }: { review: Review; plan: Plan }) {
+  const b = review.bands[0];
+  const current = plan.rules.filter(({band:r})=>
+    (!b.court || !r.court || r.court===b.court) && r.from<=b.through && r.through>=b.from);
+  return <div className={s.comparison}>
+    <strong>Сейчас · версия {plan.revision}</strong>
+    <p>Можно назначить тариф с {when(earliest(plan))}.</p>
+    {current.length ? current.map(r=><RateSummary key={r.id} band={r.band}/>) :
+      <p>Для выбранных дат и корта действуют базовые цены.</p>}
+    <strong>Ваш черновик · версия {review.revision}</strong>
+  </div>;
+}
+
+function DraftHours({ review, changed }: { review: Review; changed: boolean }) {
+  if (!changed && review.prices)
+    return review.prices.map(part=><Comparison key={part.start} part={part} numbered={review.bands.length>1}/>);
+  return review.bands.map((row,i)=><li key={row.start}>
+    <strong>{i+1}. {hour(row.start)}–{hour(row.end)}</strong>
+    <p>Корт <span>{price(row.price)}/ч</span></p>
+    <p>Тренер <span>+{price(row.coach)}</span></p>
+  </li>);
+}
+
+function previewCopy(review: Review, changed: boolean) {
+  if (changed) return {title:"Сравните тарифы",note:"Вернитесь к правке и проверьте интервалы заново."};
+  if (review.stale) return {title:"Ваш черновик",note:"Сравните черновик с текущей версией."};
+  if (review.bands.length>1)
+    return {title:"Проверьте интервалы",note:"Все интервалы сохранятся вместе в одной версии."};
+  return {title:"Проверьте тариф",note:""};
+}
+
 function Preview({ review, plan, busy }: { review: Review; plan: Plan; busy: boolean }) {
   const b = review.bands[0];
-  const multiple = review.bands.length>1;
   const changed = outdated(review,plan);
-  const current = changed ? plan.rules.filter(({band:r})=>
-    (!b.court || !r.court || r.court===b.court) && r.from<=b.through && r.through>=b.from) : [];
+  const {title,note} = previewCopy(review,changed);
   return <>
-    <h3 id="rate-preview" tabIndex={-1}>{changed ? "Сравните тарифы" :
-      review.stale ? "Ваш черновик" : multiple ? "Проверьте интервалы" : "Проверьте тариф"}</h3>
+    <h3 id="rate-preview" tabIndex={-1}>{title}</h3>
     {!changed && !review.stale && !busy && <p>Пересечений нет. Изменения ещё не сохранены.</p>}
-    {changed && <div className={s.comparison}>
-      <strong>Сейчас · версия {plan.revision}</strong>
-      <p>Можно назначить тариф с {when(earliest(plan))}.</p>
-      {current.length ? current.map(r=><RateSummary key={r.id} band={r.band}/>) :
-        <p>Для выбранных дат и корта действуют базовые цены.</p>}
-      <strong>Ваш черновик · версия {review.revision}</strong>
-    </div>}
+    {changed && <CurrentTerms review={review} plan={plan}/>}
     <p>{courtName(b.court)} · {when(b.from)}{b.from!==b.through && " — "+when(b.through)}
       <br/>{b.days.length===7 ? "Каждый день" : b.days.map(n=>weekdays[n-1]).join(", ")}</p>
-    <ol className={s.preview}>{!changed && review.prices
-      ? review.prices.map(part=><Comparison key={part.start} part={part} numbered={multiple}/>)
-      : review.bands.map((row,i)=><li key={row.start}>
-      <strong>{i+1}. {hour(row.start)}–{hour(row.end)}</strong>
-      <p>Корт <span>{price(row.price)}/ч</span></p>
-      <p>Тренер <span>+{price(row.coach)}</span></p>
-    </li>)}</ol>
-    <p>{changed ? "Вернитесь к правке и проверьте интервалы заново." :
-      review.stale ? "Сравните черновик с текущей версией." :
-      multiple ? "Все интервалы сохранятся вместе в одной версии." : ""} Существующие брони сохранят свою цену.</p>
+    <ol className={s.preview}><DraftHours review={review} changed={changed}/></ol>
+    <p>{note} Существующие брони сохранят свою цену.</p>
   </>;
 }
 

@@ -94,8 +94,8 @@
 .quotes dd { text-align:end; }
 .quotes dd:last-child { font-weight:700; }
 .quotes div:last-child { margin-top:4px; padding-top:8px; border-top:1px solid var(--line); }
-.quotes dd span { display:block; font-size:.875rem; font-weight:500; color:var(--muted); }
-.sr, .quotes div + div dd span {
+.quotes small { display:block; font-size:.875rem; font-weight:500; color:var(--muted); white-space:nowrap; }
+.sr, .repeatLabel {
   position:absolute;
   width:1px;
   height:1px;
@@ -107,7 +107,7 @@
   .quotes div { grid-template-columns:minmax(0,1fr); gap:2px; }
   .quotes dt { font-weight:650; }
   .quotes dd { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 6px; }
-  .quotes div + div dd span { position:static; width:auto; height:auto; clip-path:none; overflow:visible; }
+  .repeatLabel { position:static; width:auto; height:auto; clip-path:none; overflow:visible; }
 }
 .comparison strong:last-child { padding-top:12px; border-top:1px solid var(--line); }
 .preview { list-style:none; margin:0; padding:0; }
