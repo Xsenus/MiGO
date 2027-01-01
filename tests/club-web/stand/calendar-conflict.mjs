@@ -60,6 +60,28 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   await hour(player, "14:00").press("Space");
   await review(check, ["1200", "800", "2000"]);
 
+  step("another player tab keeps the same choice without sending a command");
+  const returning = await openPage(320);
+  const tabRequests = [];
+  returning.on("request", r => {
+    if (r.url() === origin + "/club/gateway" && r.method() === "POST") tabRequests.push(r.postDataJSON());
+  });
+  await returning.goto(origin + "/club");
+  await returning.locator(calendar).waitFor();
+  await date(returning).press("Space");
+  await returning.locator("select[name=coach]").selectOption("5");
+  await hour(returning, "14:00").press("Space");
+  async function reopen(message) {
+    const count = tabRequests.length;
+    await returning.reload();
+    assert.equal(returning.url(), origin + "/club");
+    const notice = status(returning, message);
+    await focused(notice);
+    assert.equal(tabRequests.length, count + 1);
+    assert.ok(tabRequests.every(request => Object.keys(request).length === 1 && request.actor === "player"));
+    return notice.innerText();
+  }
+
   step("first refusal with the same total");
   const add = rates.locator("form").filter({ has: rates.getByRole("heading", { name: "Новый тариф" }) });
   await add.locator("[name=court]").selectOption("2");
@@ -96,6 +118,18 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   assert.ok(singleKey && compare);
   assert.deepEqual(published,{...draft,action:"add"});
   console.log("D2 single tariff preview: 1200 + 800 to 1400 + 600, same total, one explicit publication.");
+  step("reloaded draft catches a split-only change before any write");
+  const firstReload = await reopen("Итого без изменений");
+  assert.match(firstReload, /Корт · было 1\s?200\s?₽, теперь 1\s?400\s?₽/);
+  assert.match(firstReload, /Тренер · было 800\s?₽, теперь 600\s?₽/);
+  const terms = button(returning, "Проверить новые условия");
+  await terms.press("Enter");
+  const cost = returning.getByRole("dialog").locator('dl[aria-label="Стоимость занятия"]');
+  await cost.waitFor();
+  assert.deepEqual(await numbers(cost), ["1400", "600", "2000"]);
+  await returning.keyboard.press("Escape");
+  await focused(terms);
+  step("player confirms the first stale dialog");
   await submit(0, "14:00", 120000, 200000, "stale");
   const split = status(player, "Изменились цена корта и доплата за тренера. Бронь не создана.");
   await focused(split);
@@ -110,6 +144,13 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
   await edit.locator("[name=coach]").fill("625");
   await press(edit, "Сохранить цену");
   await focused(status(rates, "Цена изменена · версия 9"));
+  step("the same draft still compares with the original choice after a second revision");
+  const secondReload = await reopen("Цена изменилась.");
+  assert.match(secondReload, /Корт · было 1\s?200\s?₽, теперь 1\s?575,5\s?₽/);
+  assert.match(secondReload, /Тренер · было 800\s?₽, теперь 625\s?₽/);
+  assert.match(secondReload, /Итого · было 2\s?000\s?₽, теперь 2\s?200,5\s?₽/);
+  assert.doesNotMatch(secondReload, /Бронь не создана/);
+  step("player confirms the second stale dialog");
   await submit(1, "14:00", 140000, 200000, "stale");
   const repriced = status(player, "Цена изменилась. Бронь не создана.");
   await focused(repriced);
@@ -186,6 +227,13 @@ await exercise(async ({ owner, admin, origin, step, signIn, signInOn, openPage, 
     assert.equal(await panel.getByRole("status").count(), 0);
     console.log("D2 original receipt browser: separate page, number and original court time, one card, no commands.");
   } finally { await separate.close(); }
+  step("repair supersedes comparison when reopening the player draft");
+  await reopen("Это время уже заняли.");
+  assert.equal(await returning.locator("input[name=slot]:checked").count(), 0);
+  assert.ok(await button(returning, check).isDisabled());
+  assert.equal(await button(returning, next).count() + await terms.count(), 0);
+  console.log("D2 calendar reload: original split, two tariff revisions, repair, reads only.");
+  step("player confirms the dialog after repair");
   await submit(2, "14:00", 157550, 220050, "busy");
   const conflict = status(player, "Это время уже заняли.");
   await focused(conflict);
