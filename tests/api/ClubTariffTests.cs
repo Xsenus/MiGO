@@ -53,7 +53,7 @@ public sealed class ClubTariffTests
     {
         var (prefix,hit) = Schedule.PreviewReplacement(Move,Sunday);
         Assert.Null(hit);
-        Assert.Equal(Work with { Through=Monday.AddDays(1) },prefix);
+        Assert.Equivalent(Work with { Through=Monday.AddDays(1) },prefix,strict:true);
         var before = ClubRules.SlotTime(Monday.AddDays(1),15);
         var after = before.AddDays(1);
         var cmd = Move with { Action="reprice",Key=Guid.NewGuid(),Band=Move.Band! with { Days=[3,4] } };
