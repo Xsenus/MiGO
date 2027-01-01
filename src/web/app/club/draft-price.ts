@@ -38,3 +38,14 @@ export function draftPrice(role: Actor, draft: Draft, run?: string, slot?: Slot)
     run, choice: choiceKey(role, draft), court: slot.price, total: draft.coach ? slot.coachedPrice : slot.price,
   }, role, draft);
 }
+
+// A live update compares the two visible editions. Reload and unchanged reads
+// keep the last comparison, including the first choice if no update was shown.
+export function comparisonPrice(role: Actor, draft: Draft, run?: string, slot?: Slot, previous?: Slot) {
+  const current = draftPrice(role, draft, run, slot);
+  if (!current) return;
+  const old = draftPrice(role, draft, run, previous);
+  if (old && (old.court !== current.court || old.total !== current.total)) return old;
+  const saved = readDraftPrice(draft.priceAtChoice, role, draft);
+  return saved?.run === run ? saved : undefined;
+}

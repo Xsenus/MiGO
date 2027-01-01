@@ -1,11 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { draftPrice, readDraftPrice } from "../app/club/draft-price.ts";
+import { comparisonPrice, draftPrice, readDraftPrice } from "../app/club/draft-price.ts";
 
 const run = "58b70e95-7c09-486e-b8bb-5f24bec78b2f";
 const time = { date: "2028-02-29", start: "14:00", court: 1 };
 const choice = { ...time, coach: true, coachId: 5, customer: "player", repair: false };
 const slot = { ...time, available: true, elapsed: false, price: 160000, coachedPrice: 210000 };
+
+test("live revisions compare consecutive prices, reload and unchanged reads keep the comparison", () => {
+  const second = { ...slot, price: 170000 };
+  const third = { ...slot, price: 187654, coachedPrice: 230864 };
+  const first = draftPrice("player", choice, run, slot);
+  const draft = { ...choice, priceAtChoice: first };
+  assert.deepEqual(comparisonPrice("player", draft, run, second, slot), first);
+  assert.deepEqual(comparisonPrice("player", draft, run, second, second), first);
+  assert.deepEqual(comparisonPrice("player", draft, run, third), first);
+  const previous = comparisonPrice("player", draft, run, third, second);
+  assert.deepEqual(previous, draftPrice("player", choice, run, second));
+  assert.deepEqual(comparisonPrice("player", { ...draft, priceAtChoice: previous }, run, third), previous);
+  assert.equal(comparisonPrice("player", draft, "d712def7-8fa4-49e3-880a-79d28cd3e562", third), undefined);
+  assert.equal(comparisonPrice("player", draft, run, { ...third, available: false }, second), undefined);
+});
 
 test("the tab remembers the quoted split even if the total remains the same", () => {
   const hint = draftPrice("player", choice, run, slot);

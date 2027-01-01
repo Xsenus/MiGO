@@ -3,7 +3,7 @@ import { useAccessChange } from "./access-change";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
 import { adminPending, type StorageProblem } from "./admin-pending";
-import { draftPrice, readDraftPrice, type Draft } from "./draft-price";
+import { comparisonPrice, draftPrice, readDraftPrice, type Draft } from "./draft-price";
 import type { Actor, Booking, Calendar, Command, Pending, ReceiptPrice, Slot } from "./contract";
 
 export type { Draft } from "./draft-price";
@@ -88,14 +88,12 @@ function matchesChoice(command: Command, draft: Draft) {
     (command.customer == null || command.customer === draft.customer);
 }
 
-function changedPrice(updated: Calendar, draft: Draft, previous?: Calendar, command?: Command) {
-  const slot = selected(updated, draft);
+function changedPrice(slot: Slot | undefined, draft: Draft, baseline?: Draft["priceAtChoice"], command?: Command) {
   if (!slot || draft.repair || (command && !matchesChoice(command, draft))) return;
-  const old = previous && selected(previous, draft);
-  const before = command ? command.price : draft.priceAtChoice?.total ?? (old && amount(old, draft));
+  const before = command ? command.price : baseline?.total;
   if (before == null || !Number.isSafeInteger(before) || before < 0) return;
   const sameTotal = before === amount(slot, draft);
-  const court = command ? command.expectedCourtPrice : draft.priceAtChoice?.court ?? old?.price;
+  const court = command ? command.expectedCourtPrice : baseline?.court;
   // An older command may have no split. Never infer it from the current tariff.
   const knownCourt = draft.coach && court != null && Number.isSafeInteger(court) && court > 0 && court <= before;
   if (sameTotal && (!knownCourt || court === slot.price)) return;
@@ -366,8 +364,10 @@ export function useCalendar(closeReview: () => void) {
           next = { ...next, date: updated.days[0] };
         }
         const { draft: checked, warning, slotConflict } = reconcile(updated, next);
-        const baseline = !command && !warning ? checked.priceAtChoice : undefined;
-        saveDraft(checked, role, baseline ?? draftPrice(role, checked, current, selected(updated, checked)));
+        const slot = selected(updated, checked);
+        const baseline = !command && !warning
+          ? comparisonPrice(role, checked, current, slot, previous && selected(previous, checked)) : undefined;
+        saveDraft(checked, role, baseline ?? draftPrice(role, checked, current, slot));
         // The server can reject a price before checking occupancy. If the refreshed
         // calendar also lost this exact slot, the next action is to choose a new one.
         const lostSlot = error === "stale" && slotConflict && command && matchesChoice(command, next);
@@ -377,8 +377,8 @@ export function useCalendar(closeReview: () => void) {
         } else if (shifted && !result && !error) {
           setNotice({ text: "Выбранный день больше не входит в расписание.", shifted: true });
         } else if (!warning && role !== "coach" &&
-            (error === "stale" || (!command && !error && (previous || baseline)))) {
-          const difference = changedPrice(updated, checked, previous, command);
+            (error === "stale" || (!command && !error && baseline))) {
+          const difference = changedPrice(slot, checked, baseline, command);
           if (difference) {
             const outcome = !command ? "" : command.action === "move" ? " Перенос не выполнен." : " Бронь не создана.";
             setNotice({ ...difference, error: true, text: difference.text + outcome });

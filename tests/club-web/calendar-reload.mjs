@@ -149,6 +149,15 @@ export async function inspectStates(page, capture) {
   assert.match(await changed.innerText(), /Итого · было 2\s?100\s?₽, теперь 2\s?308,64\s?₽/);
   assert.doesNotMatch(await changed.innerText(), /Бронь не создана|Перенос не выполнен/);
   await capture("new-price");
+  // Two explicit refreshes in an open calendar must compare consecutive editions.
+  for (const [prices, before, now] of [
+    [[190000, 240000], "1 876,54", "1 900"], [[187654, 230864], "1 900", "1 876,54"],
+  ]) {
+    state.prices = prices;
+    await button("Обновить").press("Enter");
+    await focused(changed);
+    assert.ok((await changed.innerText()).replace(/\s+/g, " ").includes("Корт · было " + before + " ₽, теперь " + now + " ₽"));
+  }
   await page.keyboard.press("Tab");
   await focused(price);
   await review(["1876,54", "432,1", "2308,64"]);
