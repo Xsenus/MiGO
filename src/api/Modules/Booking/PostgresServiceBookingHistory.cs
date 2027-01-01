@@ -27,6 +27,18 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
         return match?.Preview(pending, ct);
     }
 
+    internal async ValueTask<ServiceReceiptComparison?> CompareAsync(VerifiedVenueCalendarContext context,
+        ServiceHistoryQuery query, VenueTariffEditor editor, TariffOperator staff, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!query.Valid ||
+            ServiceTariffComparison.Inspection.Begin(context, query.Venue, editor, staff) is not { } inspection)
+            return null;
+        var match = await FindMatchAsync(context, query, ct);
+        ct.ThrowIfCancellationRequested();
+        return match?.Compare(inspection, ct);
+    }
+
     private async ValueTask<ServiceHistoryMatch?> FindMatchAsync(VerifiedVenueCalendarContext context,
         ServiceHistoryQuery query, CancellationToken cancellation)
     {

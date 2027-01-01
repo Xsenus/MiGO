@@ -107,7 +107,25 @@ internal sealed class VenueTariffEditor(TariffScope scope, TariffSource source, 
             return sessions.TryUseCurrent(staff.Session, now =>
                 ReferenceEquals(current, policy) && (firstStart is null || now < firstStart) &&
                 draft.PendingAt(policy, now) &&
-                (history = source.TryReadDraftHistory(draft.Before)) is not null) ? history : null;
+                (history = source.TryReadLocalHistory(scope, draft.Before)) is not null) ? history : null;
+        }
+    }
+
+    // Reading a confirmed price does not require an editable future window. A paused
+    // plan is still part of the journal. Never return the roster or a mutable draft.
+    internal sealed record PublishedRates(TariffScope Scope, long PolicyRevision, string ZoneId,
+        IReadOnlyList<TariffPublication> Entries);
+
+    internal PublishedRates? InspectPublished(TariffOperator staff)
+    {
+        lock (gate)
+        {
+            if (current is not { } policy || !Allows(policy, staff)) return null;
+            IReadOnlyList<TariffPublication>? history = null;
+            return sessions.TryUseCurrent(staff.Session, _ =>
+                ReferenceEquals(current, policy) &&
+                (history = source.TryReadLocalHistory(scope)) is not null)
+                ? new(scope, policy.Revision, policy.Zone.Id, history!) : null;
         }
     }
 

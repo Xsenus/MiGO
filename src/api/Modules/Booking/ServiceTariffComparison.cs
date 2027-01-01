@@ -26,9 +26,49 @@ internal sealed record ServiceTariffComparison(long BookedRevision, string Curre
             TariffArchive.Restore(expected.Scope, expected, contents.Span) is not { } history)
             return null;
 
-        if (FindBooked(expected.Scope, price, history.Publications, ct) is not { } booked) return null;
+        return Compare(expected.Scope, price, history.Publications, ct);
+    }
+
+    // Capture the immutable publication list and policy before the receipt read.
+    // Do not hold an editor lock over I/O or give the ordinary history route tariff access.
+    internal sealed class Inspection
+    {
+        private readonly VerifiedVenueCalendarContext actor;
+        private readonly VenueTariffEditor editor;
+        private readonly TariffOperator staff;
+        private readonly VenueTariffEditor.PublishedRates rates;
+
+        private Inspection(VerifiedVenueCalendarContext actor, VenueTariffEditor editor,
+            TariffOperator staff, VenueTariffEditor.PublishedRates rates) =>
+            (this.actor, this.editor, this.staff, this.rates) = (actor, editor, staff, rates);
+
+        internal static Inspection? Begin(VerifiedVenueCalendarContext context, Guid venue,
+            VenueTariffEditor editor, TariffOperator staff) =>
+            staff.Session == context.Session && editor.InspectPublished(staff) is { } view &&
+            view.Scope.TenantId == context.Session.Scope.TenantId && view.Scope.VenueId == venue
+                ? new(context, editor, staff, view) : null;
+
+        internal ServiceTariffComparison? Finish(VerifiedVenueCalendarContext context, Guid venue,
+            HistoricalServicePrice price, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (context != actor || venue != rates.Scope.VenueId || price.Zone != rates.ZoneId)
+                return null;
+            var comparison = Compare(rates.Scope, price, rates.Entries, ct);
+            // Policy revisions increase even for a revoke followed by a re-grant.
+            // The local source replaces the immutable list on every publication.
+            if (comparison is null || editor.InspectPublished(staff) != rates) return null;
+            ct.ThrowIfCancellationRequested();
+            return comparison;
+        }
+    }
+
+    private static ServiceTariffComparison? Compare(TariffScope scope, HistoricalServicePrice price,
+        IReadOnlyList<TariffPublication> publications, CancellationToken ct)
+    {
+        if (FindBooked(scope, price, publications, ct) is not { } booked) return null;
         var later = new List<LaterRate>();
-        foreach (var publication in history.Publications)
+        foreach (var publication in publications)
         {
             ct.ThrowIfCancellationRequested();
             if (publication.Revision <= booked) continue;
@@ -38,7 +78,7 @@ internal sealed record ServiceTariffComparison(long BookedRevision, string Curre
                 later.Add(new(publication.Revision, LaterRateState.Paused, null, null));
                 continue;
             }
-            var value = TariffCalculator.Calculate(expected.Scope, active, new(price.Start, price.End));
+            var value = TariffCalculator.Calculate(scope, active, new(price.Start, price.End));
             LaterRateState? state = value.Status switch
             {
                 TariffStatus.Priced => LaterRateState.Priced,

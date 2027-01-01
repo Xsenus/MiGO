@@ -23,6 +23,7 @@ internal sealed record ServiceHistoryEntry(Guid Venue, Guid Booking, Guid Court,
     DateTimeOffset Start, DateTimeOffset End, string Zone, string Currency, long MinorUnits);
 
 internal sealed record ServiceReceiptPreview(ServiceHistoryEntry Receipt, ServiceTariffPreview Rates);
+internal sealed record ServiceReceiptComparison(ServiceHistoryEntry Receipt, ServiceTariffComparison Rates);
 
 internal interface IServiceBookingHistory
 {
@@ -59,6 +60,14 @@ internal sealed class ServiceHistoryMatch(VerifiedVenueCalendarContext context, 
     }
 
     internal ServiceHistoryEntry? Result => incomplete ? null : found?.Entry;
+
+    internal ServiceReceiptComparison? Compare(ServiceTariffComparison.Inspection inspection, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return !incomplete && found is { } match &&
+            inspection.Finish(context, match.Entry.Venue, match.Price, ct) is { } rates
+            ? new(match.Entry, rates) : null;
+    }
 
     internal ServiceReceiptPreview? Preview(ServiceTariffPreview.Pending pending, CancellationToken ct)
     {

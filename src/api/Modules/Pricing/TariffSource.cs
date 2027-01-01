@@ -134,13 +134,13 @@ internal sealed partial class TariffSource
     }
 
     // Called under a staff session check. Never wait here or encode an archive.
-    internal IReadOnlyList<TariffPublication>? TryReadDraftHistory(TariffPublication expected)
+    internal IReadOnlyList<TariffPublication>? TryReadLocalHistory(TariffScope scope, TariffPublication? expected = null)
     {
         if (mode != Mode.Local || !gate.TryEnter()) return null;
         try
         {
-            var view = DescribeLocked(expected.Scope);
-            return ReferenceEquals(view?.Head, expected) ? view?.Entries : null;
+            var view = DescribeLocked(scope);
+            return expected is null || ReferenceEquals(view?.Head, expected) ? view?.Entries : null;
         }
         finally { gate.Exit(); }
     }
