@@ -96,6 +96,19 @@ public sealed class LocalClubTests
     }
 
     [Fact]
+    public void ClientCalendarCanRequireSignInButCannotSelectAnAccountOrStoragePartition()
+    {
+        var options = JsonSerializerOptions.Web;
+        var demo = JsonSerializer.Deserialize<ClubRequest>("""{"actor":"player"}""", options);
+        var signed = JsonSerializer.Deserialize<ClubRequest>("""{"actor":"guest","requireClient":true}""", options);
+        Assert.False(demo!.RequireClient);
+        Assert.True(signed!.RequireClient);
+        foreach (var field in new[] { "accountId", "clientPartition", "calendarPartition" })
+            Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ClubRequest>(
+                $$"""{"actor":"player","requireClient":true,"{{field}}":"{{Guid.NewGuid()}}"}""", options));
+    }
+
+    [Fact]
     public void CannotSupplyScopeOrGrantInRequest()
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);

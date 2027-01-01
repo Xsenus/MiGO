@@ -33,6 +33,10 @@ def check_options(port, secret):
 
     state = send(action="read", actor="owner")
     initial = state["choices"]
+    require(not api.read("player").get("clientPartition"), "Unsigned calendar received a personal slot")
+    send("", actor="admin", requireClient=True, expected=400)
+    send("", actor="player", clientPartition=str(uuid4()), expected=400)
+    send("", actor="player", requireClient=True, expected=403)
     routes = dict(initial, email=False, sms=True, requireCode=True, localPay=False, yooKassa=True, tBank=True)
 
     def save(choices):
@@ -71,6 +75,9 @@ def check_options(port, secret):
         send(path, actor="guest", expected=403)
         send(path, actor="player")
     calendar = api.read("player")
+    partition = calendar["clientPartition"]
+    require(partition and send("", actor="player", requireClient=True)["calendar"]["clientPartition"] == partition,
+            "Missing personal client calendar")
     require(calendar["providers"] == ["yookassa", "tbank"], "Route set lost")
     day = calendar["days"][-1]
     free = [s for s in calendar["slots"] if s["date"] == day and s["available"] and s["withCoach"]]
@@ -78,7 +85,9 @@ def check_options(port, secret):
     target = next((s for s in free[3:] if s["coachedPrice"] == free[0]["coachedPrice"]), None)
     require(target is not None, "Need two equal-priced slots besides the two games")
     book = command("book", **choice(calendar, day, free[1]["start"], free[1]["court"]))
-    booked = api.post("player", book)["result"]
+    booked = send("", actor="player", command=book, requireClient=True)["result"]
+    require(send("", actor="player", lookup=book, requireClient=True)["result"] == booked,
+            "Personal client lookup did not recover the booking")
     before = command("move", booked, expectedCourtPrice=target["price"],
                      **choice(calendar, day, target["start"], target["court"], True))
     moved = api.post("player", before)["result"]
@@ -142,5 +151,10 @@ def check_options(port, secret):
     api.headers["X-Club-Session"] = last
     send("", actor="player", expected=403)
     save(initial)
+    # Optional code mode is public again. An in-flight signed command still requires the original login.
+    send("", actor="player", requireClient=True, lookup=book, expected=403)
+    send("", actor="player", requireClient=True, command=book, expected=403)
+    send("", actor="player", requireClient=True, lookup=book, run=str(uuid4()), expected=403)
+    require(not api.read("player").get("clientPartition"), "Public calendar inherited a signed client slot")
     print("Payment origin: book, move, pay, move, disabled provider, replay, finance and refund OK.")
     print("LocalClub options: roles, revision conflicts, codes, sessions, provider choice, replay and refunds OK.")

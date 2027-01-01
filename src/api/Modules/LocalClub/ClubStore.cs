@@ -1,6 +1,7 @@
 using System.Data;
 using System.Security.Cryptography;
 using System.Text.Json;
+using MiGO.Api.Modules.Access;
 using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
@@ -46,11 +47,12 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         new DateTimeOffset(r.GetDateTime(3)), r.GetInt32(4), r.GetBoolean(5), r.GetInt64(6),
         r.GetString(7), r.GetString(8), r.GetInt32(9), r.IsDBNull(10) ? null : r.GetInt32(10));
 
-    internal async Task<object> Calendar(HttpContext http, string actor, CancellationToken ct)
+    internal async Task<object> Calendar(HttpContext http, string actor, CancellationToken ct, bool requireClient = false)
     {
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var (options,admission) = await BindProfile(tx, actor, http, ct);
+        if (requireClient && admission is not { Staff: false }) throw new ClubFailure("denied");
         var now = await Now(c, ct);
         var first = ClubRules.Midnight(now);
         var last = first.AddDays(7);
@@ -161,7 +163,10 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                 }
             }
         }
-        return new { providers = options.Providers, players, coachAvailable, coaches, days, slots, bookings = entries, notices, coachName = personal ? "Тренер клуба" : "Алексей", zone = ClubRules.Zone };
+        // A public tab namespace, derived only from the verified D2 binding. Demo profiles have none.
+        Guid? clientPartition = admission is { Staff: false } ? CalendarPartition.For(admission.Scope) : null;
+        return new { providers = options.Providers, players, coachAvailable, coaches, days, slots, bookings = entries,
+            notices, coachName = personal ? "Тренер клуба" : "Алексей", zone = ClubRules.Zone, clientPartition };
     }
 
     // Queue and game locks share one hour gate for all trainers (0) and separate courts 1..3.
@@ -207,7 +212,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             throw new ClubFailure(invitation is null ? "busy" : "stale");
     }
 
-    internal async Task<ClubResult?> Execute(HttpContext http, string actor, ClubCommand cmd, bool lookupOnly, CancellationToken ct)
+    internal async Task<ClubResult?> Execute(HttpContext http, string actor, ClubCommand cmd, bool lookupOnly,
+        CancellationToken ct, bool requireClient = false)
     {
         if (actor == "coach" || actor != "admin" && (cmd.Action is "repair" or "attend" || cmd.Customer != null)
             || actor == "admin" && cmd.Action == "pay") throw new ClubFailure("denied");
@@ -215,6 +221,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
         var (options,admission) = await BindProfile(tx, actor, http, ct);
+        // A signed calendar operation must not fall back to a public demo after logout or expiry.
+        if (requireClient && admission is not { Staff: false }) throw new ClubFailure("denied");
         // Same intent cannot run concurrently. A lock hash collision only serializes unrelated requests.
         await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", c))
         {
