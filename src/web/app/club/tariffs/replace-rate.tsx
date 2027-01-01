@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Amounts, RateSummary } from "./rate-fields";
 import { amount, courtName, earliest, hour, weekdays, when,
   type Band, type Plan, type PreviewResult, type Replacement } from "./rate-model";
@@ -75,20 +75,25 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
 }) {
   const form=useRef<HTMLFormElement>(null);
   const [review,setReview]=useState<Review>();
-  const [error,setError]=useState<string>();
+  const [error,setError]=useState<{text:string}>();
   const ready=!draft.review && review?.revision===plan.revision && review.today===plan.today;
-  function focus(selector:string) {
-    requestAnimationFrame(()=>form.current?.querySelector<HTMLElement>(selector)?.focus());
-  }
+  const pendingFocus=useRef<string|null>(null);
+  useLayoutEffect(()=>{
+    if (busy || draft.review || !pendingFocus.current) return;
+    const target=form.current?.querySelector<HTMLElement>(pendingFocus.current);
+    if (!target) return;
+    pendingFocus.current=null;
+    target.focus();
+  },[error,review,busy,draft.review]);
   function back() {
+    pendingFocus.current="[name=from]";
     setReview(undefined);
     setError(undefined);
     if (draft.review) resume();
-    focus("[name=from]");
   }
   function warn(text:string) {
-    setError(text);
-    focus("[role=alert]");
+    pendingFocus.current="[role=alert]";
+    setError({text});
   }
   async function preview(values:FormData) {
     const band=readTerms(values);
@@ -101,8 +106,8 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
     if (!result || result==="stale") return;
     if ("text" in result) return warn(result.text);
     if (!("retained" in result)) return;
+    pendingFocus.current="h3";
     setReview({terms,retained:result.retained,revision:plan.revision,today:plan.today});
-    focus("h3");
   }
   return <form ref={form} className={s.edit} aria-label="Изменить условия"
     onKeyDown={event=>{ if (!busy && event.key==="Escape") { if (ready) back(); else cancel(); } }}
@@ -117,7 +122,7 @@ export function ReplaceRate({draft,plan,current,busy,check,save,resume,cancel}:{
         <button id="review-rate" type="button" onClick={back} disabled={busy}>Продолжить правку</button>
       </div>}
       <TermsFields draft={draft} plan={plan} current={current} disabled={busy || ready || draft.review}/>
-      {error && !draft.review && <div className={c.warning} role="alert" tabIndex={-1}>{error}</div>}
+      {error && !draft.review && <div className={c.warning} role="alert" tabIndex={-1}>{error.text}</div>}
       <p>До даты перехода сохранятся прежние условия. Проверка не изменит тариф.</p>
       <button type="submit" className={c.primary} disabled={busy || ready || draft.review}>Проверить условия</button>
     </div>
