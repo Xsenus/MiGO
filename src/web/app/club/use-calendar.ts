@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
@@ -215,6 +215,11 @@ export function useCalendar(closeReview: () => void) {
   const feedback = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
 
+  // An existing warning or pending request already offers its own recovery action.
+  useEffect(() => {
+    if (connection === "reconnected" && document.activeElement === document.body) feedback.current?.focus();
+  }, [connection]);
+
   // React may commit the response after the next animation frame. Wait for the actual status node.
   useEffect(() => {
     if (busy) return;
@@ -415,18 +420,23 @@ export function useCalendar(closeReview: () => void) {
     void run(role, choice, saved, !!saved);
   }
 
-  useEffect(() => {
+  const restoreRole = useEffectEvent(() => {
     const saved = staff === null ? publicCalendarRole() : staff?.actor ?? read("role");
     switchRole(typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
-    const network = () => {
-      if (navigator.onLine) {
-        setConnection(current => current === "offline" ? "reconnected" : current);
-      } else {
-        disconnects.current++;
-        closeReview();
-        setConnection("offline");
-      }
-    };
+  });
+  const updateConnection = useEffectEvent(() => {
+    if (navigator.onLine) {
+      setConnection(current => current === "offline" ? "reconnected" : current);
+    } else {
+      disconnects.current++;
+      closeReview();
+      setConnection("offline");
+    }
+  });
+
+  useEffect(() => {
+    restoreRole();
+    const network = () => updateConnection();
     network();
     window.addEventListener("offline", network);
     window.addEventListener("online", network);

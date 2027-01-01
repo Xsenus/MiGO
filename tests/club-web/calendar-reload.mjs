@@ -120,6 +120,22 @@ export async function inspectStates(page, capture) {
   await page.keyboard.press("Escape");
   await focused(terms);
 
+  // After a price alert the existing refresh action must remain reachable by keyboard.
+  await terms.press("Enter");
+  await dialog.waitFor();
+  try {
+    await page.context().setOffline(true);
+    await focused(status("Нет сети."));
+  } finally { await page.context().setOffline(false); }
+  await focused(split);
+  assert.ok(await terms.isDisabled() && await check.isDisabled());
+  await page.keyboard.press("Tab");
+  await focused(button("Обновить расписание"));
+  await page.keyboard.press("Enter");
+  await focused(split);
+  assert.ok(await terms.isEnabled());
+  assert.deepEqual(state.operations, []);
+
   state.prices = [187654, 230864];
   state.failRead = true;
   await page.reload();
