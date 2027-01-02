@@ -95,4 +95,34 @@ public sealed class QueueLookupTests
         var forged = play with { Lookup = play.Lookup! with { Action = "hold", Fee = null, Offer = null, Provider = null } };
         Assert.Equal("denied", Assert.Throws<ClubFailure>(() => forged.ValidateLookup(run)).Code);
     }
+
+    [Theory]
+    [InlineData("hold")]
+    [InlineData("cancel")]
+    public void OnlyTheTwoUnderfillDecisionsCanUseAnAdministratorLookup(string action)
+    {
+        var run = Guid.NewGuid();
+        var body = JsonSerializer.SerializeToElement(new { actor = "admin", run,
+            lookup = new { key = Guid.NewGuid(), id = Guid.NewGuid(), action, revision = 3 } });
+        var read = body.Deserialize<PlayRequest>(JsonSerializerOptions.Web)!;
+        var decision = read.Lookup!;
+        read.ValidateLookup(run);
+        Assert.Null(read.Command);
+        Assert.Null(SeatCharge.Read(decision, action, 4, null, null, null));
+        Assert.Equal("reset", Assert.Throws<ClubFailure>(() => read.ValidateLookup(Guid.NewGuid())).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() =>
+            (read with { Actor = "player", RequireClient = true }).ValidateLookup(run)).Code);
+        foreach (var invalid in new[] {
+            read with { Command = decision }, read with { From = decision.Id },
+            read with { RequireClient = true }, read with { RequirePublic = true },
+            read with { Actor = "guest" }, read with { Actor = "coach" },
+            read with { Lookup = decision with { Action = "create" } },
+            read with { Lookup = decision with { Action = "invite", Nominee = "guest" } },
+            read with { Lookup = decision with { Action = "wait" } },
+            read with { Lookup = decision with { Key = Guid.Empty } },
+            read with { Lookup = decision with { Id = null } },
+            read with { Lookup = decision with { Revision = 0 } },
+            read with { Lookup = decision with { Fee = 1 } } })
+            Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => invalid.ValidateLookup(run)).Code);
+    }
 }

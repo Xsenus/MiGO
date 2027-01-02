@@ -1,3 +1,4 @@
+using MiGO.Api.Modules.Access;
 using Npgsql;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -13,7 +14,9 @@ internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command
 
     internal void ValidateLookup(Guid current)
     {
-        if (Lookup is null || Command is not null || From is not null || !RequireClient || !Mode.ValidFor(Actor))
+        if (Lookup is null || Command is not null || From is not null || !Mode.ValidFor(Actor))
+            throw new ClubFailure("invalid");
+        if (Actor == "admin" ? Lookup.Action is not ("hold" or "cancel") : !RequireClient)
             throw new ClubFailure("invalid");
         if (Run != current) throw new ClubFailure("reset");
         Lookup.Validate(Actor);
@@ -127,9 +130,18 @@ internal sealed partial class ClubStore
                 input.ValidateLookup(run);
                 await using var tx = await c.BeginTransactionAsync(ct);
                 var (_, admission) = await BindCalendar(tx, actor, mode, http, ct);
+                // The demo role has no D2 assignment. Never consult a shared administrator journal.
+                Guid? calendarPartition = null;
+                if (actor == "admin")
+                {
+                    if (admission is not { Staff: true }) throw new ClubFailure("denied");
+                    calendarPartition = CalendarPartition.For(admission.Scope);
+                }
                 // Reading the board can advance deadlines. A lookup can only consult the command journal.
                 var (confirmed, _, seatCharge) = await PlayReceipt(c, actor, check, ct);
                 await CommitWeb(tx, admission, ct);
+                if (calendarPartition is not null)
+                    return Results.Json(new { run, key = check.Key, lookup = true, confirmed, calendarPartition });
                 if (seatCharge is not null)
                     return Results.Json(new { run, key = check.Key, lookup = true, confirmed, seatCharge,
                         clientPartition = ClientPartition(admission) });
