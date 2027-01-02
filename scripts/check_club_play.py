@@ -50,6 +50,8 @@ def check_play(api):
     send("admin", create, run=str(uuid4()), status=(409,))
     first = send("admin", create)
     game = first["board"][0]
+    require(send("admin", lookup=create, status=(403,)) == {"error": "denied"},
+            "The shared demo role gained access to game creation receipts")
     for decision in ("cancel", "hold"):
         require(send("admin", lookup=action(decision, game), status=(403,)) == {"error": "denied"},
                 "The shared demo role gained access to an administrator journal")

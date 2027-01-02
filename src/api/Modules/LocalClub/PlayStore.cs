@@ -16,7 +16,7 @@ internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command
     {
         if (Lookup is null || Command is not null || From is not null || !Mode.ValidFor(Actor))
             throw new ClubFailure("invalid");
-        if (Actor == "admin" ? Lookup.Action is not ("hold" or "cancel") : !RequireClient)
+        if (Actor == "admin" ? Lookup.Action is not ("create" or "hold" or "cancel") : !RequireClient)
             throw new ClubFailure("invalid");
         if (Run != current) throw new ClubFailure("reset");
         Lookup.Validate(Actor);

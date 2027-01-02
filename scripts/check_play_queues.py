@@ -43,6 +43,25 @@ def check_decision_journal(post, run, who, saved, *, author):
     partition = profile["calendarPartition"]
     require(profile["actor"] == "admin" and partition and (partition == saved["partition"]) == author,
             "Decision namespace must follow its author only")
+    # The original game is already cancelled. The staff journal still identifies its creation exactly.
+    create = saved["create"]
+    query = dict(actor="admin", run=run, lookup=create)
+    expected = dict(key=create["key"], lookup=True, run=run, calendarPartition=partition,
+                    confirmed=saved["cancel"]["id"] if author else None)
+    require(post("/play", query, who) == expected, "Wrong game creation receipt")
+    for changed in (dict(create, coachId=5), dict(create, court=1), dict(create, shortWindow=False),
+                    dict(create, terms=dict(create["terms"], fee=46000)),
+                    dict(create, terms=dict(create["terms"], seats=dict(create["terms"]["seats"], order="manual")))):
+        altered = dict(query, lookup=changed)
+        if author:
+            post("/play", altered, who, 400)
+        else:
+            require(post("/play", altered, who) == expected, "Another administrator could identify a creation")
+    if author:
+        post("/play", query, expected=403)
+        post("/play", query, saved["admin"], 403)
+        post("/play", dict(query, command=create), who, 400)
+        post("/play", dict(query, run=str(uuid4())), who, 409)
     for action, alternative in (("hold", "cancel"), ("cancel", "hold")):
         cmd = saved[action]
         read = dict(actor="admin", run=run, lookup=cmd)
@@ -421,6 +440,8 @@ def check():
                 check_decision_journal(post, api.run, peer, saved, author=False)
                 check_decision_journal(post, api.run, admin, saved, author=True)
                 post("/play", dict(actor="admin", run=api.run, lookup=saved["hold"]), coach, 403)
+                post("/play", dict(actor="admin", run=api.run, lookup=saved["create"]), coach, 403)
+                print("D2 creation after restart: author only, cancelled game, changed court, trainer, deadline, fee and queue denied.")
                 require(play()["board"] == saved["board"], "Game changed on restart")
                 before = play("guest")["board"]
                 require(play("guest", saved["decline"])["board"] == before,
@@ -453,6 +474,8 @@ def check():
                 terms = dict(minimum=minimum, capacity=capacity, cutoffMinutes=60, fee=fee, seats=fifo)
                 cmd = command("create", **moment, coach=True, coachId=6, shortWindow=True, terms=terms)
                 game = at(play("admin", cmd)["board"], hour)
+                if hour == 11:
+                    saved["create"] = cmd
                 require(game["coachId"] == 6 and game["phase"] == "open", "Wrong coach or game phase")
                 registration = action("join", game, fee=fee)
                 if fee:
