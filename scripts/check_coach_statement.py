@@ -45,7 +45,7 @@ def ledger(folder, clean, count=2, *, policies=1):
     return dict(rows)
 
 
-def check_original(folder, clean, codes, first, *, browser):
+def check_original(folder, clean, codes, first, rule_key, *, browser):
     # Only the 500-lesson fixture created below. Change one original on the
     # first day by one kopeck without touching its later, valid correction.
     before = ledger(folder, clean, 1000)
@@ -86,9 +86,9 @@ def check_original(folder, clean, codes, first, *, browser):
             web = launcher.port()
             url = f"http://{launcher.HOST}:{web}/club/staff"
             with launcher.web_server(clean, "staff", False, key, port, web, url):
-                # Only one disposable owner's code via stdin, no API or database credentials.
+                # The synthetic rule key and owner login stay on stdin. No API or database credentials.
                 subprocess.run(["node", "tests/club-web/stand/coach-day.mjs"], cwd=launcher.ROOT, env=clean,
-                               input=json.dumps(dict(web=web, owner=codes[0], bad=day, good=other)),
+                               input=json.dumps(dict(web=web, owner=codes[0], bad=day, good=other, ruleKey=rule_key)),
                                text=True, encoding="utf-8", check=True)
 
     run(folder, clean, reject)
@@ -135,7 +135,8 @@ def check(old_root=None, *, browser=False):
         SELECT 1,1,1,'owner',1,'Test',gen_random_uuid(),decode(repeat('00',32),'hex'),
             min(starts AT TIME ZONE 'Asia/Novosibirsk')::date,
             '{"Lesson":{"Kind":"fixed","Value":30000},"Cancellation":{"Kind":"fixed","Value":15300}}'::jsonb
-        FROM club.entry WHERE tenant=1 AND venue=1 AND status='cancelled' AND coach;
+        FROM club.entry WHERE tenant=1 AND venue=1 AND status='cancelled' AND coach
+        RETURNING request_id::text AS coach_rule_key;
         WITH seeded AS (
             INSERT INTO club.coach_accrual(tenant,venue,entry_id,sequence,actor,staff_id,author,request_id,fingerprint,
                                             entry_version,quote_version,rule_revision,fee,amount,reason)
@@ -153,6 +154,7 @@ def check(old_root=None, *, browser=False):
                 and b"ERROR:" not in result.stderr, "Incomplete temporary fixture")
 
         day, = re.findall(rb'fixture_day = "([0-9-]+)"', result.stdout)
+        rule_key, = re.findall(rb'coach_rule_key = "([0-9a-f-]{36})"', result.stdout)
         first = date.fromisoformat(day.decode("ascii"))
 
         if old_root:
@@ -189,7 +191,7 @@ def check(old_root=None, *, browser=False):
             print(f"Coach statement: 500 in {elapsed:.3f}s locally, 501 refused before filtering, single day OK.")
 
         run(folder, clean, verify)
-        check_original(folder, clean, codes, first, browser=browser)
+        check_original(folder, clean, codes, first, rule_key.decode("ascii"), browser=browser)
 
         # A broken original quote on an excluded coach must not disappear behind
         # the filter. Corrupt only the stopped throwaway fixture, never a saved club.
