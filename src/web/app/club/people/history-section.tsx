@@ -1,0 +1,101 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { clubFetch, staffView } from "../contract";
+import { checkedPage, type Part, type HistoryPage, type Visit, type AccessEvent } from "./history";
+import c from "../club.module.css";
+import s from "./people.module.css";
+
+export type DirectoryScope = {
+  run: string; actor: "admin" | "owner"; locked: boolean; onLost: (text: string) => void;
+};
+type Inputs = DirectoryScope & {
+  card: { subject: string; revision: number; earlier?: Record<Part,string|null>; visits: Visit[]; events: AccessEvent[] };
+  part: Part;
+  render: (row: Visit | AccessEvent) => ReactNode;
+};
+
+export function HistorySection({ run, actor, card, part, locked, onLost, render }: Inputs) {
+  const first = { entries: card[part], earlier: card.earlier?.[part] ?? null };
+  const [page, setPage] = useState<HistoryPage>(first);
+  const [path, setPath] = useState<string[]>([]);
+  const [retry, setRetry] = useState<string[]>();
+  const [busy, setBusy] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const warning = useRef<HTMLParagraphElement>(null);
+  const focus = useRef(false);
+  const visits = part === "visits";
+  const title = visits ? "Записи на корт" : "История доступа";
+
+  useLayoutEffect(() => () => controller.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (busy || !focus.current) return;
+    focus.current = false;
+    const target = retry ? warning.current : heading.current;
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block: "start", behavior: "instant"});
+  }, [busy, path, retry]);
+
+  async function load(next: string[]) {
+    if (locked || controller.current) return;
+    focus.current = true;
+    setRetry(undefined);
+    const before = next.at(-1);
+    if (!before) {
+      setPage(first);
+      setPath([]);
+      return;
+    }
+    const task = new AbortController();
+    controller.current = task;
+    const view = staffView();
+    const request = {run, actor, subject:card.subject, revision:card.revision, action:part, before};
+    setBusy(true);
+    try {
+      const response = await clubFetch("/club/people/data", {
+        method:"POST", cache:"no-store", redirect:"error", headers:{"Content-Type":"application/json"},
+        signal: AbortSignal.any([task.signal, AbortSignal.timeout(10000)]), body: JSON.stringify(request),
+      });
+      if (task.signal.aborted) return;
+      if (response.status === 403 || view !== staffView()) {
+        onLost("Доступ изменился. Проверьте вход и загрузите список заново.");
+        return;
+      }
+      if (response.status === 409) {
+        onLost("Карточка изменилась или стенд перезапущен. Обновите список.");
+        return;
+      }
+      if (!response.ok) throw new Error("unavailable");
+      const data = await response.json();
+      if (task.signal.aborted) return;
+      if (staffView() !== view) {
+        onLost("Вход изменился. Загрузите список заново.");
+        return;
+      }
+      setPage(checkedPage(request, data));
+      setPath(next);
+    } catch {
+      if (!task.signal.aborted) setRetry(next);
+    } finally {
+      controller.current = null;
+      if (!task.signal.aborted) setBusy(false);
+    }
+  }
+
+  return <section className={s.section} aria-labelledby={part+"-title"} aria-busy={busy}>
+    <h3 id={part+"-title"} ref={heading} tabIndex={-1}>{title}
+      {(page.earlier || path.length > 0) && <span> · Страница {path.length+1}</span>}
+    </h3>
+    {page.entries.length ? <ol>{page.entries.map(render)}</ol> :
+      <p>{visits ? "Пока нет записей на корт." : "Доступ ещё не меняли."}</p>}
+    {busy && <p role="status">Загружаем историю…</p>}
+    {retry && <p ref={warning} className={c.warning} role="alert" tabIndex={-1}>
+      Не удалось проверить историю. На экране осталась прежняя страница.</p>}
+    {(page.earlier || path.length > 0) && <div className={s.pages}>
+      {retry && <button type="button" disabled={locked || busy} onClick={() => void load(retry)}>Повторить загрузку</button>}
+      {path.length > 0 && <button type="button" disabled={locked || busy} onClick={() => void load(path.slice(0,-1))}>
+        {visits ? "Более новые записи" : "Более новые изменения"}</button>}
+      {page.earlier && <button type="button" disabled={locked || busy} onClick={() => void load([...path,page.earlier!])}>
+        {visits ? "Более ранние записи" : "Более ранние изменения"}</button>}
+    </div>}
+  </section>;
+}

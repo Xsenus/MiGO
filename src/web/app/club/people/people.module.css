@@ -90,7 +90,11 @@
 .section ol { list-style: none; padding: 0; margin: 0; }
 .section li { padding: 12px 0; border-top: 1px solid var(--line); gap: 4px 12px; }
 .section li:first-child { border-top: none; }
-.section li > div { display: grid; gap: 4px; }
+.section li > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.section h3 { overflow-wrap: anywhere; }
+.section h3 span { font-weight: 500; white-space: nowrap; }
+.pages { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+.pages button { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .section p, .section time, .section span, .person p, .none p { color: var(--muted); font-size: .9375rem; }
 .main .note { margin-top: 24px; }
 .detail .note { padding-top: 16px; border-top: 1px solid var(--line); }

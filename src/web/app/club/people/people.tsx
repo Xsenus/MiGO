@@ -2,6 +2,8 @@
 
 import { StaffHeader, useStaff } from "../staff/access";
 import { clubFetch } from "../contract";
+import { HistorySection, type DirectoryScope } from "./history-section";
+import type { Visit, AccessEvent, Part } from "./history";
 
 import { useEffect, useRef, useState } from "react";
 import { Wordmark } from "../club-art";
@@ -28,8 +30,7 @@ type Role = "admin" | "owner";
 type Reason = keyof typeof reasons;
 type Card = {
   subject: Subject; archived: boolean; revision: number; canManage: boolean; blocker: keyof typeof conflicts | null;
-  visits: { number: number; starts: string; court: number; status: keyof typeof statuses; game: boolean }[];
-  events: { actor: Role; reason: Reason; revision: number; at: string }[];
+  visits: Visit[]; events: AccessEvent[]; earlier?: Record<Part,string|null>;
 };
 type ResponseData = { run: string; cards: Card[]; result: "read" | "applied" | "duplicate" };
 type Mutation = { actor: Role; action: "archive" | "restore"; key: string; revision: number;
@@ -67,7 +68,7 @@ function Confirm({ card, cancel, submit }: { card: Card; cancel: () => void; sub
   </dialog>;
 }
 
-function Details({ card, locked, edit }: { card: Card; locked: boolean; edit: () => void }) {
+function Details({ card, locked, edit, ...scope }: DirectoryScope & { card: Card; edit: () => void }) {
   const [name, role] = people[card.subject];
   const conflict = card.blocker && conflicts[card.blocker];
   const books = ["player", "guest", "coach"].includes(card.subject);
@@ -88,23 +89,19 @@ function Details({ card, locked, edit }: { card: Card; locked: boolean; edit: ()
             {card.archived ? "Восстановить профиль" : "В архив"}</button>
         </>}
     </div>
-    {books && <section className={s.section}>
-      <h3>Записи на корт</h3>
-      {card.visits.length ? <ol>{card.visits.map(v => <li key={v.number}>
+    {books && <HistorySection {...scope} locked={locked} card={card} part="visits"
+      render={v => "number" in v && <li key={v.number}>
         <div><strong>{v.game ? "Открытая игра" : "Бронь"} · Корт {v.court}</strong>
           <time dateTime={v.starts}>{stamp.format(new Date(v.starts))} · MG-{String(v.number).padStart(4, "0")}</time></div>
         <span>{statuses[v.status]}</span>
-      </li>)}</ol> : <p>Пока нет записей на корт.</p>}
-    </section>}
-    <section className={s.section}>
-      <h3>История доступа</h3>
-      {card.events.length ? <ol>{card.events.map(e => <li key={e.revision}>
+      </li>}/>}
+    <HistorySection {...scope} locked={locked} card={card} part="events"
+      render={e => "revision" in e && <li key={e.revision}>
         <div><strong>{e.reason !== "restore" && "В архиве · "}{reasons[e.reason]}</strong>
           <time dateTime={e.at}>{stamp.format(new Date(e.at))} · {people[e.actor][1]}</time></div>
         <span>Версия {e.revision}</span>
-      </li>)}</ol> : <p>Доступ ещё не меняли.</p>}
-    </section>
-    <p className={s.note}>Время Новосибирска · {books ? "До 5 записей и 6 изменений" : "До 6 изменений"}</p>
+      </li>}/>
+    <p className={s.note}>Время Новосибирска · {books ? "До 5 записей и 6 изменений" : "До 6 изменений"} на странице</p>
   </>;
 }
 
@@ -112,7 +109,7 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
   const staff = useStaff();
   const initialRole = staff?.actor === "owner" || staff?.actor === "admin" ? staff.actor : suggested;
   const [role, setRole] = useState(initialRole);
-  const [data, setData] = useState<ResponseData>();
+  const [data, setData] = useState<ResponseData & { generation: number }>();
   const [busy, setBusy] = useState(true);
   const [feedback, setFeedback] = useState<Feedback>();
   const [filter, setFilter] = useState<Filter>("all");
@@ -150,7 +147,7 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
       const result: ResponseData = value;
       if (!result.run || !Array.isArray(result.cards) || !result.cards.every(x => Object.hasOwn(people, x.subject)) ||
         (command && (result.run !== command.run || !["applied", "duplicate"].includes(result.result)))) throw new Error();
-      setData(result);
+      setData({ ...result, generation: id });
       if (command) {
         const card = result.cards.find(x => x.subject === command.subject);
         if (!card) throw new Error();
@@ -244,7 +241,12 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
           aria-label={"Карточка · " + people[card.subject][0]}>
           <button className={s.back} onClick={() => list.current?.querySelector<HTMLButtonElement>(
             "button[aria-controls=profile][aria-pressed=true]")?.focus()}>← К списку</button>
-          <Details card={card} locked={locked} edit={() => setConfirm(card)}/>
+          <Details key={data.generation + card.subject} card={card} locked={locked} edit={() => setConfirm(card)}
+            actor={role} run={data.run} onLost={text => {
+              setConfirm(undefined);
+              setData(undefined);
+              setFeedback({ error: true, text });
+            }}/>
         </article>}
       </div>}
       <p className={s.note}>Локальный стенд · Все профили вымышлены</p>
