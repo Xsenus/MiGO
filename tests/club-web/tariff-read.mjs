@@ -110,6 +110,12 @@ export async function inspectStates(page,capture) {
     await refresh.press("Enter");
     await status.getByText("Проверяем тарифы…",{exact:true}).waitFor();
     await focus(status,"waiting for refresh");
+    const preview = button("Проверить тариф");
+    await page.keyboard.press("Tab");
+    await focus(preview,"preview before publication during refresh");
+    assert.equal(await preview.getAttribute("aria-disabled"),"true");
+    await page.keyboard.press("Enter");
+    reads(3);
     await page.keyboard.press("Tab");
     await focus(add,"keyboard navigation during refresh");
     assert.equal(await add.getAttribute("aria-disabled"),"true");
