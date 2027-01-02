@@ -86,6 +86,12 @@ if (args.Length == 2 && args[0] == "--persistent-booking-move")
 if (args is ["--read-restored-availability", var restoredAvailabilitySocket])
     return await BookingAvailabilityReadProof.RestoredAsync(restoredAvailabilitySocket);
 
+if (args is ["--profile-d5-fixture"])
+    return await ServiceHistoryProfile.CheckFixtureAsync();
+
+if (args is ["--profile-d5-history", var profileSocket])
+    return await ServiceHistoryProfile.RunAsync(profileSocket);
+
 if (args is ["--confirm-effective-availability", var availabilitySocket])
     return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
 

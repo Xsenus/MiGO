@@ -1,0 +1,168 @@
+using System.Text.Json;
+using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Booking;
+using MiGO.Stand;
+using Npgsql;
+
+namespace MiGO.Schedule.ReadProbe;
+
+internal static partial class ServiceHistoryProfile
+{
+    // Frozen time predicate and projection from 7e1b8fe. Never selectable by the application.
+    private const string Previous = """
+            SELECT r.booking_id,r.command_key,r.fingerprint,p.checksum,p.payload
+            FROM migo_d4_confirm.receipt r
+            JOIN migo_d5_availability.service_price p
+              USING (tenant_id,venue_id,principal_id,booking_id,snapshot_id)
+            WHERE r.tenant_id=@tenant AND r.venue_id=@venue AND r.principal_id=@subject
+              AND r.operation='confirm_booking' AND pg_catalog.current_setting('transaction_read_only')='on' AND (
+                SELECT pg_catalog.bool_and(s.during @> @instant)
+                FROM migo_booking.snapshot_requirement s
+                WHERE (s.tenant_id,s.venue_id,s.booking_id,s.snapshot_id) =
+                      (r.tenant_id,r.venue_id,r.booking_id,r.snapshot_id)) LIMIT @limit
+            """;
+
+    internal static async Task<int> RunAsync(string path)
+    {
+        if (StandSocket.Find(path) is not { } socket || !Console.IsInputRedirected)
+            return 2;
+        var first = await Console.In.ReadLineAsync();
+        var second = await Console.In.ReadLineAsync();
+        if (!StandSocket.IsPassword(first) || !StandSocket.IsPassword(second) || first == second ||
+            await Console.In.ReadLineAsync() is not null)
+            return 2;
+        var stage = 10;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            var ct = timeout.Token;
+            var rows = await PrepareAsync(ct);
+            stage = 11;
+            await using var resolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", first!);
+            await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d4_writer", second!, proveNoReset: true);
+            var pid = await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct);
+            var history = new PostgresServiceBookingHistory(resolver, writer);
+            var other = new VerifiedVenueCalendarContext("fixture-a", new(Id(5, 6), new(Id(1, 1), Subject)));
+            var a = await history.FindAsync(other, ServiceBookingHistoryProof.Time, ct);
+            var b = await history.FindAsync(Actor, ServiceBookingHistoryProof.WestTime, ct);
+            if (a is not { MinorUnits: 1100 } || b is not { MinorUnits: 1800 } ||
+                !await PostgresVenueAuthority.MatchesRouteAsync(resolver, Actor, ct))
+                return stage;
+            string result;
+            stage = 12;
+            await using (var c = await writer.OpenConnectionAsync(ct))
+            {
+                var session = Actor.Session;
+                var scope = new BookingSelection(new(Tenant, RoleScopeKind.Venue, Venue), Subject);
+                await using var attempt = await PostgresAccessAttempt.BeginAsync(c, session.Scope, VenueSessionAuthority.Durable, ct);
+                var tx = attempt.Transaction;
+                if (c.ProcessID != pid || !await ConfirmationAccess.EnterTenantAsync(c, attempt, session.Scope, ct) ||
+                    await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) is not { } authority ||
+                    !await ConfirmationAccess.BindVenueAsync(c, tx, Venue, ct) || !await ConfirmationProfile.EffectsReadyAsync(c, tx, ct))
+                    return stage;
+                stage = 13;
+                await InsertAsync(c, tx, rows, ct);
+                stage = 14;
+                await using (var guard = new NpgsqlCommand("SET CONSTRAINTS ALL IMMEDIATE; SET TRANSACTION READ ONLY", c, tx))
+                    await guard.ExecuteNonQueryAsync(ct);
+                stage = 15;
+                result = await CompareAsync(c, tx, scope, rows, ct);
+                stage = 16;
+                if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
+                    return stage;
+                await tx.RollbackAsync(ct);
+            }
+            stage = 17;
+            if (await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct) != pid ||
+                await history.FindAsync(Actor, rows[^1].Number, ct) is not null ||
+                await history.FindAsync(Actor, rows[0].Time, ct) is not null ||
+                await history.FindAsync(other, ServiceBookingHistoryProof.Time, ct) != a ||
+                await history.FindAsync(Actor, ServiceBookingHistoryProof.WestTime, ct) != b)
+                return stage;
+            Console.WriteLine(result);
+            return 0;
+        }
+        catch (OperationCanceledException) { return 18; }
+        catch (Exception) { return stage; } // No generated documents, commands, plans or login data in the logs.
+    }
+
+    private readonly record struct Sample(int Micros, int Estimate, long Blocks);
+
+    private static async Task<string> CompareAsync(NpgsqlConnection c, NpgsqlTransaction tx, BookingSelection scope,
+        Item[] rows, CancellationToken ct)
+    {
+        NpgsqlCommand Command(ServiceHistoryQuery query, bool previous)
+        {
+            var cmd = PostgresServiceBookingHistory.Candidates(c, tx, scope, query);
+            if (previous) cmd.CommandText = Previous;
+            return cmd;
+        }
+
+        async Task<Sample> MeasureAsync(ServiceHistoryQuery query, bool previous)
+        {
+            await using var cmd = Command(query, previous);
+            cmd.CommandText = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, TIMING OFF, FORMAT JSON) " + cmd.CommandText;
+            using var json = JsonDocument.Parse((string)(await cmd.ExecuteScalarAsync(ct) ?? throw new ProofFailure("plan")));
+            var report = json.RootElement[0];
+            var plan = report.GetProperty("Plan");
+            if (plan.GetProperty("Node Type").GetString() != "Limit" || plan.GetProperty("Actual Rows").GetDouble() != 1 ||
+                plan.GetProperty("Temp Written Blocks").GetInt64() != 0 || plan.GetProperty("Temp Read Blocks").GetInt64() != 0)
+                throw new ProofFailure("shape");
+            return new((int)Math.Ceiling(report.GetProperty("Execution Time").GetDecimal() * 1000),
+                plan.GetProperty("Plan Rows").GetInt32(),
+                plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64());
+        }
+
+        async Task<ServiceHistoryEntry?> FindAsync(ServiceHistoryQuery query, bool previous)
+        {
+            await using var cmd = Command(query, previous);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            var match = new ServiceHistoryMatch(Actor, query);
+            while (await r.ReadAsync(ct))
+                if (!match.Inspect(r.GetGuid(0), r.GetString(1), r.GetFieldValue<byte[]>(2), r.GetString(3), r.GetString(4)))
+                    throw new ProofFailure("document");
+            return match.Result;
+        }
+
+        var current = await MeasureAsync(rows[^1].Time, false);
+        var baseline = await MeasureAsync(rows[^1].Time, true);
+        foreach (var item in new[] { rows[0], rows[Size / 2], rows[^1] })
+        {
+            var exact = await FindAsync(item.Number, false);
+            if (exact is not { MinorUnits: 1200 } || exact.Booking != item.Booking || !item.Time.Matches(exact) ||
+                await FindAsync(item.Time, false) != exact || await FindAsync(item.Time, true) != exact)
+                throw new ProofFailure("equivalence");
+        }
+        foreach (var miss in new[] { First.AddTicks(-10), First.AddHours(Size) })
+        {
+            var absent = rows[0].Time with { Start = miss };
+            if (await FindAsync(absent, false) is not null || await FindAsync(absent, true) is not null)
+                throw new ProofFailure("boundary");
+        }
+
+        var before = new List<string> { $"{baseline.Micros} {baseline.Estimate} {baseline.Blocks}" };
+        var after = new List<string> { $"{current.Micros} {current.Estimate} {current.Blocks}" };
+        for (int round = 0; round < 3; round++)
+        {
+            var old = new Sample[100];
+            var next = new Sample[100];
+            for (int i = 0; i < old.Length; i++)
+            {
+                // Spread hits across the same history and alternate which query goes first.
+                var time = rows[(i * 73 + round * 101) % Size].Time;
+                var previous = (i + round) % 2 == 0;
+                (previous ? old : next)[i] = await MeasureAsync(time, previous);
+                (previous ? next : old)[i] = await MeasureAsync(time, !previous);
+            }
+            before.Add(Summarize(old));
+            after.Add(Summarize(next));
+        }
+        return string.Join(" ", before) + "\n" + string.Join(" ", after);
+    }
+
+    private static string Summarize(Sample[] values)
+    {
+        var times = values.Select(x => x.Micros).Order().ToArray();
+        return $"{times[49]}/{times[94]}/{times[98]}/{values.Max(x => x.Blocks)}";
+    }
+}
