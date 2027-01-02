@@ -10,6 +10,25 @@ public sealed class PlayRulesTests
     private static readonly PlayTerms Rules = new(2, 3, 50000, 60, new("fifo", 15, true));
 
     [Fact]
+    public void CourtInvitationShowsTheSplitEvenWhenTheTotalDoesNotChange()
+    {
+        var day = DateOnly.FromDateTime(Start.Date);
+        var line = new CourtLine(Guid.NewGuid(), 1, Start.ToUniversalTime(), 2, true, Rules.Seats, new());
+        var baseline = new TariffSheet(1, []);
+        var band = new RateBand(day, day, [5], 16, 17, 2, 200000, 0);
+        var updated = new TariffSheet(2, [new ClubRate(Guid.NewGuid(), band)]);
+        static (long Rent, long Total) Price(CourtLine line, TariffSheet sheet)
+        {
+            var row = JsonSerializer.SerializeToElement(line.Show("player", false, false, sheet), JsonSerializerOptions.Web);
+            return (row.GetProperty("courtPrice").GetInt64(), row.GetProperty("price").GetInt64());
+        }
+        Assert.Equal((120000L, 200000L), Price(line, baseline));
+        Assert.Equal((200000L, 200000L), Price(line, updated));
+        Assert.Equal((120000L, 120000L), Price(line with { Coach = false }, baseline));
+        Assert.Equal((120000L, 200000L), Price(line with { Court = 1 }, updated));
+    }
+
+    [Fact]
     public void CourtLineMatchesOneReservationAtTheSameInstant()
     {
         var line = new CourtLine(Guid.NewGuid(), 1, Start, 2, true, Rules.Seats, new());

@@ -302,4 +302,36 @@ def check_tariffs(port, key, *, cutover=False):
             and slot(calendar,other,"11:00",2)["price"]==winner["band"]["price"]
             and find(calendar,paid)["price"]==157500, "Replacement calendar or paid booking price")
     print("D2 tariff replacement: exact preview, one winner, replay, calendar and paid snapshot OK.")
+
+    # Keep one real invitation open while changing only the split of its quoted price.
+    date_key = calendar["days"][5]
+    target = dict(date=date_key, start="10:00", court=3)
+    repair = api.write("admin", command("repair", **target))
+    line = command("create", **target, coach=True, policy=dict(order="fifo", minutes=15, rejoin=True))
+    line_id = send(dict(actor="admin", command=line), path="/lines")["changed"]
+    send(dict(actor="player", command=command("wait", id=line_id, revision=1)), path="/lines")
+    api.write("admin", command("cancel", repair))
+
+    def invitation():
+        rows = send(dict(actor="player"), path="/lines")["board"]
+        return next(r for r in rows if r["id"] == line_id)
+
+    first = invitation()
+    require(first["courtPrice"] == 120000 and first["price"] == 200000 and first["offer"], "Initial offer")
+    accept = command("book", **target, coach=True, invitation=first["offer"]["id"],
+                     price=first["price"], expectedCourtPrice=first["courtPrice"])
+    split = {"from": date_key, "through": date_key, "days": [date.fromisoformat(date_key).isoweekday()],
+             "court": 3, "start": 10, "end": 11, "price": 200000, "coach": 0}
+    published = send(write(13, band=split))
+    require(api.post("player", accept, statuses=(409,))["error"] == "stale", "Old split accepted")
+    require(api.post("player", accept, lookup=True)["result"] is None, "Refusal generated a receipt")
+    latest = invitation()
+    require(latest == dict(first, courtPrice=200000), "Repricing consumed the invitation or changed the total")
+    reviewed = dict(accept, key=str(uuid4()), expectedCourtPrice=latest["courtPrice"])
+    booking = priced("player", reviewed, 200000, 0)["result"]
+    send(write(14, "stop", id=published["history"][0]["id"]))
+    require(priced("player", reviewed, 200000, 0, lookup=True)["result"] == booking
+            and priced("player", reviewed, 200000, 0)["result"] == booking, "Invitation lost its original price")
+    require(invitation()["booked"] and invitation()["courtPrice"] == 120000, "Expected a new live quote")
+    print("D2 coached invitation: unchanged total, old split refused, same offer, zero surcharge and replay OK.")
     print("Tariffs: grant and revoke, replay, revision race, calendar, queue, price snapshot, payment and move OK.")

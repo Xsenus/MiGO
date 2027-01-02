@@ -46,12 +46,13 @@ internal sealed record CourtLine(Guid Id, int Revision, DateTimeOffset Starts, i
     internal object Show(string actor, bool free, bool booked, TariffSheet sheet)
     {
         var local = ClubRules.Local(Starts);
+        var rates = sheet.Quote(local, Court);
         var offer = Queue.Offer;
         var admin = actor == "admin";
         return new
         {
             Id, Revision, Court, Coach, date = ClubRules.Date(local), start = ClubRules.Time(local), Policy,
-            price = sheet.Total(local,Court,Coach),
+            courtPrice = rates.Court, price = rates.Court + (Coach ? rates.Coach : 0),
             waitingCount = Queue.Waiting.Count, waiting = Queue.Waiting.Contains(actor),
             canRejoin = Policy.Rejoin == true || !Queue.Closed.Contains(actor), free, booked,
             reserved = offer is not null, nominees = admin ? Queue.Waiting : null,
