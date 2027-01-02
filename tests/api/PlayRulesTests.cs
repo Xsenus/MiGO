@@ -131,6 +131,18 @@ public sealed class PlayRulesTests
         Assert.Throws<ClubFailure>(() => (join with { CoachId = 6 }).Validate("player"));
     }
 
+    [Fact]
+    public void OneDueGameDoesNotLockTheOtherNinetyNineRegistrations()
+    {
+        var batch = new GameDeadlineBatch();
+        var first = Guid.NewGuid();
+        batch.Include(first, new PlayEvent(Rules, Start) { Phase = "decision" }, true);
+        for (int i = 1; i < 100; i++)
+            batch.Include(Guid.NewGuid(), new PlayEvent(Rules, Start.AddDays(i)), false);
+        Assert.True(batch.Pending);
+        Assert.Equal(first, Assert.Single(batch.Ids));
+    }
+
     [Theory]
     [InlineData("open", true)]
     [InlineData("running", true)]

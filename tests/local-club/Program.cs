@@ -717,6 +717,7 @@ if (args.Length == 0 && Environment.GetEnvironmentVariable("CLUB_MODE") == "demo
 {
     await GameDeadlineProof.Run(init, games);
     await GameCutoffProof.Run(init, games);
+    await GamePagePressure.Run(init, games, bootstrapSettings);
     await GameDecisionProof.Run(init, games);
     await CourtDeadlineProof.Run(init, games);
     await CourtContentionProof.Run(init, games);

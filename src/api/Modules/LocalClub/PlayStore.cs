@@ -110,6 +110,19 @@ internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, Pla
     }
 }
 
+internal sealed class GameDeadlineBatch
+{
+    private readonly List<Guid> required = [];
+    internal bool Pending { get; private set; }
+    internal Guid[] Ids => required.ToArray();
+
+    internal void Include(Guid id, PlayEvent game, bool changed)
+    {
+        Pending |= changed;
+        if (changed || game.HasPendingDeadline) required.Add(id);
+    }
+}
+
 internal sealed partial class ClubStore
 {
     internal static async Task<IResult> Play(HttpContext http, NpgsqlDataSource service, Guid run, CancellationToken ct)
@@ -286,21 +299,19 @@ internal sealed partial class ClubStore
         // A page read may wait past an invitation or registration deadline. The clock used to
         // select the calendar day predates that wait. Sample once for the whole materialized page.
         var now = page.Rows.Count == 0 ? default : await Now(c, ct);
-        var refreshIds = new List<Guid>();
-        bool pending = false;
+        var batch = new GameDeadlineBatch();
         foreach (var item in page.Rows)
         {
             var game = item.Row.Game;
             bool due = Advance(game, now);
-            pending |= due;
             // While waiting on another game, registration can close, a game can
             // start or an offer can expire. Include all ticking games in one
             // ordered pass. An unchanged page still takes no row locks.
-            if (due || game.HasPendingDeadline) refreshIds.Add(item.Row.Id);
+            batch.Include(item.Row.Id, game, due);
         }
-        if (pending)
+        if (batch.Pending)
         {
-            var ids = refreshIds.ToArray();
+            var ids = batch.Ids;
             // HTTP and the worker lock the same subset in calendar order. A competing command can
             // have changed the roster, assigned coach or refund evidence since the first read.
             await using (var gate = Query(c, """
