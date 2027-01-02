@@ -191,7 +191,7 @@ internal sealed partial class ClubStore
         await using (var tx = await c.BeginTransactionAsync(ct))
         {
             await Bind(c, "admin", ct);
-            await LineBoard(c, "admin", (await Profiles(c, ct)).Contains("coach"), ct);
+            await LineBoard(c, "admin", (await Profiles(c, ct)).Contains("coach"), deadlinesOnly: true, ct);
             await tx.CommitAsync(ct);
         }
     }

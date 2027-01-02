@@ -9,6 +9,24 @@ public sealed class PlayRulesTests
     private static readonly DateTimeOffset Start = new(2027, 1, 1, 16, 0, 0, TimeSpan.FromHours(7));
     private static readonly PlayTerms Rules = new(2, 3, 50000, 60, new("fifo", 15, true));
 
+    [Theory]
+    [InlineData("fifo", false, false, false)]
+    [InlineData("fifo", true, false, true)]
+    [InlineData("fifo", false, true, true)]
+    [InlineData("fifo", true, true, true)]
+    [InlineData("manual", false, false, false)]
+    [InlineData("manual", true, false, false)]
+    [InlineData("manual", false, true, true)]
+    [InlineData("manual", true, true, true)]
+    public void WorkerLocksLinesThatCanAdvanceWithoutACommand(string order, bool waiting, bool offer, bool expected)
+    {
+        var queue = new WaitingList();
+        if (waiting) queue.Waiting.Add("guest");
+        if (offer) queue.Offer = new(Guid.NewGuid(), "player", Start.AddMinutes(-1));
+        var line = new CourtLine(Guid.NewGuid(), 1, Start, 2, true, new(order, 10, false), queue);
+        Assert.Equal(expected, line.NeedsDeadlineCheck);
+    }
+
     [Fact]
     public void CourtInvitationShowsTheSplitEvenWhenTheTotalDoesNotChange()
     {

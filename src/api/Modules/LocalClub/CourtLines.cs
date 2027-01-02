@@ -49,6 +49,10 @@ internal sealed record CourtLine(Guid Id, int Revision, DateTimeOffset Starts, i
 {
     internal int[] Keys() => ClubStore.SlotKeys(Starts, Court, Coach);
 
+    // Both policies expire invitations. Only FIFO can issue one without an administrator.
+    internal bool NeedsDeadlineCheck => Queue.Offer is not null ||
+        (Policy.Order == "fifo" && Queue.Waiting.Count != 0);
+
     // A coached booking covers the plain court too. A lesson elsewhere cannot upgrade it.
     internal bool BookedBy(IReadOnlyDictionary<(DateTimeOffset Starts, int Court), bool> bookings) =>
         bookings.TryGetValue((Starts, Court), out var coached) && (!Coach || coached);
@@ -115,7 +119,7 @@ internal sealed partial class ClubStore
             await using var read = await c.BeginTransactionAsync(ct);
             var (_,readAccess) = await BindCalendar(read, actor, mode, http, ct);
             var coachAvailable = (await Profiles(c, ct)).Contains("coach");
-            var board = await LineBoard(c, actor, coachAvailable, ct);
+            var board = await LineBoard(c, actor, coachAvailable, deadlinesOnly: false, ct);
             await CommitWeb(read,readAccess,ct);
             return Results.Json(new { run, coachAvailable, changed, key = input.Command?.Key,
                 clientPartition = ClientPartition(readAccess), board });
@@ -200,12 +204,17 @@ internal sealed partial class ClubStore
         return bookings;
     }
 
-    private static async Task<object[]> LineBoard(NpgsqlConnection c, string actor, bool coachAvailable, CancellationToken ct)
+    private static async Task<object[]> LineBoard(NpgsqlConnection c, string actor, bool coachAvailable,
+        bool deadlinesOnly, CancellationToken ct)
     {
         // At most 7 days x 12 hours x 3 courts x 2 bundles in the local fixture. Lock the same
         // sorted resources as a booking, then reread these immutable targets and the latest offers.
         var targets = await LoadLines(c, null, ct);
         if (!coachAvailable) targets.RemoveAll(t => t.Coach);
+        // The worker can skip idle rows before taking any resource locks. If a
+        // command adds work later, its board read or the next tick will see it.
+        // Keep every invitation, including those that may expire during the wait.
+        if (deadlinesOnly) targets.RemoveAll(t => !t.NeedsDeadlineCheck);
         if (targets.Count == 0) return [];
         await LockKeys(c, targets.SelectMany(t => t.Keys()).Distinct().ToArray(), ct);
         var rows = await LoadLines(c, targets.Select(t => t.Id).ToArray(), ct);
