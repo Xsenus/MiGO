@@ -8,6 +8,7 @@ import { BookingCost, day, period, price } from "../club-schedule";
 import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider, type ReceiptPrice } from "../contract";
 import { requestInvitation, type InvitationCheck } from "./invitation";
 import { readQueueResult } from "./journal";
+import { decisionStore, DecisionStorageError } from "./decision";
 import { useAccessChange } from "../access-change";
 import { Payment, providers } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
@@ -27,7 +28,7 @@ type Game = {
 type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | "wait" | "hold" | "cancel" | "invite";
 type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number; provider?: Provider;
   terms?: Rules; policy?: Policy; date?: string; start?: string; court?: number; coach?: boolean; coachId?: number; shortWindow?: boolean } | Accept;
-type Pending = { actor: Actor; run: string; command: Choice & { key: string }; clientPartition?: string | null;
+type Pending = { actor: Actor; run: string; command: Choice & { key: string }; clientPartition?: string | null; decision?: true;
   slot?: { date: string; start: string; court: number } };
 type Board = { run: string; clientPartition?: string | null; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null;
   previous?: string | null; next?: string | null; from?: string | null };
@@ -259,8 +260,13 @@ function usePlayFocus(busy: boolean, notice: string, error: string) {
   return { focus, refresh, restore };
 }
 
+function decisionRecord({ actor, run, command, slot }: Pending) {
+  return { actor, run, command, slot };
+}
+
 export default function Play({ courts = false }: { courts?: boolean }) {
   const staff = useStaff();
+  const decisions = !courts && staff?.actor === "admin" ? decisionStore(staff.calendarPartition, staff.view) : undefined;
   const pendingName = (courts ? "migo.wait.pending" : "migo.play.pending") + (staff?.view ?? "");
   const [actor, setActor] = useState<Actor>("player");
   const [data, setData] = useState<Board>();
@@ -287,7 +293,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
-    setError(request.clientPartition
+    setError(request.decision ? "Проверьте вход. Для сверки решения нужен прежний профиль администратора." : request.clientPartition
       ? "Запрос сделан после входа по коду. Войдите в прежний профиль и проверьте вход."
       : "Запрос сделан без входа по коду. Выйдите из личного профиля и проверьте вход.");
   }
@@ -299,7 +305,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setBusy(false);
     setMissing(false);
     setFailedMove(undefined);
-    if (pending && actor !== "admin") return checkAccess(pending);
+    if (pending && (actor !== "admin" || pending.decision)) return checkAccess(pending);
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
@@ -323,9 +329,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   }
 
   function clearPending(completed: Pending) {
+    if (completed.decision) {
+      if (!decisions) throw new DecisionStorageError();
+      decisions.remove(decisionRecord(completed));
+    }
     setJournalRun(undefined);
     setPending(undefined);
     setBlocked(false);
+    if (completed.decision) return;
     try {
       const key = requestSlot(completed.actor, completed.clientPartition);
       const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
@@ -354,16 +365,24 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setNotice("");
     setRecoveredPrice(undefined);
     if (role !== actor) { setCalendar(undefined); setData(undefined); }
-    if (attempt && !lookup) {
-      writing.current = true;
-      setPending(attempt);
-      try { sessionStorage.setItem(requestSlot(role, expected), JSON.stringify(attempt)); } catch { setVolatile(true); }
-    }
     let booked = "";
     try {
+      if (attempt && !lookup) {
+        writing.current = true;
+        if (attempt.decision) {
+          if (!decisions) throw new DecisionStorageError();
+          decisions.add(decisionRecord(attempt));
+          // A lost decision is only ever looked up, even on the original run.
+          setJournalRun(attempt.run);
+        } else {
+          try { sessionStorage.setItem(requestSlot(role, expected), JSON.stringify(attempt)); } catch { setVolatile(true); }
+        }
+        setPending(attempt);
+      }
       if (attempt && attempt.command.action !== "book" && lookup) {
-        if (typeof lookup !== "object" || !expected || lookup.run === attempt.run) throw new Error();
-        const result = await readQueueResult(courts, role, lookup.run, expected, attempt.command);
+        const partition = attempt.decision ? staff?.calendarPartition : expected;
+        if (typeof lookup !== "object" || !partition || !attempt.decision && lookup.run === attempt.run) throw new Error();
+        const result = await readQueueResult(courts, role, lookup.run, partition, attempt.command);
         if (seq.current !== serial) return;
         if (result === "denied" || result === "reset") {
           checkAccess(attempt);
@@ -380,6 +399,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           ? " Стоимость места при записи " + price(result.amount) + ". Тестовая оплата · " + providers[result.provider] + "."
           : "";
         booked = result === "absent" ? "Сверка завершена. В журнале нет этой заявки. Запрос не повторялся." :
+          attempt.decision ? (attempt.command.action === "cancel" ? "Клуб принял ваше решение отменить игру." :
+            "Клуб принял ваше решение провести игру.") + " Проверьте текущее состояние в списке." :
           "Клуб выполнил заявку." + terms + " Проверьте текущее состояние в списке.";
         setNotice(booked);
       } else if (courts && attempt?.command.action === "book") {
@@ -437,6 +458,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       if (!response.ok) {
         if (!Object.hasOwn(messages, next?.error)) throw new Error();
         if (checking) return checkAccess(checking);
+        if (request?.decision && (next.error === "denied" || next.error === "reset")) return checkAccess(request);
         if (request && role !== "admin" && next.error === "denied") return checkAccess(request);
         if (request?.clientPartition && response.status === 409 && next.error === "reset") {
           checkAccess(request);
@@ -474,7 +496,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         if (!Array.isArray(next.board) || !next.run || next.key !== (request?.command.key ?? null) ||
             (from && next.run !== data?.run) ||
             ((next.previous || next.next) && !next.board.length) ||
-            (request && (next.run !== request.run || !next.changed))) throw new Error();
+            (request && (next.run !== request.run || !next.changed)) ||
+            (request?.decision && ("id" in request.command ? next.changed !== request.command.id : true))) throw new Error();
         const cmd = request?.command;
         if (cmd?.action === "create" && cmd.coachId != null) {
           const created = next.board.filter((g: Game) => g.id === next.changed);
@@ -482,7 +505,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
               created[0].date !== cmd.date || created[0].start !== cmd.start || created[0].court !== cmd.court)
             throw new Error("Unconfirmed trainer assignment");
         }
-        if (!attempt && !move && role !== "admin") {
+        if (!attempt && !move && decisions) {
+          const saved = checking ?? decisions.load();
+          if (saved) return resume({ ...saved, decision: true }, next.run);
+        } else if (!attempt && !move && role !== "admin") {
           const saved = checking ?? readPending(role, next.clientPartition);
           if (saved) return resume(saved, next.run);
         }
@@ -515,12 +541,21 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           }
         }
       }
-    } catch {
-      if (seq.current === serial && move) {
+    } catch (reason) {
+      if (seq.current === serial && reason instanceof DecisionStorageError) {
+        setJournalRun(undefined);
+        setPending(undefined);
+        setBlocked(false);
+        setData(undefined);
+        setCalendar(undefined);
+        setNotice("");
+        setError("Не удалось сверить запись во вкладке. Проверьте хранилище браузера и обновите список игр.");
+      } else if (seq.current === serial && move) {
         setFailedMove(move);
         setError("Не удалось открыть страницу игр. Текущий список сохранён.");
       } else if (seq.current === serial) setError(booked ? booked + " Список очередей не обновился." :
         lookup && attempt?.command.action !== "book" ? "Не удалось проверить заявку. Повторите сверку." :
+        attempt?.decision ? "Ответ не получен. Проверьте решение в журнале клуба." :
         attempt?.command.action === "book" ? "Ответ не получен. Проверьте статус брони перед повтором." :
         attempt ? "Ответ не получен. Повтор выполнит действие, если оно ещё не прошло." :
         "Не удалось получить список. Проверьте соединение и повторите запрос.");
@@ -530,7 +565,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   }
 
   function resume(saved: Pending, observedRun?: string) {
-    const journal = saved.clientPartition && saved.command.action !== "book" && observedRun !== saved.run
+    const journal = saved.decision || saved.clientPartition && saved.command.action !== "book" && observedRun !== saved.run
       ? observedRun : undefined;
     setJournalRun(journal);
     setBlocked(false);
@@ -583,6 +618,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     const row = "id" in choice && choice.id ? data.board.find(item => item.id === choice.id) : undefined;
     const slot = row ? { date: row.date, start: row.start, court: row.court } : undefined;
     void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() }, slot,
+      decision: decisions && (choice.action === "hold" || choice.action === "cancel") ? true : undefined,
       clientPartition: data.clientPartition });
   }
   const movePage = (from: string) => void load(actor, undefined, false, from);
