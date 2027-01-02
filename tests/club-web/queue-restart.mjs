@@ -24,7 +24,7 @@ export async function prepare(page) {
       state.reads.push(body);
       if (state.offline) return route.fulfill({ status: 503, json: { error: "unavailable" } });
       return route.fulfill({ json: { clientPartition, run, key: body.lookup.key, lookup: true,
-        confirmed: state.wrong ? guid(10) : state.found ? id : null } });
+        confirmed: state.wrong ? guid(10) : state.found ? id : null, seatCharge: state.charge } });
     }
     if (body.requireClient && !clientPartition) return deny(route);
     const row = { id, revision: 2, date, start: "14:00", court: 2, coach: false, waitingCount: 0,
@@ -35,7 +35,8 @@ export async function prepare(page) {
         phase: "open", deadline: date + "T13:00:00+07:00", count: state.found ? 1 : 0,
         registered: state.found, refunds: 0, refunded: 0, reserved: !state.found,
         offer: state.found ? null : { id: guid(9), until: date + "T13:30:00+07:00" } }];
-    return route.fulfill({ json: { run, clientPartition, key: null, changed: null, board, providers: ["local"] } });
+    const providers = state.found ? ["tbank"] : ["local"];
+    return route.fulfill({ json: { run, clientPartition, key: null, changed: null, board, providers } });
   });
 }
 
@@ -102,20 +103,37 @@ export async function inspectStates(page, capture) {
   await enter("Проверить вход");
   await button(finish).waitFor();
   state.found = true;
-  await enter(finish);
+  const charge = { currency: "RUB", amount: 100050, provider: "local" };
+  const invalid = court ? [charge] : [undefined, { ...charge, amount: 100000 },
+    { ...charge, provider: "tbank" }, { ...charge, currency: "USD" }, { ...charge, internal: true }];
+  for (const [index, bad] of invalid.entries()) {
+    state.charge = bad;
+    await Promise.all([page.waitForResponse(r => r.url().endsWith(url + "/data")), enter(index ? check : finish)]);
+    await message.getByText(/Не удалось проверить|Клуб выполнил заявку/).waitFor();
+    assert.equal(await saved(), raw, "An inconsistent seat charge must keep the original request");
+    await button(check).waitFor();
+    assert.equal(await button(retry).count(), 0);
+    assert.doesNotMatch(await message.innerText(), /Т-Банк|USD|internal/);
+  }
+  state.charge = court ? undefined : charge;
+  await enter(check);
   await message.getByText(/Клуб выполнил заявку/).waitFor();
   await button(court ? "Выйти из очереди" : "Выйти из игры").waitFor();
   const card = (await page.getByRole("article").innerText()).replace(/\s+/g, " ");
   assert.ok(card.includes(court ? "В очереди 1" : "Записались 1 из 1"));
+  const notice = (await message.innerText()).replace(/\s/g, "");
+  if (court) assert.doesNotMatch(notice, /₽|Симулятор/);
+  else assert.match(notice, /1000,5₽.*Симуляторклуба/);
   assert.equal(await saved(), null);
   assert.equal(state.writes.length, 1);
-  assert.equal(state.reads.length, 6);
+  assert.equal(state.reads.length, 6 + invalid.length);
   for (const body of state.reads) assert.deepEqual(body,
     { actor: "player", run: state.run, lookup: JSON.parse(raw).command, requireClient: true });
   await paintedFocus(message);
   await capture("confirmed", { url, ready });
 
   state.found = false;
+  state.charge = undefined;
   await page.reload();
   const next = await send();
   state.run = guid(6);
@@ -126,7 +144,7 @@ export async function inspectStates(page, capture) {
   await message.getByText(/Сверка завершена/).waitFor();
   assert.equal(await saved(), null);
   assert.equal(state.writes.length, 2);
-  assert.equal(state.reads.length, 8);
+  assert.equal(state.reads.length, 8 + invalid.length);
   assert.deepEqual(state.reads.at(-2), state.reads.at(-1));
   assert.deepEqual(state.reads.at(-1).lookup, JSON.parse(next).command);
   await paintedFocus(message);
