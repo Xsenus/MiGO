@@ -10,13 +10,13 @@ from uuid import uuid4
 def check_play(api):
     from check_local_club import choice, command, require, slot
 
-    def send(actor, cmd=None, *, status=(200,), gate=None, run=None):
+    def send(actor, cmd=None, *, status=(200,), gate=None, run=None, lookup=None):
         client = HTTPConnection("127.0.0.1", api.port, timeout=10)
         try:
             client.connect()
             if gate:
                 gate.wait(timeout=8)
-            body = json.dumps(dict(actor=actor, run=run or api.run, command=cmd))
+            body = json.dumps(dict(actor=actor, run=run or api.run, command=cmd, lookup=lookup))
             client.request("POST", "/local/club/play", body, api.headers)
             result = client.getresponse()
             raw = result.read()
@@ -47,6 +47,9 @@ def check_play(api):
     send("admin", create, run=str(uuid4()), status=(409,))
     first = send("admin", create)
     game = first["board"][0]
+    for decision in ("cancel", "hold"):
+        require(send("admin", lookup=action(decision, game), status=(403,)) == {"error": "denied"},
+                "The shared demo role gained access to an administrator journal")
     require(len(first["board"]) == 1 and game["count"] == 0 and game["id"] == first["changed"], "Invalid event")
     require(send("admin", create)["changed"] == game["id"], "Game retry duplicated the reservation")
     send("admin", {**create, "court": 3}, status=(400,))

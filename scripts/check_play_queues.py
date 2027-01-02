@@ -38,6 +38,30 @@ def check_paid_join(port, key, codes, cmd, *, local):
             "Missing original price for a refunded seat or disclosure in a different club")
 
 
+def check_decision_journal(post, run, who, saved, *, author):
+    profile = post("/staff", dict(action="current"), who)
+    partition = profile["calendarPartition"]
+    require(profile["actor"] == "admin" and partition and (partition == saved["partition"]) == author,
+            "Decision namespace must follow its author only")
+    for action, alternative in (("hold", "cancel"), ("cancel", "hold")):
+        cmd = saved[action]
+        read = dict(actor="admin", run=run, lookup=cmd)
+        expected = dict(key=cmd["key"], lookup=True, run=run, calendarPartition=partition,
+                        confirmed=cmd["id"] if author else None)
+        require(post("/play", read, who) == expected, "Wrong administrator decision receipt")
+        changed = dict(read, lookup=dict(cmd, action=alternative))
+        if author:
+            post("/play", changed, who, 400)
+            post("/play", dict(read, lookup=dict(cmd, revision=cmd["revision"] + 1)), who, 400)
+            post("/play", dict(read, requireClient=True), who, 400)
+            post("/play", dict(read, command=cmd), who, 400)
+            post("/play", dict(read, run=str(uuid4())), who, 409)
+            post("/play", read, expected=403)
+            post("/play", read, saved["admin"], 403)
+        else:
+            require(post("/play", changed, who) == expected, "Decision leak through a modified command")
+
+
 def enable_test_routes(post, owner, run):
     """Local simulator only. Guest and admin use just the club inbox."""
     for actor, who, telegram, maximum in (("owner", owner, "failed", "delivered"),
@@ -394,6 +418,9 @@ def check():
                 require(day == saved["day"], "Club day changed during test")
                 check_paid_join(port, key, codes, saved["paid_join"], local=True)
                 post("/staff", dict(action="current"), saved["admin"], 403)
+                check_decision_journal(post, api.run, peer, saved, author=False)
+                check_decision_journal(post, api.run, admin, saved, author=True)
+                post("/play", dict(actor="admin", run=api.run, lookup=saved["hold"]), coach, 403)
                 require(play()["board"] == saved["board"], "Game changed on restart")
                 before = play("guest")["board"]
                 require(play("guest", saved["decline"])["board"] == before,
@@ -545,6 +572,7 @@ def check():
                 time.sleep(0.5)
             require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
             saved.update(admin=admin, day=day, cancel=cancel, hold=hold, board=play()["board"], seat=accept_seat,
+                         partition=post("/staff", dict(action="current"), admin)["calendarPartition"],
                          paid_join=paid_join,
                          deadlines=(offer["offer"]["until"], pending["offer"]["until"], target["offer"]["until"]),
                          inboxes=decision_inboxes(api, post, admin, day),
@@ -560,6 +588,7 @@ def check():
             admin, finance = login(2), login(6)
             board = dict(actor="admin", run=api.run)
             check_paid_join(port, key, codes, saved["paid_join"], local=False)
+            check_decision_journal(post, api.run, admin, saved, author=False)
             require(not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
                     "Foreign roster, court or seat in new club")
             post("/play", dict(board, command=saved["cancel"]), admin, 403)
@@ -609,6 +638,7 @@ def check():
         print("D2 offer deadlines: 3 seats, 1 court, matching outbox and inbox after restart OK.")
         check_stopped_hours(club, clean, saved)
         print("D2 signed paid join: original simulator and fee after full refund, private in the second club.")
+        print("D2 decisions after restart: hold and cancel by author only, altered terms, old login, peer and second club checked.")
         print("D2 queues: N-1/N/N+1, hold, cancel, seat vs court, competing claims, refund, second club and restart OK.")
 
 

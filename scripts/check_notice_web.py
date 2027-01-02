@@ -836,6 +836,80 @@ def check_client_restart(clean):
     print("D2 client restart: 13 tables unchanged after both clients signed in again and recovered receipts.", flush=True)
 
 
+def check_admin_decision_restart(clean):
+    """Keep the original administrator tab, including its real pending decision, until the author returns."""
+    browser = None
+    web = port()
+    url = f"http://{HOST}:{web}/club"
+    saved = {}
+
+    def prepare(api_port, key):
+        nonlocal browser
+        codes = credentials(folder.with_suffix(".txt"))
+        api = Club(api_port, key)
+        day = api.read("player")["days"][3]
+        post, login = staff_client(api, codes)
+        admin, finance = login(2), login(6)
+        partition = post("/staff", dict(action="current"), admin)["calendarPartition"]
+        terms = dict(minimum=2, capacity=2, cutoffMinutes=60, fee=47000,
+                     seats=dict(order="fifo", minutes=15, rejoin=True))
+        create = command("create", date=day, start="14:00", court=2, coach=False, shortWindow=True, terms=terms)
+        game = post("/play", dict(actor="admin", run=api.run, command=create), admin)["changed"]
+        join = command("join", id=game, revision=1, fee=terms["fee"], provider="local")
+        post("/play", dict(actor="player", run=api.run, command=join))
+
+        def board():
+            row, = post("/play", dict(actor="admin"), admin)["board"]
+            return row
+
+        # Use the same one-minute club deadline as check_play_queues, without editing the database clock.
+        deadline = time.monotonic() + 70
+        while (row := board())["phase"] == "open":
+            require(time.monotonic() < deadline, "Missing administrator decision window")
+            time.sleep(0.5)
+        require(row["id"] == game and row["phase"] == "decision" and row["count"] == 1 and row["canHold"],
+                "Expected one confirmed participant and both decisions")
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            browser = start_restart_browser(clean, "play-decision", dict(
+                web=web, markers=markers, admin=codes[2], peer=codes[3], partition=partition,
+                game=game, revision=row["revision"], run=api.run))
+            deadline = time.monotonic() + 32
+            while not (closed := board())["refunded"]:
+                require(time.monotonic() < deadline, "Training refund not acknowledged")
+                time.sleep(0.3)
+            require(closed["phase"] == "cancelled" and closed["count"] == closed["waitingCount"] == 0
+                    and closed["revision"] == row["revision"] + 1 and not closed["reserved"]
+                    and closed["refunded"] == 47000 and closed["refunds"] == 0
+                    and slot(api.read("player"), day, "14:00", 2)["available"], "Wrong outcome for the cancellation")
+            ticket, = post("/report", dict(actor="finance", date=day), finance)["rows"]
+            require(ticket["seat"] and ticket["price"] == 47000 and ticket["matched"]
+                    and ticket["payment"] == "refunded", "Expected one reconciled seat refund")
+            saved.update(day=day, ticket=ticket, board=closed)
+
+    def verify(api_port, key):
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            (Path(markers) / "ready").touch(exist_ok=False)
+            require(browser.wait(timeout=60) == 0, "Administrator decision recovery failed")
+        api = Club(api_port, key)
+        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        require(post("/play", dict(actor="admin"), login(2))["board"] == [saved["board"]]
+                and post("/report", dict(actor="finance", date=saved["day"]), login(6))["rows"] == [saved["ticket"]]
+                and slot(api.read("player"), saved["day"], "14:00", 2)["available"],
+                "Decision recovery changed the game, court availability or refund")
+
+    with TemporaryDirectory(prefix="migo-underfill-") as markers:
+        folder = Path(markers).resolve() / "club"
+        try:
+            run(folder, clean, prepare, version=5)
+            tables = ("game", "play_log", "game_refund", "game_refund_ack", "payment_issue", "court_line", "line_log")
+            before = evidence(folder, clean, tables)
+            run(folder, clean, verify)
+            require(before == evidence(folder, clean, tables), "Decision recovery changed protected data")
+        finally:
+            stop_restart_browser(browser, markers)
+    print("D2 decision restart: one reconciled refund, court released and 18 tables unchanged.", flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -933,6 +1007,7 @@ def check():
         check_historical_prices(folder, clean, codes, days[2])
         check_scheduled_stop(folder, clean, codes, days)
     check_client_restart(clean)
+    check_admin_decision_restart(clean)
 
 
 if __name__ == "__main__":
