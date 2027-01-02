@@ -577,6 +577,7 @@ def check_signed_queues(folder, clean):
     codes = credentials(folder.with_suffix(".txt"))
     targets = {}
     lesson = {}
+    requests = {}
     web = port()
     url = f"http://{HOST}:{web}/club"
     browser = None
@@ -599,6 +600,7 @@ def check_signed_queues(folder, clean):
         customer_login(api, post, "guest")
         join = command("join", id=targets["/play"], revision=1, fee=0)
         post("/play", dict(actor="guest", run=api.run, command=join, requireClient=True))
+        requests["/play"] = ("guest", join)
         args = dict(web=web, game=targets["/play"], line=targets["/lines"])
         with web_server(clean, "staff", True, key, api_port, web, url):
             subprocess.run(["node", "tests/club-web/stand/signed-queues.mjs"], cwd=ROOT, env=clean,
@@ -616,11 +618,13 @@ def check_signed_queues(folder, clean):
             repair = desk("", dict(actor="admin", run=api.run, command=command("repair", **at)), admin)["result"]
             create = command("create", **at, coach=True, policy=policy)
             line = desk("/lines", dict(actor="admin", run=api.run, command=create), admin)["changed"]
-            player("/lines", dict(actor="player", run=client.run, requireClient=True,
-                                  command=command("wait", id=line, revision=1)))
+            wait = command("wait", id=line, revision=1)
+            player("/lines", dict(actor="player", run=client.run, requireClient=True, command=wait))
+            requests["/lines"] = ("player", wait)
             desk("", dict(actor="admin", run=api.run, command=command("cancel", repair)), admin)
             lesson.update(**at, line=line, price=free["coachedPrice"], courtPrice=free["price"])
-            browser = start_restart_browser(clean, "wait-restart", dict(web=web, markers=markers, **lesson))
+            browser = start_restart_browser(clean, "wait-restart",
+                                            dict(web=web, markers=markers, requests=requests, **lesson))
             await_player_notices(client, at["date"], {("book", at["start"], at["court"])})
             saved, = matching(client.read("player"))
             require(saved["coach"] and saved["price"] == lesson["price"] and saved["status"] == "confirmed"
@@ -649,6 +653,21 @@ def check_signed_queues(folder, clean):
             require([(r["number"], r["payment"]) for r in matching(calendar)] ==
                     ([(lesson["number"], "unpaid")] if actor == "player" else []), "Wrong invitation calendar")
             for path, target in targets.items():
+                author, cmd = requests[path]
+                check = dict(actor=actor, run=api.run, requireClient=True, lookup=cmd)
+                expected = dict(run=api.run, key=cmd["key"], lookup=True, clientPartition=partition,
+                                confirmed=cmd["id"] if actor == author else None)
+                require(post(path, check) == expected, "Wrong queue receipt or additional fields")
+                unknown = dict(cmd, key=str(uuid4()))
+                require(post(path, dict(check, lookup=unknown)) == dict(expected, key=unknown["key"], confirmed=None),
+                        "A missing lookup changed the queue")
+                post(path, dict(check, command=cmd), expected=400)
+                post(path, dict(check, requireClient=False), expected=400)
+                post(path, dict(check, run=str(uuid4())), expected=409)
+                if actor == author:
+                    post(path, dict(check, lookup=dict(cmd, revision=cmd["revision"] + 1)), expected=400)
+                    unsigned, _ = staff_client(Club(api_port, key), codes)
+                    unsigned(path, check, expected=403)
                 board = post(path, dict(actor=actor, requireClient=True))
                 require(len(board["board"]) == (2 if path == "/lines" else 1), "Unexpected board after restart")
                 row, = [r for r in board["board"] if r["id"] == target]
@@ -672,6 +691,8 @@ def check_signed_queues(folder, clean):
         finally:
             stop_restart_browser(browser, markers)
     print("D2 invitation restart: new live split, one unpaid lesson and 16 tables unchanged.", flush=True)
+    print("D2 queue journals: both authors, unknown keys, guest isolation, mixed requests, unsigned and stale reads OK.",
+          flush=True)
     print("D2 queues after restart: one player in each queue and one guest in the game.", flush=True)
 
 

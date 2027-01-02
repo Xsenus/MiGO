@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { button, exercise, focused, press } from "./club.mjs";
 
-await exercise(async ({ origin, openPage, signInClient, markers, step, date, start, court, price, courtPrice }) => {
+await exercise(async ({ origin, openPage, signInClient, markers, step, date, start, court, price, courtPrice, requests }) => {
   const page = await openPage(390);
   const wait = origin + "/club/wait";
   const gateway = origin + "/club/gateway";
@@ -94,4 +94,32 @@ await exercise(async ({ origin, openPage, signInClient, markers, step, date, sta
   assert.equal(changed.status(), 400);
   assert.equal(calls.length, 2);
   console.log("D2 invitation tab: lost reply, public skipped, one signed lookup, original split, guest isolated, changed split refused.");
+
+  // Model the original tab state for two additional commands already committed by the HTTP fixture.
+  // The earlier wait succeeded even though that player has since accepted the invitation.
+  for (const [path, [actor, lookup]] of Object.entries(requests)) {
+    const section = path === "/lines" ? "wait" : "play";
+    const tab = actor === "player" ? page : guest;
+    const clientPartition = actor === "player" ? partition : reply.calendar.clientPartition;
+    assert.ok(clientPartition);
+    step("signed journal after restart on " + section);
+    const key = "migo." + section + ".pending." + actor + "." + clientPartition;
+    const pending = { actor, run, clientPartition, command: lookup };
+    await tab.evaluate(([k, row]) => sessionStorage.setItem(k, JSON.stringify(row)), [key, pending]);
+    const url = origin + "/club/" + section;
+    const checks = [];
+    await tab.route(url + "/data", route => {
+      const body = route.request().postDataJSON();
+      if (body.lookup || body.command) checks.push(body);
+      return body.command ? route.abort() : route.continue();
+    });
+    await tab.goto(url);
+    const root = "main[data-club-" + section + "]";
+    await focused(tab.locator(root + " > div[role=status]").filter({ hasText: "Клуб выполнил заявку" }));
+    await tab.locator(root).getByText(section === "wait" ? "Ваша бронь" : "Вы в игре", { exact: true }).waitFor();
+    assert.equal(tab.url(), url);
+    assert.deepEqual(checks, [{ actor, lookup, run: calls[1].run, requireClient: true }]);
+    assert.equal(await tab.evaluate(k => sessionStorage.getItem(k), key), null);
+  }
+  console.log("D2 signed journals in Chrome: past court wait and current game seat, one read per tab and no writes.");
 });
