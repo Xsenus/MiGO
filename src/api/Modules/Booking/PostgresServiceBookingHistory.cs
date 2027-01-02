@@ -111,15 +111,23 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
             WHERE r.tenant_id=@tenant AND r.venue_id=@venue AND r.principal_id=@subject
               AND r.operation='confirm_booking' AND pg_catalog.current_setting('transaction_read_only')='on'
             """;
-        const string atTime = """
-            (
-                SELECT pg_catalog.bool_and(s.during @> @instant)
+        // Restrict the search to requirements covering this instant before looking up receipts.
+        // Reject partial pairs inside that set. DISTINCT collapses court + coach to one snapshot.
+        const string active = """
+            WITH active AS MATERIALIZED (
+                SELECT DISTINCT s.booking_id,s.snapshot_id
                 FROM migo_booking.snapshot_requirement s
-                WHERE (s.tenant_id,s.venue_id,s.booking_id,s.snapshot_id) =
-                      (r.tenant_id,r.venue_id,r.booking_id,r.snapshot_id))
+                WHERE s.tenant_id=@tenant AND s.venue_id=@venue AND s.during @> @instant
+                  AND NOT EXISTS (
+                    SELECT FROM migo_booking.snapshot_requirement other
+                    WHERE (other.tenant_id,other.venue_id,other.booking_id,other.snapshot_id) =
+                          (s.tenant_id,s.venue_id,s.booking_id,s.snapshot_id)
+                      AND NOT (other.during @> @instant)))
             """;
-        var condition = query.Booking.HasValue ? "r.booking_id=@booking" : atTime;
-        var q = new NpgsqlCommand(select + " AND " + condition + " LIMIT @limit", c, tx);
+        var sql = query.Booking.HasValue
+            ? select + " AND r.booking_id=@booking"
+            : active + " " + select + " AND (r.booking_id,r.snapshot_id) IN (SELECT booking_id,snapshot_id FROM active)";
+        var q = new NpgsqlCommand(sql + " LIMIT @limit", c, tx);
         PostgresVenueAuthority.AddScope(q, scope);
         q.Parameters.AddWithValue("subject", scope.SubjectId);
         q.Parameters.AddWithValue("limit", query.CandidateLimit + 1);
