@@ -587,7 +587,8 @@ await using (var tx = await c.BeginTransactionAsync())
     await Check(c,"SELECT count(*)::int FROM club.directory_items(1,1)",0);
     const string history = "SELECT count(*)::int FROM club.customer_history(1,1,'player','visits','infinity',100)";
     await Check(c,history,0);
-    const string archive = "SELECT club.change_card(1,1,'player',1,true,'request',gen_random_uuid())";
+    const string archive = "SELECT club.change_card(1,1,'player',1,true,'request','20000000-0000-0000-0000-000000000033')";
+    const string outcome = "SELECT count(*)::int FROM club.card_outcome(1,1,'20000000-0000-0000-0000-000000000033')";
     await Check(c,archive,"denied");
     await Run(c, "SET LOCAL club.actor='admin'");
     await Check(c,"SELECT count(*)::int FROM club.directory_items(1,1)",4);
@@ -602,7 +603,18 @@ await using (var tx = await c.BeginTransactionAsync())
     }
     await Check(c,archive.Replace("1,1,","1,2,"),"denied");
     await Check(c,archive.Replace("1,1,","2,1,"),"denied");
+    await Run(c,"SET LOCAL club.staff_id='3'");
+    await Check(c,outcome,0);
     await Check(c,archive,"applied");
+    await Check(c,outcome+" WHERE subject='player' AND revision=2 AND archived",1);
+    await Check(c,outcome.Replace("1,1,","1,2,"),0);
+    await Check(c,outcome.Replace("1,1,","2,1,"),0);
+    await Run(c,"SET LOCAL club.staff_id='4'");
+    await Check(c,outcome,0);
+    await Run(c,"SET LOCAL club.staff_id='3'; SET LOCAL club.actor='owner'");
+    await Check(c,outcome,0);
+    await Run(c,"SET LOCAL club.actor='admin'; SET LOCAL club.staff_id='0'");
+    await Check(c,outcome,0);
     await Check(c,"SELECT NOT club.admit_profile(1,1,'player')",true);
     await Check(c,"SELECT archived AND jsonb_array_length(events)=1 AND jsonb_array_length(visits)=1 FROM club.directory_items(1,1) WHERE subject='player'",true);
     await Run(c,"SET LOCAL club.venue='2'");

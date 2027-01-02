@@ -1,5 +1,6 @@
 -- Only for disposable copy tests. Previous reader from 657b41a, without any data changes.
 BEGIN;
+DROP FUNCTION club.card_outcome(int,int,uuid);
 CREATE OR REPLACE FUNCTION club.directory_items(t int,v int)
 RETURNS TABLE(subject text,archived boolean,revision int,can_manage boolean,blocker text,events jsonb,visits jsonb)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$

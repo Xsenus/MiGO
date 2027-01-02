@@ -603,16 +603,19 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
                                               channels=False, customer_history_format=version), {})
                 block = process.call_args.kwargs["input"]
-                self.assertLess(block.index(digest), block.index(b"CREATE FUNCTION club.card_events("))
+                self.assertLess(block.index(digest), block.index(b"CREATE OR REPLACE FUNCTION club.card_events("))
                 self.assertLess(block.index(b"Unexpected customer history privileges"), block.index(b"COMMIT;"))
                 for name in ("card_events", "card_visits", "customer_history", "directory_items"):
                     definition = copy.report_definition(fresh, name, paged=True)
                     self.assertIn(f"FUNCTION club.{name}({definition}".encode(), block)
+                    self.assertIn(sha256(definition.split("$$")[1].encode()).hexdigest().encode(), block)
+                self.assertIn(b"CREATE FUNCTION club.card_outcome(", block)
                 self.assertIn(b"CREATE OR REPLACE FUNCTION club.directory_items(", block)
                 self.assertEqual(block.count(b"UPDATE club."), 1)
                 self.assertIn(b"UPDATE club.installation SET format=", block)
                 self.assertEqual([line for line in block.splitlines() if line.startswith(b"GRANT ")], [
-                    b"GRANT EXECUTE ON FUNCTION club.customer_history(int,int,text,text,timestamptz,bigint) TO club_runtime;"])
+                    b"GRANT EXECUTE ON FUNCTION club.customer_history(int,int,text,text,timestamptz,bigint) TO club_runtime;",
+                    b"GRANT EXECUTE ON FUNCTION club.card_outcome(int,int,uuid) TO club_runtime;"])
                 for token in (b"-- include", b"INSERT INTO", b"DELETE FROM", b"DROP ", b"CREATE ROLE",
                               b"CREATE TABLE", b"ALTER TABLE", b"ALTER POLICY"):
                     self.assertNotIn(token, block)
