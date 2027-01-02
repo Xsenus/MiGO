@@ -5,12 +5,26 @@ using Npgsql;
 if (args is ["--lesson-order-local" or "--resume-lesson-local"])
 {
     try { return await ServicePriceOfferProof.CheckLocalOrderAsync(args[0] == "--resume-lesson-local"); }
+    catch (Exception error) when (args[0] == "--resume-lesson-local")
+    {
+        // Expose only categories. Never print the tab, receipt, key ring or temp path.
+        return error switch
+        {
+            ProofFailure { Message: "Unexpected lesson handover." } => 10,
+            ProofFailure { Message: "Missing temporary lesson volume." or "Missing private lesson key ring." } => 11,
+            ProofFailure => 12,
+            System.Text.Json.JsonException => 13,
+            System.Security.Cryptography.CryptographicException => 14,
+            IOException or UnauthorizedAccessException => 15,
+            OperationCanceledException => 16,
+            _ => 17
+        };
+    }
     catch (ProofFailure error)
     {
         Console.Error.WriteLine(error.Message);
         return 1;
     }
-    catch (Exception) when (args[0] == "--resume-lesson-local") { return 1; }
 }
 
 if (args is ["--publish-history-order"])

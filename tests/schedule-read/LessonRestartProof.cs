@@ -17,8 +17,15 @@ internal static class LessonRestartProof
         internal DirectoryInfo Open()
         {
             const string prefix = "migo-lessons-";
-            if (!Folder.StartsWith(prefix, StringComparison.Ordinal) || Folder.Length <= prefix.Length ||
-                !Folder[prefix.Length..].All(char.IsAsciiLetterOrDigit) || Entries.Count != 2)
+            // Directory.CreateTempSubdirectory uses an 8.3 suffix on Windows
+            // and six random letters/digits on Unix. Reject all path components.
+            if (!Folder.StartsWith(prefix, StringComparison.Ordinal) || Folder != Path.GetFileName(Folder) ||
+                Entries.Count != 2)
+                throw new ProofFailure("Unexpected lesson handover.");
+            var suffix = Folder[prefix.Length..];
+            if (!(OperatingSystem.IsWindows()
+                ? suffix.Length == 12 && suffix[8] == '.' && suffix.Remove(8, 1).All(char.IsAsciiLetterOrDigit)
+                : suffix.Length == 6 && suffix.All(char.IsAsciiLetterOrDigit)))
                 throw new ProofFailure("Unexpected lesson handover.");
             var root = new DirectoryInfo(Path.Combine(Path.GetTempPath(), Folder));
             if (!root.Exists || root.Attributes.HasFlag(FileAttributes.ReparsePoint))

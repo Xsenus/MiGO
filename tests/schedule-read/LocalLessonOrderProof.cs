@@ -66,7 +66,7 @@ internal sealed partial class ServicePriceOfferProof
             await child.WaitForExitAsync(ct);
             await errors;
             if (child.ExitCode != 0 || (await output).Split('\n').Count(s => s.Trim() == "D5_RESTART_OK") != 1)
-                throw new ProofFailure("The replacement lesson process did not verify both receipts.");
+                throw new ProofFailure($"The replacement lesson process did not verify both receipts, exit {child.ExitCode}.");
         }
         finally
         {
