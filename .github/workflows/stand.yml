@@ -229,6 +229,20 @@ jobs:
       - name: Prove disposable effective availability before D5 confirmation
         run: python3 scripts/probe_effective_availability.py --pg-bin /usr/lib/postgresql/18/bin
 
+  # Each probe creates its own PostgreSQL cluster. No D5 files or live
+  # databases cross runners. Keep the entire hold suite mandatory.
+  holds:
+    name: booking-holds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
+
       - name: Prove versioned expiry on canonical booking ledger D6A
         run: python3 scripts/probe_booking_hold.py --pg-bin /usr/lib/postgresql/18/bin
 
@@ -365,18 +379,20 @@ jobs:
   # Preserve the combined check even when a prerequisite fails or is skipped.
   stand:
     name: product-stand
-    needs: [services, club, reports, browser]
+    needs: [services, holds, club, reports, browser]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {}
     timeout-minutes: 1
     steps:
-      - name: Require all four isolated suites
+      - name: Require all five isolated suites
         env:
           SERVICES: ${{ needs.services.result }}
+          HOLDS: ${{ needs.holds.result }}
           CLUB: ${{ needs.club.result }}
           REPORTS: ${{ needs.reports.result }}
           BROWSER: ${{ needs.browser.result }}
         run: |
-          test "$SERVICES" = success && test "$CLUB" = success &&
+          test "$SERVICES" = success && test "$HOLDS" = success &&
+          test "$CLUB" = success &&
           test "$REPORTS" = success && test "$BROWSER" = success
