@@ -204,6 +204,14 @@ function reconcile(calendar: Calendar, draft: Draft) {
 
 type Operation = { request: Pending; clientPartition?: string };
 
+function legacyRequest(role: Actor): Pending | undefined {
+  const previous = read(role + ".pending");
+  // Older builds stored a bare command. It has no valid run and can only be checked.
+  const command = previous?.command ?? previous;
+  return command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
+    ? { command, run: previous?.run ?? "00000000-0000-0000-0000-000000000000" } : undefined;
+}
+
 // A receipt can grow above the focused control after a read has finished.
 function revealFocus(node: HTMLElement) {
   const { top, bottom, height } = node.getBoundingClientRect();
@@ -358,20 +366,23 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
     try {
       let reply = await requestClub(role, recovered ?? attempt, lookup, partition);
       if (!active()) return;
-      if (!attempt && currentProfile && reply.error === "denied") {
+      if ((!attempt && currentProfile && reply.error === "denied") ||
+          (client && attempt && !partition && reply.calendar?.clientPartition)) {
         invalidateCalendar();
+        setPending(undefined);
         setDraft(initial);
         setNotice({ error: true, text: "Профиль изменился или сеанс завершён. Проверьте профиль в разделе «Вход» и обновите расписание." });
         return;
       }
       if (!attempt && currentProfile && !reply.calendar) throw new Error("unverified client calendar");
-      if (!attempt && client && reply.calendar && (!session.current || role !== actor ||
-          reply.calendar.clientPartition !== calendar?.clientPartition)) {
-        choice = restore(role, reply.calendar.clientPartition);
-      }
-      if (!attempt && reply.calendar?.clientPartition && client) {
-        const clientPartition = reply.calendar.clientPartition;
-        const request = clientPending(clientPartition, role).load();
+      if (!attempt && client && reply.calendar) {
+        // Resolve the current client before choosing between a public and a personal
+        // request. Both may be present in one tab, even for the same role.
+        const clientPartition = reply.calendar.clientPartition ?? undefined;
+        if (!session.current || role !== actor || clientPartition !== (calendar?.clientPartition ?? undefined)) {
+          choice = restore(role, clientPartition);
+        }
+        const request = clientPartition ? clientPending(clientPartition, role).load() : legacyRequest(role);
         if (typeof request === "string") return storageIssue(request);
         if (request) {
           // A tab return never starts a receipt lookup or resubmits a stored command.
@@ -543,16 +554,12 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
     rememberCalendarRole(role);
     setCalendar(undefined);
     session.current = undefined;
-    const existing = adminStore?.load();
-    if (typeof existing === "string") return storageIssue(existing);
-    const previous = adminStore ? existing : read(role + ".pending");
-    // Older builds stored a bare command. It has no valid run and can only be checked, never resubmitted.
-    const command = previous?.command ?? previous;
-    const request = adminStore ? existing : command && typeof command.key === "string" && Object.hasOwn(actions, command.action)
-      ? { command, run: previous?.run ?? "00000000-0000-0000-0000-000000000000" } : undefined;
+    const client = role === "player" || role === "guest";
+    const request = client ? undefined : adminStore ? adminStore.load() : legacyRequest(role);
+    if (typeof request === "string") return storageIssue(request);
     const saved = request ? { request } : undefined;
     setPending(saved);
-    const choice = restore(role);
+    const choice = client ? initial : restore(role);
     setDraft(choice);
     void run(role, choice, saved, saved ? "check" : "send");
   }
