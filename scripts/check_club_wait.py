@@ -9,13 +9,16 @@ from uuid import uuid4
 def check_wait(api):
     from check_local_club import choice, command, require, slot
 
-    def send(actor, cmd=None, status=200, *, path="lines", gate=None):
+    def send(actor, cmd=None, status=200, *, path="lines", gate=None, lookup=None):
         client = HTTPConnection("127.0.0.1", api.port, timeout=10)
         try:
             client.connect()
             if gate:
                 gate.wait(timeout=8)
-            body = json.dumps(dict(actor=actor, run=api.run, command=cmd))
+            payload = dict(actor=actor, run=api.run, command=cmd)
+            if lookup is not None:
+                payload["lookup"] = lookup
+            body = json.dumps(payload)
             client.request("POST", "/local/club/" + path, body, api.headers)
             result = client.getresponse()
             reply = json.loads(result.read())
@@ -129,5 +132,6 @@ def check_wait(api):
     api.write("admin", command("cancel", closed))
     require(send("admin")[1]["free"], "Manual queue self-assigned the slot")
     send("admin", invite)
+    send("admin", status=403, lookup=invite)
     require(send("guest")[1]["offer"] is None and send("player")[1]["offer"], "Wrong manual recipient")
     print("Court wait: bundled availability, FIFO, manual, privacy, expiry guard, single receipt and replay OK.")

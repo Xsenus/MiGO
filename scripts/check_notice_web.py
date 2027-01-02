@@ -931,6 +931,124 @@ def check_admin_decision_restart(clean):
     print("D2 creation restart: one game on the selected court and trainer schedule, no duplicate reservation.", flush=True)
 
 
+def check_manual_restart(clean):
+    """Two pending invitations in one administrator tab. Only the game seat is taken before restart."""
+    browser = None
+    web = port()
+    url = f"http://{HOST}:{web}/club"
+    saved = {}
+    paths = (("play", "/play", "seat"), ("wait", "/lines", "court"))
+
+    def prepare(api_port, key):
+        nonlocal browser
+        codes = credentials(folder.with_suffix(".txt"))
+        api = Club(api_port, key)
+        day = api.read("player")["days"][3]
+        post, login = staff_client(api, codes)
+        admin = login(2)
+        partition = post("/staff", dict(action="current"), admin)["calendarPartition"]
+
+        def send(path, actor, cmd):
+            result = post(path, dict(actor=actor, run=api.run, command=cmd), admin if actor == "admin" else None)
+            if not path:
+                return result["result"]
+            row, = result["board"]
+            return row
+
+        policy = dict(order="manual", minutes=15, rejoin=True)
+        terms = dict(minimum=1, capacity=1, cutoffMinutes=60, fee=0, seats=policy)
+        game = send("/play", "admin", command("create", date=day, start="14:00", court=1, coach=False, terms=terms))
+        send("/play", "player", command("join", id=game["id"], revision=1, fee=0))
+        send("/play", "guest", command("wait", id=game["id"], revision=2))
+        left = send("/play", "player", command("leave", id=game["id"], revision=3))
+        at = dict(date=day, start="16:00", court=2)
+        repair = send("", "admin", command("repair", **at))
+        line = send("/lines", "admin", command("create", **at, coach=False, policy=policy))
+        queued = send("/lines", "guest", command("wait", id=line["id"], revision=1))
+        send("", "admin", command("cancel", repair))
+        targets = {section: dict(queue=queue, id=row["id"], revision=row["revision"])
+                   for (section, _, queue), row in zip(paths, (left, queued), strict=True)}
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            browser = start_restart_browser(clean, "manual-invite", dict(
+                web=web, markers=markers, admin=codes[2], peer=codes[3], targets=targets, run=api.run, partition=partition))
+            commands = json.loads((Path(markers) / "commands.json").read_text(encoding="utf-8"))
+            saved.update(partition=partition, commands=commands, admin=admin)
+            for section, path, _ in paths:
+                row, = post(path, dict(actor="guest"))["board"]
+                require(row["offer"] and row["id"] == targets[section]["id"] and
+                        row["revision"] == targets[section]["revision"] + 1 and
+                        not post(path, dict(actor="player"))["board"][0]["offer"], "Missing or misdirected offer")
+                if path == "/play":
+                    row = send(path, "guest", command("accept", id=row["id"], revision=row["revision"],
+                                                       offer=row["offer"]["id"], fee=0))
+                    require(row["registered"] and not row["reserved"] and row["count"] == 1, "Seat not taken")
+                saved[section] = row
+
+    def journal(post, run_id, who, *, author):
+        partition = post("/staff", dict(action="current"), who)["calendarPartition"]
+        require((partition == saved["partition"]) == author, "Wrong administrator namespace")
+        for section, path, queue in paths:
+            cmd = saved["commands"][section]
+            read = dict(actor="admin", run=run_id, lookup=cmd)
+            expected = dict(key=cmd["key"], lookup=True, run=run_id, calendarPartition=partition,
+                            confirmed=cmd["id"] if author else None,
+                            invitation=dict(queue=queue, nominee="guest", revision=cmd["revision"]))
+            require(post(path, read, who) == expected, "Wrong invitation lookup")
+            other = "/play" if section == "wait" else "/lines"
+            require(post(other, read, who)["confirmed"] is None, "Invitation crossed queues")
+            for changed in (dict(cmd, nominee="player"), dict(cmd, revision=cmd["revision"] + 1),
+                            dict(cmd, id=str(uuid4()))):
+                reply = post(path, dict(read, lookup=changed), who, 400 if author else 200)
+                if not author:
+                    require(reply == dict(expected, invitation=dict(queue=queue, nominee=changed["nominee"],
+                                                                   revision=changed["revision"])),
+                            "Different author identified an invitation")
+            if author:
+                post(path, read, expected=403)
+                post(path, read, saved["admin"], 403)
+                post(path, dict(read, command=cmd), who, 400)
+                post(path, dict(read, run=str(uuid4())), who, 409)
+
+    def verify(api_port, key):
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            (Path(markers) / "ready").touch(exist_ok=False)
+            require(browser.wait(timeout=60) == 0, "Manual invitation recovery failed")
+        api = Club(api_port, key)
+        api.read("player")
+        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        journal(post, api.run, login(2), author=True)
+        journal(post, api.run, login(3), author=False)
+        coach = login(5)
+        for section, path, _ in paths:
+            post(path, dict(actor="admin", run=api.run, lookup=saved["commands"][section]), coach, 403)
+            require(post(path, dict(actor="guest"))["board"] == [saved[section]] and
+                    not post(path, dict(actor="player"))["board"][0]["offer"],
+                    "Changed recipient, accepted seat, offer token or deadline")
+
+    def foreign(api_port, key):
+        api = Club(api_port, key)
+        api.read("player")
+        post, login = staff_client(api, credentials(other.with_suffix(".txt")))
+        admin = login(2)
+        journal(post, api.run, admin, author=False)
+        for _, path, _ in paths:
+            require(not post(path, dict(actor="admin"), admin)["board"], "Foreign queue materialized")
+
+    with TemporaryDirectory(prefix="migo-invitations-") as markers:
+        folder, other = (Path(markers).resolve() / name for name in ("club", "other"))
+        try:
+            run(folder, clean, prepare, version=5)
+            tables = ("game", "play_log", "game_refund", "game_refund_ack", "payment_issue", "court_line", "line_log")
+            before = evidence(folder, clean, tables)
+            run(folder, clean, verify)
+            require(before == evidence(folder, clean, tables), "Invitation recovery changed protected data")
+            run(other, clean, foreign, version=5)
+        finally:
+            stop_restart_browser(browser, markers)
+    print("D2 invitation restart: seat taken, court offer unchanged, 18 tables stable, peer and second club isolated.",
+          flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -1029,6 +1147,7 @@ def check():
         check_scheduled_stop(folder, clean, codes, days)
     check_client_restart(clean)
     check_admin_decision_restart(clean)
+    check_manual_restart(clean)
 
 
 if __name__ == "__main__":
