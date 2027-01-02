@@ -1280,6 +1280,17 @@ class AvailabilityRecoveryTest(TestCase):
             with self.assertRaisesRegex(RuntimeError, "^routines$"):
                 d5.recovery_snapshot(object())
 
+    def test_tenant_alone_is_insufficient_for_price_visibility_and_insert(self):
+        contents = {**self.data, **d4.confirmation_metadata(availability=True)}
+        tenant = "tenant_id = migo_catalog.tenant_scope()"
+        contents["pricePolicies"] = [
+            ["d5_price_append", "a", True, ["migo_d4_writer"], None, tenant],
+            ["d5_price_read", "r", True, ["migo_d4_writer"], tenant, None],
+        ]
+        with patch.object(d5, "bootstrap", return_value=json.dumps(contents)):
+            with self.assertRaisesRegex(RuntimeError, "^D5: price policies"):
+                d5.recovery_snapshot(object())
+
     def test_exact_snapshot_and_closed_observer(self):
         contents = {**self.data, **d4.confirmation_metadata(availability=True)}
         with patch.object(d5, "bootstrap", return_value=json.dumps(contents)) as sql:
