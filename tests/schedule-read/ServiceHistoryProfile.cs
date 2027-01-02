@@ -41,7 +41,8 @@ internal static partial class ServiceHistoryProfile
             var rows = await PrepareAsync(ct);
             stage = 11;
             await using var resolver = PersistentBookingMoveProof.Source(socket, "migo_probe_resolver", first!);
-            await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d4_writer", second!, proveNoReset: true);
+            await using var writer = PersistentBookingMoveProof.Source(socket, "migo_d4_writer", second!,
+                proveNoReset: true, maxPool: 2);
             var pid = await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct);
             var history = new PostgresServiceBookingHistory(resolver, writer);
             var other = new VerifiedVenueCalendarContext("fixture-a", new(Id(5, 6), new(Id(1, 1), Subject)));
@@ -50,7 +51,8 @@ internal static partial class ServiceHistoryProfile
             if (a is not { MinorUnits: 1100 } || b is not { MinorUnits: 1800 } ||
                 !await PostgresVenueAuthority.MatchesRouteAsync(resolver, Actor, ct))
                 return stage;
-            string result;
+            string result, parallel;
+            int otherPid;
             stage = 12;
             await using (var c = await writer.OpenConnectionAsync(ct))
             {
@@ -70,20 +72,32 @@ internal static partial class ServiceHistoryProfile
                 stage = 15;
                 stats.SetupMs = stats.Elapsed.ElapsedMilliseconds;
                 result = await CompareAsync(c, tx, scope, rows, stats, ct);
+                stage = 20;
+                otherPid = await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct);
+                if (otherPid == pid) return stage;
+                parallel = await ParallelReadsAsync(history, other, a, b, c, tx, scope, rows, ct);
                 stage = 16;
-                if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
+                if (await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct) != otherPid ||
+                    await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                     return stage;
                 await tx.RollbackAsync(ct);
             }
             stage = 17;
-            if (await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct) != pid ||
-                await history.FindAsync(Actor, rows[^1].Number, ct) is not null ||
+            // Hold one checkout while inspecting the other. The pool may return either PID first.
+            await using (var held = await writer.OpenConnectionAsync(ct))
+            {
+                var left = await EffectiveAvailabilityD5Proof.CleanAsync(held, socket.Run, ct);
+                var right = await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct);
+                if (!((left == pid && right == otherPid) || (left == otherPid && right == pid))) return stage;
+            }
+            if (await history.FindAsync(Actor, rows[^1].Number, ct) is not null ||
                 await history.FindAsync(Actor, rows[0].Time, ct) is not null ||
                 await history.FindAsync(other, ServiceBookingHistoryProof.Time, ct) != a ||
                 await history.FindAsync(Actor, ServiceBookingHistoryProof.WestTime, ct) != b)
                 return stage;
             Console.WriteLine(stats.Report(stage));
             Console.WriteLine(result);
+            Console.WriteLine(parallel);
             return 0;
         }
         catch (OperationCanceledException)
@@ -160,12 +174,7 @@ internal static partial class ServiceHistoryProfile
         async Task<ServiceHistoryEntry?> FindAsync(ServiceHistoryQuery query, bool previous)
         {
             await using var cmd = Command(query, previous);
-            await using var r = await cmd.ExecuteReaderAsync(ct);
-            var match = new ServiceHistoryMatch(Actor, query);
-            while (await r.ReadAsync(ct))
-                if (!match.Inspect(r.GetGuid(0), r.GetString(1), r.GetFieldValue<byte[]>(2), r.GetString(3), r.GetString(4)))
-                    throw new ProofFailure("document");
-            return match.Result;
+            return await InspectAsync(cmd, query, ct);
         }
 
         var current = stats.Current = await MeasureAsync(rows[^1].Time, false);

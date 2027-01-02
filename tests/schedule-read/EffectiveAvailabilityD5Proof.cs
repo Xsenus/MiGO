@@ -1064,6 +1064,11 @@ internal static class EffectiveAvailabilityD5Proof
     internal static async Task<int> CleanAsync(NpgsqlDataSource writer,string run,CancellationToken ct)
     {
         await using var c=await writer.OpenConnectionAsync(ct);
+        return await CleanAsync(c, run, ct);
+    }
+
+    internal static async Task<int> CleanAsync(NpgsqlConnection c, string run, CancellationToken ct)
+    {
         await PersistentBookingMoveProof.IdentityAsync(c,run,"migo_d4_writer",ct);
         await using var q=new NpgsqlCommand("""
             SELECT NULLIF(current_setting('migo.tenant_id',true),'') IS NULL
