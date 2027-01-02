@@ -70,7 +70,8 @@ internal static partial class ServiceHistoryProfile
         return rows;
     }
 
-    internal static async Task<int> CheckFixtureAsync() => (await PrepareAsync(default)).Length == Size ? 0 : 1;
+    internal static async Task<int> CheckFixtureAsync() =>
+        (await PrepareAsync(default)).Length == Size && CheckCadence() ? 0 : 1;
 
     private static async Task InsertAsync(NpgsqlConnection c, NpgsqlTransaction tx, Item[] rows, CancellationToken ct)
     {
