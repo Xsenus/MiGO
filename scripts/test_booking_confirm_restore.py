@@ -1293,6 +1293,14 @@ class AvailabilityRecoveryTest(TestCase):
             with self.assertRaisesRegex(RuntimeError, "^D5: price policies"):
                 d5.recovery_snapshot(object())
 
+    def test_two_matching_prices_do_not_prove_the_key_or_receipt_link(self):
+        contents = {**self.data, **d4.confirmation_metadata(availability=True),
+                    "pricePolicies": d5.PRICE_POLICIES}
+        # Neither the source nor a clone of it can supply the expected key definitions.
+        with patch.object(d5, "bootstrap", return_value=json.dumps(contents)):
+            with self.assertRaisesRegex(RuntimeError, "^D5: price constraints"):
+                d5.recovery_snapshot(object())
+
     def test_exact_snapshot_and_closed_observer(self):
         contents = {**self.data, **d4.confirmation_metadata(availability=True)}
         contents["pricePolicies"] = d5.PRICE_POLICIES
