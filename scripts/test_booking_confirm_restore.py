@@ -440,11 +440,14 @@ class PriceSelectionEvidenceTest(TestCase):
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 
+    profiles = ("1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
+                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n")
+
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
                   transfer=(transfer,), comparison=(comparison,), replica=(replica,), preview=(preview,),
                   free_starts=(free_starts,), durations=(durations,), lessons=(lessons,),
-                  confirmation=(lesson_confirmation,),
+                  confirmation=(lesson_confirmation,), profile=profiles, profile_code=0, profile_error="",
                   publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error="",
                   tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error="", searches=(booking_history,),
                   web=(web_history,), directory=(DIRECTORY_EVIDENCE,), orders=(ORDER_LINE,), backups=(LESSON_LINE,)):
@@ -462,13 +465,23 @@ class PriceSelectionEvidenceTest(TestCase):
         ]
         result = SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
         db = SimpleNamespace(env={}, socket="source", owner_password="fixture")
+        logins = []
 
         def launch(args, **options):
             if args[2] == "--confirm-effective-availability":
+                logins.extend(options["input"].splitlines()[:-1])
                 self.assertEqual(options["env"], {"MIGO_D5_ORDER_VAULT": vault.name,
                                                   "MIGO_D5_LESSON_VAULT": lesson.folder.name})
                 (vault / "orders.json").write_bytes(ORDER_BYTES)
                 return result
+            if args[2] == "--profile-d5-history":
+                self.assertEqual(args, ["dotnet", d5.SCHEDULE_READ_PROBE, "--profile-d5-history", db.socket])
+                self.assertEqual(options["env"], {})
+                self.assertEqual(len(logins), 2)
+                self.assertEqual(options["input"].splitlines(), logins)
+                self.assertNotIn(db.owner_password, options["input"])
+                self.assertEqual(bootstrap.call_count, 1)
+                return SimpleNamespace(returncode=profile_code, stdout=profile, stderr=profile_error)
             if args[0] == "node":
                 effective.assert_called_once_with(db, {}, {})
                 self.assertEqual(args[-1], d5.TAB_PROBE)
@@ -483,6 +496,7 @@ class PriceSelectionEvidenceTest(TestCase):
             return SimpleNamespace(returncode=reader_code, stdout=reader_output, stderr=reader_error)
 
         with patch.object(d5.subprocess, "run", side_effect=launch), \
+                patch.object(d5, "restored_read_enabled", return_value=True), \
                 patch.object(d5, "follow_tariffs") as follow, \
                 patch.object(d5, "bootstrap", return_value="t") as bootstrap, \
                 patch.object(d5, "effective", return_value=True) as effective, patch("builtins.print") as log:
@@ -497,6 +511,9 @@ class PriceSelectionEvidenceTest(TestCase):
                 self.assertEqual(bootstrap.call_count, 3)
                 self.assertIn("NOLOGIN", bootstrap.call_args_list[1].args[2])
         log.assert_called_once()
+        self.assertEqual(log.call_args.args[0].count("D5 history profile "), 2)
+        for value in logins:
+            self.assertNotIn(value, log.call_args.args[0])
         self.assertNotIn(SOURCE_EVIDENCE, log.call_args.args[0])
         self.assertNotIn("D5 tab evidence:", log.call_args.args[0])
         self.assertNotIn("D5 directory evidence:", log.call_args.args[0])
@@ -512,6 +529,27 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertNotIn('{"booking":"match"}', log.call_args.args[0])
         self.assertNotIn("YWJj", log.call_args.args[0])
         return log.call_args.args[0].splitlines()
+
+    def test_compare_profiles_under_the_same_logins_and_reject_untrusted_output(self):
+        logged = self.check_run(self.selection)
+        self.assertIn("first_us=1220 estimated=4 actual=1 shared=200 temp=0", logged[-2])
+        self.assertTrue(logged[-1].endswith("10/20/21/32 12/24/25/36 10/16/18/39"))
+        for data in ("", self.profiles * 2, self.profiles.splitlines()[1], self.profiles + "sensitive",
+                     self.profiles.replace("11/100", "110/100"), self.profiles.replace("1220 4", "1220 66"),
+                     self.profiles.replace("18/39", "18/0"), self.profiles.replace("101 ", "100000000 ")):
+            with self.subTest(data=data), self.assertRaises(RuntimeError) as error:
+                self.check_run(self.selection, profile=data)
+            self.assertNotIn("sensitive", str(error.exception))
+        for failure in ({"profile_error": "sensitive"}, {"profile_code": 17}):
+            with self.assertRaises(RuntimeError) as error:
+                self.check_run(self.selection, **failure)
+            self.assertNotIn("sensitive", str(error.exception))
+
+    def test_profile_requires_stand_and_never_opens_a_connection_elsewhere(self):
+        with patch.object(d5, "restored_read_enabled", return_value=False), \
+                patch.object(d5.subprocess, "run") as process, self.assertRaises(RuntimeError):
+            d5.profile_history(None, "dotnet", [])
+        process.assert_not_called()
 
     def test_require_one_exact_sealed_lesson_from_source(self):
         for case in ((), (LESSON_LINE,) * 2, (LESSON_LINE[:-1],), (LESSON_LINE.lower(),),

@@ -332,6 +332,34 @@ def check_order_tool(dotnet, orders):
     print("D5 journal: two scans, one copy, independent recovery verified, missing copy stopped watch and recovery.", flush=True)
 
 
+def profile_history(db, dotnet, passwords):
+    require(restored_read_enabled(), "D5 history requires the disposable Stand workflow.")
+    got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--profile-d5-history", db.socket],
+                         cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
+                         text=True, capture_output=True, timeout=41)
+    require(got.returncode == 0 and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
+    # Do not forward arbitrary process output, even on failure. Two ordered rows of bounded aggregates.
+    number = r"([1-9][0-9]{0,7})"
+    group = "/".join([number] * 4)
+    pattern = " ".join([number] * 3 + [group] * 3)
+    lines = got.stdout.splitlines()
+    require(len(lines) == 2, "D5 history requires two profiles.")
+    reports = []
+    for label, line in zip(("7e1b8fe", "current"), lines, strict=True):
+        match = re.fullmatch(pattern, line)
+        require(match, "D5 history invalid profile.")
+        values = tuple(map(int, match.groups()))
+        first, estimate, blocks = values[:3]
+        rounds = [values[i:i+4] for i in (3, 7, 11)]
+        require(first <= 35_000_000 and estimate <= 65 and
+                all(p50 <= p95 <= p99 <= 35_000_000 for p50, p95, p99, _ in rounds),
+                "D5 history invalid percentiles or estimate.")
+        reports.append(f"D5 history profile {label} (1024, 3x100): first_us={first} estimated={estimate} "
+                       f"actual=1 shared={blocks} temp=0 p50/p95/p99_us/max_shared " +
+                       " ".join("/".join(map(str, group)) for group in rounds))
+    return reports
+
+
 def run(db,dotnet,contract,d4,vault,lessons):
     roles = quoted_roles(LOGIN)
     passwords=[secrets.token_hex(24) for _ in LOGIN]
@@ -383,6 +411,7 @@ def run(db,dotnet,contract,d4,vault,lessons):
                 and sum(line.startswith("D5 publisher:") for line in lines) == 1
                 and sum(line.startswith("Availability D5: five confirmations, five exact audit/outbox pairs.")
                         for line in facts)==1, f"D5 runtime не подтверждён (код {got.returncode}): {info}")
+        profiles = profile_history(db, dotnet, passwords)
     finally:
         bootstrap(db,"отозвать только временные D5 LOGIN", "BEGIN;"+"".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -401,7 +430,7 @@ def run(db,dotnet,contract,d4,vault,lessons):
     backup = LessonBackup.capture(lessons, lines)
     tab = check_tab_transfer(lines)
     check_tariff_transfer(dotnet, lines)
-    print("\n".join([*facts, *parity, *results, TAB_RESULT, OFFLINE_TARIFFS, LIVE_REPLICAS]), flush=True)
+    print("\n".join([*facts, *parity, *results, TAB_RESULT, OFFLINE_TARIFFS, LIVE_REPLICAS, *profiles]), flush=True)
     return evidence[0], tab, catalog[0], orders, backup
 
 

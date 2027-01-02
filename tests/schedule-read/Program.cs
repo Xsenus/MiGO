@@ -89,8 +89,8 @@ if (args is ["--read-restored-availability", var restoredAvailabilitySocket])
 if (args is ["--profile-d5-fixture"])
     return await ServiceHistoryProfile.CheckFixtureAsync();
 
-if (args is ["--profile-d5-history", var profileSocket])
-    return await ServiceHistoryProfile.RunAsync(profileSocket);
+if (args is ["--profile-d5-history", var historyProfileSocket])
+    return await ServiceHistoryProfile.RunAsync(historyProfileSocket);
 
 if (args is ["--confirm-effective-availability", var availabilitySocket])
     return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
