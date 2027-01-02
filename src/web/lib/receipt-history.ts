@@ -161,12 +161,18 @@ export function readLessonReceipt(value: unknown, claim: LessonClaim, previous?:
   return receipt;
 }
 
+export function lessonToken(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) && value !== "0".repeat(32);
+}
+
 export async function sendLesson(view: string, signal: AbortSignal, action: "confirm" | "lookup", row: LessonOption,
-  previous?: LessonPage) {
+  previous?: LessonPage, recovery?: string) {
+  if (recovery !== undefined && (action !== "lookup" || !lessonToken(recovery))) throw new Error("Invalid lookup");
   const claim = lessonClaim(row);
   const reply = await fetch("/club/staff/lessons/booking", {
     method: "POST", cache: "no-store", redirect: "error", body: JSON.stringify([action, ...claim]),
-    headers: { "Content-Type": "application/json", "X-Club-View": view },
+    headers: { "Content-Type": "application/json", "X-Club-View": view,
+      ...(recovery ? { "X-MiGO-Recovery": recovery } : {}) },
     signal: AbortSignal.any([signal, AbortSignal.timeout(8500)]),
   });
   if (reply.status === 404) return "closed" as const;

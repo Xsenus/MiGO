@@ -25,6 +25,23 @@ test("staff confirmation exposes only an exact receipt for the displayed selecti
     assert.throws(() => readLessonReceipt(bad, claim));
 });
 
+test("the saved proof is only sent with a read and never replaces the current login", async t => {
+  const view = "a".repeat(32);
+  const proof = "b".repeat(32);
+  const signal = new AbortController().signal;
+  const fetch = t.mock.method(globalThis, "fetch", async (_, init) => {
+    assert.equal(init.headers["X-Club-View"], view);
+    assert.equal(init.headers["X-MiGO-Recovery"], proof);
+    assert.deepEqual(JSON.parse(init.body), ["lookup", ...lessonClaim(early)]);
+    return Response.json({}, { status: 202 });
+  });
+  await assert.rejects(sendLesson(view, signal, "confirm", early, undefined, proof));
+  for (const invalid of ["", "0".repeat(32), proof.toUpperCase(), proof + "1", [proof]])
+    await assert.rejects(sendLesson(view, signal, "lookup", early, undefined, invalid));
+  assert.equal(await sendLesson(view, signal, "lookup", early, undefined, proof), "unknown");
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("uncertain staff replies never dispatch another confirmation", async t => {
   const statuses = [503, 202, 409, 404, 409];
   const requests = [];

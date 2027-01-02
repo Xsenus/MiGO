@@ -18,26 +18,26 @@ const longName = "Северный" + "спорткомплекс".repeat(5);
 const part = (durationTicks, hourlyRate) => ({ durationTicks, hourlyRate });
 
 export async function prepare(page) {
-  const state = { mode: "retry", ok: true, calls: [] };
+  const state = { mode: "retry", ok: true, calls: [], identity: { ...identity } };
   sessions.set(page, state);
   await page.route("**/club/staff/data", route => {
     if (route.request().postDataJSON().action !== "current") state.ok = false;
-    return route.fulfill({ json: identity });
+    return route.fulfill({ json: state.identity });
   });
   await page.route("**/club/gateway", route => { state.ok = false; return route.abort(); });
   await page.route("**/club/staff/lessons/read", route => {
     const req = route.request();
     const claim = req.postDataJSON();
-    if (req.method() !== "POST" || req.headers()["x-club-view"] !== identity.view ||
+    if (req.method() !== "POST" || req.headers()["x-club-view"] !== state.identity.view ||
         !Array.isArray(claim) || new URL(req.url()).search) state.ok = false;
     const failure = status => route.fulfill({ status, json: {} });
     if (state.mode === "closed") return failure(404);
     if (!claim.length) {
       const large = state.mode === "large";
       return route.fulfill({ json: { ...site, venue: large ? longName : site.venue,
-        options: state.mode === "empty" ? [] : large ? [long] : rows } });
+        options: state.mode === "empty" ? [] : large ? [long] : state.next ? rows.slice(8) : rows } });
     }
-    const row = state.mode === "large" ? long : rows[5];
+    const row = state.mode === "large" ? long : state.next ? rows[9] : rows[5];
     if (JSON.stringify(claim) !== JSON.stringify([row.quote, row.start, row.end, row.minutes, row.minorUnits]))
       state.ok = false;
     state.calls.push(claim);
@@ -45,6 +45,7 @@ export async function prepare(page) {
     if (state.mode === "retry") return failure(503);
     const calculation = row === long ? { basePrice: row.minorUnits, discount: "0",
       parts: [part("36000000000", row.minorUnits), part("17999999999", "0"), part("1", "0")] }
+      : state.next ? { basePrice: "2250", discount: "0", parts: [part("27000000000", "3000")] }
       : { basePrice: "2150", discount: state.mode === "invalid" ? "124" : "125",
         parts: [part("15000000000", "3000"), part("12000000000", "2700")] };
     return route.fulfill({ json: { ...site, venue: row === long ? longName : site.venue, options: [row], calculation } });

@@ -2,19 +2,26 @@ import assert from "node:assert/strict";
 import { prepare as schedule } from "./calendar-lessons.mjs";
 import { paintedFocus } from "./stand/painted-focus.mjs";
 
-export const requiredStates = ["review", "conflict", "sending", "unknown", "reload", "mismatch", "recovered", "booked"];
+export const requiredStates = ["review", "conflict", "sending", "unknown", "reload", "mismatch",
+  "other", "resumed", "recovered", "next", "booked"];
 const sessions = new WeakMap();
 const booking = "43000000-0000-0000-0000-000000000001";
+const second = "43000000-0000-0000-0000-000000000002";
+const partition = "b".repeat(32);
+const original = "c".repeat(32);
 
 export async function prepare(page) {
   const state = await schedule(page);
   state.mode = "ready";
+  state.identity.lessonPartition = partition;
+  state.identity.lessonRecovery = original;
   state.steps = [];
   sessions.set(page, state);
   await page.route("**/club/staff/lessons/booking", async route => {
     const req = route.request();
     const [action, ...claim] = req.postDataJSON();
-    if (req.method() !== "POST" || req.headers()["x-club-view"] !== "a".repeat(32) ||
+    if (req.method() !== "POST" || req.headers()["x-club-view"] !== state.identity.view ||
+        req.headers()["x-migo-recovery"] !== (action === "lookup" ? original : undefined) ||
         JSON.stringify(claim) !== JSON.stringify(state.calls.at(-1))) state.ok = false;
     state.steps.push(action);
     if (state.reply === "conflict") return route.fulfill({ status: 409, json: {} });
@@ -25,7 +32,8 @@ export async function prepare(page) {
     const [quote, start, end, minutes, minorUnits] = claim;
     const choice = { quote, start, end, minutes, minorUnits };
     if (state.reply === "mismatch") choice.minorUnits = "1";
-    return route.fulfill({ json: { booking, choice, venue: "Запад", zone: "UTC", court: 1, withCoach: true } });
+    return route.fulfill({ json: { booking: state.next ? second : booking, choice,
+      venue: "Запад", zone: "UTC", court: 1, withCoach: true } });
   });
 }
 
@@ -43,12 +51,12 @@ export async function inspectStates(page, capture) {
   };
   async function review() {
     await button("45 мин").press("Enter");
-    await root.getByRole("radio").nth(1).press("Space");
+    await root.getByRole("radio").nth(state.next ? 0 : 1).press("Space");
     assert.equal(await confirm.count(), 0);
     await button("Проверить выбор").press("Enter");
     await screen("Время и цена проверены");
     assert.equal(await confirm.count(), 1);
-    assert.ok((await root.innerText()).includes("2 025 ед."));
+    assert.ok((await root.innerText()).includes(state.next ? "2 250 ед." : "2 025 ед."));
   }
   assert.equal(page.url(), new URL("/club/staff/lessons", page.url()).href);
   await review();
@@ -83,6 +91,21 @@ export async function inspectStates(page, capture) {
   await screen("Результат пока неизвестен");
   assert.ok(!(await root.innerText()).includes(booking));
   await capture("mismatch");
+  state.identity = { ...state.identity, view: "d".repeat(32), lessonPartition: "e".repeat(32),
+    lessonRecovery: "f".repeat(32) };
+  await page.reload();
+  await root.getByRole("radio").first().waitFor();
+  assert.equal(await lookup.count(), 0);
+  assert.equal(await confirm.count(), 0);
+  await capture("other");
+  state.identity = { ...state.identity, view: "1".repeat(32), lessonPartition: partition,
+    lessonRecovery: "2".repeat(32) };
+  await page.reload();
+  await screen("Результат пока неизвестен");
+  assert.equal(await root.getByRole("radio").count(), 0);
+  assert.equal(await confirm.count(), 0);
+  assert.ok(!(await root.innerText()).includes(original));
+  await capture("resumed");
   state.reply = "success";
   await lookup.press("Enter");
   await screen("Бронь подтверждена");
@@ -92,13 +115,24 @@ export async function inspectStates(page, capture) {
   assert.ok((await root.innerText()).includes("2 025 ед."));
   assert.ok((await root.innerText()).includes("Запад · Корт 1 · С тренером"));
   await capture("recovered");
-  await page.reload();
+  state.next = true;
+  await button("Следующее занятие").press("Enter");
+  await root.getByRole("radio").first().waitFor();
+  await page.waitForFunction(() => document.activeElement?.matches("main p[tabindex]"));
+  await paintedFocus(root.locator("p").filter({ hasText: "Местное время клуба" }));
+  assert.ok(!(await root.innerText()).includes(booking));
+  assert.equal(await root.getByRole("radio", { checked: true }).count(), 0);
+  await capture("next");
   await review();
   await confirm.press("Enter");
   await screen("Бронь подтверждена");
   assert.ok((await root.innerText()).includes("Корт 1"));
-  assert.ok((await root.innerText()).includes(booking));
+  assert.ok((await root.innerText()).includes(second));
+  assert.ok(!(await root.innerText()).includes(booking));
   await capture("booked");
+  await page.reload();
+  await root.getByRole("radio").first().waitFor();
+  assert.equal(await lookup.count(), 0);
   assert.deepEqual(state.steps, ["confirm", "confirm", "lookup", "lookup", "confirm"]);
   assert.equal(state.ok, true);
 }

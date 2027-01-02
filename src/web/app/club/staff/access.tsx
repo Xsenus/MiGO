@@ -6,6 +6,7 @@ import c from "../club.module.css";
 
 export const roles = { owner: "Владелец", admin: "Администратор", coach: "Тренер", finance: "Финансы" };
 export type Staff = { actor: keyof typeof roles; name: string; view: string; calendarPartition?: string;
+  lessonPartition?: string; lessonRecovery?: string;
   personalDevices?: true; staffReissue?: true; staffRecovery?: true; simulatedChannels?: true; roles?: (keyof typeof roles)[] };
 
 // Undefined is the legacy role demo. Null is a visitor of the staff-enabled club.
