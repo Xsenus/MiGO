@@ -308,7 +308,7 @@ function ConnectionNotice({ offline, refresh }: { offline: boolean; refresh: () 
 function CalendarPage() {
   const staff = useStaff();
   const [review, setReview] = useState<Review>();
-  const club = useCalendar(() => setReview(undefined));
+  const club = useCalendar(() => setReview(undefined), !!review);
   const { actor, calendar, draft, change, pending, busy, offline, needsRefresh, notice } = club;
   const courtFilter = useRef<HTMLSelectElement>(null);
   const [court, filterCourt] = useState("");

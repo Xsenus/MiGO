@@ -197,7 +197,7 @@ function reconcile(calendar: Calendar, draft: Draft) {
 
 type Operation = { request: Pending; clientPartition?: string };
 
-export function useCalendar(closeReview: () => void) {
+export function useCalendar(closeReview: () => void, reviewing: boolean) {
   const staff = useStaff();
   const adminStore = staff?.actor === "admin" ? adminPending(staff.calendarPartition, staff.view) : undefined;
   const [actor, setActor] = useState<Actor>("player");
@@ -214,6 +214,7 @@ export function useCalendar(closeReview: () => void) {
   const disconnects = useRef(0);
   const seq = useRef(0);
   const writing = useRef(false);
+  const returning = useRef(false);
   const feedback = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
 
@@ -226,6 +227,20 @@ export function useCalendar(closeReview: () => void) {
   useEffect(() => {
     if (busy) return;
     const node = feedback.current;
+    if (returning.current) {
+      returning.current = false;
+      const before = restoreFocus.current;
+      // An automatic read should not steal focus from an edit or a new destination.
+      if (document.activeElement !== document.body && document.activeElement !== before) {
+        restoreFocus.current = null;
+        return;
+      }
+      if (!notice?.error && (!before || (before.isConnected && !before.matches(":disabled")))) {
+        before?.focus({ preventScroll: true });
+        restoreFocus.current = null;
+        return;
+      }
+    }
     if (node) {
       // WebKit can leave the outline above the viewport after the confirmation dialog closes.
       node.focus({ preventScroll: true });
@@ -285,11 +300,12 @@ export function useCalendar(closeReview: () => void) {
   }
 
   async function run(role: Actor, choice: Draft, operation?: Operation,
-    mode: "send" | "retry" | "check" | "finish" | "recheck" = "send", observedRun?: string): Promise<void> {
+    mode: "send" | "retry" | "check" | "finish" | "recheck" | "return" = "send", observedRun?: string): Promise<void> {
     if (writing.current) return;
     if (staff && staffView() !== staff.view) return;
     const attempt = operation?.request;
-    const receipt = mode === "recheck" && role === "admin" && !attempt ? notice?.receipt : undefined;
+    const receipt = (mode === "recheck" || mode === "return") && role === "admin" && !attempt
+      ? notice?.receipt : undefined;
     if (mode === "recheck" && (!receipt?.canRecheck || pending || busy)) return;
     const partition = operation?.clientPartition;
     const stored = partition && (role === "player" || role === "guest") ? clientPending(partition, role) : adminStore;
@@ -299,6 +315,7 @@ export function useCalendar(closeReview: () => void) {
     const token = ++seq.current;
     const active = () => token === seq.current && (!staff || staffView() === staff.view);
     const command = attempt?.command;
+    returning.current = mode === "return";
     restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
       ? document.activeElement : null;
     const key = role + ".pending";
@@ -510,6 +527,14 @@ export function useCalendar(closeReview: () => void) {
     const saved = staff === null ? publicCalendarRole() : staff?.actor ?? read("role");
     switchRole(typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
   });
+  const onReturn = useEffectEvent(() => {
+    // Only a signed desk can refresh this way. Do not replace an unresolved
+    // request, a review dialog, an offline warning or a decision about a price.
+    if (staff?.actor !== "admin" || actor !== "admin" || !calendar || !session.current ||
+        busy || pending || reviewing || returning.current || connection !== "online" || !navigator.onLine ||
+        (notice && (notice.error || !notice.receipt?.canRecheck))) return;
+    void run(actor, draft, undefined, "return");
+  });
   const updateConnection = useEffectEvent(() => {
     if (navigator.onLine) {
       setConnection(current => current === "offline" ? "reconnected" : current);
@@ -523,11 +548,19 @@ export function useCalendar(closeReview: () => void) {
   useEffect(() => {
     restoreRole();
     const network = () => updateConnection();
+    let hidden = document.hidden;
+    const visibility = () => {
+      const resumed = hidden && !document.hidden;
+      hidden = document.hidden;
+      if (resumed) onReturn();
+    };
     network();
+    document.addEventListener("visibilitychange", visibility);
     window.addEventListener("offline", network);
     window.addEventListener("online", network);
     return () => {
       seq.current++;
+      document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("offline", network);
       window.removeEventListener("online", network);
     };
