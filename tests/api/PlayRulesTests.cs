@@ -132,6 +132,29 @@ public sealed class PlayRulesTests
     }
 
     [Theory]
+    [InlineData("open", true)]
+    [InlineData("running", true)]
+    [InlineData("decision", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("started", false)]
+    public void BoardRechecksRegistrationAndStartWithoutAnInvitation(string phase, bool needsRefresh)
+    {
+        var game = new PlayEvent(Rules, Start) { Phase = phase };
+        var deadline = phase == "open" ? game.Cutoff : Start;
+        if (phase == "running")
+        {
+            game.DecidedAt = game.Cutoff;
+            game.Seats.Add(new("player", Guid.NewGuid(), Rules.Fee, "confirmed"));
+        }
+        game.Evaluate(deadline.AddTicks(-1));
+        Assert.Null(game.Queue.Offer);
+        Assert.Equal(phase, game.Phase);
+        Assert.Equal(needsRefresh, game.HasPendingDeadline);
+        game.Evaluate(deadline);
+        Assert.Equal(phase switch { "open" => "decision", "running" => "started", _ => phase }, game.Phase);
+    }
+
+    [Theory]
     [InlineData(1, "decision")]
     [InlineData(2, "running")]
     [InlineData(3, "running")]

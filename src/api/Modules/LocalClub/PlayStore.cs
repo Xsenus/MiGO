@@ -295,7 +295,7 @@ internal sealed partial class ClubStore
             pending |= due;
             // Another active invitation could expire while waiting for a due game. Include these
             // in the same ordered lock pass, but take no locks at all on an unchanged page.
-            if (due || game.Queue.Offer is not null) refreshIds.Add(item.Row.Id);
+            if (due || game.HasPendingDeadline) refreshIds.Add(item.Row.Id);
         }
         if (pending)
         {

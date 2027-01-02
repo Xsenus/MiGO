@@ -94,6 +94,7 @@ internal sealed class PlayEvent(PlayTerms terms, DateTimeOffset starts)
     [JsonIgnore] public DateTimeOffset Cutoff => RegistrationLimit ?? Starts.AddMinutes(-Terms.CutoffMinutes);
     [JsonIgnore] public int Count => Seats.Count(s => s.State == "confirmed");
     [JsonIgnore] public bool Available => Count < Terms.Capacity;
+    internal bool HasPendingDeadline => Queue.Offer is not null;
 
     // Evaluate on every read and before every action, including after a worker outage.
     // The test clock is supplied by the database. A client cannot move the deadline.
