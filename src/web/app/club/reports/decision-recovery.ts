@@ -30,8 +30,9 @@ export function checkedTracking(value:Tracking|null, access:ReviewAccess, closed
 // Never persist an inspection, financial facts, a chosen reason or a command.
 // The reference is untrusted. Its presence does not authorize even one read.
 export function decisionJournal(access:ReviewAccess, storage:()=>Area=()=>sessionStorage) {
-  const partition = partitionOf(access);
-  if (!partition) throw new Error("denied");
+  const allowed = partitionOf(access);
+  if (!allowed) throw new Error("denied");
+  const partition = allowed;
   const slot = "migo.dispute.pending."+partition;
   function encode(item:PendingDecision) {
     const {number,sequence:position,proof} = item;
