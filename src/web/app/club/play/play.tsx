@@ -60,8 +60,17 @@ function CreationSummary({ command }: { command: Pending["command"] }) {
   </div>;
 }
 
+function RequestSlot({ slot, command }: Pending) {
+  // Older tabs may only have a command. Never infer a slot from the current list.
+  const { date, start, court } = slot ?? command;
+  if (typeof date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      typeof start !== "string" || !/^(09|1\d|20):00$/.test(start) || court == null || ![1,2,3].includes(court))
+    return null;
+  return <div>{day(date)} · {period(start)} · Корт {court}</div>;
+}
+
 function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean }) {
-  const { actor, command, slot } = pending;
+  const { actor, command } = pending;
   const labels = {
     create: courts ? "Создание очереди" : "Создание игры",
     wait: courts ? "Заявка на корт" : "Ожидание места в игре",
@@ -72,14 +81,10 @@ function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean
     leave: "Выход из игры", hold: "Проведение игры", cancel: "Отмена игры",
   };
   if (!Object.hasOwn(labels, command.action)) return null;
-  // Older tabs may only have a command. Never infer a slot from the current list.
-  const { date, start, court } = slot ?? command;
   return <>
     <strong>{labels[command.action]} · {roles[actor]}</strong>
     {command.action === "invite" && command.nominee && <div>Игрок · {names[command.nominee]}</div>}
-    {typeof date === "string" && /^\d{4}-\d\d-\d\d$/.test(date) && Number.isFinite(Date.parse(date)) &&
-      typeof start === "string" && /^(09|1\d|20):00$/.test(start) && court != null && [1,2,3].includes(court) &&
-      <div>{day(date)} · {period(start)} · Корт {court}</div>}
+    <RequestSlot {...pending}/>
     <RequestPrice command={command}/>
     <CreationSummary command={command}/>
   </>;
