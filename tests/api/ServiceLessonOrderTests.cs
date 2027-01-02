@@ -23,6 +23,46 @@ public sealed partial class PricedServiceStartsTests
         }
     }
 
+    [Fact]
+    public async Task ReusedServerKeyCannotOverwriteFirstAttemptAndExpiredDeviceCanBeReplacedForRead()
+    {
+        var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
+        var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
+        var sessions = new HistoryStaffSessions(clock, _ => staff, (_, _) =>
+            ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)));
+        var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(12));
+        var device = await sessions.LoginAsync(code, default, default);
+        var terms = Terms();
+        var plan = new ServiceLessonRead.Plan("Берлин", "Europe/Berlin", 1, new(First, 3, 30, []), terms);
+        var reader = new ServiceLessonRead(Book(terms), clock, _ => plan);
+        var list = await reader.ReadAsync(Context, Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()),
+            default, device.View);
+        Assert.NotNull(list);
+        var lookup = new MissingReceipt();
+        var writes = new List<Guid>();
+        var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
+            (_, _, row, _) => { writes.Add(row.Quote); return Task.CompletedTask; });
+        foreach (var row in list.Options)
+        {
+            var input = Displayed(row);
+            var page = await reader.ReadAsync(Context, Venue, input, default, device.View);
+            order.Reviewed(device, Assert.IsType<ServiceLessonRead.Reply>(page));
+            Assert.Equal(row != list.Options[0], (await order.RunAsync(device, input, true, default)).Changed);
+        }
+        Assert.Equal(2, list.Options.Length);
+        Assert.Equal(list.Options[0].Quote, Assert.Single(writes));
+        Assert.Equal(1, lookup.Calls);
+        Assert.True(sessions.IsOpen(device.View));
+        clock.Now = device.Until;
+        Assert.False(sessions.IsOpen(device.View));
+        var fresh = await sessions.LoginAsync(code, device.Handle, default);
+        var first = Displayed(list.Options[0]);
+        await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(fresh, first, false, default));
+        Assert.Null((await order.RunAsync(fresh, first, false, default, device.Recovery)).Receipt);
+        Assert.Equal(2, lookup.Calls);
+        Assert.Single(writes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
