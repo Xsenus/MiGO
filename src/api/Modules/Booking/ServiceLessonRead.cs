@@ -34,7 +34,7 @@ internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider cl
     }
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
     private const string Format = "yyyy-MM-dd'T'HH:mm:ss.ffffffzzz";
-    private static string Local(DateTimeOffset value) => value.ToString(Format, Culture);
+    internal static string Local(DateTimeOffset value) => value.ToString(Format, Culture);
 
     // Empty array for the page or exactly the five values displayed for one choice.
     internal static Option? Parse(JsonElement body)

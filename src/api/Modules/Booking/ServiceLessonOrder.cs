@@ -34,6 +34,11 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
     internal Guid? Partition(HistoryStaffSessions.Ticket ticket)
     {
         if (ticket.Staff.Actor != actor || ticket.Staff.Venue != venue) return null;
+        return PartitionFor(seed, ticket);
+    }
+
+    internal static Guid PartitionFor(Guid seed, HistoryStaffSessions.Ticket ticket)
+    {
         var data = JsonSerializer.SerializeToUtf8Bytes(new { Seed = seed, ticket.IssuedUnder });
         return new Guid(SHA256.HashData(data).AsSpan(0, 16), bigEndian: true);
     }

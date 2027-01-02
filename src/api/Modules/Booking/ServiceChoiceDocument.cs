@@ -56,6 +56,32 @@ internal static class ServiceChoiceDocument
         VerifiedVenueCalendarContext context, string? document, CancellationToken ct) =>
         (await FindAsync(reader, context, document, ct))?.Booking;
 
+    // Cold restore compares the sealed display with both the exact D4 receipt
+    // and the independent history indexes. Never return the receipt to a tab here.
+    internal static async ValueTask<bool> MatchesLessonAsync(IServiceSelectionLookup reader,
+        IServiceBookingHistory history, VerifiedVenueCalendarContext actor, Guid venue,
+        ServiceLessonOrder.Attempt attempt, CancellationToken ct)
+    {
+        if (attempt.Checked is not { Options: [var shown] } page ||
+            Parse(attempt.Document) is not { } choice || choice.Venue != venue ||
+            choice.Key != attempt.Key || choice.Quote != shown.Quote || choice.Minutes != shown.Minutes ||
+            choice.MinorUnits != shown.MinorUnits || choice.Currency != page.Currency ||
+            choice.Coach.HasValue != page.WithCoach ||
+            !DateTimeOffset.TryParseExact(choice.Start, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start) ||
+            !DateTimeOffset.TryParseExact(choice.End, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end) ||
+            ServiceLessonRead.Local(start) != shown.Start || ServiceLessonRead.Local(end) != shown.End ||
+            await FindAsync(reader, actor, attempt.Document, ct) is not { } confirmed ||
+            confirmed.Booking == Guid.Empty) return false;
+
+        var expected = new ServiceHistoryEntry(venue, confirmed.Booking, choice.Court, choice.Coach, start, end,
+            page.Zone, choice.Currency, long.Parse(choice.MinorUnits, CultureInfo.InvariantCulture));
+        // DateTimeOffset record equality alone ignores a change of UTC offset.
+        bool Exact(ServiceHistoryEntry? item) => item is not null && item == expected &&
+            start.EqualsExact(item.Start) && end.EqualsExact(item.End);
+        return Exact(await history.FindAsync(actor, new(venue, null, choice.Court, start), ct)) &&
+            Exact(await history.FindAsync(actor, new(venue, confirmed.Booking, null, null), ct));
+    }
+
     private static async ValueTask<Confirmation?> FindAsync(IServiceSelectionLookup reader,
         VerifiedVenueCalendarContext context, string? document, CancellationToken ct)
     {
