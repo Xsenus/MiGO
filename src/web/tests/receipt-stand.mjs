@@ -101,6 +101,9 @@ async function run({ api, key, codes, booking, westBooking, keys, contexts, reor
       zone: "Europe/Berlin", currency: "XXX", minorUnits: "1100",
     } };
     const first = [1, start];
+    // A transient read failure has no receipt body. The other club and the original device still work.
+    await read(0, first, 503);
+    await checkWest();
     const found = await read(0, first);
     assert.deepEqual(found, original);
     assert.deepEqual(await read(0, first, 200, { "x-migo-site": contexts[0] }), { receipt: null });

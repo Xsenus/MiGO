@@ -15,6 +15,7 @@ internal static class ServiceHistoryWebProof
         VerifiedVenueCalendarContext actor, Guid booking, Func<Task> publish) : IServiceHistoryAccess
     {
         private int phase;
+        private int interrupted;
 
         public async ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext context, HistoryVenue[] candidates,
             CancellationToken ct)
@@ -25,13 +26,18 @@ internal static class ServiceHistoryWebProof
             return allowed;
         }
 
-        public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
+        public async ValueTask<ServiceHistoryLookup> LookupAsync(VerifiedVenueCalendarContext context,
             ServiceHistoryQuery query, CancellationToken ct)
         {
-            var entry = await history.FindAsync(context, query, ct);
-            if (context == actor && query.Booking == booking && entry?.Booking == booking && entry.MinorUnits == 1100)
-                Interlocked.CompareExchange(ref phase, 3, 2);
-            return entry;
+            var result = await history.LookupAsync(context, query, ct);
+            if (context == actor && !result.Unavailable && result.Entry is { MinorUnits: 1100 } entry &&
+                entry.Booking == booking)
+            {
+                if (query.Booking is null && Interlocked.Exchange(ref interrupted, 1) == 0)
+                    return result with { Unavailable = true };
+                if (query.Booking == booking) Interlocked.CompareExchange(ref phase, 3, 2);
+            }
+            return result;
         }
 
         internal async ValueTask<HistoryStaffSessions.Access> CheckAsync(HistoryStaffSessions.Assignment staff,
