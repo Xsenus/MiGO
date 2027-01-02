@@ -356,6 +356,41 @@ def concurrent_history(lines):
     return reports
 
 
+def paced_history(lines):
+    order = ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1))
+    require(len(lines) == len(order), "D5 history requires six paced batches.")
+    count = r"(0|[1-9][0-9]{0,2})"
+    triple = "/".join([r"(0|[1-9][0-9]{0,7})"] * 3)
+    series = " ".join([count, triple, triple, triple])
+    pattern = rf"paced ([1-3]) ([01]) 100 (0|200) {count} {series} {series}"
+
+    def report(name, size, period, values):
+        late, *times = values
+        parts = [times[i:i+3] for i in (0, 3, 6)]
+        service, lag, total = parts
+        require(late <= size and (service[0] > 0 if size else not any(times)) and
+                all(x <= y <= z <= 35_000_000 for x, y, z in parts) and
+                all(max(x, y) <= z for x, y, z in zip(*parts, strict=True)),
+                "D5 history invalid paced timings.")
+        for value, percentile in zip(lag, (50, 95, 99), strict=True):
+            require((value >= period) == (late > size - size * percentile // 100),
+                    "D5 history inconsistent late count.")
+        labels = ("service", "lag", "total")
+        return f"{name}_late={late} " + " ".join(f"{name}_{label}=" + "/".join(map(str, part))
+                                                  for label, part in zip(labels, parts, strict=True))
+
+    result = []
+    for expected, line in zip(order, lines, strict=True):
+        match = re.fullmatch(pattern, line)
+        require(match, "D5 history invalid paced batch.")
+        batch, busy, count_b, overlap, *values = map(int, match.groups())
+        require((batch, busy) == expected and count_b == busy * 200 and overlap <= 100 and
+                bool(overlap) == bool(busy), "D5 history wrong paced order, count or overlap.")
+        result.append(f"D5 paced history round={batch} A=100 B={count_b} overlap={overlap} p50/p95/p99_us " +
+                      report("A", 100, 10_000, values[:10]) + " " + report("B", count_b, 5_000, values[10:]))
+    return result
+
+
 def history_guard(line, label):
     number = r"([1-9][0-9]{0,7})"
     triple = "/".join([number] * 3)
@@ -366,7 +401,8 @@ def history_guard(line, label):
     groups = [values[i:i+3] for i in range(0, 18, 3)]
     require(generic + custom == 300 and all(p50 <= p95 <= p99 <= 35_000_000 for p50, p95, p99 in groups),
             "D5 history incomplete guard plans or invalid timings.")
-    check = {"permission": "A=1200/600 revoked=denied", "recorder": "A=600/600 other=denied absent=denied"}[label]
+    check = {"permission": "A=1200/600 revoked=denied", "recorder": "A=600/600 other=denied absent=denied",
+             "candidate": "documents=matched boundaries=denied"}[label]
     return (f"D5 {label} pairs generic={generic} custom={custom} {check} "
             "B=3x100 plain prepared p50/p95/p99_us " +
             " ".join("/".join(map(str, group)) for group in groups))
@@ -381,10 +417,10 @@ def profile_history(db, dotnet, passwords):
     require(got.returncode in (0, 18) and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
     lines = got.stdout.splitlines()
     header = " ".join([r"([0-9]{1,10})"] * 14)
-    require(len(lines) == (1 if got.returncode else 12) and re.fullmatch(header, lines[0]),
+    require(len(lines) == (1 if got.returncode else 19) and re.fullmatch(header, lines[0]),
             "D5 history invalid diagnostics.")
     stage, setup, elapsed, pairs, *counts = map(int, lines.pop(0).split())
-    require((10 <= stage <= 17 or stage in (20, 21, 22, 23)) and setup <= elapsed <= 41_000 and pairs <= 300,
+    require((10 <= stage <= 17 or stage in (20, 21, 22, 23, 24, 25)) and setup <= elapsed <= 41_000 and pairs <= 300,
             "D5 history invalid stage or counts.")
     summary = (f"D5 history stage={stage} setup_ms={setup} elapsed_ms={elapsed} pairs={pairs} "
                "first plan_us/exec_us/shared/max_loops/max_join_removed before=" +
@@ -394,12 +430,14 @@ def profile_history(db, dotnet, passwords):
     require(counts[9] <= 4096, "D5 history join exceeded the fixture limit.")
     wait = re.fullmatch(r"wait ([1-9][0-9]{3,4})", lines[10])
     require(wait and 2000 <= int(wait[1]) <= min(35_000, elapsed), "D5 history invalid wait.")
+    require(elapsed >= setup + int(wait[1]) + 6 * 990, "D5 history truncated cadence.")
     summary += f" tenant_wait_ms={wait[1]} B=unavailable A=recovered"
     # Do not forward arbitrary process output, even on failure. Two ordered rows of bounded aggregates.
     number = r"([1-9][0-9]{0,7})"
     group = "/".join([number] * 4)
     pattern = " ".join([number] * 3 + [group] * 3)
-    reports = [summary, *concurrent_history(lines[2:8]), history_guard(lines[9], "recorder"),
+    reports = [summary, *concurrent_history(lines[2:8]), *paced_history(lines[11:17]),
+               history_guard(lines[17], "candidate"), history_guard(lines[9], "recorder"),
                history_guard(lines[8], "permission")]
     for label, line in zip(("7e1b8fe", "current"), lines[:2], strict=True):
         match = re.fullmatch(pattern, line)
