@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 
 import confirm_effects
+from lesson_restore import LessonBackup, run_joint
 import probe_booking_confirm as confirmation
 from check_catalog import A, A1, MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures, owner_sql
 from persistent_move_restore_proof import cluster_marker, quoted_roles
@@ -331,7 +332,7 @@ def check_order_tool(dotnet, orders):
     print("D5 journal: two scans, one copy, independent recovery verified, missing copy stopped watch and recovery.", flush=True)
 
 
-def run(db,dotnet,contract,d4,vault):
+def run(db,dotnet,contract,d4,vault,lessons):
     roles = quoted_roles(LOGIN)
     passwords=[secrets.token_hex(24) for _ in LOGIN]
     try:
@@ -339,7 +340,8 @@ def run(db,dotnet,contract,d4,vault):
             f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {actor};"
             for actor,secret in zip(LOGIN,passwords,strict=True))+"COMMIT;")
         got=subprocess.run([dotnet,SCHEDULE_READ_PROBE,"--confirm-effective-availability",db.socket],
-                           cwd=ROOT,env={**db.env, "MIGO_D5_ORDER_VAULT": vault.name},
+                           cwd=ROOT,env={**db.env, "MIGO_D5_ORDER_VAULT": vault.name,
+                                         "MIGO_D5_LESSON_VAULT": lessons.name},
                            input="\n".join([*passwords,db.owner_password])+"\n",
                            text=True,capture_output=True,timeout=28)
         lines = got.stdout.splitlines()
@@ -396,10 +398,11 @@ def run(db,dotnet,contract,d4,vault):
     require(match, "D5: missing or duplicate order backup evidence.")
     orders = OrderBackup(vault, match[1])
     orders.verify()
+    backup = LessonBackup.capture(lessons, lines)
     tab = check_tab_transfer(lines)
     check_tariff_transfer(dotnet, lines)
     print("\n".join([*facts, *parity, *results, TAB_RESULT, OFFLINE_TARIFFS, LIVE_REPLICAS]), flush=True)
-    return evidence[0], tab, catalog[0], orders
+    return evidence[0], tab, catalog[0], orders, backup
 
 
 # The D5 fixture adds 257 synthetic capacity pairs and one expired reservation
@@ -527,15 +530,32 @@ def history_percentiles(line):
     return groups
 
 
+RESTORED_LESSON = "D5 restored lessons: independent results checked first, protected journal and fresh D2 access, receipt matched by court time and ID at 1800, read only."
+
+
 def read_restored(db, dotnet, evidence):
     # The caller has verified the separate PG18 cluster, closed role graph and full D5 image.
     require(restored_read_enabled(), "D5 copy read requires the disposable Stand workflow.")
-    require(isinstance(evidence, tuple) and len(evidence) == 4 and all(isinstance(item, str) for item in evidence[:3])
+    require(isinstance(evidence, tuple) and len(evidence) == 5 and all(isinstance(item, str) for item in evidence[:3])
             and RECEIPT_EVIDENCE.fullmatch(evidence[0]) and TAB_EVIDENCE.fullmatch(evidence[1])
-            and DIRECTORY_EVIDENCE.fullmatch(evidence[2]) and isinstance(evidence[3], OrderBackup),
-            "D5: missing source receipt, tab or directory comparison.")
-    orders = evidence[3]
+            and DIRECTORY_EVIDENCE.fullmatch(evidence[2]) and isinstance(evidence[3], OrderBackup)
+            and isinstance(evidence[4], LessonBackup), "D5: missing independent recovery evidence.")
+    orders, lessons = evidence[3:]
     orders.verify()
+    lessons.verify()
+
+    def validate(lines):
+        require(len(lines) == 9 and lines[:-1] ==
+                [DECISIONS, *evidence[:3], RESTORED_PRICE, RESTORED_CHOICE, RESTORED_HISTORY, RESTORED_ORDERS],
+                "D5: restored availability or receipt not confirmed.")
+        orders.verify()
+        lessons.verify()
+        return history_percentiles(lines[-1])
+
+    def release(lines):
+        validate(lines)
+        return f"{lessons.folder.name} {lessons.marker}"
+
     names = quoted_roles(LOGIN)
     closed = f"""
         SELECT (SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL
@@ -552,17 +572,14 @@ def read_restored(db, dotnet, evidence):
             f"ALTER ROLE {actor} IN DATABASE migo_stand SET default_transaction_read_only = on;"
             f"ALTER ROLE {actor} LOGIN PASSWORD '{secret}'; GRANT CONNECT ON DATABASE migo_stand TO {actor};"
             for actor, secret in zip(LOGIN, passwords, strict=True)) + "COMMIT;")
-        got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
-                             cwd=ROOT, env={**db.env, "MIGO_D5_ORDER_VAULT": orders.vault.name,
-                                          "MIGO_D5_ORDER_DIGEST": orders.digest},
-                             input="\n".join(passwords) + "\n",
-                             text=True, capture_output=True, timeout=20)
+        got = run_joint([dotnet, SCHEDULE_READ_PROBE, "--read-restored-availability", db.socket],
+                        cwd=ROOT, env={**db.env, "MIGO_D5_ORDER_VAULT": orders.vault.name,
+                                       "MIGO_D5_ORDER_DIGEST": orders.digest},
+                        credentials="\n".join(passwords) + "\n", release=release)
         lines = got.stdout.splitlines()
-        require(got.returncode == 0 and lines[:-1] ==
-                [DECISIONS, *evidence[:3], RESTORED_PRICE, RESTORED_CHOICE, RESTORED_HISTORY, RESTORED_ORDERS]
-                and not got.stderr, "D5: restored availability or receipt not confirmed.")
-        orders.verify()
-        return history_percentiles(lines[-1])
+        require(got.returncode == 0 and not got.stderr and len(lines) == 10 and lines[-1] == RESTORED_LESSON,
+                "D5: joint lesson recovery not confirmed.")
+        return validate(lines[:-1])
     finally:
         bootstrap(db, "revoke D5 copy login", "BEGIN;" + "".join(
             f"ALTER ROLE {actor} NOLOGIN PASSWORD NULL; REVOKE CONNECT ON DATABASE migo_stand FROM {actor};"
@@ -590,7 +607,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         require(len(timings) == 1, "D5: expected one set of read measurements after restore.")
         print(DIRECTORY_TIMES + " ".join("/".join(map(str, group)) for group in timings[0]), flush=True)
         result = (f"34 advisory decisions repeated in a new read-only process. {RESTORED_PRICE} {RESTORED_CHOICE} "
-                  f"{RESTORED_HISTORY} {RESTORED_ORDERS} Both displayed offers, full price histories and three receipts matched the source. "
+                  f"{RESTORED_HISTORY} {RESTORED_ORDERS} {RESTORED_LESSON} Both displayed offers, full price histories and three receipts matched the source. "
                   "D2 partition and full tab reply matched independently. "
                   "Server directory reloaded, both clubs, all three selections and both receipts matched. "
                   f"Both logins closed, {len(RECOVERY_TABLES)} tables unchanged.")
@@ -693,14 +710,17 @@ def main():
                         and not effective(db, contract, d4, drift=f"REVOKE INSERT (payload) ON {PRICE} FROM {WRITER};")
                         and not effective(db, contract, d4, drift=f"REVOKE SELECT (checksum) ON {PRICE} FROM {WRITER};")
                         and effective(db, contract, d4), "Unexpected D5 price permissions.")
-                with tempfile.TemporaryDirectory(prefix="migo-d5-orders-") as directory:
+                with tempfile.TemporaryDirectory(prefix="migo-d5-orders-") as directory, \
+                        tempfile.TemporaryDirectory(prefix="migo-d5-lessons-") as lessons:
                     vault = Path(directory)
-                    evidence = run(db,args.dotnet,contract,d4,vault)
+                    evidence = run(db,args.dotnet,contract,d4,vault,Path(lessons))
                     check_order_tool(args.dotnet, evidence[3])
                     confirm_effects.check_recorder(db)
                     confirm_effects.check_source(db, with_availability=True)
                     restore_availability(db,contract,d4,dotnet=args.dotnet,evidence=evidence)
                 require(not vault.exists(), "D5: separate order backup was not removed.")
+                require(not Path(lessons).exists(), "D5: private lesson storage was not removed.")
+                print("D5 separate lesson backup and temporary key ring removed.", flush=True)
                 print("D5 separate order backup removed.", flush=True)
         require(not location.exists(),"Временный D5 кластер не удалён.")
         print("Availability D5: fixture LOGIN/backends closed and disposable cluster removed.",flush=True)

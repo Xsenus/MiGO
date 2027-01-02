@@ -281,6 +281,19 @@ DIRECTORY_EVIDENCE = "D5 directory evidence: " + "C3" * 32
 ORDER_BYTES = b'{"version":1,"fixture":true}'
 ORDER_HASH = sha256(ORDER_BYTES).hexdigest().upper()
 ORDER_LINE = "D5 order backup: " + ORDER_HASH
+LESSON_BYTES = b"sealed-fixture"
+LESSON_MARK = "01" + sha256(LESSON_BYTES).hexdigest().upper()
+LESSON_LINE = "D5 lesson backup: " + LESSON_MARK
+
+
+def lesson_fixture(case):
+    root = Path(case.enterContext(tempfile.TemporaryDirectory(prefix="migo-d5-lessons-")))
+    (root / "keys").mkdir()
+    (root / "keys" / "key-10000000-0000-0000-0000-000000000001.xml").write_bytes(b"fixture")
+    (root / "vault").mkdir()
+    (root / "vault" / "latest.bin.lock").touch()
+    (root / "vault" / "latest.bin").write_bytes(LESSON_BYTES)
+    return d5.LessonBackup(root, LESSON_MARK, sha256(b"fixture").digest())
 DIRECTORY_TIMES = "D5 directory us list/id/time n=100 p50/p95/p99: 10/20/30 11/21/31 12/22/32"
 
 
@@ -392,14 +405,15 @@ class PriceSelectionEvidenceTest(TestCase):
                   confirmation=(lesson_confirmation,),
                   publisher=(publisher,), choice=(choice,), reader_output=offline, reader_code=0, reader_error="",
                   tab=(tab,), tab_code=0, tab_output='{"key":"saved"}', tab_error="", searches=(booking_history,),
-                  web=(web_history,), directory=(DIRECTORY_EVIDENCE,), orders=(ORDER_LINE,)):
+                  web=(web_history,), directory=(DIRECTORY_EVIDENCE,), orders=(ORDER_LINE,), backups=(LESSON_LINE,)):
         vault = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="migo-d5-orders-")))
+        lesson = lesson_fixture(self)
         lines = [
             "Availability D5: five confirmations, five exact audit/outbox pairs.",
             *(f"Availability D5: fixture {n}" for n in range(4)), "D5 parity C3B2A: fixture",
             d5.PLACEMENT_RESULT, d5.SERVICE_RESULT, d5.OFFER_RESULT, d5.RELOAD_RESULT,
             d5.PUBLICATION_RESULT, d5.SLOT_RESULT, d5.STARTS_RESULT, d5.PRICES_RESULT, *free_starts, *durations,
-            *lessons, *confirmation, *selection,
+            *lessons, *confirmation, *backups, *selection,
             *tariff, *shared, *revisions, *future, *batch, *history, *priced, *stored, *evidence, d5.DECISIONS,
             *transfer, *comparison, *replica, *publisher, *choice, *tab, *searches, *web, *directory, *orders, *preview,
             "ignored fixture detail",
@@ -409,7 +423,8 @@ class PriceSelectionEvidenceTest(TestCase):
 
         def launch(args, **options):
             if args[2] == "--confirm-effective-availability":
-                self.assertEqual(options["env"], {"MIGO_D5_ORDER_VAULT": vault.name})
+                self.assertEqual(options["env"], {"MIGO_D5_ORDER_VAULT": vault.name,
+                                                  "MIGO_D5_LESSON_VAULT": lesson.folder.name})
                 (vault / "orders.json").write_bytes(ORDER_BYTES)
                 return result
             if args[0] == "node":
@@ -431,9 +446,9 @@ class PriceSelectionEvidenceTest(TestCase):
                 patch.object(d5, "effective", return_value=True) as effective, patch("builtins.print") as log:
             try:
                 expected = 'D5/tab/v1\n41000000-0000-0000-0000-000000000001\n{"booking":"match"}'
-                self.assertEqual(d5.run(db, "dotnet", {}, {}, vault),
+                self.assertEqual(d5.run(db, "dotnet", {}, {}, vault, lesson.folder),
                                  (SOURCE_EVIDENCE, "D5 tab evidence: " + sha256(expected.encode()).hexdigest().upper(),
-                                  DIRECTORY_EVIDENCE, d5.OrderBackup(vault, ORDER_HASH)))
+                                  DIRECTORY_EVIDENCE, d5.OrderBackup(vault, ORDER_HASH), lesson))
                 follow.assert_awaited_once_with("dotnet", "YWJj")
             finally:
                 effective.assert_called_once_with(db, {}, {})
@@ -445,6 +460,8 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertNotIn("D5 directory evidence:", log.call_args.args[0])
         self.assertNotIn(ORDER_HASH, log.call_args.args[0])
         self.assertNotIn(vault.name, log.call_args.args[0])
+        self.assertNotIn(lesson.folder.name, log.call_args.args[0])
+        self.assertNotIn(lesson.marker, log.call_args.args[0])
         self.assertNotIn(self.transfer, log.call_args.args[0])
         self.assertNotIn("D5 tab transfer", log.call_args.args[0])
         self.assertNotIn(self.left, log.call_args.args[0])
@@ -453,6 +470,12 @@ class PriceSelectionEvidenceTest(TestCase):
         self.assertNotIn('{"booking":"match"}', log.call_args.args[0])
         self.assertNotIn("YWJj", log.call_args.args[0])
         return log.call_args.args[0].splitlines()
+
+    def test_require_one_exact_sealed_lesson_from_source(self):
+        for case in ((), (LESSON_LINE,) * 2, (LESSON_LINE[:-1],), (LESSON_LINE.lower(),),
+                     (LESSON_LINE.replace(": 01", ": 02"),), ("D5 lesson backup: 01" + "0" * 64,)):
+            with self.subTest(case=case), self.assertRaises(RuntimeError):
+                self.check_run(self.selection, backups=case)
 
     def test_require_one_well_formed_directory_from_source(self):
         for case in ((), (DIRECTORY_EVIDENCE,) * 2, (DIRECTORY_EVIDENCE[:-1],),
@@ -765,20 +788,22 @@ class RestoredAvailabilityReadTest(TestCase):
     def setUp(self):
         self.vault = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="migo-d5-orders-")))
         (self.vault / "orders.json").write_bytes(ORDER_BYTES)
-        self.expected = (SOURCE_EVIDENCE, TAB_EVIDENCE, DIRECTORY_EVIDENCE, d5.OrderBackup(self.vault, ORDER_HASH))
+        self.lesson = lesson_fixture(self)
+        self.expected = (SOURCE_EVIDENCE, TAB_EVIDENCE, DIRECTORY_EVIDENCE, d5.OrderBackup(self.vault, ORDER_HASH),
+                         self.lesson)
         self.env = self.enterContext(patch.dict(d5.os.environ, {
             "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "Xsenus/MiGO",
             "GITHUB_WORKFLOW": "Stand", "GITHUB_EVENT_NAME": "pull_request",
         }))
         self.db = SimpleNamespace(socket="fixture-socket", env={})
-        self.run = self.enterContext(patch.object(d5.subprocess, "run",
+        self.run = self.enterContext(patch.object(d5, "run_joint",
             return_value=SimpleNamespace(returncode=0, stdout="D5 advisory: 34 exact decisions on one clean backend.\n"
                                          f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
                                          "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.\n"
                                          "D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.\n"
-                                         f"{DIRECTORY_TIMES}\n",
+                                         f"{DIRECTORY_TIMES}\nD5 restored lessons: independent results checked first, protected journal and fresh D2 access, receipt matched by court time and ID at 1800, read only.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -799,13 +824,20 @@ class RestoredAvailabilityReadTest(TestCase):
         invocation = self.run.call_args
         self.assertEqual(invocation.args[0], ["dotnet", d5.SCHEDULE_READ_PROBE,
                                                "--read-restored-availability", "fixture-socket"])
-        self.assertTrue(invocation.kwargs["capture_output"])
+        self.assertNotIn(self.lesson.folder.name, str(invocation))
+        self.assertNotIn(self.lesson.marker, str(invocation))
+        release = invocation.kwargs["release"]
+        first = self.run.return_value.stdout.splitlines()[:-1]
+        self.assertEqual(release(first), f"{self.lesson.folder.name} {self.lesson.marker}")
+        for i in range(len(first)):
+            with self.subTest(line=i), self.assertRaises(RuntimeError):
+                release([*first[:i], "different", *first[i + 1:]])
         self.assertNotIn(SOURCE_EVIDENCE, str(invocation))
         self.assertNotIn(TAB_EVIDENCE, str(invocation))
         self.assertNotIn(DIRECTORY_EVIDENCE, str(invocation))
         self.assertEqual(invocation.kwargs["env"],
                          {"MIGO_D5_ORDER_VAULT": self.vault.name, "MIGO_D5_ORDER_DIGEST": ORDER_HASH})
-        values = invocation.kwargs["input"].splitlines()
+        values = invocation.kwargs["credentials"].splitlines()
         self.assertEqual(len(set(values)), 2)
         self.assertEqual(len(values), 2)
         opened = self.sql.call_args_list[1].args[2]
@@ -866,11 +898,12 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_missing_source_evidence_keeps_logins_closed(self):
         orders = self.expected[3]
         for broken in (None, "", SOURCE_EVIDENCE, (SOURCE_EVIDENCE,), (SOURCE_EVIDENCE, None),
-                       (SOURCE_EVIDENCE[:-1], TAB_EVIDENCE, DIRECTORY_EVIDENCE, orders),
-                       (SOURCE_EVIDENCE + "\n", TAB_EVIDENCE, DIRECTORY_EVIDENCE, orders),
-                       self.expected[::-1], (SOURCE_EVIDENCE, TAB_EVIDENCE[:-1], DIRECTORY_EVIDENCE, orders),
-                       self.expected[:2], (*self.expected[:2], DIRECTORY_EVIDENCE[:-1], orders),
-                       self.expected[:3], (*self.expected[:3], None), self.expected + (TAB_EVIDENCE,)):
+                       (SOURCE_EVIDENCE[:-1], TAB_EVIDENCE, DIRECTORY_EVIDENCE, orders, self.lesson),
+                       (SOURCE_EVIDENCE + "\n", TAB_EVIDENCE, DIRECTORY_EVIDENCE, orders, self.lesson),
+                       self.expected[::-1], (SOURCE_EVIDENCE, TAB_EVIDENCE[:-1], DIRECTORY_EVIDENCE, orders, self.lesson),
+                       self.expected[:2], (*self.expected[:2], DIRECTORY_EVIDENCE[:-1], orders, self.lesson),
+                       self.expected[:3], (*self.expected[:3], None, self.lesson), self.expected + (TAB_EVIDENCE,),
+                       self.expected[:4], (*self.expected[:4], None)):
             with self.subTest(broken=broken), self.assertRaises(RuntimeError):
                 d5.read_restored(self.db, "dotnet", broken)
         self.sql.assert_not_called()
@@ -920,7 +953,7 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_restored_selection_cannot_skip_the_read_without_configuration(self):
         prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
         for suffix in ("", d5.RESTORED_CHOICE.replace("without", "with"), (d5.RESTORED_CHOICE + "\n") * 2):
-            output = prefix + suffix + "\n" + d5.RESTORED_HISTORY + "\n" + d5.RESTORED_ORDERS + "\n" + DIRECTORY_TIMES + "\n"
+            output = prefix + suffix + "\n" + d5.RESTORED_HISTORY + "\n" + d5.RESTORED_ORDERS + "\n" + DIRECTORY_TIMES + "\n" + d5.RESTORED_LESSON + "\n"
             with self.subTest(suffix=suffix), patch.object(self.run.return_value, "stdout", output):
                 with self.assertRaises(RuntimeError):
                     d5.read_restored(self.db, "dotnet", self.expected)
@@ -949,6 +982,7 @@ class RestoredAvailabilityReadTest(TestCase):
         self.logged.assert_not_called()
 
     def test_offline_order_tool_requires_exact_output_without_database_or_session_data(self):
+        self.run = self.enterContext(patch.object(d5.subprocess, "run"))
         created = []
 
         def invoke(args, **kwargs):
@@ -1001,6 +1035,37 @@ class RestoredAvailabilityReadTest(TestCase):
         self.assertNotIn(ORDER_HASH, str(error.exception))
         self.assertNotIn(self.vault.name, str(error.exception))
         self.sql.assert_not_called()
+        self.logged.assert_not_called()
+
+    def test_changed_lesson_copy_or_key_prevents_access_and_partial_results(self):
+        root = self.lesson.folder
+        for file in (root / "vault" / "latest.bin", next((root / "keys").iterdir())):
+            original = file.read_bytes()
+            file.write_bytes(b"changed")
+            with self.assertRaises(RuntimeError):
+                d5.read_restored(self.db, "dotnet", self.expected)
+            file.write_bytes(original)
+        self.sql.assert_not_called()
+        self.run.assert_not_called()
+
+        def altered(*args, **kwargs):
+            (root / "vault" / "latest.bin").write_bytes(b"changed")
+            return self.run.return_value
+        self.run.side_effect = altered
+        with self.assertRaises(RuntimeError):
+            d5.read_restored(self.db, "dotnet", self.expected)
+        self.assert_closed()
+        self.logged.assert_not_called()
+
+    def test_require_the_independent_joint_restore_after_receipt_comparison(self):
+        marker = d5.RESTORED_LESSON
+        for replacement in ("", marker + "\n" + marker, marker.replace("1800", "1950"),
+                            marker.replace("fresh D2 access", "reused login"), marker.replace("read only", "write")):
+            output = self.run.return_value.stdout.replace(marker + "\n", replacement + "\n" if replacement else "")
+            with self.subTest(case=replacement), patch.object(self.run.return_value, "stdout", output):
+                with self.assertRaises(RuntimeError):
+                    d5.read_restored(self.db, "dotnet", self.expected)
+                self.assert_closed()
         self.logged.assert_not_called()
 
     def test_restore_requires_one_exact_result_from_the_separate_order_copy(self):
