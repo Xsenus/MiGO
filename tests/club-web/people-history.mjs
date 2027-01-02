@@ -23,7 +23,7 @@ export async function prepare(page) {
     assert.equal(q.actor,actor);
     assert.equal(req.headers()["x-club-view"],view);
     if (q.action==="read") return route.fulfill({json:{run,cards:[player,guest],result:"read",
-      cardPartition:"105f56cd-ba7e-4606-88b6-5e1b720929af"}});
+      cardPartition:state.mode==="previous" ? null : "105f56cd-ba7e-4606-88b6-5e1b720929af"}});
     if (q.action==="restore" || q.action==="archive") state.writes++;
     assert.deepEqual(q,{actor,run,revision:14,subject:"player",action:q.action,before:q.before});
     const mode = state.mode;
@@ -129,5 +129,11 @@ export async function inspectStates(page,capture) {
   await focus(page.locator("main#directory [role=status]").filter({hasText:"Доступ изменился"}));
   assert.equal(await article.count(),0);
   await capture("denied",{ready:"main#directory [role=status] button"});
+  state.mode = "previous";
+  await enter("Загрузить заново");
+  await page.getByText(/Карточки доступны для просмотра/).waitFor();
+  assert.equal(await button("Восстановить профиль").isDisabled(),true);
+  await step(older,visitsTitle,2);
+  assert.match(await article.innerText(),/MG-9223372036854775807/);
   assert.equal(state.writes,0);
 }

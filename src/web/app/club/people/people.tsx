@@ -6,7 +6,7 @@ import { cardJournal, type CardChange, type MissingChange } from "./card-recover
 import { HistorySection, type DirectoryScope } from "./history-section";
 import type { Visit, AccessEvent, Part } from "./history";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Wordmark } from "../club-art";
 import { accessChanged } from "../access-change";
 import c from "../club.module.css";
@@ -88,7 +88,7 @@ function Confirm({ card, cancel, submit }: { card: Card; cancel: () => void; sub
   </dialog>;
 }
 
-function Details({ card, locked, edit, ...scope }: DirectoryScope & { card: Card; edit: () => void }) {
+function Details({ card, locked, edit, ...scope }: DirectoryScope & { card: Card; edit?: () => void }) {
   const [name, role] = people[card.subject];
   const conflict = card.blocker && conflicts[card.blocker];
   const books = ["player", "guest", "coach"].includes(card.subject);
@@ -105,7 +105,7 @@ function Details({ card, locked, edit, ...scope }: DirectoryScope & { card: Card
           "Для работы клуба этот профиль должен оставаться активным."}</p> :
         <>
           <p>{card.archived ? "Вход закрыт. История сохранена." : "Доступ в клуб открыт."}</p>
-          <button disabled={locked} aria-haspopup="dialog" onClick={edit} className={card.archived ? c.primary : undefined}>
+          <button disabled={locked || !edit} aria-haspopup="dialog" onClick={edit} className={card.archived ? c.primary : undefined}>
             {card.archived ? "Восстановить профиль" : "В архив"}</button>
         </>}
     </div>
@@ -193,6 +193,7 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
                 "В журнале пока нет вашего изменения. При завершении проверим ещё раз." });
             } else if (record) {
               const card = result.cards.find(x => x.subject === record.subject)!;
+              if (card.revision === record.revision) accessChanged("directory");
               setSelected(record.subject);
               setTerm("");
               setFilter("all");
@@ -203,9 +204,7 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
             } else setFeedback({ text: "Сверка завершена. В журнале нет вашего изменения. Проверьте карточку." });
           }
         }
-        if (staff && !result.cardPartition)
-          setFeedback({ error: true, text: "Для изменения доступа обновите историю клиентов на копии клуба." });
-        else if (!checking && !initial) setFeedback({ text: "Список обновлён." });
+        if (!checking && !initial) setFeedback({ text: "Список обновлён." });
       }
       setData({ ...result, generation: id });
     } catch (error) {
@@ -232,6 +231,7 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
     } finally { if (id === sequence.current) setBusy(false); }
   }
 
+  const openDirectory = useEffectEvent((actor: Role) => { void send(actor, undefined, true); });
   useEffect(() => {
     setRole(initialRole);
     setData(undefined);
@@ -239,7 +239,7 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
     setTerm("");
     setFilter("all");
     setSelected("player");
-    void send(initialRole, undefined, true);
+    openDirectory(initialRole);
     return () => { sequence.current++; };
   }, [initialRole, staff?.view]);
   useEffect(() => {
@@ -285,6 +285,9 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
         {feedback.waiting && <button onClick={() => void send(role, undefined, false, feedback.waiting)}>
           Завершить сверку</button>}
       </div>}
+      {data && staff && !data.cardPartition && <p className={c.warning} role="status">
+        Для изменения доступа обновите историю клиентов на копии клуба. Карточки доступны для просмотра.
+      </p>}
       {data && <div className={s.grid} data-people-ready="">
         <div ref={list} className={s.list}>
           <div className={s.search}>
@@ -317,7 +320,8 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
           aria-label={"Карточка · " + people[card.subject][0]}>
           <button className={s.back} onClick={() => list.current?.querySelector<HTMLButtonElement>(
             "button[aria-controls=profile][aria-pressed=true]")?.focus()}>← К списку</button>
-          <Details key={data.generation + card.subject} card={card} locked={locked} edit={() => setConfirm(card)}
+          <Details key={data.generation + card.subject} card={card} locked={locked}
+            edit={staff && !data.cardPartition ? undefined : () => setConfirm(card)}
             actor={role} run={data.run} onLost={text => {
               setConfirm(undefined);
               setData(undefined);
