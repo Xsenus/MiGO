@@ -332,6 +332,29 @@ def check_order_tool(dotnet, orders):
     print("D5 journal: two scans, one copy, independent recovery verified, missing copy stopped watch and recovery.", flush=True)
 
 
+def concurrent_history(lines):
+    # Rebuild the log from bounded numbers. A tag, a missing phase or a duplicate batch is a failure.
+    order = ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1))
+    require(len(lines) == len(order), "D5 history requires six batches.")
+    triple = "/".join([r"(0|[1-9][0-9]{0,7})"] * 3)
+    pattern = r"([1-3]) ([01]) 100 (0|[1-9][0-9]{0,6}) " + " ".join([triple] * 4)
+    reports = []
+    for expected, line in zip(order, lines, strict=True):
+        match = re.fullmatch(pattern, line)
+        require(match, "D5 history invalid batch.")
+        batch, busy, completed, *values = map(int, match.groups())
+        require((batch, busy) == expected and bool(completed) == bool(busy),
+                "D5 history wrong order or no concurrent reads.")
+        groups = [values[i:i+3] for i in range(0, 12, 3)]
+        require(groups[0][0] > 0 and all(p50 <= p95 <= p99 <= 35_000_000 for p50, p95, p99 in groups)
+                and all(part[i] <= groups[0][i] for part in groups[1:] for i in range(3)),
+                "D5 history invalid batch timings.")
+        reports.append(f"D5 parallel history round={batch} A=100 B={completed} p50/p95/p99_us " +
+                       " ".join(label + "=" + "/".join(map(str, group)) for label, group in
+                                zip(("total", "connection", "tenant", "candidates"), groups, strict=True)))
+    return reports
+
+
 def profile_history(db, dotnet, passwords):
     require(restored_read_enabled(), "D5 history requires the disposable Stand workflow.")
     got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--profile-d5-history", db.socket],
@@ -341,10 +364,10 @@ def profile_history(db, dotnet, passwords):
     require(got.returncode in (0, 18) and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
     lines = got.stdout.splitlines()
     header = " ".join([r"([0-9]{1,10})"] * 14)
-    require(len(lines) == (1 if got.returncode else 3) and re.fullmatch(header, lines[0]),
+    require(len(lines) == (1 if got.returncode else 9) and re.fullmatch(header, lines[0]),
             "D5 history invalid diagnostics.")
     stage, setup, elapsed, pairs, *counts = map(int, lines.pop(0).split())
-    require(10 <= stage <= 17 and setup <= elapsed <= 41_000 and pairs <= 300,
+    require((10 <= stage <= 17 or stage == 20) and setup <= elapsed <= 41_000 and pairs <= 300,
             "D5 history invalid stage or counts.")
     summary = (f"D5 history stage={stage} setup_ms={setup} elapsed_ms={elapsed} pairs={pairs} "
                "first plan_us/exec_us/shared/max_loops/max_join_removed before=" +
@@ -356,8 +379,8 @@ def profile_history(db, dotnet, passwords):
     number = r"([1-9][0-9]{0,7})"
     group = "/".join([number] * 4)
     pattern = " ".join([number] * 3 + [group] * 3)
-    reports = [summary]
-    for label, line in zip(("7e1b8fe", "current"), lines, strict=True):
+    reports = [summary, *concurrent_history(lines[2:])]
+    for label, line in zip(("7e1b8fe", "current"), lines[:2], strict=True):
         match = re.fullmatch(pattern, line)
         require(match, "D5 history invalid profile.")
         values = tuple(map(int, match.groups()))

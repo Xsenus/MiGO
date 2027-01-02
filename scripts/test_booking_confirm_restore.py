@@ -440,9 +440,11 @@ class PriceSelectionEvidenceTest(TestCase):
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 
+    parallel = "".join(f"{n} {busy} 100 {busy * 510} 110/120/130 0/1/2 4/5/7 8/9/12\n"
+                       for n, busy in ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1)))
     profiles = ("17 440 1180 300 18 1220 200 1024 0 34 101 32 2 0\n"
                 "1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
-                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n")
+                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel)
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
@@ -554,6 +556,26 @@ class PriceSelectionEvidenceTest(TestCase):
         with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=15.*pairs=90"):
             self.check_run(self.selection, profile_code=18,
                            profile="15 440 35000 90 18 1220 200 1024 0 34 101 32 2 0\n")
+
+    def test_require_six_complete_batches_with_real_overlap_and_bounded_phase_timings(self):
+        logged = self.check_run(self.selection)
+        lines = [line for line in logged if line.startswith("D5 parallel history ")]
+        self.assertEqual(len(lines), 6)
+        self.assertEqual(lines[0], "D5 parallel history round=1 A=100 B=0 p50/p95/p99_us "
+                         "total=110/120/130 connection=0/1/2 tenant=4/5/7 candidates=8/9/12")
+        self.assertEqual(sum("B=510 " in line for line in lines), 3)
+        for bad in ("", self.parallel + self.parallel, self.parallel.replace("1 1 100", "1 0 100"),
+                    self.parallel.replace("510 ", "0 "), self.parallel.replace("100 0 ", "100 1 "),
+                    self.parallel.replace("3 1 100", "1 1 100"), self.parallel.replace("100 ", "99 "),
+                    self.parallel.replace("0/1/2", "0/2/1"), self.parallel.replace("4/5/7", "4/5/131"),
+                    self.parallel.replace("110/120/130", "110/120/35000001"),
+                    self.parallel.replace("8/9/12", "8/9/12 sensitive")):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
+                self.check_run(self.selection, profile=self.profiles.replace(self.parallel, bad))
+            self.assertNotIn("sensitive", str(error.exception))
+        with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=20.*pairs=300"):
+            self.check_run(self.selection, profile_code=18,
+                           profile="20 440 35000 300 18 1220 200 1024 0 34 101 32 2 0\n")
 
     def test_profile_requires_stand_and_never_opens_a_connection_elsewhere(self):
         with patch.object(d5, "restored_read_enabled", return_value=False), \
