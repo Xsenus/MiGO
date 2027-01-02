@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
 using MiGO.Api.Modules.Booking;
+using MiGO.Api.Modules.LocalClub;
 
 namespace MiGO.Schedule.ReadProbe;
 
