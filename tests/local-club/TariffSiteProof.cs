@@ -174,6 +174,26 @@ internal static class TariffSiteProof
             ids[ticket]=changed.GetProperty("rules")[0].GetProperty("id").GetGuid();
         }
         Require(ids.Values.Distinct().Count()==3,"separate rule identities");
+        var partitions = new HashSet<Guid>();
+        foreach (var ticket in offers.Keys)
+        {
+            var before=await Send(ticket,read);
+            var tariffPartition=before.GetProperty("tariffPartition").GetGuid();
+            Require(tariffPartition!=Guid.Empty && partitions.Add(tariffPartition),"shared tariff tab scope");
+            var run=assignments[ticket].Run;
+            var check=new { actor="owner",action="lookup",run,key,revision=1,lookup="add" };
+            Require(JsonElement.DeepEquals(await Send(ticket,check),JsonSerializer.SerializeToElement(new {
+                actor="owner",run,tariffPartition,key,lookup="add",saved=2,revision=2
+            })),"wrong tariff receipt or excess fields");
+            await Send("",check,403,"denied");
+            await Send(ticket,check with { run=Guid.NewGuid() },409,"reset");
+            await Send(ticket,check with { lookup="stop" },400,"invalid");
+            await Send(ticket,check with { revision=2 },400,"invalid");
+            await Send(ticket,check with { action="read" },400,"invalid");
+            var miss=await Send(ticket,check with { key=Guid.NewGuid() });
+            Require(miss.GetProperty("saved").ValueKind==JsonValueKind.Null,"phantom tariff receipt");
+            Require(JsonElement.DeepEquals(before,await Send(ticket,read)),"lookup changed tariff journal");
+        }
         object Finish(string ticket, string source, bool write=false) => new {
             actor=assignments[ticket].Actor, action=write ? "stop" : "preview", run=assignments[ticket].Run,
             revision=2, id=ids[source], stopFrom=day, key=write ? Guid.NewGuid() : (Guid?)null,

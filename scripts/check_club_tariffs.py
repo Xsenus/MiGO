@@ -54,6 +54,9 @@ def check_tariffs(port, key, *, cutover=False):
                 "start":14, "end":16, "price":128000, "coach":50000}
         add = write(1,band=rule)
         saved = send(add)
+        require(saved.get("tariffPartition") is None and send(dict(actor="owner",action="lookup",
+                run=api.run,key=add["key"],revision=1,lookup="add"),(403,))=={"error":"denied"},
+                "Shared demo cannot recover staff changes")
         rule_id = saved["rules"][0]["id"]
         before = api.read("player")
         original = command("book",**choice(before,switch,"15:00",2,True))

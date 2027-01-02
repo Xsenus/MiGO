@@ -11,6 +11,16 @@ public sealed class ClubTariffTests
     private static readonly TariffPlan Initial = new(new(1,[]),new(false,false));
 
     [Fact]
+    public void LookupNeverBecomesAPublicationOrChangesOldFingerprintBytes()
+    {
+        var edit = new TariffRequest("owner","add",Guid.NewGuid(),1,Guid.NewGuid(),null,Work,null);
+        var json = JsonSerializer.Serialize(edit);
+        Assert.DoesNotContain("Lookup",json);
+        var mixed = JsonSerializer.Deserialize<TariffRequest>(json[..^1]+",\"Lookup\":\"add\"}")!;
+        Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>Initial.Change(mixed,Monday.AddDays(-1))).Code);
+    }
+
+    [Fact]
     public void HistoryRequiresAPinnedRevisionAndNeverAcceptsAMutation()
     {
         var page = new TariffRequest("admin","history",Guid.NewGuid(),15,null,null,null,null) { HistoryThrough=3 };
