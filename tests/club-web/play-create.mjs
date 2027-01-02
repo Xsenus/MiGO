@@ -92,6 +92,8 @@ export async function inspectStates(page, capture) {
     const raw = await saved();
     assert.ok(raw, "Save an unacknowledged game for the administrator assignment");
     assert.deepEqual(JSON.parse(raw), body);
+    assert.equal(await main.locator("[data-play-ready]").isVisible(), false, "Hide stale games until verification");
+    assert.match(await message.innerText(), /Минимум 2 · Всего мест 4/);
     assert.equal(await button("Повторить запрос").count(), 0);
     return raw;
   }

@@ -50,6 +50,16 @@ function RequestPrice({ command }: { command: Pending["command"] }) {
   return <div>{amount === 0 ? "Бесплатно" : price(amount) + (command.action === "book" ? " за час" : " за место")}</div>;
 }
 
+function CreationSummary({ command }: { command: Pending["command"] }) {
+  if (!isCreation(command)) return null;
+  const trainer = !command.coach ? "Без тренера" : command.coachId ? "С выбранным тренером" : "Любой свободный тренер";
+  const { fee, minimum, capacity } = command.terms;
+  return <div>
+    {trainer} · {fee ? price(fee) + " за место" : "Бесплатно"}
+    <div>Минимум {minimum} · Всего мест {capacity}</div>
+  </div>;
+}
+
 function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean }) {
   const { actor, command, slot } = pending;
   const labels = {
@@ -70,10 +80,7 @@ function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean
       typeof start === "string" && /^(09|1\d|20):00$/.test(start) && court != null && [1,2,3].includes(court) &&
       <div>{day(date)} · {period(start)} · Корт {court}</div>}
     <RequestPrice command={command}/>
-    {command.action === "create" && command.terms && <div>
-      {command.coach ? command.coachId ? "С выбранным тренером" : "Любой свободный тренер" : "Без тренера"}
-      {" · "}{command.terms.fee ? price(command.terms.fee) + " за место" : "Бесплатно"}
-    </div>}
+    <CreationSummary command={command}/>
   </>;
 }
 
@@ -290,6 +297,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const [recoveredPrice, setRecoveredPrice] = useState<ReceiptPrice>();
   const [failedMove, setFailedMove] = useState<string>();
   const keepPage = volatile && !!pending;
+  const creating = pending?.decision && pending.command.action === "create";
   usePendingNavigation(keepPage);
 
   function checkAccess(request: Pending) {
@@ -711,7 +719,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {previous && pending && !blocked &&
             <button onClick={() => void load(actor, pending, { ...previous, finish: true })}>Завершить сверку</button>}
         </div>}
-      {data && <fieldset hidden={keepPage} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
+      {data && <fieldset hidden={keepPage || creating} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>
         <div className={s.list}>
           {!courts && <GamePages data={data} move={movePage}/>}
