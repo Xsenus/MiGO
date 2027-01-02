@@ -585,12 +585,21 @@ await using (var tx = await c.BeginTransactionAsync())
 {
     await Run(c, "SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='player'");
     await Check(c,"SELECT count(*)::int FROM club.directory_items(1,1)",0);
+    const string history = "SELECT count(*)::int FROM club.customer_history(1,1,'player','visits','infinity',100)";
+    await Check(c,history,0);
     const string archive = "SELECT club.change_card(1,1,'player',1,true,'request',gen_random_uuid())";
     await Check(c,archive,"denied");
     await Run(c, "SET LOCAL club.actor='admin'");
     await Check(c,"SELECT count(*)::int FROM club.directory_items(1,1)",4);
     await Check(c,"SELECT count(*)::int FROM club.directory_items(1,2)",0);
     await Check(c,"SELECT count(*)::int FROM club.directory_items(2,1)",0);
+    foreach (var page in new[] {history, history.Replace("'visits'", "'events'")})
+    {
+        await Check(c,page,1);
+        await Check(c,page.Replace("1,1,", "1,2,"),0);
+        await Check(c,page.Replace("1,1,", "2,1,"),0);
+        await Check(c,page.Replace("'player'", "'coach'"),0);
+    }
     await Check(c,archive.Replace("1,1,","1,2,"),"denied");
     await Check(c,archive.Replace("1,1,","2,1,"),"denied");
     await Check(c,archive,"applied");
@@ -598,6 +607,11 @@ await using (var tx = await c.BeginTransactionAsync())
     await Check(c,"SELECT archived AND jsonb_array_length(events)=1 AND jsonb_array_length(visits)=1 FROM club.directory_items(1,1) WHERE subject='player'",true);
     await Run(c,"SET LOCAL club.venue='2'");
     await Check(c,"SELECT NOT archived AND revision=1 AND events='[]' FROM club.directory_items(1,2) WHERE subject='player'",true);
+    await Check(c,history,0);
+    await Check(c,"SELECT revision=1 AND items='[]' FROM club.customer_history(1,2,'player','events','infinity',100)",true);
+    await Run(c,"SET LOCAL club.tenant='2'; SET LOCAL club.venue='1'");
+    await Check(c,history,0);
+    await Check(c,"SELECT revision=1 AND items='[]' FROM club.customer_history(2,1,'player','events','infinity',100)",true);
     await tx.RollbackAsync();
 }
 await Probe(1,1,"coach",1,insert,"42501");

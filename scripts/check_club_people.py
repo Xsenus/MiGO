@@ -144,6 +144,47 @@ def check_people(port, secret):
 
     visit = read()["player"]["visits"][0]
     require(visit["game"] and visit["status"] == "cancelled", "Seat history lost after withdrawal")
+    # Repeat the same hour across two page boundaries. The older booking and
+    # withdrawn seat must remain visible after archiving and restoring a player.
+    for _ in range(10):
+        lesson = api.write("admin", command("book", customer="player", **choice(calendar, day, "17:00", 3)))
+        api.write("admin", command("cancel", lesson))
+    for _ in range(4):
+        send(**change("player"))
+        send(**change("player", True))
+    send(**change("player"))
+    profile = read()["player"]
+    require(profile["archived"] and len(profile["visits"]) == 5 and len(profile["events"]) == 6,
+            "The customer preview leaked the extra record")
+    def pages(section):
+        cursor, entries = profile["earlier"][section], profile[section][:]
+        require(cursor, "Missing continuation")
+        for _ in range(2):
+            query = dict(actor="owner", action=section, subject="player", revision=profile["revision"], before=cursor)
+            reply = send(**query)
+            require(reply == dict(query, run=api.run, entries=reply["entries"], earlier=reply["earlier"])
+                    and reply["entries"] and reply["earlier"] != cursor, "Page did not advance")
+            entries.extend(reply["entries"])
+            cursor = reply["earlier"]
+            if not cursor:
+                break
+        require(not cursor, "End of history not reached")
+        return entries
+    visits, events = pages("visits"), pages("events")
+    require(len(visits) == len({row["number"] for row in visits}) == 12 and visits[-2] == visit
+            and all(row["status"] == "cancelled" and set(row) == {"number","starts","court","status","game"}
+                    for row in visits) and [r["number"] for r in visits] == sorted(
+                        (r["number"] for r in visits), reverse=True), "Tied bookings, game or old cancellation lost")
+    require([e["revision"] for e in events] == list(range(profile["revision"],1,-1))
+            and all(set(e) == {"revision","reason","at","actor"} for e in events), "Access history incomplete")
+    request = dict(actor="admin", action="events", subject="player", revision=profile["revision"],
+                   before=profile["earlier"]["events"])
+    for patch in (dict(tenant=2), dict(venue=2), dict(subject="guest"), dict(action="visits"), dict(key=str(uuid4()))):
+        send(expected=(400,), **dict(request, **patch))
+    send(expected=(403,), **dict(request, actor="finance"))
+    send(**change("player", True))
+    require(send(expected=(409,), **request)["error"] == "stale", "Old page accepted after access change")
+    print("Directory history: 12 visits, ten at one hour, archived access log, stale revision denied.", flush=True)
     with ThreadPoolExecutor(2) as pool:
         for _ in range(8):
             gate = Barrier(2)

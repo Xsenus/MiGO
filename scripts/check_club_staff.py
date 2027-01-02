@@ -155,6 +155,13 @@ def check_staff(port, key, codes, roster, change_access):
     post("/tariffs", dict(actor="owner", staffId=2, **read), first, 400)
     people = post("/people", dict(actor="owner", **read), first)
     require({p["subject"] for p in people["cards"]} == {"player", "guest"}, "Legacy staff profiles visible")
+    prior = dict(actor="admin", action="visits", run=api.run, subject="player", revision=1,
+                 before="player/1/visits/2044-01-15T10:00/MG-0001")
+    require(post("/people", prior, alice) == dict(prior, entries=[], earlier=None), "D2 directory history")
+    for wrong in (None, coach, finance, first, (alice[0], bob[1])):
+        post("/people", prior, wrong, 403)
+    post("/people", dict(prior, subject="coach"), alice, 403)
+    probes.append(("/people", prior, alice))
     post("/people", dict(actor="owner", action="archive", subject="coach", revision=1, reason="ended",
                          key=str(uuid4()), run=api.run), first, 403)
     post("/staff", dict(action="team"), bob, 403)
