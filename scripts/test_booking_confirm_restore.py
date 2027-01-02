@@ -444,11 +444,12 @@ class PriceSelectionEvidenceTest(TestCase):
                        for n, busy in ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1)))
     permissions = "permission 299 1 800/1000/1100 150/189/250 810/900/975 148/240/250 803/909/996 152/222/227\n"
     recorder = "recorder 295 5 700/800/960 110/125/153 680/735/849 118/137/157 711/809/842 140/158/162\n"
-    paced = "".join(f"paced {n} {busy} 100 {busy * 200} {busy * 93} 0 2100/2500/3100 10/20/45 2110/2560/3160 " +
+    paced = "".join(f"{label} {n} {busy} 100 {busy * 200} {busy * 93} 0 2100/2500/3100 10/20/45 2110/2560/3160 " +
                     ("3 2300/2700/3300 120/890/5050 2540/3640/7720\n" if busy else "0 0/0/0 0/0/0 0/0/0\n")
-                    for n, busy in ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1)))
+                    for n, busy in ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1))
+                    for label in (("paced", "plain") if (n != 2) != bool(busy) else ("plain", "paced")))
     candidate = recorder.replace("recorder", "candidate")
-    profiles = ("17 440 14600 300 18 1220 200 1024 0 34 101 32 2 0\n"
+    profiles = ("17 440 20400 300 18 1220 200 1024 0 34 101 32 2 0\n"
                 "1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
                 "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel + permissions + recorder +
                 "wait 2508\n" + paced + candidate)
@@ -619,7 +620,7 @@ class PriceSelectionEvidenceTest(TestCase):
 
     def test_require_observed_tenant_wait_before_accepting_the_rollback(self):
         self.assertIn("tenant_wait_ms=2508 B=unavailable A=recovered", " ".join(self.check_run(self.selection)))
-        for bad in ("", "wait 2508\n" * 2, "wait 1999\n", "wait 14601\n", "wait 2508 private\n"):
+        for bad in ("", "wait 2508\n" * 2, "wait 1999\n", "wait 20401\n", "wait 2508 private\n"):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
                 self.check_run(self.selection, profile=self.profiles.replace("wait 2508\n", bad))
             self.assertNotIn("private", str(error.exception))
@@ -637,7 +638,7 @@ class PriceSelectionEvidenceTest(TestCase):
                          ("200 93", "200 0"), ("200 93", "200 101"), ("0 0/0/0", "0 0/0/5"),
                          ("93 0 ", "93 101 "), ("2100/2500", "2100/2099"), ("2560/3160", "2560/2600"),
                          ("120/890/5050", "120/890/4999"), ("3 2300", "2 2300"),
-                         ("7720", "35000001"), ("7720", "7720 private"), ("14600", "8887"),
+                         ("7720", "35000001"), ("7720", "7720 private"), ("20400", "14827"),
                          (self.paced, ""), (self.paced, self.paced * 2), ("candidate ", "recorder "),
                          ("candidate 295", "candidate 296"), (self.candidate, "")):
             with self.subTest(old=old), self.assertRaises(RuntimeError) as error:
@@ -648,6 +649,21 @@ class PriceSelectionEvidenceTest(TestCase):
             with self.assertRaisesRegex(RuntimeError, f"Deadline exceeded.*stage={stage}.*pairs=300"):
                 self.check_run(self.selection, profile_code=18,
                                profile=f"{stage} 440 35000 300 18 1220 200 1024 0 34 101 32 2 0\n")
+
+    def test_same_load_controls_must_be_adjacent_and_alternate_priority(self):
+        rows = self.paced.splitlines(keepends=True)
+        changed = self.profiles.replace("plain 1 1 100 200 93", "plain 1 1 100 200 56")
+        series = [line for line in self.check_run(self.selection, profile=changed)
+                  if line.startswith(("D5 plain history", "D5 paced history"))]
+        self.assertEqual([line.split()[1] for line in series], ["paced", "plain", "plain", "paced"] * 3)
+        self.assertIn("A=100 B=200 overlap=56", series[2])
+        self.assertIn("A=100 B=200 overlap=93", series[3])
+        for bad in (rows[0] + rows[0], rows[1] + rows[0], rows[0] + rows[2], rows[0],
+                    rows[0] + rows[1].replace("0/0/0", "0/0/1"),
+                    rows[0] + rows[1].replace("plain", "private")):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
+                self.check_run(self.selection, profile=self.profiles.replace(rows[0] + rows[1], bad))
+            self.assertNotIn("private", str(error.exception))
 
     def test_profile_requires_stand_and_never_opens_a_connection_elsewhere(self):
         with patch.object(d5, "restored_read_enabled", return_value=False), \
