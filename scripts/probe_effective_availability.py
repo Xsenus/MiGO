@@ -381,10 +381,10 @@ def profile_history(db, dotnet, passwords):
     require(got.returncode in (0, 18) and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
     lines = got.stdout.splitlines()
     header = " ".join([r"([0-9]{1,10})"] * 14)
-    require(len(lines) == (1 if got.returncode else 11) and re.fullmatch(header, lines[0]),
+    require(len(lines) == (1 if got.returncode else 12) and re.fullmatch(header, lines[0]),
             "D5 history invalid diagnostics.")
     stage, setup, elapsed, pairs, *counts = map(int, lines.pop(0).split())
-    require((10 <= stage <= 17 or stage in (20, 21, 22)) and setup <= elapsed <= 41_000 and pairs <= 300,
+    require((10 <= stage <= 17 or stage in (20, 21, 22, 23)) and setup <= elapsed <= 41_000 and pairs <= 300,
             "D5 history invalid stage or counts.")
     summary = (f"D5 history stage={stage} setup_ms={setup} elapsed_ms={elapsed} pairs={pairs} "
                "first plan_us/exec_us/shared/max_loops/max_join_removed before=" +
@@ -392,6 +392,9 @@ def profile_history(db, dotnet, passwords):
     require(got.returncode == 0, "Deadline exceeded. " + summary)
     require(stage == 17 and pairs == 300, "D5 history comparison incomplete.")
     require(counts[9] <= 4096, "D5 history join exceeded the fixture limit.")
+    wait = re.fullmatch(r"wait ([1-9][0-9]{3,4})", lines[10])
+    require(wait and 2000 <= int(wait[1]) <= min(35_000, elapsed), "D5 history invalid wait.")
+    summary += f" tenant_wait_ms={wait[1]} B=unavailable A=recovered"
     # Do not forward arbitrary process output, even on failure. Two ordered rows of bounded aggregates.
     number = r"([1-9][0-9]{0,7})"
     group = "/".join([number] * 4)

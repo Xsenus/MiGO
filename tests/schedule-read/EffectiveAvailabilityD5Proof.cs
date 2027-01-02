@@ -1019,7 +1019,7 @@ internal static class EffectiveAvailabilityD5Proof
         Require(await gate.ExecuteScalarAsync(ct) is true,"Fixture publisher обязан соблюдать тот же D4 tenant gate.");
     }
 
-    private static async Task ObserveTenantWaitAsync(NpgsqlConnection c,int waiter,int blocker,Task pending,CancellationToken ct)
+    internal static async Task ObserveTenantWaitAsync(NpgsqlConnection c,int waiter,int blocker,Task pending,CancellationToken ct)
     {
         using var timer=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timer.CancelAfter(TimeSpan.FromSeconds(2));

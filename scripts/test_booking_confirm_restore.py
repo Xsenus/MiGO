@@ -444,9 +444,9 @@ class PriceSelectionEvidenceTest(TestCase):
                        for n, busy in ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1)))
     permissions = "permission 299 1 800/1000/1100 150/189/250 810/900/975 148/240/250 803/909/996 152/222/227\n"
     recorder = "recorder 295 5 700/800/960 110/125/153 680/735/849 118/137/157 711/809/842 140/158/162\n"
-    profiles = ("17 440 1180 300 18 1220 200 1024 0 34 101 32 2 0\n"
+    profiles = ("17 440 6180 300 18 1220 200 1024 0 34 101 32 2 0\n"
                 "1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
-                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel + permissions + recorder)
+                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel + permissions + recorder + "wait 2508\n")
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
@@ -611,6 +611,16 @@ class PriceSelectionEvidenceTest(TestCase):
         with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=22.*pairs=300"):
             self.check_run(self.selection, profile_code=18,
                            profile="22 440 35000 300 18 1220 200 1024 0 34 101 32 2 0\n")
+
+    def test_require_observed_tenant_wait_before_accepting_the_rollback(self):
+        self.assertIn("tenant_wait_ms=2508 B=unavailable A=recovered", " ".join(self.check_run(self.selection)))
+        for bad in ("", "wait 2508\n" * 2, "wait 1999\n", "wait 6181\n", "wait 2508 private\n"):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
+                self.check_run(self.selection, profile=self.profiles.replace("wait 2508\n", bad))
+            self.assertNotIn("private", str(error.exception))
+        with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=23.*pairs=300"):
+            self.check_run(self.selection, profile_code=18,
+                           profile="23 440 35000 300 18 1220 200 1024 0 34 101 32 2 0\n")
 
     def test_profile_requires_stand_and_never_opens_a_connection_elsewhere(self):
         with patch.object(d5, "restored_read_enabled", return_value=False), \

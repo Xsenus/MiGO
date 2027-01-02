@@ -52,6 +52,7 @@ internal static partial class ServiceHistoryProfile
                 !await PostgresVenueAuthority.MatchesRouteAsync(resolver, Actor, ct))
                 return stage;
             string result, parallel, permission, recorder;
+            long waitMs;
             int otherPid;
             stage = 12;
             await using (var c = await writer.OpenConnectionAsync(ct))
@@ -80,6 +81,20 @@ internal static partial class ServiceHistoryProfile
                 otherPid = await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct);
                 if (otherPid == pid) return stage;
                 parallel = await ParallelReadsAsync(history, other, a, b, c, tx, scope, rows, writer, otherPid, ct);
+                // B still holds its own tenant lock. Observe the actual wait on the other
+                // connection and let the reader's existing 2500 ms lock timeout expire.
+                stage = 23;
+                var previous = await PoolUsesAsync(writer, otherPid, ct);
+                var start = Stopwatch.GetTimestamp();
+                var pending = history.LookupAsync(Actor, ServiceBookingHistoryProof.WestTime, ct).AsTask();
+                await Task.WhenAll(pending, EffectiveAvailabilityD5Proof.ObserveTenantWaitAsync(
+                    c, otherPid, pid, pending, ct));
+                waitMs = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (await pending is not { Unavailable: true, Entry: null } || waitMs < 2000 ||
+                    await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct) != otherPid ||
+                    await PoolUsesAsync(writer, otherPid, ct) != previous ||
+                    await history.LookupAsync(other, ServiceBookingHistoryProof.Time, ct) != new ServiceHistoryLookup(a))
+                    return stage;
                 stage = 16;
                 if (await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct) != otherPid ||
                     await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
@@ -104,6 +119,7 @@ internal static partial class ServiceHistoryProfile
             Console.WriteLine(parallel);
             Console.WriteLine("permission " + permission);
             Console.WriteLine("recorder " + recorder);
+            Console.WriteLine("wait " + waitMs);
             return 0;
         }
         catch (OperationCanceledException)
