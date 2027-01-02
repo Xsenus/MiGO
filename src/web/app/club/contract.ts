@@ -249,14 +249,14 @@ export async function requestClub(actor: Actor, pending?: Pending, lookup = fals
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(pending
       ? { actor, requireClient, requirePublic, run: pending.run, [lookup ? "lookup" : "command"]: pending.command }
-      : { actor, requireClient }),
+      : { actor, requireClient, requirePublic }),
     cache: "no-store",
     redirect: "error",
     signal: AbortSignal.timeout(10000),
   });
   if (response.status >= 500) throw new Error("unavailable");
   const reply = checkedReply(response.status, await response.json(), pending, lookup);
-  if (clientPartition && reply.calendar && reply.calendar.clientPartition !== clientPartition)
+  if (clientPartition !== undefined && reply.calendar && (reply.calendar.clientPartition ?? null) !== clientPartition)
     return { error: "denied", unresolved: true };
   return reply;
 }

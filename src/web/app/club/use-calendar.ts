@@ -368,8 +368,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
       const profile = client && attempt ? partition ?? null : partition;
       let reply = await requestClub(role, recovered ?? attempt, lookup, profile);
       if (!active()) return;
-      if ((!attempt && currentProfile && reply.error === "denied") ||
-          (client && attempt && !partition && reply.calendar?.clientPartition)) {
+      if (!attempt && currentProfile && reply.error === "denied") {
         invalidateCalendar();
         setPending(undefined);
         setDraft(initial);
@@ -425,7 +424,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         session.current = undefined;
         const denied = partition
           ? "Для сверки откройте «Вход» и подтвердите тот же профиль по коду. Затем вернитесь к расписанию в этой вкладке."
-          : client ? "Доступ ограничен. Заявка создана без входа. Для сверки вернитесь к той же тестовой роли без входа по коду."
+          : client ? "Доступ ограничен. Заявка создана без входа. Если вы вошли по коду, выйдите через раздел «Вход» и проверьте результат в этой вкладке."
           : "Доступ ограничен. После восстановления доступа проверьте результат исходного запроса.";
         setNotice({ error: true, text: error === "denied" ? denied
           : "Статус запроса не подтверждён. Проверьте результат без повторной отправки." });
