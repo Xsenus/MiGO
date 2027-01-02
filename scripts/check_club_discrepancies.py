@@ -485,17 +485,44 @@ def check_decisions(post, login, queries, finance):
                 dict(after="1999-12-01T10:00/MG-0001"), dict(start=booking["start"]), dict(number=booking["number"])):
         post(path, dict(cases, **bad), owner, 400)
     review = post(path, booking, owner)
+    scope = post(path, dict(options, track=True), owner)["disputePartition"]
+    require(scope and post(path, dict(options, actor="finance", track=True), finance)["disputePartition"] is None,
+            "Dispute recovery partition before permission")
+    pending = post(path, dict(booking, track=True), owner)["tracking"]
+    require(pending["disputePartition"] == scope and pending["sequence"] == 1
+            and len({pending[item] for item in ("duplicate", "reconciled", "corrected")}) == 3,
+            "Different decisions share a reference")
+    lookup = dict(actor="owner", action="lookup", run=initial["run"], revision=0,
+                  number=booking["number"], sequence=1, proof=pending["reconciled"])
+    def receipt(user, saved, **changes):
+        body = dict(lookup, **changes)
+        response = post(path, body, user)
+        require(response == dict(run=body["run"], revision=body["revision"], number=body["number"],
+                                 sequence=body["sequence"], proof=body["proof"], saved=saved,
+                                 disputePartition=post(path, dict(options, track=True), user)["disputePartition"]),
+                "Unexpected decision lookup result or private details")
+    receipt(owner, False)
+    post(path, dict(lookup, number="MG-1"), owner, 400)
+    post(path, dict(lookup, decision="corrected"), owner, 400)
+    post(path, dict(lookup, actor="finance"), finance, 403)
     require(not review["closed"] and review["reason"] == "payment_evidence" and
             re.fullmatch("[0-9a-f]{64}", review["stamp"]), "Expected open booking")
     close = dict(booking, action="close", stamp=review["stamp"], decision="reconciled")
     post(path, dict(close, decision="other"), owner, 400)
     post(path, dict(close, stamp="0"*64), owner, 409)
-    first = post(path, close, owner)
+    post(path, dict(close, sequence=1, proof=pending["duplicate"]), owner, 409)
+    first = post(path, dict(close, sequence=1, proof=pending["reconciled"]), owner)
+    receipt(owner, True)
+    receipt(owner, False, proof=pending["corrected"])
+    receipt(owner, False, sequence=2)
+    receipt(login(1), False)
     require(first["closed"] and first["resolution"]["own"] and first == post(path, close, owner),
             "Lost response duplicated decision")
     check_summary(post, owner, booking["date"], unreviewed=2, reopened=0, closed=1)
     post(path, dict(close, decision="duplicate"), owner, 409)
     require(post(path, save, owner) == dict(initial, revision=1, finance=True), "Enable finance failed")
+    post(path, lookup, owner, 409)
+    receipt(owner, True, revision=1)
     post(path, cases, owner, 409)
     post(path, dict(cases, actor="finance", revision=1), finance, 403)
     post(path, save, owner, 409)
@@ -504,14 +531,22 @@ def check_decisions(post, login, queries, finance):
     seat = post(path, entry, finance)
     require(not seat["closed"] and seat["stamp"] != review["stamp"], "Seat confused with booking")
     commit = dict(entry, action="close", stamp=seat["stamp"], decision="duplicate")
+    candidates = [post(path, dict(entry, track=True), user)["tracking"] for user in (peer, finance)]
+    require(candidates[0]["duplicate"] != candidates[1]["duplicate"], "Finance assignment shared a reference")
     post(path, dict(commit, stamp=review["stamp"]), finance, 409)
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(lambda user: post(path, commit, user, (200, 409)), (peer, finance)))
     require(sum(bool(x.get("closed")) for x in outcomes) == 1 and {"error": "stale"} in outcomes,
             "Concurrent close did not select exactly one reviewer")
+    for who, user in enumerate((peer, finance)):
+        find = dict(lookup, actor="finance", revision=1, number=entry["number"], proof=candidates[who]["duplicate"])
+        require(post(path, find, user)["saved"] == bool(outcomes[who].get("closed"))
+                and not post(path, dict(find, proof=candidates[1-who]["duplicate"]), user)["saved"],
+                "A peer claimed another finance decision")
     require(post(path, dict(save, finance=False, revision=1), owner) == dict(initial, revision=2),
             "Finance revocation failed")
     for identity in (peer, finance):
+        post(path, dict(find, revision=2), identity, 403)
         post(path, commit, identity, 403)
         post(path, dict(entry, action="history", revision=2), identity, 403)
     current = post(path, target("14:00", "owner", 2), owner)
@@ -529,6 +564,7 @@ def decision_pages(folder, clean, codes, issues):
     booking, = [r for r in issues["rows"] if r["start"] == "11:00"]
     seat, = [r for r in issues["rows"] if r["start"] == "14:00"]
     checkpoint = []
+    original = {}
 
     def next_issue(port, key):
         post, login = staff_client(Club(port, key), codes)
@@ -542,6 +578,10 @@ def decision_pages(folder, clean, codes, issues):
 
         opened = request(booking, "inspect")
         require(not opened["closed"], "A new conflict must reopen the booking")
+        if sequence == 2:
+            tracking = request(booking, "inspect", track=True)["tracking"]
+            original.update(actor="owner", action="lookup", number=booking["number"], revision=2,
+                            sequence=tracking["sequence"], proof=tracking["corrected"], run=access["run"])
         if sequence == 12:
             check_summary(post, owner, None, unreviewed=1, reopened=1, closed=1)
         written = request(booking, "close", stamp=opened["stamp"], decision="corrected")
@@ -558,6 +598,10 @@ def decision_pages(folder, clean, codes, issues):
             checkpoint.extend(head["entries"])
         if sequence == 12:
             check_summary(post, owner, None, unreviewed=1, reopened=0, closed=2)
+            post(path, original, owner, 409)
+            require(original["sequence"] == 2 and post(path, dict(original, run=access["run"]), owner)["saved"],
+                    "Lost original decision behind the first ten rows")
+            print("Decision lookup: original position 2 recovered after restart behind ten later closes.", flush=True)
             tail = request(booking, "history", before=checkpoint[-1]["sequence"])
             require(not tail["hasEarlier"] and [entry["sequence"] for entry in checkpoint + tail["entries"]]
                     == list(range(11, 0, -1)) and tail["entries"][0]["decision"] == "reconciled",
