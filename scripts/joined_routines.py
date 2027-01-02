@@ -1,4 +1,4 @@
-"""Independent PG18 expectations for the C6 and D2 disposable stands.
+"""Independent PG18 expectations for disposable restore checks.
 
 Pin the exact UTF-8 bytes between function delimiters in the LF checkout.
 Never learn the reference from the source cluster, restore or installer at runtime.
@@ -10,12 +10,14 @@ PATH = "pg_catalog, pg_temp"
 
 
 def routine(name, digest, *, result="trigger", language="plpgsql", arguments="", stable=False,
-            strict=False, definer=False, path=PATH):
+            strict=False, definer=False, path=PATH, owner="migo_owner", outputs=()):
     params = [item.split() for item in arguments.split(", ")] if arguments else []
     return {
-        "name": name, "body": digest, "language": language, "result": result,
+        "name": name, "body": digest, "language": language, "result": result, "owner": owner,
         "arguments": ", ".join(kind for _, kind in params),
-        "names": [key for key, _ in params] or None,
+        "names": [key for key, _ in (*params, *outputs)] or None, "set": bool(outputs),
+        "modes": ["i"] * len(params) + ["t"] * len(outputs) if outputs else None,
+        "types": [kind for _, kind in (*params, *outputs)] if outputs else None,
         "strict": strict, "volatility": "s" if stable else "v", "definer": definer,
         "config": ["search_path=" + path] if path else None, "ordinary": True,
     }
@@ -46,10 +48,11 @@ COMMON = (
     routine("migo_resolver_gate.resolve_tenant",
             "8d77b744a42181914f7388e257e16d25dd123c23f0ebbbecb2a9501d92c5521b",
             result="uuid", language="sql", arguments="route_kind text, provider text, environment text, exact_key text",
-            stable=True, strict=True, definer=True, path="pg_catalog, migo_resolver_private, pg_temp"),
+            stable=True, strict=True, definer=True, path="pg_catalog, migo_resolver_private, pg_temp",
+            owner="migo_probe_route_owner"),
     routine("migo_resolver_gate.default_function_probe",
             "e004ebd5b5532a4b85984a62f8ad48a81aa3460c1ca07701f386135d72cdecf5",
-            result="integer", language="sql", path=None),
+            result="integer", language="sql", path=None, owner="migo_probe_route_owner"),
 )
 RECEIPT = (
     routine("migo_c3_receipt.fixture_reject_commit",
@@ -63,7 +66,8 @@ SESSIONS = (
             "d33b1428bb177b270a41a6755e5ec56b4b8ed546f2956d958210687759c035d7"),
     routine("migo_d2_control.revoke_current",
             "c80d1ddda13569c9e2611cdd0bd860366a0838c274e8683b7a6b481ec9fc094e",
-            result="boolean", arguments="target_kind text, subject uuid, target_id uuid", definer=True),
+            result="boolean", arguments="target_kind text, subject uuid, target_id uuid", definer=True,
+            owner="migo_d2_revoke_guard"),
 )
 
 
@@ -107,13 +111,26 @@ PROFILES = (
 )
 
 
-def executable_metadata(*, joined=False, profiles=False):
-    functions = COMMON + (SESSIONS if joined else RECEIPT)
-    bindings = REVISIONS + (REVOKE if joined else REJECT) + (PROFILES if profiles else ())
+def inventory(functions, bindings):
     return deepcopy({
         "routines": sorted(functions, key=lambda row: row["name"]),
         "triggers": sorted(bindings, key=lambda row: (row["table"], row["name"])),
     })
+
+
+def executable_metadata(*, joined=False, profiles=False):
+    functions = COMMON + (SESSIONS if joined else RECEIPT)
+    bindings = REVISIONS + (REVOKE if joined else REJECT) + (PROFILES if profiles else ())
+    return inventory(functions, bindings)
+
+
+SCHEMAS_SQL = """
+        WITH schemas AS (
+            SELECT * FROM pg_namespace
+            WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+              AND nspname !~ '^pg_(toast_)?temp_[0-9]+$'
+        )
+"""
 
 
 # Fragment of the same single metadata query, including every user schema.
@@ -122,16 +139,25 @@ def executable_metadata(*, joined=False, profiles=False):
 EXECUTABLE_SQL = """
           'routines', (SELECT jsonb_agg(jsonb_build_object(
               'name', format('%I.%I', n.nspname, p.proname),
+              'owner', pg_get_userbyid(p.proowner),
               'body', encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex'),
               'language', l.lanname, 'result', format_type(p.prorettype, NULL),
               'arguments', oidvectortypes(p.proargtypes), 'names', p.proargnames,
               'strict', p.proisstrict, 'volatility', p.provolatile, 'definer', p.prosecdef, 'config', p.proconfig,
-              'ordinary', p.prokind='f' AND NOT p.proretset AND NOT p.proleakproof AND p.proparallel='u'
-                  AND p.provariadic=0 AND p.prosupport::oid=0 AND p.proargmodes IS NULL
-                  AND p.proallargtypes IS NULL AND p.pronargdefaults=0 AND p.proargdefaults IS NULL
+              'set', p.proretset, 'modes', p.proargmodes,
+              'types', (SELECT jsonb_agg(format_type(a.typ, NULL) ORDER BY a.pos)
+                        FROM unnest(p.proallargtypes) WITH ORDINALITY a(typ,pos)),
+              'ordinary', p.prokind='f' AND NOT p.proleakproof AND p.proparallel='u'
+                  AND p.provariadic=0 AND p.prosupport::oid=0 AND p.pronargdefaults=0 AND p.proargdefaults IS NULL
                   AND p.probin IS NULL AND p.prosqlbody IS NULL
               ) ORDER BY n.nspname COLLATE "C", p.proname COLLATE "C")
-              FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang),
+              FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
+              WHERE NOT EXISTS (
+                  SELECT FROM pg_depend d JOIN pg_extension e ON e.oid=d.refobjid
+                  WHERE n.nspname='migo_extensions' AND e.extname='btree_gist' AND e.extversion='1.8'
+                    AND e.extnamespace=n.oid AND d.refclassid='pg_extension'::regclass
+                    AND d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e'
+              )),
           'triggers', (SELECT jsonb_agg(jsonb_build_object(
               'table', format('%I.%I', n.nspname, c.relname), 'name', t.tgname,
               'function', format('%I.%I', f.nspname, p.proname),

@@ -8,7 +8,7 @@ import secrets
 import subprocess
 import tempfile
 
-from joined_routines import EXECUTABLE_SQL, executable_metadata
+from joined_routines import EXECUTABLE_SQL, SCHEMAS_SQL, executable_metadata
 from probe_resolver_acl import bootstrap, require, require_stand_marker, GUARD_QUERY
 from run_stand import Database, ROOT
 
@@ -63,11 +63,7 @@ class ManifestMismatch(RuntimeError):
 
 def metadata_sql():
     return f"""
-        WITH schemas AS (
-            SELECT * FROM pg_namespace
-            WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
-              AND nspname !~ '^pg_(toast_)?temp_[0-9]+$'
-        )
+        {SCHEMAS_SQL}
         SELECT jsonb_build_object(
           'owner', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()),
           'schemas', (SELECT jsonb_object_agg(nspname,pg_get_userbyid(nspowner)) FROM schemas),

@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 
 import confirm_effects
+from confirmation_routines import confirmation_metadata
+from joined_routines import EXECUTABLE_SQL, SCHEMAS_SQL
 import persistent_move_restore_proof as c6
 from check_catalog import MIGRATOR, SCHEDULE_READ_PROBE, apply_catalog, fixtures
 from persistent_move_restore_proof import cluster_marker, quoted_roles
@@ -179,7 +181,17 @@ RECOVERY_TABLES = {
 
 def recovery_snapshot(db):
     graph = (ROOT / "infra/stand/d4-recovery.sql").read_text(encoding="utf-8")
-    return json.loads(bootstrap(db, "D4 snapshot", snapshot_sql(RECOVERY_TABLES, graph)))
+    raw = bootstrap(db, "D4 snapshot", snapshot_sql(RECOVERY_TABLES, graph))
+    return checked_snapshot(raw, availability=False)
+
+
+def checked_snapshot(raw, *, availability):
+    snapshot = json.loads(raw)
+    require(isinstance(snapshot, dict), "Invalid confirmation snapshot.")
+    for key, expected in confirmation_metadata(availability=availability).items():
+        if json.dumps(snapshot.pop(key, None), sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise c6.ManifestMismatch(key)
+    return snapshot
 
 
 def snapshot_sql(tables, graph):
@@ -190,7 +202,8 @@ def snapshot_sql(tables, graph):
     return f"""
         BEGIN READ ONLY;
         SET LOCAL TIME ZONE 'UTC';
-        SELECT ({graph}) || jsonb_build_object({fields});
+        {SCHEMAS_SQL}
+        SELECT ({graph}) || jsonb_build_object({fields}) || jsonb_build_object({EXECUTABLE_SQL});
         ROLLBACK;
         """
 
@@ -290,6 +303,7 @@ def restore_confirm(source, contract):
 
     restore_closed(source, recovery_roles(d2), d2, inspect)
     print("Confirm recovery D4: 3 receipts, 5 allocations, 3 audit/outbox pairs, A1/A2/B1, revoked session and permission preserved. "
+          "Function bodies and triggers verified with the receipt and audit snapshot. "
           "No application login on the restored PG18. Separate copy and archive removed.", flush=True)
 
 

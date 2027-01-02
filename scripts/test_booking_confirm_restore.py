@@ -169,11 +169,47 @@ class ConfirmRecoveryTest(TestCase):
                 with self.assertRaisesRegex(RuntimeError, "^routines$"):
                     module.recovery_snapshot(object())
 
+    def test_receipt_guards_reject_drift_without_echoing_function_or_booking_data(self):
+        for module in (d4, d5):
+            profile = module is d5
+            cases = [
+                ("routines", "migo_booking.reject_existing_change", "body"),
+                ("routines", "migo_d4_effect.record_confirm", "owner"),
+                ("triggers", "d4_record_confirm", "enabled"),
+            ]
+            if profile:
+                cases += [
+                    ("triggers", "d5_price_immutable", "function"),
+                    ("routines", "migo_d5_bridge.matches_placement", "body"),
+                    ("routines", "migo_d5_bridge.read_occupancy", "types"),
+                    ("routines", "migo_booking.guard_hold_booking", "body"),
+                    ("triggers", "d6_00_hold_holder", "events"),
+                ]
+            for category, name, field in cases:
+                snapshot = {**self.data, **d4.confirmation_metadata(availability=profile)}
+                row = next(item for item in snapshot[category] if item["name"] == name)
+                row[field] = "private-fixture-sentinel"
+                with self.subTest(profile=profile, name=name), patch.object(module, "bootstrap", return_value=json.dumps(snapshot)):
+                    with self.assertRaisesRegex(RuntimeError, "^" + category + "$"):
+                        module.recovery_snapshot(object())
+
+    def test_d4_and_d5_inventories_are_not_interchangeable(self):
+        for profile in (True, False):
+            other = d4.confirmation_metadata(availability=not profile)
+            for category in ("routines", "triggers"):
+                inventory = d4.confirmation_metadata(availability=profile)
+                inventory[category] = other[category]
+                with self.subTest(profile=profile, category=category), self.assertRaisesRegex(RuntimeError, "^" + category + "$"):
+                    d4.checked_snapshot(json.dumps({**self.data, **inventory}), availability=profile)
+
     def test_read_only_snapshot_uses_compiled_fixture_names(self):
-        with patch.object(d4, "bootstrap", return_value=json.dumps(self.data)) as sql:
+        contents = {**self.data, **d4.confirmation_metadata(availability=False)}
+        with patch.object(d4, "bootstrap", return_value=json.dumps(contents)) as sql:
             self.assertEqual(self.data, d4.recovery_snapshot(object()))
         query = sql.call_args.args[2].strip()
         self.assertTrue(query.startswith("BEGIN READ ONLY;"))
+        self.assertIn("sha256(convert_to(p.prosrc", query)
+        self.assertIn("FROM pg_trigger", query)
         self.assertTrue(query.endswith("ROLLBACK;"))
         for name in self.data.keys() - {"guards", "effects"}:
             self.assertIn("FROM " + name, query)
@@ -1234,12 +1270,25 @@ class AvailabilityRecoveryTest(TestCase):
                 data[d5.PRICE][0][field] = value
                 d5.verify_recovery(data)
 
+    def test_both_original_prices_are_insufficient_if_the_guard_body_drifted(self):
+        contents = {**self.data, **d4.confirmation_metadata(availability=True)}
+        d5.verify_recovery(d4.checked_snapshot(json.dumps(contents), availability=True))
+        binding = next(t for t in contents["triggers"] if t["name"] == "d5_price_immutable")
+        guard = next(f for f in contents["routines"] if f["name"] == binding["function"])
+        guard["body"] = sha256(b"changed").hexdigest()
+        with patch.object(d5, "bootstrap", return_value=json.dumps(contents)):
+            with self.assertRaisesRegex(RuntimeError, "^routines$"):
+                d5.recovery_snapshot(object())
+
     def test_exact_snapshot_and_closed_observer(self):
-        with patch.object(d5, "bootstrap", return_value=json.dumps(self.data)) as sql:
+        contents = {**self.data, **d4.confirmation_metadata(availability=True)}
+        with patch.object(d5, "bootstrap", return_value=json.dumps(contents)) as sql:
             snapshot = d5.recovery_snapshot(object())
         d5.verify_recovery(snapshot, deepcopy(self.data))
         query = sql.call_args.args[2].strip()
         self.assertTrue(query.startswith("BEGIN READ ONLY;") and query.endswith("ROLLBACK;"))
+        self.assertIn("sha256(convert_to(p.prosrc", query)
+        self.assertIn("FROM pg_trigger", query)
         self.assertNotIn("SET ROLE", query)
         for name in self.data.keys() - {"guards"}:
             self.assertIn("FROM " + name, query)

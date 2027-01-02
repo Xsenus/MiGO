@@ -431,7 +431,8 @@ RECOVERY_TABLES = {
 
 def recovery_snapshot(db):
     graph = (ROOT / "infra/stand/d5-recovery.sql").read_text(encoding="utf-8")
-    return json.loads(bootstrap(db, "D5 snapshot", confirmation.snapshot_sql(RECOVERY_TABLES, graph)))
+    raw = bootstrap(db, "D5 snapshot", confirmation.snapshot_sql(RECOVERY_TABLES, graph))
+    return confirmation.checked_snapshot(raw, availability=True)
 
 
 def verify_price_fixture(payload, receipt, *, west):
@@ -615,6 +616,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         confirmation.restore_closed(source, roles, d2, inspect)
         result = "No application login on the restored PG18."
     print("Availability recovery D5: 22 editions, 43 resource scopes, 333 windows, 5 receipt/audit/outbox sets. "
+          "Price protection, placement, occupancy and trigger definitions verified. "
           f"Two revoked sessions and one released allocation preserved. Both v1 price fixtures matched. {result} "
           "Separate copy and archive removed.", flush=True)
 
