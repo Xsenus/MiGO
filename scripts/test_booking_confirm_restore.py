@@ -440,12 +440,13 @@ class PriceSelectionEvidenceTest(TestCase):
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 
-    parallel = "".join(f"{n} {busy} 100 {busy * 510} 110/120/130 0/1/2 4/5/7 8/9/12\n"
+    parallel = "".join(f"{n} {busy} 100 {busy * 510} 110/120/130 0/1/2 4/5/7 8/9/12 11/13/15 21/23/26 35/42/47\n"
                        for n, busy in ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1)))
-    permissions = "299 1 800/1000/1100 150/189/250 810/900/975 148/240/250 803/909/996 152/222/227\n"
+    permissions = "permission 299 1 800/1000/1100 150/189/250 810/900/975 148/240/250 803/909/996 152/222/227\n"
+    recorder = "recorder 295 5 700/800/960 110/125/153 680/735/849 118/137/157 711/809/842 140/158/162\n"
     profiles = ("17 440 1180 300 18 1220 200 1024 0 34 101 32 2 0\n"
                 "1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
-                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel + permissions)
+                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel + permissions + recorder)
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
@@ -563,13 +564,16 @@ class PriceSelectionEvidenceTest(TestCase):
         lines = [line for line in logged if line.startswith("D5 parallel history ")]
         self.assertEqual(len(lines), 6)
         self.assertEqual(lines[0], "D5 parallel history round=1 A=100 B=0 p50/p95/p99_us "
-                         "total=110/120/130 connection=0/1/2 tenant=4/5/7 candidates=8/9/12")
+                         "total=110/120/130 connection=0/1/2 tenant=4/5/7 candidates=8/9/12 "
+                         "route=11/13/15 permission=21/23/26 recorder=35/42/47")
         self.assertEqual(sum("B=510 " in line for line in lines), 3)
         for bad in ("", self.parallel + self.parallel, self.parallel.replace("1 1 100", "1 0 100"),
                     self.parallel.replace("510 ", "0 "), self.parallel.replace("100 0 ", "100 1 "),
                     self.parallel.replace("3 1 100", "1 1 100"), self.parallel.replace("100 ", "99 "),
                     self.parallel.replace("0/1/2", "0/2/1"), self.parallel.replace("4/5/7", "4/5/131"),
                     self.parallel.replace("110/120/130", "110/120/35000001"),
+                    self.parallel.replace(" 35/42/47", ""), self.parallel.replace("21/23/26", "21/23/131"),
+                    self.parallel.replace("11/13/15", "11/17/15"), self.parallel.replace("35/42/47", "35/42/200"),
                     self.parallel.replace("8/9/12", "8/9/12 sensitive")):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
                 self.check_run(self.selection, profile=self.profiles.replace(self.parallel, bad))
@@ -591,6 +595,22 @@ class PriceSelectionEvidenceTest(TestCase):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
                 self.check_run(self.selection, profile=self.profiles.replace(self.permissions, bad))
             self.assertNotIn("secret", str(error.exception))
+
+    def test_require_separate_recorder_measurement_and_reject_swapped_or_incomplete_rows(self):
+        lines = self.check_run(self.selection)
+        self.assertIn("D5 recorder pairs generic=295 custom=5 A=600/600 other=denied absent=denied", lines[-4])
+        for bad in ("", self.recorder * 2, self.permissions, self.recorder.replace("295 5", "294 5"),
+                    self.recorder.replace("110/125", "131/125"), self.recorder.replace("162", "35000001"),
+                    self.recorder.replace("162", "162 sensitive")):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
+                self.check_run(self.selection, profile=self.profiles.replace(self.recorder, bad))
+            self.assertNotIn("sensitive", str(error.exception))
+        with self.assertRaises(RuntimeError):
+            self.check_run(self.selection, profile=self.profiles.replace(self.permissions + self.recorder,
+                                                                        self.recorder + self.permissions))
+        with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=22.*pairs=300"):
+            self.check_run(self.selection, profile_code=18,
+                           profile="22 440 35000 300 18 1220 200 1024 0 34 101 32 2 0\n")
 
     def test_profile_requires_stand_and_never_opens_a_connection_elsewhere(self):
         with patch.object(d5, "restored_read_enabled", return_value=False), \

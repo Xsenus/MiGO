@@ -102,8 +102,8 @@ internal static partial class ServiceHistoryProfile
             Console.WriteLine(stats.Report(stage));
             Console.WriteLine(result);
             Console.WriteLine(parallel);
-            Console.WriteLine(permission);
-            Console.WriteLine(recorder);
+            Console.WriteLine("permission " + permission);
+            Console.WriteLine("recorder " + recorder);
             return 0;
         }
         catch (OperationCanceledException)
