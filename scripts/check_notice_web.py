@@ -450,6 +450,73 @@ def check_signed_race(folder, clean):
             "Unexpected extra entry, receipt or author for concurrent bookings")
     print("D2 signed competition: three new entries and receipts, three calendars and 13 tables stable after restart.",
           flush=True)
+    original, = [r for r in saved["rows"]["player"] if r["start"] in hours[:2]]
+    check_signed_transfer(folder, clean, codes, original, saved["rows"]["bindings"])
+
+
+def check_signed_transfer(folder, clean, codes, original, bindings):
+    """Only now may the two admins change a booking from the completed client race."""
+    plan = {}
+
+    def transfer(api_port, key):
+        api = Club(api_port, key)
+        calendar = api.read("player")
+        day = original["date"]
+        next_day = calendar["days"][calendar["days"].index(day) + 1]
+        plan.update(proposed=choice(calendar, day, "11:00", 2),
+                    first=choice(calendar, next_day, "12:00", 1),
+                    last=choice(calendar, next_day, "12:00", 2))
+        web = port()
+        source = {k: original[k] for k in ("id", "number", "date", "start", "court")}
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club"):
+            subprocess.run(["node", "tests/club-web/stand/signed-transfer.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(dict(web=web, admin=codes[2], peer=codes[3], original=source, **plan)),
+                           text=True, encoding="utf-8", check=True)
+        await_player_notices(api, next_day, {("move", "12:00", 1), ("move", "12:00", 2)})
+
+    def verify(api_port, key):
+        for actor in ("admin", "player", "guest"):
+            api = Club(api_port, key)
+            post, login = staff_client(api, codes)
+            if actor == "admin":
+                calendar = post("", dict(actor=actor), login(3))["calendar"]
+            else:
+                customer_login(api, post, actor)
+                calendar = post("", dict(actor=actor, requireClient=True))["calendar"]
+                require(calendar["clientPartition"] == bindings[actor], "Client changed after transfer")
+            for time in (original, *plan.values()):
+                offer = slot(calendar, time["date"], time["start"], time["court"])
+                require(offer["available"] == (time != plan["last"]), "Unexpected occupied hour after transfer")
+            rows = [r for r in calendar["bookings"] if r["id"] == original["id"] or r["number"] == original["number"]]
+            if actor == "guest":
+                require(not rows and not any(n["kind"] == "move" for n in calendar["notices"]),
+                        "Guest can see another player's transfer")
+                continue
+            expected = dict(plan["last"], id=original["id"], number=original["number"],
+                            status="confirmed", payment="unpaid", version=3)
+            require(len(rows) == 1 and all(rows[0][k] == v for k, v in expected.items()),
+                    "Staff race changed the wrong version or cancelled the new booking")
+
+    run(folder, clean, transfer)
+    protected = ("inbox", "outbox")
+    before = evidence(folder, clean, protected)
+    run(folder, clean, verify)
+    require(before == evidence(folder, clean, protected), "Reopening the transfer changed protected tables")
+    totals = offline(folder, clean, b"""BEGIN READ ONLY;
+        SELECT count(*) AS entries FROM club.entry;
+        SELECT count(*) AS receipts FROM club.receipt;
+        SELECT count(*) AS moves, count(DISTINCT r.staff_id) AS authors
+          FROM club.entry e JOIN club.receipt r ON (e.tenant,e.venue,e.id)=(r.tenant,r.venue,r.entry_id)
+          WHERE (e.tenant,e.venue)=(1,1) AND e.customer='player' AND e.version=3 AND e.court=2
+            AND r.action='move' AND r.actor='admin' AND r.staff_id>0 AND r.version IN (2,3);
+        SELECT count(*) AS delivered FROM club.inbox WHERE recipient='player' AND kind='move';
+        SELECT count(*) AS cancelled FROM club.outbox WHERE kind='cancel';
+        COMMIT;""")
+    require(all(row in totals for row in (b'entries = "5"', b'receipts = "8"', b'moves = "2"', b'authors = "2"',
+                                          b'delivered = "2"', b'cancelled = "0"')),
+            "Unexpected transfer receipt, author or notice")
+    print("D2 staff transfer: two Chrome sessions, two moves, two conflicts, two authors, "
+          "two player notices and 13 tables stable across restart.", flush=True)
 
 
 def check_client_restart(clean):
