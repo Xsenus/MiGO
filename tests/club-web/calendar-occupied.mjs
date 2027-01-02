@@ -28,7 +28,8 @@ export async function prepare(page) {
     const bookings = [previous, occupied, replacement].slice(0, phase + 1);
     const slots = [1, 2].map(court => {
       const available = !bookings.some(b => b.court === court && b.status !== "cancelled");
-      return { date, start, court, available, withCoach: false, elapsed: false, price: 120000, coachedPrice: 200000 };
+      return { date, start, court, available, withCoach: false, availableCoaches: [],
+        elapsed: false, price: 120000, coachedPrice: 200000 };
     });
     const data = { run, key: body.command?.key ?? null, lookup: false, result: null,
       calendar: { days: [date], slots, bookings, zone: "Asia/Novosibirsk", players: ["player", "guest"],
