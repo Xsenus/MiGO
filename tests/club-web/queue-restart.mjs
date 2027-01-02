@@ -30,7 +30,7 @@ export async function prepare(page) {
     const row = { id, revision: 2, date, start: "14:00", court: 2, coach: false, waitingCount: 0,
       waiting: false, canRejoin: true, reserved: false };
     const board = route.request().url().endsWith("/wait/data")
-      ? [{ ...row, policy, booked: false, price: 120000, free: false, waiting: state.found }]
+      ? [{ ...row, policy, booked: false, price: 120000, free: false, waiting: state.found, waitingCount: Number(state.found) }]
       : [{ ...row, terms: { minimum: 1, capacity: 1, seats: policy, fee: 100050, cutoffMinutes: 60 },
         phase: "open", deadline: date + "T13:00:00+07:00", count: state.found ? 1 : 0,
         registered: state.found, refunds: 0, refunded: 0, reserved: !state.found,
@@ -105,6 +105,8 @@ export async function inspectStates(page, capture) {
   await enter(finish);
   await message.getByText(/Клуб выполнил заявку/).waitFor();
   await button(court ? "Выйти из очереди" : "Выйти из игры").waitFor();
+  const card = (await page.getByRole("article").innerText()).replace(/\s+/g, " ");
+  assert.ok(card.includes(court ? "В очереди 1" : "Записались 1 из 1"));
   assert.equal(await saved(), null);
   assert.equal(state.writes.length, 1);
   assert.equal(state.reads.length, 6);
