@@ -93,7 +93,7 @@ internal static class BookingAvailabilityReadProof
 
     // New process. No live book, price bytes, checksum, generated receipt IDs or publisher connection.
     private static async Task ReadOriginalPriceAsync(PostgresBookingConfirm service, IServiceHistoryAccess history,
-        CancellationToken ct)
+        NpgsqlDataSource reader, CancellationToken ct)
     {
         var revoked = A with { Session = A.Session with { SessionId = RevokedLookup } };
         var booking = await ServiceBookingHistoryProof.FindAsync(history, A, B, revoked, ct);
@@ -219,12 +219,15 @@ internal static class BookingAvailabilityReadProof
         await CheckIdentityAsync(prices, service, history, A, B, original, submitted, receipt.Booking, ct);
         await CheckIdentityAsync(prices, service, history, B, A, west, westChoice, westReceipt.Booking, ct);
         await ServiceBookingProof.CheckAlternatingAsync(service, A, B, submitted, berlin, westChoice, afternoon, ct);
+        await ServiceBookingHistoryProof.CheckPlansAsync(reader, A, booking, ct);
+        await ServiceBookingHistoryProof.CheckPlansAsync(reader, B, westReceipt.Booking, ct,
+            ServiceBookingHistoryProof.WestTime);
         Console.WriteLine(ServiceBookingProof.ReceiptEvidence(berlin, afternoon, legacy));
         Console.WriteLine("D5 tab evidence: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tab)));
         Console.WriteLine(catalog.Evidence);
         Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, both clubs denied mismatched D2 route, account and session by price, selection, ID and time, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
-        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.");
+        Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, 12 scoped plans with both common buffer edges and overflow limits, read only.");
         Console.WriteLine("D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.");
         Console.WriteLine(await ServiceHistoryCatalogProof.MeasureAsync(directory, A, catalog, ct));
     }
@@ -310,7 +313,7 @@ internal static class BookingAvailabilityReadProof
             var pid = await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct);
             var lookup = new PostgresBookingConfirm(resolver, reader);
             var history = new PostgresServiceBookingHistory(resolver, reader);
-            await ReadOriginalPriceAsync(lookup, history, ct);
+            await ReadOriginalPriceAsync(lookup, history, reader, ct);
             var later = Day.AddHours(15).AddMinutes(35);
             var absent = new SubmittedServiceChoice(new(Venue, new(Id(4,21), Id(4,22)), Court, Coach.Id, later, 30),
                 "fixture-d5-after-copy", new(Guid.NewGuid(), new(later, later.AddMinutes(30)), "XXX", 1150));

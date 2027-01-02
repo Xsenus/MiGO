@@ -44,7 +44,7 @@ internal static class ServiceBookingHistoryProof
         return entry.Booking;
     }
 
-    // Only on the disposable source under the same scoped D4 role. Neither plans nor parameters leave the process.
+    // Source and restored copy, under the same scoped D4 role. Neither plans nor parameters leave the process.
     internal static async Task CheckPlansAsync(NpgsqlDataSource reader, VerifiedVenueCalendarContext actor,
         Guid booking, CancellationToken ct, ServiceHistoryQuery? time = null)
     {
@@ -59,19 +59,34 @@ internal static class ServiceBookingHistoryProof
             await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) is not { } authority ||
             !await ConfirmationAccess.BindVenueAsync(c, tx, Venue, ct))
             throw new ProofFailure("No scoped permission for the history plans.");
-        foreach (var query in new[] { time ?? Time, new ServiceHistoryQuery(Venue, booking, null, null) })
+        // Both games last 45 minutes. The court covers [-5,55) and the coach [-2,48)
+        // relative to the start. Check the exact common interval to the PostgreSQL microsecond.
+        var exact = time ?? Time;
+        var start = exact.Start!.Value;
+        var lo = start.AddMinutes(-2);
+        var hi = start.AddMinutes(48);
+        await PlanAsync(exact, 1, 65);
+        await PlanAsync(new(Venue, booking, null, null), 1, 2);
+        await PlanAsync(exact with { Start = lo.AddTicks(-10) }, 0, 65);
+        await PlanAsync(exact with { Start = lo }, 1, 65);
+        await PlanAsync(exact with { Start = hi.AddTicks(-10) }, 1, 65);
+        await PlanAsync(exact with { Start = hi }, 0, 65);
+        if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
+            throw new ProofFailure("History plan authority changed.");
+        await tx.RollbackAsync(ct);
+
+        async Task PlanAsync(ServiceHistoryQuery query, int expectedRows, int limit)
         {
             await using var command = PostgresServiceBookingHistory.Candidates(c, tx, scope, query);
+            if (!Equals(command.Parameters["limit"].Value, limit))
+                throw new ProofFailure("History lookup lost its overflow row.");
             command.CommandText = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, TIMING OFF, FORMAT JSON) " + command.CommandText;
             using var plan = JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct)
                 ?? throw new ProofFailure("Missing history plan.")));
             var root = plan.RootElement[0].GetProperty("Plan");
-            if (root.GetProperty("Actual Rows").GetDouble() != 1 || root.GetProperty("Node Type").GetString() != "Limit" ||
+            if (root.GetProperty("Actual Rows").GetDouble() != expectedRows || root.GetProperty("Node Type").GetString() != "Limit" ||
                 root.GetProperty("Temp Written Blocks").GetInt64() != 0)
                 throw new ProofFailure("Unexpected row count, missing limit or spilled history query.");
         }
-        if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
-            throw new ProofFailure("History plan authority changed.");
-        await tx.RollbackAsync(ct);
     }
 }

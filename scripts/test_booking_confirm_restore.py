@@ -435,7 +435,7 @@ class PriceSelectionEvidenceTest(TestCase):
     choice = "D5 choice recovery: original selection matched without service configuration, no duplicate, wrong offer, resources, key, club and revoked session denied."
     left = "41000000-0000-0000-0000-000000000001"
     web_history = "D5 web history: shared staff login, current view and logout, two devices, Next.js and D2 on source with writes blocked, exact time and ID agreed at 1100, 2/1/0 venues for A/B/revoked, wrong placement, site and stale view denied, live A reorder during final D2 denied the pending receipt, both devices recovered court 2 at 1100, B unchanged, initial list changed twice during final D2, 503 then retry on both A devices, separate order publisher, cold and resumed desks at A4 B1, B retained its own UTC receipt at 1800 by time and ID."
-    booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, four scoped plans, writes blocked, B denied A, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
+    booking_history = "D5 booking history: without a tab, exact court time and booking ID agree at 1100, 12 scoped plans with both common buffer edges and overflow limits, writes blocked, B denied A, ID lookup cancelled during wait, time lookup denied after D2 revocation, held HTTP receipt denied with 403, B device still current, same clean backend."
     right = "41000000-0000-0000-0000-000000000002"
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
@@ -550,6 +550,7 @@ class PriceSelectionEvidenceTest(TestCase):
     def test_require_one_exact_history_result_without_the_tab(self):
         self.assertEqual(self.check_run(self.selection).count(self.booking_history), 1)
         for case in ((), (self.booking_history,) * 2, (self.booking_history.replace("1100", "1800"),),
+                     (self.booking_history.replace("12 scoped plans with both common buffer edges and overflow limits", "four scoped plans"),),
                      ("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B denied, ID lookup cancelled during wait, time lookup denied after D2 revocation, same clean backend.",),
                      ("D5 booking history: without a tab, exact court time and booking ID agree at 1100, two scoped plans, writes blocked, B and revoked denied.",),
                      (self.booking_history, "D5 booking history: unexpected")):
@@ -843,7 +844,7 @@ class RestoredAvailabilityReadTest(TestCase):
                                          f"{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n"
                                          "D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, both clubs denied mismatched D2 route, account and session by price, selection, ID and time, read only.\n"
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
-                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.\n"
+                                         "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, 12 scoped plans with both common buffer edges and overflow limits, read only.\n"
                                          "D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.\n"
                                          f"{DIRECTORY_TIMES}\nD5 restored lessons: independent results checked first, protected journal and fresh D2 access, later journal refused after one match, same path retried, receipt matched by court time and ID at 1800, read only.\n",
                                          stderr="")))
@@ -1146,6 +1147,7 @@ class RestoredAvailabilityReadTest(TestCase):
         for replacement in ("", marker + "\n" + marker, marker.replace("before", "after"),
                             marker.replace(", B at 1800 with one exact UTC window", ""),
                             marker.replace(", distinct B v2 receipt without price", ""),
+                            marker.replace(", 12 scoped plans with both common buffer edges and overflow limits", ""),
                             marker.replace(", B/A/B exact", ""),
                             marker.replace("swapped quotes denied", "swapped quotes accepted"),
                             marker.replace("1800", "1100")):
