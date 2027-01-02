@@ -28,6 +28,43 @@ public sealed class PlayRulesTests
     }
 
     [Fact]
+    public void DeadlineGroupsKeepEveryConnectedCourtAndCoachTogether()
+    {
+        var choices = (from court in Enumerable.Range(1, 3)
+                       from coach in new[] { false, true }
+                       select new CourtLine(Guid.NewGuid(), 1, Start, court, coach, Rules.Seats, new())).ToArray();
+        var next = choices[1] with { Id = Guid.NewGuid(), Starts = Start.AddHours(1) };
+        // All 64 subsets for the first hour, including mixed plain and coached lines.
+        // Simulate each missing row in turn. Use the actual claim keys for the oracle.
+        for (int mask = 0; mask < 64; mask++)
+        {
+            var targets = choices.Where((_, i) => (mask & 1 << i) != 0).Append(next).ToArray();
+            var groups = CourtDeadlineGroup.Plan(targets.Reverse());
+            Assert.Equal(targets.Select(t => t.Id).Order(), groups.SelectMany(g => g.Ids).Order());
+            foreach (var group in groups)
+            {
+                var required = targets.Where(t => group.Ids.Contains(t.Id)).SelectMany(t => t.Keys()).Distinct().Order();
+                Assert.Equal(required, group.Courts.Append(group.Gate).Distinct().Order());
+                Assert.Equal(required.First(), group.Gate);
+            }
+            foreach (var missing in targets)
+            {
+                var blocked = missing.Keys().ToHashSet();
+                int count;
+                do
+                {
+                    count = blocked.Count;
+                    foreach (var t in targets)
+                        if (blocked.Overlaps(t.Keys())) blocked.UnionWith(t.Keys());
+                } while (blocked.Count != count);
+                var rows = targets.Where(t => t.Id != missing.Id).ToList();
+                CourtDeadlineGroup.KeepComplete(groups, rows);
+                Assert.Equal(targets.Where(t => !blocked.Overlaps(t.Keys())), rows);
+            }
+        }
+    }
+
+    [Fact]
     public void CourtInvitationShowsTheSplitEvenWhenTheTotalDoesNotChange()
     {
         var day = DateOnly.FromDateTime(Start.Date);

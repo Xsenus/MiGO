@@ -75,6 +75,26 @@ internal sealed record CourtLine(Guid Id, int Revision, DateTimeOffset Starts, i
     }
 }
 
+// Each line covers one hour. Plain and coached versions of the same court
+// must stay together, as must all bundles competing for the hour's coach.
+internal sealed record CourtDeadlineGroup(int Gate, int[] Courts, Guid[] Ids)
+{
+    internal static CourtDeadlineGroup[] Plan(IEnumerable<CourtLine> targets) =>
+        targets.GroupBy(t => (t.Starts, t.Court))
+            .Select(g => (Keys: ClubStore.SlotKeys(g.Key.Starts, g.Key.Court, g.Any(t => t.Coach)),
+                Ids: g.Select(t => t.Id)))
+            .GroupBy(t => t.Keys[0]) // coach hour first when present, otherwise the court itself
+            .Select(g => new CourtDeadlineGroup(g.Key, g.Select(t => t.Keys[^1]).ToArray(),
+                g.SelectMany(t => t.Ids).ToArray())).ToArray();
+
+    internal static void KeepComplete(IEnumerable<CourtDeadlineGroup> groups, List<CourtLine> rows)
+    {
+        var locked = rows.Select(r => r.Id).ToHashSet();
+        var available = groups.Where(g => g.Ids.All(locked.Contains)).SelectMany(g => g.Ids).ToHashSet();
+        rows.RemoveAll(r => !available.Contains(r.Id));
+    }
+}
+
 internal sealed partial class ClubStore
 {
     internal static async Task<IResult> Lines(HttpContext http, NpgsqlDataSource service, Guid run, CancellationToken ct)
@@ -137,16 +157,24 @@ internal sealed partial class ClubStore
         catch (NpgsqlException) { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
     }
 
+    private enum LineLock { Read, Wait, SkipBusy }
+
     private static async Task<List<CourtLine>> LoadLines(NpgsqlConnection c, Guid[]? ids, CancellationToken ct,
-        bool forUpdate = true)
+        LineLock mode = LineLock.Wait)
     {
         const string select = """
             SELECT id,revision,starts,court,coach,policy,waiting FROM club.court_line
             WHERE tenant=1 AND venue=1 AND starts > statement_timestamp()
             """;
         const string order = " ORDER BY starts,court,coach";
+        string suffix = mode switch
+        {
+            LineLock.Read => "",
+            LineLock.SkipBusy => " FOR UPDATE SKIP LOCKED",
+            _ => " FOR UPDATE"
+        };
         await using var q = ids is null ? Query(c, select + order) :
-            Query(c, select + " AND id=ANY($1)" + order + (forUpdate ? " FOR UPDATE" : ""), ids);
+            Query(c, select + " AND id=ANY($1)" + order + suffix, ids);
         var rows = new List<CourtLine>();
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
@@ -204,11 +232,39 @@ internal sealed partial class ClubStore
         return bookings;
     }
 
+    private static async Task<List<CourtLine>> TryLockDeadlines(NpgsqlConnection c, List<CourtLine> targets,
+        CancellationToken ct)
+    {
+        var groups = CourtDeadlineGroup.Plan(targets);
+        // A worker tries the common key before any dependent court so two
+        // workers cannot split a bundle. All locks live only for this transaction.
+        await using var q = Query(c, """
+            SELECT gate, bool_and(CASE
+                WHEN NOT pg_try_advisory_xact_lock(hashtext($3),gate) THEN false
+                WHEN gate=resource THEN true
+                ELSE pg_try_advisory_xact_lock(hashtext($3),resource) END)
+            FROM unnest($1::int[], $2::int[]) AS claims(gate,resource)
+            GROUP BY gate
+            """, groups.SelectMany(g => g.Courts.Select(_ => g.Gate)).ToArray(),
+            groups.SelectMany(g => g.Courts).ToArray(), ResourceScope(ClubSite.Home));
+        var acquired = new HashSet<int>();
+        await using (var result = await q.ExecuteReaderAsync(ct))
+            while (await result.ReadAsync(ct))
+                if (result.GetBoolean(1)) acquired.Add(result.GetInt32(0));
+        if (acquired.Count == 0) return [];
+        var eligible = groups.Where(g => acquired.Contains(g.Gate)).ToArray();
+        var ids = eligible.SelectMany(g => g.Ids).ToArray();
+        var rows = await LoadLines(c, ids, ct, LineLock.SkipBusy);
+        // A row lock or an elapsed start can also remove one of the candidates.
+        // Never let a later queue take a resource from a skipped one.
+        if (rows.Count != ids.Length) CourtDeadlineGroup.KeepComplete(eligible, rows);
+        return rows;
+    }
+
     private static async Task<object[]> LineBoard(NpgsqlConnection c, string actor, bool coachAvailable,
         bool deadlinesOnly, CancellationToken ct)
     {
-        // At most 7 days x 12 hours x 3 courts x 2 bundles in the local fixture. Lock the same
-        // sorted resources as a booking, then reread these immutable targets and the latest offers.
+        // At most 7 days x 12 hours x 3 courts x 2 bundles in the local fixture.
         var targets = await LoadLines(c, null, ct);
         if (!coachAvailable) targets.RemoveAll(t => t.Coach);
         // The worker can skip idle rows before taking any resource locks. If a
@@ -216,10 +272,17 @@ internal sealed partial class ClubStore
         // Keep every invitation, including those that may expire during the wait.
         if (deadlinesOnly) targets.RemoveAll(t => !t.NeedsDeadlineCheck);
         if (targets.Count == 0) return [];
-        await LockKeys(c, targets.SelectMany(t => t.Keys()).Distinct().ToArray(), ct);
-        var rows = await LoadLines(c, targets.Select(t => t.Id).ToArray(), ct);
-        var from = targets[0].Starts;
-        var until = targets[^1].Starts.AddHours(1);
+        List<CourtLine> rows;
+        if (deadlinesOnly) rows = await TryLockDeadlines(c, targets, ct);
+        else
+        {
+            // Interactive reads still wait for every resource and return the full board.
+            await LockKeys(c, targets.SelectMany(t => t.Keys()).Distinct().ToArray(), ct);
+            rows = await LoadLines(c, targets.Select(t => t.Id).ToArray(), ct);
+        }
+        if (rows.Count == 0) return [];
+        var from = rows[0].Starts;
+        var until = rows[^1].Starts.AddHours(1);
         var occupancy = await ReadOccupancy(c, from, until, ct);
         var own = await OwnBookings(c, from, until, ct);
         var sheet = await Prices(c, ClubSite.Home, ct);
@@ -289,7 +352,7 @@ internal sealed partial class ClubStore
                 cmd.Coach!.Value, cmd.Policy!, new());
         }
         else
-            target = (await LoadLines(c, [cmd.Id!.Value], ct, forUpdate: false)).SingleOrDefault()
+            target = (await LoadLines(c, [cmd.Id!.Value], ct, LineLock.Read)).SingleOrDefault()
                 ?? throw new ClubFailure("stale");
 
         if (target.Coach) await RequireActive(c, "coach", ct);

@@ -203,6 +203,8 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
     private static Task LockKeys(NpgsqlConnection c, int[] keys, CancellationToken ct)
         => LockKeys(c, ClubSite.Home, keys, ct);
 
+    private static string ResourceScope(ClubSite site) => FormattableString.Invariant($"club:{site.Tenant}:{site.Venue}");
+
     private static async Task LockKeys(NpgsqlConnection c, ClubSite site, int[] keys, CancellationToken ct)
     {
         await using var resources = new NpgsqlCommand("""
@@ -210,7 +212,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             FROM unnest($1::integer[]) AS claims(resource) ORDER BY resource
             """, c);
         resources.Parameters.AddWithValue(keys);
-        resources.Parameters.AddWithValue(FormattableString.Invariant($"club:{site.Tenant}:{site.Venue}"));
+        resources.Parameters.AddWithValue(ResourceScope(site));
         await resources.ExecuteNonQueryAsync(ct);
     }
 
