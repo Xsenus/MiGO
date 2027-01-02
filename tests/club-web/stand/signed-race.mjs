@@ -1,4 +1,4 @@
-// Real D2 gateway and two Chrome processes. Only hold requests before dispatch.
+// Real D2 gateway and two Chrome processes. Only hold racing requests before dispatch.
 // No response substitution, resubmission or login data in the logs.
 import assert from "node:assert/strict";
 import { button, exercise, focused, press } from "./club.mjs";
@@ -8,8 +8,6 @@ await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day
   const ready = "main#club [data-club-calendar]";
   const desk = await signIn(admin, 768, "Расписание", "/club", ready);
   const player = await openPage(390, { separateBrowser: true });
-  await signInClient(player, "player");
-  await player.locator(ready).waitFor();
   assert.notEqual(player.context().browser(), desk.context().browser());
   const pages = [desk, player];
   const gateway = origin + "/club/gateway";
@@ -17,6 +15,59 @@ await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day
   const filter = desk.locator("#records [name=record-payment]");
   const customer = desk.locator("select[name=customer]");
   const status = "main#club > div[role=status]";
+  const errors = [];
+
+  // A tab without BroadcastChannel misses the sign-in notification but shares the HttpOnly cookie.
+  // Its reviewed hour must remain available for the first real race.
+  step("open a public confirmation before login");
+  const demo = await player.context().newPage();
+  demo.setDefaultTimeout(7500);
+  demo.on("pageerror", () => errors.push("browser exception"));
+  await demo.addInitScript(() => { Reflect.deleteProperty(window, "BroadcastChannel"); });
+  const prior = [];
+  demo.on("request", r => {
+    if (r.url() === gateway) prior.push(r.postDataJSON());
+  });
+  const [discovery] = await Promise.all([
+    demo.waitForResponse(r => r.url() === gateway), demo.goto(origin + "/club"),
+  ]);
+  const opened = await discovery.json();
+  assert.ok(opened.run && !opened.calendar.clientPartition && demo.url() === origin + "/club");
+  await demo.locator(date).press("Space");
+  const first = hours[0];
+  await demo.locator('input[name=slot][value="' + first.start + '-' + court + '"]').press("Space");
+  await press(demo, "К проверке");
+  const dialog = demo.getByRole("dialog");
+  await dialog.waitFor();
+  assert.ok((await dialog.innerText()).includes(first.start));
+  await signInClient(player, "player");
+  await player.locator(ready).waitFor();
+  step("reject the old public confirmation after login");
+  const saved = () => demo.evaluate(() => sessionStorage.getItem("migo.local-club.v1.player.pending"));
+  async function refused(root, label) {
+    const [response] = await Promise.all([
+      demo.waitForResponse(r => r.url() === gateway), press(root, label),
+    ]);
+    assert.equal(response.status(), 403);
+    assert.deepEqual(await response.json(), { error: "denied" });
+    await focused(demo.locator(status).filter({ hasText: "Заявка создана без входа" }));
+    assert.equal(await demo.locator(ready).count() + await demo.getByRole("article").count(), 0);
+    assert.equal(await button(demo, "Повторить запрос").count(), 0);
+  }
+  await refused(dialog, "Забронировать корт");
+  const { command, run } = JSON.parse(await saved());
+  assert.ok(run === opened.run && command.key);
+  assert.deepEqual(command, { key: command.key, action: "book", date: day, start: first.start,
+    court, price: first.price, coach: false });
+  step("reject the public receipt lookup under the same personal login");
+  await refused(demo, "Проверить результат");
+  assert.deepEqual(JSON.parse(await saved()), { command, run });
+  assert.deepEqual(prior, [{ actor: "player" }, { actor: "player", requirePublic: true, command, run },
+    { actor: "player", requirePublic: true, lookup: command, run }]);
+  assert.ok(await demo.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await demo.close();
+  console.log("D2 public confirmation: login in another tab, 403 on command and lookup, retained request, no retry.");
+
   const keys = new Set(), numbers = new Set();
   const writes = [[], []];
   for (const [i, page] of pages.entries()) {
@@ -33,7 +84,7 @@ await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day
   step("open independent client draft");
   const observer = await player.context().newPage();
   observer.setDefaultTimeout(7500);
-  const reads = [], errors = [];
+  const reads = [];
   observer.on("pageerror", () => errors.push("browser exception"));
   observer.on("request", r => {
     if (r.url() === gateway) reads.push(r.postDataJSON());
@@ -41,7 +92,9 @@ await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day
   const [initial] = await Promise.all([
     observer.waitForResponse(r => r.url() === gateway), observer.goto(origin + "/club"),
   ]);
-  const binding = (await initial.json()).calendar.clientPartition;
+  const personal = (await initial.json()).calendar;
+  const binding = personal.clientPartition;
+  assert.equal(personal.slots.find(s => s.date === day && s.start === first.start && s.court === court).available, true);
   assert.ok(binding && observer.url() === origin + "/club");
   await observer.locator(date).press("Space");
   assert.deepEqual(reads, [{ actor: "player" }]);
