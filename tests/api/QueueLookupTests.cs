@@ -99,7 +99,7 @@ public sealed class QueueLookupTests
     [Theory]
     [InlineData("hold")]
     [InlineData("cancel")]
-    public void OnlyTheTwoUnderfillDecisionsCanUseAnAdministratorLookup(string action)
+    public void UnderfillLookupsRequireTheOriginalDecisionShape(string action)
     {
         var run = Guid.NewGuid();
         var body = JsonSerializer.SerializeToElement(new { actor = "admin", run,
@@ -123,6 +123,39 @@ public sealed class QueueLookupTests
             read with { Lookup = decision with { Id = null } },
             read with { Lookup = decision with { Revision = 0 } },
             read with { Lookup = decision with { Fee = 1 } } })
+            Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => invalid.ValidateLookup(run)).Code);
+    }
+
+    [Theory]
+    [InlineData(true, 6)]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    public void GameCreationLookupHasNoAssignedIdAndNoWrite(bool coach, int? coachId)
+    {
+        var run = Guid.NewGuid();
+        var body = JsonSerializer.SerializeToElement(new { actor = "admin", run,
+            lookup = new { key = Guid.NewGuid(), action = "create", date = "2044-01-16", start = "14:00",
+                court = 2, coach, coachId, shortWindow = false,
+                terms = new { minimum = 2, capacity = 4, fee = 75000, cutoffMinutes = 60,
+                    seats = new { order = "manual", minutes = 15, rejoin = false } } } });
+        var read = body.Deserialize<PlayRequest>(JsonSerializerOptions.Web)!;
+        var creation = read.Lookup!;
+        read.ValidateLookup(run);
+        Assert.Null(read.Command);
+        Assert.Null(creation.Id);
+        Assert.Null(SeatCharge.Read(creation, "create", 1, null, null, null));
+        Assert.Throws<ClubFailure>(() => SeatCharge.Read(creation, "create", 2, null, null, null));
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() =>
+            (read with { Actor = "player", RequireClient = true }).ValidateLookup(run)).Code);
+        Assert.Equal("reset", Assert.Throws<ClubFailure>(() => read.ValidateLookup(Guid.NewGuid())).Code);
+        foreach (var invalid in new[] {
+            read with { Command = creation }, read with { From = Guid.NewGuid() },
+            read with { RequireClient = true }, read with { RequirePublic = true },
+            read with { Lookup = creation with { Id = Guid.NewGuid() } },
+            read with { Lookup = creation with { Revision = 1 } },
+            read with { Lookup = creation with { Coach = false, CoachId = 6 } },
+            read with { Lookup = creation with { Terms = null } },
+            read with { Lookup = creation with { Terms = creation.Terms! with { Minimum = 5 } } } })
             Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => invalid.ValidateLookup(run)).Code);
     }
 }
