@@ -15,8 +15,8 @@ const booked = { ...occupied, id: "65000000-0000-4000-8000-000000000003", number
 const moved = { ...booked, version: 2, date: days[0], price: 160000, court: 1 };
 
 export async function prepare(page) {
-  const calls = [], gate = Promise.withResolvers();
-  sessions.set(page, { calls, gate });
+  const calls = [], gate = Promise.withResolvers(), recheck = Promise.withResolvers();
+  sessions.set(page, { calls, gate, recheck });
   await page.route("**/club/staff/data", route => route.fulfill({ json: {
     actor: "admin", name: "Александра Константинова-Разумовская", view: "c".repeat(32),
     calendarPartition: "65000000-0000-4000-8000-000000000004" } }));
@@ -27,6 +27,7 @@ export async function prepare(page) {
     if (phase > 6 || body.actor !== "admin" || !!body.command !== (phase === 4) || !!body.lookup !== (phase === 5))
       return route.abort();
     if (phase === 1) await gate.promise;
+    if (phase === 6) await recheck.promise;
     if (phase === 2 || phase === 4) return route.fulfill({ status: 503, json: {} });
     const bookings = phase < 3 ? [] : phase < 5 ? [occupied] : [occupied, phase === 5 ? booked : moved];
     const slots = days.flatMap(date => ["14:00", "15:00"].flatMap(start => [1, 2].map(court => ({
@@ -45,7 +46,7 @@ export async function prepare(page) {
 }
 
 export async function inspectStates(page, capture) {
-  const { calls, gate } = sessions.get(page);
+  const { calls, gate, recheck } = sessions.get(page);
   assert.equal(page.url(), new URL("/club", page.url()).href);
   const calendar = page.locator("main#club [data-club-calendar]");
   const payment = page.locator("main#club #records [name=record-payment]");
@@ -123,12 +124,21 @@ export async function inspectStates(page, capture) {
   await capture("unknown");
   await notice.getByRole("button", { name: "Проверить результат" }).press("Enter");
   await focused(notice.filter({ hasText: booked.number }));
-  await payment.focus();
-  await returnToDesk(page);
+  try {
+    await returnToDesk(page);
+    await page.locator('main#club [data-club-calendar][aria-busy=true]').waitFor();
+    await payment.focus();
+    await focused(payment);
+  } finally { recheck.resolve(); }
   await notice.filter({ hasText: "После этого запись изменили." }).waitFor();
   await focused(payment);
+  await paintedFocus(payment);
   assert.equal(await payment.inputValue(), "unpaid");
-  assert.match(await notice.innerText(), /29 февраля · 15:00–16:00 · Корт 1/);
+  const current = notice.getByText("29 февраля · 15:00–16:00 · Корт 1", { exact: true });
+  assert.ok(await current.isVisible());
+  const time = current.locator("span");
+  assert.equal(await time.innerText(), "15:00–16:00 · Корт 1");
+  assert.ok(await time.evaluate(n => n.clientHeight < 1.5 * parseFloat(getComputedStyle(n).lineHeight)));
   assert.equal(await notice.getByRole("link").getAttribute("href"), "#booking-" + booked.id);
   assert.equal(calls.length, 7);
   for (const index of [0, 1, 2, 3, 6]) assert.deepEqual(calls[index], { actor: "admin" });

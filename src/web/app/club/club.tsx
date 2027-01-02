@@ -456,7 +456,7 @@ function CalendarPage() {
                     </>}
                     <p>{target.version === notice.receipt.version ? "Запись не изменилась." : "После этого запись изменили."}</p>
                     <p>Сейчас · {statuses[target.status]}</p>
-                    <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
+                    <p>{day(target.date)} · <span className={s.when}>{period(target.start)} · Корт {target.court}</span></p>
                   </div>
                 ) : notice?.receipt?.price && !notice.error ? (
                   <div className={s.request}>

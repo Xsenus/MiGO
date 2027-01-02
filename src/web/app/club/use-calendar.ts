@@ -426,7 +426,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
             canRecheck: role === "admin" && !!row && (command.action === "book" || command.action === "move") } });
         if (command.date) next = { ...initial, date: command.date };
       } else if (receipt && !error) {
-        setNotice(verified ? { text: "Сверка с квитанцией · № " + receipt.number, id: verified.id, receipt, rechecked: true }
+        setNotice(verified ? { text: "Сверка с квитанцией · №\u00a0" + receipt.number, id: verified.id, receipt, rechecked: true }
           : { error: true, text: previous ? "Запись недоступна в текущем расписании."
             : "Тестовый клуб перезапущен. Найдите запись заново." });
       } else if (error) {
