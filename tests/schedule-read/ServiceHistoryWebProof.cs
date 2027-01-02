@@ -154,7 +154,7 @@ internal static class ServiceHistoryWebProof
         {
             if (!line.StartsWith("D5_WEB_", StringComparison.Ordinal)) continue;
             if (line.Split(' ') is ["D5_WEB_ORDER_FAIL", var n, var http, var phase] &&
-                int.TryParse(n, out var step) && step is >= 0 and <= 25 &&
+                int.TryParse(n, out var step) && step is >= 0 and <= 48 &&
                 int.TryParse(http, out var status) && status is >= 0 and <= 599 && phase is "0" or "1")
                 failure($"step {step}, HTTP {status}, status matched {phase}");
             markers++;

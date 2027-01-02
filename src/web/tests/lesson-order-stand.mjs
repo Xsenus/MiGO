@@ -1,4 +1,4 @@
-// Started only for the existing West operation on the disposable source database.
+// One West operation on the disposable source. A second start is available only in memory.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { withReceiptStand } from "./receipt-host.mjs";
@@ -8,7 +8,7 @@ let step = 0;
 let expectedStatus = false;
 let actual = 0;
 
-async function run({ api, key, code }) {
+async function run({ api, key, code, multiple = false }) {
   await withReceiptStand(api, key, async ({ origin, home, cookieName }) => {
     const path = home + "/lessons";
     async function post(url, data, headers, status = 200) {
@@ -26,11 +26,20 @@ async function run({ api, key, code }) {
       if (status !== 200) assert.deepEqual(await result.json(), {});
       return result;
     }
+    const proofs = new Map();
+    let partition;
     const login = async () => {
       const reply = await post(home + "/data", { action: "login", code });
       const cookie = reply.headers.get("set-cookie").split(";")[0];
       const staff = await reply.json();
       assert.equal(staff.actor, "admin");
+      assert.match(staff.lessonPartition, /^[a-f0-9]{32}$/);
+      assert.match(staff.lessonRecovery, /^[a-f0-9]{32}$/);
+      partition ??= staff.lessonPartition;
+      assert.equal(partition, staff.lessonPartition);
+      assert.notEqual(staff.view, staff.lessonRecovery);
+      assert.ok(![...proofs.values()].includes(staff.lessonRecovery));
+      proofs.set(staff.view, staff.lessonRecovery);
       assert.ok(cookie.startsWith(cookieName + "="));
       return { cookie, "x-club-view": staff.view };
     };
@@ -40,7 +49,8 @@ async function run({ api, key, code }) {
     assert.equal(list.zone, "UTC");
     assert.equal(list.withCoach, true);
     assert.equal(list.currency, "XXX");
-    assert.deepEqual(list.options.map(o => [o.minutes, o.minorUnits]), [[30, "1150"], [45, "1800"]]);
+    const durations = [[30, "1150"], [45, "1800"]];
+    assert.deepEqual(list.options.map(o => [o.minutes, o.minorUnits]), multiple ? durations.concat(durations) : durations);
     const [short, row] = list.options;
     assert.equal(row.start, "2044-01-15T14:05:00.000000+00:00");
     assert.equal(row.end, "2044-01-15T14:50:00.000000+00:00");
@@ -72,11 +82,42 @@ async function run({ api, key, code }) {
     assert.deepEqual(found, { booking: found.booking, choice: row, venue: "Запад",
       zone: "UTC", court: 1, withCoach: true });
     assert.deepEqual(await (await post(url, confirm, device)).json(), found);
-    assert.deepEqual((await (await post(path + "/read", [], device)).json()).options, []);
+    const after = await (await post(path + "/read", [], device)).json();
+    assert.deepEqual(after.options.map(o => [o.minutes, o.minorUnits]), multiple ? durations : []);
+    const recovery = proofs.get(device["x-club-view"]);
+    const recover = headers => ({ ...headers, "x-migo-recovery": recovery });
+    await post(url, lookup, recover(second), 404);
+    await post(url, confirm, recover(device), 400);
+    await post(url, lookup, { ...device, "x-migo-recovery": "invalid" }, 400);
+    let other;
+    if (multiple) {
+      const next = after.options[0];
+      assert.equal(next.start, "2044-01-15T15:35:00.000000+00:00");
+      const claim2 = [next.quote, next.start, next.end, next.minutes, next.minorUnits];
+      const confirm2 = ["confirm", ...claim2];
+      await post(url, confirm2, device, 409);
+      assert.deepEqual((await (await post(path + "/read", claim2, device)).json()).options, [next]);
+      const saved = await (await post(url, confirm2, device)).json();
+      assert.notEqual(saved.booking, found.booking);
+      assert.deepEqual(saved.choice, next);
+      other = { saved, lookup: ["lookup", ...claim2] };
+      assert.deepEqual(await (await post(url, lookup, device)).json(), found);
+      assert.deepEqual((await (await post(path + "/read", [], device)).json()).options, []);
+    }
     for (const login of [device, second]) {
       await post(home + "/data", { action: "logout" }, login);
       await post(url, lookup, login, 404);
     }
+    const fresh = await login();
+    assert.notEqual(fresh["x-club-view"], device["x-club-view"]);
+    await post(url, lookup, fresh, 404);
+    await post(url, confirm, fresh, 404);
+    await post(url, lookup, { ...fresh, "x-migo-recovery": proofs.get(second["x-club-view"]) }, 404);
+    await post(url, [...lookup.slice(0, -1), "1950"], recover(fresh), 404);
+    assert.deepEqual(await (await post(url, lookup, recover(fresh))).json(), found);
+    if (other) assert.deepEqual(await (await post(url, other.lookup, recover(fresh))).json(), other.saved);
+    await post(home + "/data", { action: "logout" }, fresh);
+    await post(url, lookup, recover(fresh), 404);
   }, true, true);
 }
 
