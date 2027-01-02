@@ -15,7 +15,7 @@ const change={...stamp,id,action:"reprice",previous,band:original,revision:3};
 const add={...stamp,id:other.id,action:"add",band:other.band,revision:2,added:[other,{id,band:previous}]};
 
 export async function prepare(page) {
-  const state={checks:[],writes:[],plan:{actor,run,today,revision:3,last:"2028-01-03",canEdit:true,
+  const state={checks:[],writes:[],plan:{actor,run,today,revision:3,last:"2028-01-03",tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:true,
     policy:{sameDay:false,adminEdit:false},defaults:{day:120000,evening:180000,coach:80000},
     rules:[other,{id,band:original}],history:[change,add]}};
   sessions.set(page,state);

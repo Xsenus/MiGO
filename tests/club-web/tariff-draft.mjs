@@ -14,7 +14,7 @@ const read = {action:"read",actor:"admin"};
 
 export async function prepare(page, failureStatus=200) {
   const state = {reads:[],writes:[],hold:null,fail:false,plan:{
-    actor:"admin",run:runA,revision:2,canEdit:true,policy:{sameDay:false,adminEdit:true},
+    actor:"admin",run:runA,revision:2,tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:true,policy:{sameDay:false,adminEdit:true},
     defaults:{day:120000,evening:180000,coach:60000},today:"2044-01-31",last:"2045-01-30",
     rules:[rate],history:[]
   }};

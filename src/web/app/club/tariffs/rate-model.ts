@@ -9,6 +9,7 @@ export type Write = { action: "add"; band: Band } | { action: "add"; bands: Band
   | { action: "reprice"; band: Band; id: string; original?:Band }
   | { action: "stop"; id: string } | ({action:"stop"} & ScheduledStop) | { action: "policy"; policy: Policy };
 export type Plan = {
+  tariffPartition?: string | null;
   run: string; actor: Actor; revision: number; canEdit: boolean; today: string; last: string;
   policy: Policy; defaults: { day: number; evening: number; coach: number };
   rules: { id: string; band: Band }[];

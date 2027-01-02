@@ -9,7 +9,7 @@ const actor="owner";
 const run="20000000-0000-0000-0000-000000000001";
 const at="2044-02-01T10:00:00+07:00";
 const author="Александра Константинова-Разумовская";
-const base={actor,run,revision:10,canEdit:true,today:"2044-02-01",last:"2045-01-31",
+const base={actor,run,revision:10,tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:true,today:"2044-02-01",last:"2045-01-31",
   policy:{sameDay:false,adminEdit:false},defaults:{day:120000,evening:180000,coach:80000},rules:[],history:[]};
 
 export async function prepare(page) {

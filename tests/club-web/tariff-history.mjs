@@ -40,7 +40,7 @@ export async function prepare(page) {
     const cmd=route.request().postDataJSON();
     const {actor,action,historyThrough}=cmd;
     const revision=state.revision;
-    if (action==="read") return route.fulfill({json:{actor,run,revision,canEdit:actor==="owner",
+    if (action==="read") return route.fulfill({json:{actor,run,revision,tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:actor==="owner",
       policy:{sameDay:false,adminEdit:false},today:"2044-02-01",last:"2045-01-31",
       defaults:{day:120000,evening:180000,coach:50000},rules:[rule],history:entries(revision)}});
     if (action!=="history") {

@@ -14,7 +14,7 @@ const author = "Александра Константинова-Разумовс
 const at = date+"T09:30:00+07:00";
 
 export async function prepare(page) {
-  const state = {writes:[],reads:0,plan:{actor,run,revision:1,canEdit:true,today:"2044-01-31",last:"2045-01-30",
+  const state = {writes:[],reads:0,plan:{actor,run,revision:1,tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:true,today:"2044-01-31",last:"2045-01-30",
     policy:{sameDay:false,adminEdit:false},defaults:{day:120000,evening:180000,coach:80000},rules:[],history:[]}};
   sessions.set(page,state);
   await page.route("**/club/staff/data",route=>route.fulfill({json:{actor,name:author,view:"a".repeat(32)}}));

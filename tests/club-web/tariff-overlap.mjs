@@ -17,7 +17,7 @@ const second={...scope,start:18,end:19,price:100000000,coach:65432};
 const corrected=[first,{...second,start:20,end:21}];
 
 export async function prepare(page) {
-  const state={checks:[],writes:[],plan:{actor,run,today,revision:2,last:"2028-01-03",canEdit:true,
+  const state={checks:[],writes:[],plan:{actor,run,today,revision:2,last:"2028-01-03",tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:true,
     policy:{sameDay:false,adminEdit:false},defaults:{day:120000,evening:180000,coach:80000},
     rules:[current],history:[{action:"add",actor,author,at,revision:2,...current}]}};
   sessions.set(page,state);

@@ -12,6 +12,7 @@ import s from "./tariffs.module.css";
 import { AddRate } from "./add-rate";
 import { Amounts, RateSummary } from "./rate-fields";
 import { focusRate } from "./rate-focus";
+import { tariffJournal, type Dismissal } from "./tariff-recovery";
 import { ReplaceRate } from "./replace-rate";
 import { StopRate } from "./stop-rate";
 import { RateHistory } from "./rate-history";
@@ -21,7 +22,8 @@ import { amount, courtName, earliest, historyRows, hour, previewResult, weekdays
   type Actor, type Band, type Plan, type PriceDraft, type PreviewRequest, type PreviewResult, type Write } from "./rate-model";
 
 type Request = { action: "read"; actor: Actor } | (Write & { actor: Actor; key: string; run: string; revision: number });
-type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean; compare?: boolean };
+type Note = { text: string; error?: boolean; refresh?: boolean; retry?: Request; review?: boolean; compare?: boolean;
+  dismiss?:Dismissal };
 type Panel = { kind:"stop"; id:string } |
   { kind:"edit"|"schedule"; id:string; initial:Band; since:string; review:boolean; copied?:PriceDraft["copied"] };
 
@@ -152,7 +154,7 @@ function Rates({ plan, busy, save, panel, show, check }: {
 }
 
 function Feedback({busy,loaded,note,repeat}:{
-  busy:boolean; loaded:boolean; note?:Note; repeat:(request?:Request)=>void;
+  busy:boolean; loaded:boolean; note?:Note; repeat:(request?:Request,dismiss?:Dismissal)=>void;
 }) {
   if (busy) return <p>{loaded ? "Проверяем тарифы…" : "Загружаем тарифы…"}</p>;
   if (!note) return null;
@@ -164,6 +166,7 @@ function Feedback({busy,loaded,note,repeat}:{
     {(note.retry || note.refresh) && <button type="button" onClick={()=>repeat(note.retry)}>
       {note.retry ? "Повторить" : note.compare ? "Сравнить с текущей версией" : "Обновить тарифы"}
     </button>}
+    {note.dismiss && <button type="button" onClick={()=>repeat(undefined,note.dismiss)}>Завершить сверку</button>}
   </div>;
 }
 
@@ -184,13 +187,58 @@ export default function Tariffs() {
     requestAnimationFrame(()=>focusRate(message.current));
   }
 
-  async function send(request: Request | PreviewRequest | ReplaceRequest | HistoryRequest, signal?: AbortSignal): Promise<PreviewResult | undefined> {
+  async function recover(current:Plan, id:number, signal?:AbortSignal, dismiss?:Dismissal) {
+    if (!staff || !current.canEdit) return false;
+    try {
+      const journal=tariffJournal(current);
+      const ref=journal.load();
+      if (!ref) return false;
+      const response=await clubFetch("/club/tariffs/data",{
+        method:"POST", cache:"no-store", redirect:"error", headers:{"Content-Type":"application/json"},
+        signal:AbortSignal.any([AbortSignal.timeout(10000),...(signal ? [signal] : [])]),
+        body:JSON.stringify({action:"lookup",actor:current.actor,run:current.run,
+          key:ref.key,revision:ref.revision,lookup:ref.action})
+      });
+      const result=await response.json();
+      if (sequence.current!==id || signal?.aborted) return true;
+      if (!response.ok) {
+        if (response.status===403 || result?.error==="reset") {
+          setPlan(undefined);
+          setPanel(undefined);
+          notify({text:response.status===403 ? issues.denied : issues.reset,error:true,refresh:true});
+          return true;
+        }
+        throw new Error("unavailable");
+      }
+      notify(journal.resolve(ref,result,dismiss));
+    } catch {
+      if (sequence.current!==id || signal?.aborted) return true;
+      notify({text:"Не удалось сверить изменение. Проверьте соединение и доступ к хранилищу вкладки.",
+        error:true,refresh:true});
+    }
+    setPanel(undefined);
+    setPlan(current);
+    return true;
+  }
+
+  async function send(request: Request | PreviewRequest | ReplaceRequest | HistoryRequest, signal?: AbortSignal,
+      dismiss?:Dismissal): Promise<PreviewResult | undefined> {
     const visible = history?.rows ?? plan?.history;
     if (request.action==="history" && (!visible || busy)) return;
     const id = ++sequence.current;
     // Keep keyboard focus on a persistent element when the retry button disappears.
     // Initial reads and role changes must not take focus from the user.
     const manualRead = request.action==="read" && !signal;
+    if (staff && "key" in request) {
+      try {
+        if (!plan || plan.run!==request.run || plan.actor!==request.actor) throw new Error("changed editor");
+        const journal=tariffJournal(plan);
+        if (!journal.matches(request)) throw new Error("changed reference");
+      } catch {
+        notify({text:"Номер запроса недоступен. Обновите тарифы перед сохранением.",error:true,refresh:true});
+        return;
+      }
+    }
     if (manualRead) focusRate(message.current);
     setBusy(true);
     if (request.action==="history" && visible) setHistory({rows:visible,loading:true});
@@ -205,7 +253,9 @@ export default function Tariffs() {
       if (sequence.current!==id || signal?.aborted) return;
       if (!res.ok) {
         const error = value?.error;
-        if (!Object.hasOwn(issues,error)) throw new Error("unavailable");
+        if (res.status>=500 || !Object.hasOwn(issues,error)) throw new Error("unavailable");
+        if (staff && plan && "key" in request && (res.status===400 && error==="invalid" ||
+            res.status===409 && ["stale","overlap","limit"].includes(error))) tariffJournal(plan).clear(request);
         if (request.action==="history" && !["stale","denied","reset"].includes(error))
           throw new Error("unavailable");
         if (request.action==="preview" && "stopFrom" in request && error==="invalid")
@@ -245,7 +295,12 @@ export default function Tariffs() {
         return previewResult("band" in request ? [request.band] : request.bands,value.conflict,value.prices);
       }
       if (value.actor!==request.actor || !Array.isArray(value.rules) || (request.action!=="read" &&
-        (value.run!==request.run || value.saved!==request.revision+1))) throw new Error("unavailable");
+        (value.run!==request.run || value.saved!==request.revision+1 || !Number.isInteger(value.revision) ||
+          value.revision<value.saved || value.tariffPartition!==plan?.tariffPartition))) throw new Error("unavailable");
+      setHistory(undefined);
+      if (request.action==="read") {
+        if (await recover(value,id,signal,dismiss) || sequence.current!==id || signal?.aborted) return;
+      } else if (staff && plan) tariffJournal(plan).clear(request);
       if (manualRead) {
         // Announce completion without taking focus back if the user moved on.
         const fresh = afterRefresh(plan,value,panel);
@@ -253,7 +308,6 @@ export default function Tariffs() {
         setNote(fresh.note);
         if (note?.compare) requestAnimationFrame(()=>document.getElementById("rate-preview")?.focus());
       }
-      setHistory(undefined);
       setPlan(value);
       if (request.action!=="read") {
         const fresh = afterSave(plan,value,panel,request,value.saved);
@@ -289,7 +343,16 @@ export default function Tariffs() {
   const blocked = busy || !!note?.retry || !!note?.refresh;
   function save(write: Write) {
     if (!plan || blocked) return;
-    void send({ ...write, actor, run:plan.run, revision:plan.revision, key:crypto.randomUUID() });
+    const request={ ...write, actor, run:plan.run, revision:plan.revision, key:crypto.randomUUID() };
+    if (staff) {
+      try { tariffJournal(plan).stage(request); }
+      catch {
+        notify({text:"Не удалось записать номер запроса во вкладке. Изменение не отправлено. Обновите тарифы.",
+          error:true,refresh:true});
+        return;
+      }
+    }
+    void send(request);
   }
 
   return <div className={c.club}>
@@ -317,7 +380,7 @@ export default function Tariffs() {
       </div>
       <div className={s.feedback} ref={message} tabIndex={-1} role="status" aria-atomic="true">
         <Feedback loaded={!!plan} busy={busy && !history?.loading} note={note}
-          repeat={request=>void send(request ?? {action:"read",actor})}/>
+          repeat={(request,dismiss)=>void send(request ?? {action:"read",actor},undefined,dismiss)}/>
       </div>
       {plan && <div key={plan.run} className={s.grid} data-rates-ready="">
         <section className={s.base} aria-labelledby="base">

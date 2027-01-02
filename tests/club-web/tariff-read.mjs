@@ -21,7 +21,7 @@ export async function prepare(page, failureStatus = 200) {
     if (revision===1) return route.fulfill({status:failureStatus,json:{error:"unavailable"}});
     if (revision===2) await state.release.promise;
     if (revision===3) await state.refresh.promise;
-    const plan = {run:"10000000-0000-0000-0000-000000000001",actor:"owner",revision,canEdit:true,
+    const plan = {run:"10000000-0000-0000-0000-000000000001",actor:"owner",revision,tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:true,
       today:"2044-01-31",last:"2044-02-06",policy:{sameDay:false,adminEdit:false},
       defaults:{day:120000,evening:180000,coach:60000},history:[],
       rules:revision>=4 ? [] : [{id:"20000000-0000-0000-0000-000000000002",

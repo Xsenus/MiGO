@@ -23,7 +23,7 @@ const previous={id:"10000000-0000-0000-0000-000000000001",
 const entry={actor,author:name,action:"add",at:today+"T10:00:00+07:00"};
 
 export async function prepare(page) {
-  const state={checks:[],writes:[],plan:{actor,run,today,revision:2,last:"2028-01-03",canEdit:true,
+  const state={checks:[],writes:[],plan:{actor,run,today,revision:2,last:"2028-01-03",tariffPartition:"a0000000-0000-0000-0000-000000000001",canEdit:true,
     policy:{sameDay:false,adminEdit:false},defaults:{day:120000,evening:180000,coach:80000},
     rules:[previous],history:[{...entry,revision:2,...previous}]}};
   sessions.set(page,state);
