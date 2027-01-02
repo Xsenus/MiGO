@@ -8,7 +8,7 @@ let step = 0;
 let expectedStatus = false;
 let actual = 0;
 
-async function run({ api, key, code, multiple = false }) {
+async function run({ api, key, code, multiple = false, restart = null }) {
   await withReceiptStand(api, key, async ({ origin, home, cookieName }) => {
     const path = home + "/lessons";
     async function post(url, data, headers, status = 200) {
@@ -44,6 +44,27 @@ async function run({ api, key, code, multiple = false }) {
       return { cookie, "x-club-view": staff.view };
     };
     const device = await login();
+    if (restart !== null) {
+      assert.equal(restart.length, multiple ? 2 : 1);
+      const url = path + "/booking";
+      for (const saved of restart.toReversed()) {
+        assert.equal(partition, saved.partition);
+        const [quote, start, end, minutes, minorUnits] = saved.claim;
+        const lookup = ["lookup", ...saved.claim];
+        const proof = { ...device, "x-migo-recovery": saved.proof };
+        assert.notEqual(saved.proof, proofs.get(device["x-club-view"]));
+        await post(url, ["confirm", ...saved.claim], device, 404);
+        await post(url, lookup, device, 404);
+        await post(url, lookup, { ...device, "x-migo-recovery": proofs.get(device["x-club-view"]) }, 404);
+        await post(url, [...lookup.slice(0, -1), "1"], proof, 404);
+        const found = await (await post(url, lookup, proof)).json();
+        assert.deepEqual(found, { booking: saved.booking, choice: { quote, start, end, minutes, minorUnits },
+          venue: "Запад", zone: "UTC", court: 1, withCoach: true });
+      }
+      await post(home + "/data", { action: "logout" }, device);
+      await post(url, ["lookup", ...restart[0].claim], { ...device, "x-migo-recovery": restart[0].proof }, 404);
+      return;
+    }
     const second = await login();
     const list = await (await post(path + "/read", [], device)).json();
     assert.equal(list.zone, "UTC");

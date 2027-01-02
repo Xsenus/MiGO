@@ -1,11 +1,6 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text.Json;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
-using MiGO.Api.Modules.LocalClub;
 using MiGO.Api.Modules.Pricing;
 using MiGO.Api.Modules.Schedule;
 
@@ -65,18 +60,16 @@ internal sealed partial class ServicePriceOfferProof
         var tariff = TariffVersion.Create(terms.Scope.Tariff, Initial, "XXX",
             [new(new(start, start.AddMinutes(135)), 2600)]) ?? throw new ProofFailure("No test tariff.");
         terms = terms with { Version = tariff };
-        var book = new ServiceOfferBook(calendar, memory, memory, clock, [terms.Version]);
         var plan = new ServiceLessonRead.Plan("Запад", "UTC", 1, new(request, 2, 90, [30]), terms);
-        var reader = new ServiceLessonRead(book, clock, context => context == actor ? plan : null);
-        var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
-        var digest = StaffCodeVerifier.Digest(code);
+        ServiceLessonRead NewReader() => new(new ServiceOfferBook(calendar, memory, memory, clock, [terms.Version]),
+            clock, context => context == actor ? plan : null);
         var staff = new HistoryStaffSessions.Assignment(actor, venue, "Администратор запада");
         var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
-        var sessions = new HistoryStaffSessions(TimeProvider.System, id => id == digest ? staff : null,
-            (_, _) => ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)));
         static string Operation(Guid quote) => "local-west-" + quote.ToString("N");
         int calls = 0;
-        var order = new ServiceLessonOrder(reader, sessions, actor, venue, Operation, memory, (pending, ticket, view, _) =>
+        await LessonRestartProof.RunAsync(staff,
+            (_, _) => ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)),
+            NewReader, Operation, memory, (_, _, pending, ticket, view, _) =>
         {
             var n = Interlocked.Increment(ref calls);
             var selected = n == 1 ? request : request with { Start = start.AddMinutes(90), Minutes = 30 };
@@ -91,27 +84,10 @@ internal sealed partial class ServicePriceOfferProof
                 !memory.Receipts.TryAdd(selected.Start, new(expected, price, Guid.NewGuid(), Guid.NewGuid())))
                 throw new ProofFailure("Invalid local selection.");
             return Task.CompletedTask;
-        });
-        var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        await using var app = StandReceiptHost.CreateReceiptProofHost();
-        int requests = 0;
-        app.Use(async (HttpContext http, RequestDelegate next) =>
-        {
-            var n = Interlocked.Increment(ref requests);
-            try { await next(http); }
-            finally { Console.WriteLine($"D5 local request {n}, HTTP {http.Response.StatusCode}."); }
-        });
-        HistoryStaffHost.Map(app, key, sessions, null, ct, reader, order);
-        await app.StartAsync(ct);
-        try
-        {
-            var api = StandReceiptHost.ReceiptProofAddress(app).Port;
-            await ServiceHistoryWebProof.RunWebAsync(JsonSerializer.Serialize(new { api, key, code, multiple = true }), ct, order: true);
-            if (calls != 2 || memory.Receipts.Values.Select(item => item.Choice.Key).Distinct().Count() != 2)
-                throw new ProofFailure("Expected two independent local dispatches.");
-            Console.WriteLine("D5 local lesson: Next.js and .NET recovered both discounted receipts after a new login.");
-            return 0;
-        }
-        finally { await app.StopAsync(CancellationToken.None); }
+        }, ct, multiple: true);
+        if (calls != 2 || memory.Receipts.Values.Select(item => item.Choice.Key).Distinct().Count() != 2)
+            throw new ProofFailure("Expected two independent local dispatches.");
+        Console.WriteLine("D5 local lesson: Next.js and .NET recovered both discounted receipts after host restart.");
+        return 0;
     }
 }

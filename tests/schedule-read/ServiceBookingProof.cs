@@ -1,6 +1,4 @@
-using System.Security.Cryptography;
 using System.Text.Json;
-using MiGO.Api.Modules.LocalClub;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.Pricing;
@@ -158,16 +156,12 @@ internal sealed class ServiceBookingProof
     {
         const string key = "fixture-d5-west";
         var afternoonRates = currentOffers.CreateSource(a, b, archiveCapacity: 2);
-        var lessons = laggingOffers.WestLesson(booking, afternoonRates, b);
-        var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
-        var digest = StaffCodeVerifier.Digest(code);
         var staff = new HistoryStaffSessions.Assignment(b, afternoon.Venue, "Администратор запада");
-        var sessions = new HistoryStaffSessions(TimeProvider.System, id => id == digest ? staff : null,
-            access.CheckStaffAsync);
         var request = afternoon with { Start = afternoon.Start.ToUniversalTime() };
         int dispatches = 0;
         (SubmittedServiceChoice Choice, ConfirmBookingReceipt Receipt)? committed = null;
-        async Task DispatchAsync(ServiceLessonConfirmation pending, HistoryStaffSessions.Ticket ticket,
+        async Task DispatchAsync(HistoryStaffSessions sessions, ServiceLessonRead lessons,
+            ServiceLessonConfirmation pending, HistoryStaffSessions.Ticket ticket,
             ServiceLessonRead.Option view, CancellationToken token)
         {
             if (Interlocked.Increment(ref dispatches) != 1 || view.Quote == Offers.DisplayedClaim.QuoteId ||
@@ -197,20 +191,8 @@ internal sealed class ServiceBookingProof
             committed = (expected, saved);
         }
 
-        var order = new ServiceLessonOrder(lessons, sessions, b, afternoon.Venue, _ => key, lookup, DispatchAsync);
-        var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        await using var app = StandReceiptHost.CreateReceiptProofHost();
-        HistoryStaffHost.Map(app, secret, sessions, null, ct, lessons, order);
-        await app.StartAsync(ct);
-        try
-        {
-            var api = StandReceiptHost.ReceiptProofAddress(app).Port;
-            await ServiceHistoryWebProof.RunWebAsync(JsonSerializer.Serialize(new { api, key = secret, code }), ct, order: true);
-        }
-        finally
-        {
-            await app.StopAsync(CancellationToken.None);
-        }
+        await LessonRestartProof.RunAsync(staff, access.CheckStaffAsync,
+            () => laggingOffers.WestLesson(booking, afternoonRates, b), _ => key, lookup, DispatchAsync, ct);
         if (dispatches != 1 || committed is not { } result)
             throw new ProofFailure("The staff order did not commit exactly once.");
         var (submitted, receipt) = result;
