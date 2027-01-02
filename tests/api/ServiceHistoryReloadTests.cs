@@ -384,6 +384,36 @@ public sealed partial class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public async Task FailedOrderReadBeforeOrDuringLookupAllowsRetry()
+    {
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var reader = new Reader();
+        var desk = files.Open(reader);
+        var first = await SiteAsync(desk, Staff);
+        var west = await SiteAsync(desk, Colleague);
+        reader.Pause = true;
+        var pending = desk.FindAsync(Staff, first.Key, When(1), default);
+        Assert.False(pending.IsCompleted);
+        Assert.Equal(1, reader.Calls);
+        var marker = files.PathFor(A) + ".current";
+        var saved = File.ReadAllBytes(marker);
+        File.WriteAllBytes(marker, []);
+        reader.Block.SetResult();
+        Assert.True(await pending is { Unavailable: true, Receipt: null });
+        Assert.True(await desk.FindAsync(Staff, first.Key, ByNumber, default) is { Unavailable: true, Receipt: null });
+        Assert.Equal(1, reader.Calls);
+        Assert.Equal("1800", (await desk.FindAsync(Colleague, west.Key, ByNumber, default))!.Receipt!.MinorUnits);
+        Assert.Equal(new ServiceHistoryRead.Reply(null), await desk.FindAsync(Colleague, first.Key, ByNumber, default));
+        File.WriteAllBytes(marker, saved);
+        Assert.True(await desk.FindAsync(Staff, first.Key, When(1), default) is
+            { Unavailable: false, Receipt: { Court: 1, MinorUnits: "1100" } });
+        Assert.True(Publish(editor, 1, Swapped));
+        Assert.Equal(new ServiceHistoryRead.Reply(null), await desk.FindAsync(Staff, first.Key, When(1), default));
+        Assert.Equal(3, reader.Calls);
+    }
+
+    [Fact]
     public async Task MissingInvalidOrRolledBackOrdersDoNotFallBackToAStaleDesk()
     {
         using var files = new ClubFiles();
@@ -406,11 +436,12 @@ public sealed partial class ServiceHistoryReloadTests
             File.WriteAllBytes(path, bad);
             Assert.Equal(0, desk.Revision(A));
             Assert.Null(await desk.ListAsync(Staff, default));
-            Assert.Null((await desk.FindAsync(Staff, key, ByNumber, default))!.Receipt);
+            Assert.True(await desk.FindAsync(Staff, key, ByNumber, default) is { Unavailable: true, Receipt: null });
             Assert.False(Publish(desk, 2, Berlin));
             Assert.Equal(west, await SiteAsync(desk, Colleague));
         }
         File.Delete(path);
+        Assert.True(await desk.FindAsync(Staff, key, ByNumber, default) is { Unavailable: true, Receipt: null });
         Assert.False(desk.InitializeOrder(A));
         Assert.Null(await files.Open(new Reader()).ListAsync(Staff, default));
         Assert.Equal(0, reader.Calls);
