@@ -334,6 +334,17 @@ jobs:
       - name: Reconcile D2 Open Play queues, cancellations, refunds and court usage
         run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_play_queues.py
 
+  browser:
+    name: club-browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
       - name: Exercise owner and finance decisions through Chrome, Web, D2 and a fresh club
         run: |
           google-chrome --version
@@ -351,16 +362,18 @@ jobs:
   # Preserve the combined check even when a prerequisite fails or is skipped.
   stand:
     name: product-stand
-    needs: [services, club, reports]
+    needs: [services, club, reports, browser]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {}
     timeout-minutes: 1
     steps:
-      - name: Require all three isolated suites
+      - name: Require all four isolated suites
         env:
           SERVICES: ${{ needs.services.result }}
           CLUB: ${{ needs.club.result }}
           REPORTS: ${{ needs.reports.result }}
+          BROWSER: ${{ needs.browser.result }}
         run: |
-          test "$SERVICES" = success && test "$CLUB" = success && test "$REPORTS" = success
+          test "$SERVICES" = success && test "$CLUB" = success &&
+          test "$REPORTS" = success && test "$BROWSER" = success
