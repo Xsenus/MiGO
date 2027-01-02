@@ -14,7 +14,8 @@ const verified = (row, parts, basePrice = row.minorUnits, discount = "0") =>
 
 test("staff confirmation exposes only an exact receipt for the displayed selection", () => {
   const found = { booking: "43000000-0000-0000-0000-000000000001", choice: long,
-    venue: site.venue, zone: site.zone, court: site.court, withCoach: site.withCoach };
+    venue: site.venue, zone: site.zone, court: site.court, withCoach: site.withCoach,
+    calculation: verified(long, [part(60, long.minorUnits), part(30, 0)]).calculation };
   const claim = lessonClaim(long);
   assert.deepEqual(readLessonReceipt(found, claim), found);
   assert.throws(() => readLessonReceipt({ ...found, court: 2 }, claim, page(long)));
@@ -23,6 +24,21 @@ test("staff confirmation exposes only an exact receipt for the displayed selecti
     ...[early, { ...long, quote: early.quote }, { ...long, minutes: 45 }, { ...long, minorUnits: "1" },
       { ...long, start: early.end }, { ...long, extra: true }].map(choice => ({ ...found, choice }))])
     assert.throws(() => readLessonReceipt(bad, claim));
+});
+
+test("booking receipt matches the reviewed split, including equal totals and ordered slices", () => {
+  const claim = lessonClaim(early);
+  const review = verified(early, [part(15, 1200), part(30, 1800)], "1200", "100");
+  const found = { booking: "43000000-0000-0000-0000-000000000001", choice: early, venue: site.venue,
+    zone: site.zone, court: site.court, withCoach: site.withCoach, calculation: structuredClone(review.calculation) };
+  assert.deepEqual(readLessonReceipt(found, claim, review), found);
+  for (const calculation of [null, undefined, { ...found.calculation, discount: "0" },
+    { ...found.calculation, plan: "private" }, { ...found.calculation, parts: [part(30, 2400)] }])
+    assert.throws(() => readLessonReceipt({ ...found, calculation }, claim));
+  for (const calculation of [verified(early, [part(45, 1600)], "1200", "100").calculation,
+    verified(early, [part(45, 2000)], "1500", "400").calculation,
+    { ...found.calculation, parts: found.calculation.parts.toReversed() }])
+    assert.throws(() => readLessonReceipt({ ...found, calculation }, claim, review));
 });
 
 test("the saved proof is only sent with a read and never replaces the current login", async t => {

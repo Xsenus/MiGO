@@ -3,6 +3,7 @@ using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.LocalClub;
+using MiGO.Api.Modules.Pricing;
 using MiGO.Api.Modules.Schedule;
 using Xunit;
 
@@ -10,6 +11,55 @@ namespace MiGO.Api.Tests;
 
 public sealed partial class PricedServiceStartsTests
 {
+    [Theory]
+    [InlineData("before")]
+    [InlineData("after")]
+    [InlineData("zone")]
+    [InlineData("exact")]
+    public async Task LessonReceiptBindsTheReviewedRatesEvenWhenTheTotalIsUnchanged(string change)
+    {
+        var (_, _, recorded) = await StoredAsync();
+        clock.Now = Deadline.AddMinutes(-5);
+        var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
+        var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
+        var sessions = new HistoryStaffSessions(clock, _ => staff, (_, _) =>
+            ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)));
+        var device = await sessions.LoginAsync(Convert.ToHexString(RandomNumberGenerator.GetBytes(12)), default, default);
+        var terms = Terms();
+        var plan = new ServiceLessonRead.Plan("Берлин", "Europe/Berlin", 1, new(First, 3, 30, []), terms);
+        var reader = new ServiceLessonRead(Book(terms), clock, _ => plan);
+        var list = await reader.ReadAsync(Context, Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()),
+            default, device.View);
+        var row = Assert.IsType<ServiceLessonRead.Reply>(list).Options[0];
+        var input = Displayed(row);
+        var page = Assert.IsType<ServiceLessonRead.Reply>(await reader.ReadAsync(Context, Venue, input, default, device.View));
+        var rates = Assert.IsType<ServiceLessonRead.Breakdown>(page.Calculation);
+        var price = recorded with { QuoteId = row.Quote };
+        if (change == "after")
+            price = price with { Slices = [
+                new(price.Slices[0].Window, 1800), new(price.Slices[1].Window, 1200)] };
+        if (change == "zone") price = price with { Zone = "Europe/Paris" };
+        var claim = new QuoteClaim(row.Quote, new(price.Start, price.End), price.Currency, price.MinorUnits);
+        var expected = new SubmittedServiceChoice(First with { Start = price.Start }, PriceKey, claim);
+        var lookup = new TabReader(expected, PricedConfirmationResult.Match(
+            Observed(ConfirmBookingPhase.Reconciled), price, claim));
+        var writes = 0;
+        var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => PriceKey, lookup,
+            (_, _, _, _) => { writes++; return Task.CompletedTask; });
+        order.Reviewed(device, change == "before" ? page with
+            { Calculation = rates with { Parts = [rates.Parts[1], rates.Parts[0]] } } : page);
+        var result = await order.RunAsync(device, input, true, default);
+        Assert.Equal(change == "before" ? 0 : 1, writes);
+        Assert.Equal(change == "before", result.Changed);
+        if (change == "exact")
+        {
+            var json = JsonSerializer.SerializeToElement(Assert.IsType<ServiceLessonOrder.Receipt>(result.Receipt));
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(rates), json.GetProperty("Calculation")));
+        }
+        else Assert.Null(result.Receipt);
+        Assert.Equal(writes, lookup.Calls);
+    }
+
     private sealed class MissingReceipt(bool perQuote = false) : IServiceSelectionLookup
     {
         internal int Calls;
