@@ -18,7 +18,7 @@ const pending = "migo.local-club.v2." + partition + ".guest.pending";
 export async function prepare(page) {
   const calls = [];
   pages.set(page, calls);
-  await page.addInitScript(() => sessionStorage.setItem("migo.local-club.v1.role", "guest"));
+  await page.addInitScript(() => sessionStorage.setItem("migo.local-club.v1.role", JSON.stringify("guest")));
   await page.route("**/club/staff/data", route => route.fulfill({ status: 403, json: { error: "denied" } }));
   await page.route("**/club/gateway", route => {
     const body = route.request().postDataJSON();
@@ -43,6 +43,7 @@ export async function prepare(page) {
 
 export async function inspectStates(page, capture) {
   assert.equal(page.url(), new URL("/club", page.url()).href);
+  assert.equal(await page.locator("select[name=role]").inputValue(), "guest");
   const calls = pages.get(page);
   const notice = page.locator("main#club > div[role=status]");
   const button = name => page.getByRole("button", { name, exact: true });
