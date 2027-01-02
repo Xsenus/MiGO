@@ -36,6 +36,17 @@ const messages = { busy: "Время или место уже занято. Об
   invalid: "Проверьте время, минимум участников и параметры очереди.", reset: "Стенд перезапущен. Обновите список.",
   limit: "Слишком много игр для одной выборки." };
 
+function RequestPrice({ command }: { command: Pending["command"] }) {
+  const amount = command.action === "book" ? command.price :
+    command.action === "join" || command.action === "accept" ? command.fee : undefined;
+  if (amount == null || !Number.isSafeInteger(amount) || amount < 0) return null;
+  if (command.action === "book" && command.coach) {
+    const cost = invitationCost(amount, command.expectedCourtPrice);
+    if (cost) return <div className={s.offerCost}><BookingCost {...cost}/></div>;
+  }
+  return <div>{amount === 0 ? "Бесплатно" : price(amount) + (command.action === "book" ? " за час" : " за место")}</div>;
+}
+
 function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean }) {
   const { actor, command, slot } = pending;
   const labels = {
@@ -50,16 +61,12 @@ function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean
   if (!Object.hasOwn(labels, command.action)) return null;
   // Older tabs may only have a command. Never infer a slot from the current list.
   const { date, start, court } = slot ?? command;
-  const amount = command.action === "book" ? command.price :
-    command.action === "join" || command.action === "accept" ? command.fee : undefined;
-  const cost = command.action === "book" && command.coach ? invitationCost(amount, command.expectedCourtPrice) : undefined;
   return <>
     <strong>{labels[command.action]} · {roles[actor]}</strong>
     {typeof date === "string" && /^\d{4}-\d\d-\d\d$/.test(date) && Number.isFinite(Date.parse(date)) &&
       typeof start === "string" && /^(09|1\d|20):00$/.test(start) && court != null && [1,2,3].includes(court) &&
       <div>{day(date)} · {period(start)} · Корт {court}</div>}
-    {cost ? <BookingCost {...cost}/> : amount != null && Number.isSafeInteger(amount) && amount >= 0 &&
-      <div>{amount === 0 ? "Бесплатно" : price(amount) + (command.action === "book" ? " за час" : " за место")}</div>}
+    <RequestPrice command={command}/>
   </>;
 }
 

@@ -7,6 +7,7 @@
 .intro { justify-content: space-between; margin-block: 4px 28px; }
 .intro h1 { font-size: clamp(2rem,4vw,3rem); letter-spacing: -.035em; }
 .intro p { margin-top: 6px; color: var(--muted); }
+.offerCost { max-width: 24rem; margin-block: 8px; }
 .layout {
   display: grid;
   align-items: start;

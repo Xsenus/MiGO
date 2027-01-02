@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { paintedFocus } from "./stand/painted-focus.mjs";
 
-export const requiredStates = ["original", "changed", "missing", "new-price", "unverified", "verified"];
+export const requiredStates = ["original", "changed", "missing", "large", "new-price", "unverified", "verified"];
 const pages = new WeakMap();
 const guid = n => "86000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const run = guid(1), id = guid(2), invitation = guid(3), clientPartition = guid(4);
@@ -17,7 +17,7 @@ export async function prepare(page) {
   await page.route("**/club/wait/data", route => {
     const row = { id, revision: 1, date, start, court, coach: true, waitingCount: 0,
       waiting: false, canRejoin: true, policy: { order: "fifo", rejoin: true, minutes: 15 },
-      free: !state.stored, booked: !!state.stored, reserved: !state.stored, price,
+      free: !state.stored, booked: !!state.stored, reserved: !state.stored, price: state.total ?? price,
       courtPrice: state.missing ? undefined : state.rent,
       offer: state.stored ? null : { id: invitation, until: date + "T13:30:00+07:00" } };
     return route.fulfill({ json: { run, clientPartition, board: [row], key: null, changed: null } });
@@ -57,8 +57,17 @@ export async function inspectStates(page, capture) {
     return response.status();
   };
   const costs = async root => (await root.locator("dl").innerText()).replace(/\s/g, "");
+  const refresh = async () => {
+    const [response] = await Promise.all([page.waitForResponse(r => r.url().endsWith("/club/wait/data")),
+      button("Обновить").press("Enter")]);
+    assert.equal(response.status(), 200);
+    await page.locator(ready + ":enabled button:enabled").filter({ hasText: review }).waitFor();
+    await button(review).press("Enter");
+    await dialog.waitFor();
+  };
   await button(review).press("Enter");
   await dialog.waitFor();
+  assert.equal(await costs(dialog), "Арендакорта1200₽Тренер800₽Итого2000₽");
   await capture("original");
   state.rent = price;
   assert.equal(await send(), 409, "The total stayed the same but the reviewed court price changed");
@@ -77,8 +86,17 @@ export async function inspectStates(page, capture) {
   assert.equal(state.calls.length, 1);
   await capture("missing", { url, ready });
   state.missing = false;
-  await button("Обновить").press("Enter");
-  await button(review).press("Enter");
+  state.rent = 99999999;
+  state.total = 199999998;
+  await refresh();
+  assert.equal(await costs(dialog), "Арендакорта999999,99₽Тренер999999,99₽Итого1999999,98₽");
+  await capture("large");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await button(review).evaluate(n => n === document.activeElement), true);
+  assert.equal(state.calls.length, 1);
+  state.rent = state.total = price;
+  await refresh();
   const expected = "Арендакорта2000₽ТренерБездоплатыИтого2000₽";
   assert.equal(await costs(dialog), expected);
   await capture("new-price");
