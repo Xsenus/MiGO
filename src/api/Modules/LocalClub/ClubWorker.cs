@@ -51,47 +51,85 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var queue = new NoticeQueue(delivery, 1, 1);
-        var signals = new ClubWorkerSignals(log);
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        var tick = 0;
+        var dispatch = new ClubWorkerSignals(log);
+        var schedule = new ClubWorkerSignals(log);
         Guid? nextGame = null;
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        // Both jobs used to start at the first one-second tick. Preserve that
+        // initial delay and use separate clocks for the two existing role pools.
+        await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+        await RunSchedulesAsync(Dispatch, Deadlines, stoppingToken);
+
+        async Task Dispatch(CancellationToken ct)
         {
             try
             {
-                await queue.SettleTestRefunds(stoppingToken);
-                signals.Resumed(ClubWork.Refunds);
+                await queue.SettleTestRefunds(ct);
+                dispatch.Resumed(ClubWork.Refunds);
             }
-            catch (Exception ex) when (StorageFailure(ex)) { signals.Failed(ClubWork.Refunds); }
-            if (tick++ % 5 == 0)
+            catch (Exception ex) when (StorageFailure(ex))
             {
-                // Resume one bounded batch per tick. The last batch wraps back to the first.
-                try
-                {
-                    nextGame = await ClubStore.ProcessGameDeadlines(games, nextGame, stoppingToken);
-                    signals.Resumed(ClubWork.Games);
-                }
-                catch (Exception ex) when (StorageFailure(ex) || ex is ClubFailure or System.Text.Json.JsonException)
-                {
-                    signals.Failed(ClubWork.Games);
-                }
-                try
-                {
-                    await ClubStore.ProcessCourtDeadlines(games, stoppingToken);
-                    signals.Resumed(ClubWork.Courts);
-                }
-                catch (Exception ex) when (StorageFailure(ex) || ex is ClubFailure or System.Text.Json.JsonException)
-                {
-                    signals.Failed(ClubWork.Courts);
-                }
+                ct.ThrowIfCancellationRequested();
+                dispatch.Failed(ClubWork.Refunds);
             }
-            await DispatchOnceAsync(queue, signals, stoppingToken);
+            await DispatchOnceAsync(queue, dispatch, ct);
             try
             {
-                await queue.RouteMessages(stoppingToken);
-                signals.Resumed(ClubWork.Channels);
+                await queue.RouteMessages(ct);
+                dispatch.Resumed(ClubWork.Channels);
             }
-            catch (Exception ex) when (StorageFailure(ex)) { signals.Failed(ClubWork.Channels); }
+            catch (Exception ex) when (StorageFailure(ex))
+            {
+                ct.ThrowIfCancellationRequested();
+                dispatch.Failed(ClubWork.Channels);
+            }
+        }
+
+        async Task Deadlines(CancellationToken ct)
+        {
+            // Resume one bounded batch per tick. The last batch wraps back to the first.
+            try
+            {
+                nextGame = await ClubStore.ProcessGameDeadlines(games, nextGame, ct);
+                schedule.Resumed(ClubWork.Games);
+            }
+            catch (Exception ex) when (StorageFailure(ex) || ex is ClubFailure or System.Text.Json.JsonException)
+            {
+                ct.ThrowIfCancellationRequested();
+                schedule.Failed(ClubWork.Games);
+            }
+            try
+            {
+                await ClubStore.ProcessCourtDeadlines(games, ct);
+                schedule.Resumed(ClubWork.Courts);
+            }
+            catch (Exception ex) when (StorageFailure(ex) || ex is ClubFailure or System.Text.Json.JsonException)
+            {
+                ct.ThrowIfCancellationRequested();
+                schedule.Failed(ClubWork.Courts);
+            }
+        }
+    }
+
+    internal static async Task RunSchedulesAsync(Func<CancellationToken, Task> dispatch,
+        Func<CancellationToken, Task> deadlines, CancellationToken stoppingToken)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var deliveries = Repeat(dispatch, TimeSpan.FromSeconds(1));
+        var calendar = Repeat(deadlines, TimeSpan.FromSeconds(5));
+        // A fault must stop the sibling and surface to the host. Always join both.
+        await Task.WhenAny(deliveries, calendar);
+        await lifetime.CancelAsync();
+        await Task.WhenAll(deliveries, calendar);
+
+        async Task Repeat(Func<CancellationToken, Task> work, TimeSpan period)
+        {
+            var token = lifetime.Token;
+            using var timer = new PeriodicTimer(period);
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                await work(token);
+            } while (await timer.WaitForNextTickAsync(token));
         }
     }
 

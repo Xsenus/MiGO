@@ -52,6 +52,47 @@ public sealed class ClubWorkerTests
     }
 
     [Fact]
+    public async Task BothSchedulesStartAndShutdownWaitsForBoth()
+    {
+        using var stop = new CancellationTokenSource();
+        var entered = new List<string>();
+        var closed = new System.Collections.Concurrent.ConcurrentBag<string>();
+        async Task Hold(string work, CancellationToken ct)
+        {
+            entered.Add(work);
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            finally { closed.Add(work); }
+        }
+        var pending = ClubWorker.RunSchedulesAsync(ct => Hold("inbox", ct), ct => Hold("play", ct), stop.Token);
+        Assert.Equal(new[] { "inbox", "play" }, entered);
+        Assert.False(pending.IsCompleted);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(entered, closed.Order());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnexpectedFailureStopsTheOtherScheduleAndReachesTheHost(bool inboxFails)
+    {
+        var fault = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool stopped = false;
+        async Task Wait(CancellationToken ct)
+        {
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            finally { stopped = true; }
+        }
+        Task Fail(CancellationToken _) => fault.Task;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var worker = ClubWorker.RunSchedulesAsync(inboxFails ? Fail : Wait, inboxFails ? Wait : Fail, limit.Token);
+        fault.SetException(new InvalidOperationException("test fault"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => worker);
+        Assert.Equal("test fault", error.Message);
+        Assert.True(stopped);
+    }
+
+    [Fact]
     public async Task RescheduleFailureDoesNotAbandonOtherLeasesOrClaimAgain()
     {
         var queue = new Batch();
