@@ -10,21 +10,23 @@ namespace MiGO.Api.Tests;
 
 public sealed partial class PricedServiceStartsTests
 {
-    private sealed class MissingReceipt : IServiceSelectionLookup
+    private sealed class MissingReceipt(bool perQuote = false) : IServiceSelectionLookup
     {
         internal int Calls;
         public ValueTask<PricedConfirmationResult> LookupSelectionAsync(VerifiedVenueCalendarContext actor,
             SubmittedServiceChoice choice, CancellationToken ct)
         {
             Assert.Equal(Context, actor);
-            Assert.Equal("lesson-order", choice.Key);
+            Assert.Equal(perQuote ? choice.Displayed.QuoteId.ToString("N") : "lesson-order", choice.Key);
             Calls++;
             return ValueTask.FromResult(default(PricedConfirmationResult));
         }
     }
 
-    [Fact]
-    public async Task ReusedServerKeyCannotOverwriteFirstAttemptAndExpiredDeviceCanBeReplacedForRead()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SeparateServerKeysAreRequiredAndEachAttemptSurvivesDeviceExpiry(bool perQuote)
     {
         var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
         var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
@@ -38,29 +40,34 @@ public sealed partial class PricedServiceStartsTests
         var list = await reader.ReadAsync(Context, Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()),
             default, device.View);
         Assert.NotNull(list);
-        var lookup = new MissingReceipt();
+        var lookup = new MissingReceipt(perQuote);
         var writes = new List<Guid>();
-        var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
+        var order = new ServiceLessonOrder(reader, sessions, Context, Venue,
+            quote => perQuote ? quote.ToString("N") : "lesson-order", lookup,
             (_, _, row, _) => { writes.Add(row.Quote); return Task.CompletedTask; });
         foreach (var row in list.Options)
         {
             var input = Displayed(row);
             var page = await reader.ReadAsync(Context, Venue, input, default, device.View);
             order.Reviewed(device, Assert.IsType<ServiceLessonRead.Reply>(page));
-            Assert.Equal(row != list.Options[0], (await order.RunAsync(device, input, true, default)).Changed);
+            Assert.Equal(!perQuote && row != list.Options[0], (await order.RunAsync(device, input, true, default)).Changed);
         }
         Assert.Equal(2, list.Options.Length);
-        Assert.Equal(list.Options[0].Quote, Assert.Single(writes));
-        Assert.Equal(1, lookup.Calls);
+        var count = perQuote ? 2 : 1;
+        Assert.Equal(list.Options.Take(count).Select(row => row.Quote), writes);
+        Assert.Equal(count, lookup.Calls);
         Assert.True(sessions.IsOpen(device.View));
         clock.Now = device.Until;
         Assert.False(sessions.IsOpen(device.View));
         var fresh = await sessions.LoginAsync(code, device.Handle, default);
-        var first = Displayed(list.Options[0]);
-        await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(fresh, first, false, default));
-        Assert.Null((await order.RunAsync(fresh, first, false, default, device.Recovery)).Receipt);
-        Assert.Equal(2, lookup.Calls);
-        Assert.Single(writes);
+        foreach (var row in list.Options.Take(count).Reverse())
+        {
+            var input = Displayed(row);
+            await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(fresh, input, false, default));
+            Assert.Null((await order.RunAsync(fresh, input, false, default, device.Recovery)).Receipt);
+        }
+        Assert.Equal(count * 2, lookup.Calls);
+        Assert.Equal(list.Options.Take(count).Select(row => row.Quote), writes);
     }
 
     [Theory]
