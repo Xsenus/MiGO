@@ -3,12 +3,13 @@ import { prepare as schedule } from "./calendar-lessons.mjs";
 import { paintedFocus } from "./stand/painted-focus.mjs";
 
 export const requiredStates = ["review", "conflict", "sending", "unknown", "reload", "mismatch",
-  "other", "resumed", "recovered", "next", "booked"];
+  "other", "resumed", "recovered", "next", "booked", "storage"];
 const sessions = new WeakMap();
 const booking = "43000000-0000-0000-0000-000000000001";
 const second = "43000000-0000-0000-0000-000000000002";
 const partition = "b".repeat(32);
 const original = "c".repeat(32);
+const slot = "migo.d5.lesson." + partition;
 
 export async function prepare(page) {
   const state = await schedule(page);
@@ -29,6 +30,7 @@ export async function prepare(page) {
       await state.wait;
       return route.fulfill({ status: 503, json: {} });
     }
+    if (state.reply === "delayed") await state.wait;
     const [quote, start, end, minutes, minorUnits] = claim;
     const choice = { quote, start, end, minutes, minorUnits };
     if (state.reply === "mismatch") choice.minorUnits = "1";
@@ -61,6 +63,34 @@ export async function inspectStates(page, capture) {
   assert.equal(page.url(), new URL("/club/staff/lessons", page.url()).href);
   await review();
   await capture("review");
+  // A prior unresolved selection appeared after the page opened.
+  const prior = JSON.stringify(["3".repeat(32), state.calls.at(-1)]);
+  const stored = () => page.evaluate(key => sessionStorage.getItem(key), slot);
+  const putPrior = () => page.evaluate(([key, value]) => sessionStorage.setItem(key, value), [slot, prior]);
+  const clearPrior = () => page.evaluate(key => sessionStorage.removeItem(key), slot);
+  await putPrior();
+  await confirm.press("Enter");
+  await screen("Новая отправка приостановлена");
+  assert.equal(await stored(), prior);
+  assert.deepEqual(state.steps, []);
+  await capture("storage");
+  await clearPrior();
+  await button("Обновить время").press("Enter");
+  await review();
+  // Simulate storage silently discarding the write, without affecting subsequent reads.
+  await page.evaluate(key => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (name !== key) return save.call(this, name, value);
+      Storage.prototype.setItem = save;
+    };
+  }, slot);
+  await confirm.press("Enter");
+  await screen("Новая отправка приостановлена");
+  assert.equal(await stored(), null);
+  assert.deepEqual(state.steps, []);
+  await button("Обновить время").press("Enter");
+  await review();
   state.reply = "conflict";
   await confirm.press("Enter");
   await screen("изменились");
@@ -124,12 +154,20 @@ export async function inspectStates(page, capture) {
   assert.equal(await root.getByRole("radio", { checked: true }).count(), 0);
   await capture("next");
   await review();
-  await confirm.press("Enter");
+  state.reply = "delayed";
+  state.wait = new Promise(resolve => { state.release = resolve; });
+  try {
+    await confirm.press("Enter");
+    await screen("Подтверждаем бронь");
+    await putPrior();
+  } finally { state.release(); }
   await screen("Бронь подтверждена");
   assert.ok((await root.innerText()).includes("Корт 1"));
   assert.ok((await root.innerText()).includes(second));
   assert.ok(!(await root.innerText()).includes(booking));
   await capture("booked");
+  assert.equal(await stored(), prior);
+  await clearPrior();
   await page.reload();
   await root.getByRole("radio").first().waitFor();
   assert.equal(await lookup.count(), 0);

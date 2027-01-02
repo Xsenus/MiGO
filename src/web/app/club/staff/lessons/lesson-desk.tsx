@@ -73,17 +73,32 @@ const messages: Partial<Record<Result, string>> = {
   expired: "Время или цена изменились. Обновите время и выберите занятие заново.",
   failed: "Не удалось загрузить занятия. Обновите время, чтобы повторить.",
   loading: "Ищем свободное время…",
-  storage: "Не удалось прочитать или сохранить выбор в этой вкладке. Проверьте настройки браузера и обновите время.",
+  storage: "Не удалось сверить выбор в этой вкладке. Проверьте настройки браузера и обновите время. Новая отправка приостановлена.",
 };
 
 function savedChoice(key: string) {
   const saved = sessionStorage.getItem(key);
   if (saved === null) return;
   const data: unknown = JSON.parse(saved);
-  if (!Array.isArray(data) || data.length !== 2 || !lessonToken(data[0]) || !validLessonClaim(data[1]))
+  if (!Array.isArray(data) || data.length !== 2 || !lessonToken(data[0]) || !validLessonClaim(data[1]) ||
+      JSON.stringify(data) !== saved)
     throw new Error("Invalid saved choice");
   const [quote, start, end, minutes, minorUnits] = data[1];
   return { row: { quote, start, end, minutes, minorUnits }, recovery: data[0], status: "unknown" as const };
+}
+
+function stageChoice(key: string, value: string) {
+  try {
+    if (sessionStorage.getItem(key) !== null) return false;
+    sessionStorage.setItem(key, value);
+    return sessionStorage.getItem(key) === value;
+  } catch { return false; }
+}
+
+function clearChoice(key: string, value: string) {
+  try {
+    if (sessionStorage.getItem(key) === value) sessionStorage.removeItem(key);
+  } catch { /* A retained choice only allows a lookup. */ }
 }
 
 async function openSchedule(view: string, storage: string, signal: AbortSignal) {
@@ -142,24 +157,20 @@ function useSchedule({ view, partition, proof }: ScheduleAccess) {
     if (!storage || !proof || !signal || signal.aborted || lock.current || !row ||
         (order ? order.status !== "unknown" : result !== "checked")) return;
     const recovery = order?.status === "unknown" ? order.recovery : proof;
+    const saved = JSON.stringify([recovery, lessonClaim(row)]);
     lock.current = true;
     try {
-      if (!order) {
-        try { sessionStorage.setItem(storage, JSON.stringify([recovery, lessonClaim(row)])); }
-        catch {
-          setPage(undefined);
-          setChosen(undefined);
-          setResult("storage");
-          return;
-        }
+      if (!order && !stageChoice(storage, saved)) {
+        setPage(undefined);
+        setChosen(undefined);
+        setResult("storage");
+        return;
       }
       setOrder({ row, recovery, status: order ? "looking" : "sending" });
       const reply = await sendLesson(view, signal, order ? "lookup" : "confirm", row, page, order ? recovery : undefined);
       if (signal.aborted) return;
       if (reply === "unknown") return setOrder({ row, recovery, status: "unknown" });
-      if (reply !== "closed") {
-        try { sessionStorage.removeItem(storage); } catch { /* A retained choice only allows a lookup. */ }
-      }
+      if (reply !== "closed") clearChoice(storage, saved);
       if (typeof reply === "string") {
         setOrder(undefined);
         setPage(undefined);
