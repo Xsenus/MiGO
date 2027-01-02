@@ -718,6 +718,7 @@ if (args.Length == 0 && Environment.GetEnvironmentVariable("CLUB_MODE") == "demo
     await GameDeadlineProof.Run(init, games);
     await GameDecisionProof.Run(init, games);
     await CourtDeadlineProof.Run(init, games);
+    await CourtContentionProof.Run(init, games);
 }
 await Run(init,"DELETE FROM club.line_log; DELETE FROM club.court_line; DELETE FROM club.game_refund; DELETE FROM club.game");
 // Separate payment and refund evidence in two clubs and two venues, using the same seat ID.
