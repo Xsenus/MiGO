@@ -96,8 +96,14 @@ internal sealed partial class ClubStore
             if (value.Length is < 24 or > 59 || value[10] != 'T' || value[16] != '/')
                 throw new ClubFailure("invalid");
             var slot = ClubRules.SlotTime(value[..10], value[11..16]);
-            var fields = value[17..].Split('-');
-            if (slot < first || slot >= until || fields.Length is < 2 or > 3 ||
+            if (slot < first || slot >= until) throw new ClubFailure("invalid");
+            return FromNumber(value[17..], slot);
+        }
+
+        public static FinanceCursor FromNumber(string value, DateTimeOffset slot = default)
+        {
+            var fields = value.Split('-');
+            if (fields.Length is < 2 or > 3 ||
                 !long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0)
                 throw new ClubFailure("invalid");
             long seat = 0;
@@ -105,7 +111,7 @@ internal sealed partial class ClubStore
                 throw new ClubFailure("invalid");
             var canonical = seat == 0 ? ClubEntry.Reference(number)
                 : FormattableString.Invariant($"OP-{number:0000}-{seat}");
-            if (value[17..] != canonical) throw new ClubFailure("invalid");
+            if (value != canonical) throw new ClubFailure("invalid");
             return new(slot, number, seat);
         }
     }

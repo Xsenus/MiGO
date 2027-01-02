@@ -69,6 +69,37 @@ public sealed class ClubDisputeTests
     }
 
     [Fact]
+    public void TrackingDoesNotGrantExtraActions()
+    {
+        var close = Close with { Sequence = 1, Proof = new string('b', 64) };
+        var lookup = close with { Action = "lookup", Date = null, Start = null, Decision = null, Stamp = null };
+        var inspect = Close with { Action = "inspect", Track = true, Decision = null, Stamp = null };
+        close.Validate();
+        inspect.Validate();
+        (lookup with { Sequence = int.MaxValue }).Validate();
+        foreach (var bad in new[] { close with { Track = true }, close with { Sequence = null },
+            close with { Proof = null }, lookup with { Track = true }, lookup with { Sequence = -1 },
+            lookup with { Sequence = 0 }, lookup with { Proof = "bad" }, lookup with { Proof = new string('A', 64) },
+            inspect with { Track = false }, inspect with { Sequence = 1 }, inspect with { Action = "history" } })
+            Assert.Equal("invalid", Assert.Throws<ClubFailure>(bad.Validate).Code);
+    }
+
+    [Fact]
+    public void CorrelationIncludesTheOriginalAssignmentEvidenceVersionAndDecision()
+    {
+        var partition = Guid.NewGuid();
+        var stamp = new string('f', 64);
+        var proof = ClubStore.DecisionProof(partition, "MG-0001", 1, 0, stamp, "corrected");
+        Assert.Equal(proof, ClubStore.DecisionProof(partition, "MG-0001", 1, 0, stamp, "corrected"));
+        Assert.NotEqual(proof, ClubStore.DecisionProof(Guid.NewGuid(), "MG-0001", 1, 0, stamp, "corrected"));
+        Assert.NotEqual(proof, ClubStore.DecisionProof(partition, "OP-0001-1", 1, 0, stamp, "corrected"));
+        Assert.NotEqual(proof, ClubStore.DecisionProof(partition, "MG-0001", 2, 0, stamp, "corrected"));
+        Assert.NotEqual(proof, ClubStore.DecisionProof(partition, "MG-0001", 1, 1, stamp, "corrected"));
+        Assert.NotEqual(proof, ClubStore.DecisionProof(partition, "MG-0001", 1, 0, Close.Stamp!, "corrected"));
+        Assert.NotEqual(proof, ClubStore.DecisionProof(partition, "MG-0001", 1, 0, stamp, "duplicate"));
+    }
+
+    [Fact]
     public void CallersCannotSpecifyAnotherScopeOrAuthor()
     {
         foreach (var field in new[] { "tenant", "venue", "accountId", "sessionId", "staffId", "permitted" })

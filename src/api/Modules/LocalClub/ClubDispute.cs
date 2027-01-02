@@ -1,5 +1,8 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MiGO.Api.Modules.Access;
 using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
@@ -7,14 +10,22 @@ namespace MiGO.Api.Modules.LocalClub;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DisputeRequest(string Actor, string Action, Guid? Run, int? Revision, bool? Finance,
     string? Date, string? Start, string? Number, string? Stamp, string? Decision, int? Before,
-    string? Filter = null, string? After = null)
+    string? Filter = null, string? After = null, bool? Track = null, int? Sequence = null, string? Proof = null)
 {
     internal void Validate()
     {
         if (Actor is not ("owner" or "finance") || (Action == "save" && Actor != "owner"))
             throw new ClubFailure("denied");
         if (Action == "cases" && Actor != "owner") throw new ClubFailure("denied");
-        if (Action is not ("options" or "save" or "inspect" or "close" or "history" or "cases") ||
+        if (Track != null && (Track != true || Action is not ("options" or "save" or "inspect")))
+            throw new ClubFailure("invalid");
+        if (Action == "lookup" || Sequence != null || Proof != null)
+        {
+            if (Action is not ("lookup" or "close") || Sequence is not > 0 ||
+                Proof is not { Length: 64 } || !Proof.All(char.IsAsciiHexDigitLower))
+                throw new ClubFailure("invalid");
+        }
+        if (Action is not ("options" or "save" or "inspect" or "close" or "history" or "cases" or "lookup") ||
             (Action == "options" ? Run != null || Revision != null : Run == null || Revision is not >= 0) ||
             (Action == "save") != (Finance != null) ||
             (Action == "cases"
@@ -29,7 +40,12 @@ internal sealed record DisputeRequest(string Actor, string Action, Guid? Run, in
                 throw new ClubFailure("invalid");
         }
         else if (Stamp != null || Decision != null) throw new ClubFailure("invalid");
-        if (Action == "cases")
+        if (Action == "lookup")
+        {
+            if (Number is not { Length: > 0 and <= 42 } || Date != null || Start != null)
+                throw new ClubFailure("invalid");
+        }
+        else if (Action == "cases")
         {
             if (Number != null || Start != null) throw new ClubFailure("invalid");
         }
@@ -44,6 +60,15 @@ internal sealed record DisputeRequest(string Actor, string Action, Guid? Run, in
 
 internal sealed partial class ClubStore
 {
+    // Opaque correlation only. D2, the current permission and the historical author's
+    // assignment decide access. No session or financial facts are stored by the tab.
+    internal static string DecisionProof(Guid partition, string number, int sequence, int rule,
+        string stamp, string decision)
+    {
+        var fields = FormattableString.Invariant($"dispute/v1/{partition:D}/{number}/{sequence}/{rule}/{stamp}/{decision}");
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(fields)));
+    }
+
     private sealed record ResolutionRights(int Revision, bool Finance, bool Permitted);
     private sealed record ResolutionFacts(string Reason, long Flagged, string Stamp);
     private sealed record ResolutionEntry(int Sequence, DateTimeOffset Slot, [property: JsonIgnore] string Stamp,
@@ -63,6 +88,7 @@ internal sealed partial class ClubStore
             await using var c = await data.OpenConnectionAsync(ct);
             await using var tx = await c.BeginTransactionAsync(ct);
             var access = await BindWeb(tx, cmd.Actor, http, ct) ?? throw new ClubFailure("denied");
+            if (!access.Staff) throw new ClubFailure("denied");
             if (cmd.Action != "options" && cmd.Run != run) throw new ClubFailure("reset");
             await using (var exists = Query(c, "SELECT to_regclass('club.dispute_decision') IS NOT NULL"))
                 if (await exists.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("upgrade_required");
@@ -81,6 +107,7 @@ internal sealed partial class ClubStore
             }
             if (!rights.Permitted && cmd.Action != "options") throw new ClubFailure("denied");
             if (cmd.Action != "options" && rights.Revision != cmd.Revision) throw new ClubFailure("stale");
+            var partition = CalendarPartition.For(access.Scope);
             if (cmd.Action is "options" or "save")
             {
                 if (save && cmd.Finance != rights.Finance)
@@ -94,6 +121,9 @@ internal sealed partial class ClubStore
                     await change.ExecuteNonQueryAsync(ct);
                 }
                 await CommitWeb(tx, access, ct, edit);
+                if (cmd.Track == true)
+                    return Results.Json(new { run, rights.Revision, rights.Finance, rights.Permitted,
+                        disputePartition = rights.Permitted ? (Guid?)partition : null });
                 return Results.Json(new { run, rights.Revision, rights.Finance, rights.Permitted });
             }
 
@@ -104,8 +134,9 @@ internal sealed partial class ClubStore
                 return Results.Json(result);
             }
 
-            var slot = ClubRules.SlotTime(cmd.Date, cmd.Start);
-            var target = FinanceCursor.Parse($"{cmd.Date}T{cmd.Start}/{cmd.Number}", slot, slot.AddHours(1));
+            var lookup = cmd.Action == "lookup";
+            var slot = lookup ? default : ClubRules.SlotTime(cmd.Date, cmd.Start);
+            var target = FinanceCursor.FromNumber(cmd.Number!, slot);
             if (cmd.Action == "history")
             {
                 var page = await DecisionHistory(c, site, target, cmd.Before, 11, ct);
@@ -119,12 +150,37 @@ internal sealed partial class ClubStore
             var recordGate = close ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
             await using (var guard = Query(c, $"SELECT {recordGate}(hashtextextended($1,0))", label))
                 await guard.ExecuteNonQueryAsync(ct);
+            if (lookup)
+            {
+                // Read one exact historical position, including after a move or later evidence.
+                // A missing entry cannot prove that the close failed.
+                var sequence = cmd.Sequence!.Value;
+                var entry = (await DecisionHistory(c, site, target, (long)sequence + 1, 1, ct)).SingleOrDefault();
+                var saved = entry is { Own: true } && entry.Actor == cmd.Actor && entry.Sequence == sequence &&
+                    entry.Rule <= rights.Revision && DecisionProof(partition, cmd.Number!, sequence,
+                        entry.Rule, entry.Stamp, entry.Decision) == cmd.Proof;
+                await CommitWeb(tx, access, ct);
+                return Results.Json(new { run, rights.Revision, disputePartition = partition,
+                    cmd.Number, sequence, cmd.Proof, saved });
+            }
             if (close) await RequireWebAccess(tx, access, ct, edit);
             var (facts, latest) = await ReadDispute(c, site, target, ct);
             var closed = latest?.Stamp == facts.Stamp;
+            var position = closed ? latest!.Sequence : checked((latest?.Sequence ?? 0) + 1);
+            string Proof(string choice) => DecisionProof(partition, cmd.Number!, position, rights.Revision, facts.Stamp, choice);
+            if (cmd.Track == true)
+            {
+                await CommitWeb(tx, access, ct);
+                return Results.Json(new { run, rights.Revision, cmd.Date, cmd.Start, cmd.Number,
+                    facts.Reason, facts.Flagged, facts.Stamp, closed, resolution = closed ? latest : null,
+                    tracking = closed ? null : new { disputePartition = partition, sequence = position,
+                        reconciled = Proof("reconciled"), duplicate = Proof("duplicate"), corrected = Proof("corrected") } });
+            }
             if (close)
             {
                 if (cmd.Stamp != facts.Stamp) throw new ClubFailure("changed");
+                if (cmd.Proof != null && (cmd.Sequence != position || cmd.Proof != Proof(cmd.Decision!) ||
+                    (closed && latest!.Rule != rights.Revision))) throw new ClubFailure("stale");
                 if (closed)
                 {
                     if (!latest!.Own || latest.Decision != cmd.Decision) throw new ClubFailure("stale");
@@ -136,7 +192,7 @@ internal sealed partial class ClubStore
                             reason,flagged,decision,rule,actor,staff_id,account_id,session_id)
                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,club.staff_id(),$14,$15)
                         """, site.Tenant, site.Venue, access.Scope.Scope.TenantId, target.Ref, target.Seat,
-                        checked((latest?.Sequence ?? 0) + 1), slot.UtcDateTime, Convert.FromHexString(facts.Stamp),
+                        position, slot.UtcDateTime, Convert.FromHexString(facts.Stamp),
                         facts.Reason, facts.Flagged, cmd.Decision!, rights.Revision, cmd.Actor,
                         access.Scope.SubjectId, access.Session);
                     await insert.ExecuteNonQueryAsync(ct);
@@ -241,11 +297,11 @@ internal sealed partial class ClubStore
             r.GetBoolean(offset + 8), ClubRules.Local(new DateTimeOffset(r.GetDateTime(offset + 9))));
 
     private static async Task<List<ResolutionEntry>> DecisionHistory(NpgsqlConnection c, ClubSite site,
-        FinanceCursor target, int? before, int limit, CancellationToken ct)
+        FinanceCursor target, long? before, int limit, CancellationToken ct)
     {
         var entries = new List<ResolutionEntry>(limit);
         await using var q = Query(c, "SELECT * FROM club.dispute_log($1,$2,$3,$4,$5) ORDER BY sequence DESC LIMIT $6",
-            site.Tenant, site.Venue, target.Ref, target.Seat, (long?)before ?? long.MaxValue, limit);
+            site.Tenant, site.Venue, target.Ref, target.Seat, before ?? long.MaxValue, limit);
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) entries.Add(ReadResolution(r, 0));
         return entries;
