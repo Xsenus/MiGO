@@ -46,11 +46,21 @@ await exercise(async ({ origin, admin, signIn, day, number, step, current, pendi
   const run = calls[0].run;
   assert.ok(run);
   assert.deepEqual(calls, [{ run, number }, { run, date: day, start: "14:00", court: 1 }]);
+  step("open an unpaid booking from the receipt while filtering for paid bookings");
+  const payment = page.getByRole("combobox", { name: "Оплата", exact: true });
+  await payment.selectOption("paid");
   await result.getByRole("link", { name: "Открыть текущую запись" }).press("Enter");
   const card = page.getByRole("article").filter({ hasText: number });
   await focused(card);
+  assert.equal(await payment.inputValue(), "");
   assert.match(normalize(await card.innerText()), /16:00–17:00.*2 100 ₽/);
+  await payment.selectOption("paid");
+  await card.waitFor({ state: "detached" });
+  await payment.selectOption("unpaid");
+  await card.waitFor();
+  assert.match(normalize(await card.innerText()), /Без оплаты/);
   assert.equal(calls.length, 2);
+  console.log("D2 payment filter: moved booking revealed, hidden and restored without network calls.");
   console.log("D2 original cost browser: number and time agree, moved card opened, two reads and no commands.");
 
   step("restore the original tab request after the process restart");
@@ -69,6 +79,7 @@ await exercise(async ({ origin, admin, signIn, day, number, step, current, pendi
   assert.deepEqual(calls.slice(2), [pending.run, current].map(run => ({ actor: "admin", run, lookup: pending.command })));
   await status.getByRole("link", { name: /К записи/ }).press("Enter");
   await focused(card);
+  assert.equal(await payment.inputValue(), "");
   assert.match(normalize(await card.innerText()), /16:00–17:00.*2 100 ₽/);
   assert.equal(calls.length, 4);
   console.log("D2 calendar restart: restored tab, original receipt and current card, two exact lookups, no writes.");

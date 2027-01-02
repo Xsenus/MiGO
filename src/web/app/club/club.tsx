@@ -54,10 +54,11 @@ function Inbox({ source, actor, locked, refresh }: {
 const statuses = {
   confirmed: "Подтверждена", cancelled: "Отменена", attended: "Посещение отмечено", maintenance: "Ремонт",
 };
-const payments = {
+const payments: Record<Booking["payment"], string> = {
   unpaid: "Без оплаты", paid: "Оплачено", requested: "Запрошен полный возврат",
   refunded: "Полный возврат подтверждён", review: "Возврат на проверке",
 };
+const paymentOptions = { ...payments, requested: "Возврат запрошен", refunded: "Возврат завершён" };
 function paymentOf(booking: Booking) {
   return booking.game || booking.repair || booking.status === "maintenance" ? undefined : booking.payment;
 }
@@ -305,7 +306,7 @@ function CalendarPage() {
   const [court, filterCourt] = useState("");
   const [person, filterPerson] = useState("");
   const [status, filterStatus] = useState("");
-  const [payment, filterPayment] = useState("");
+  const [payment, filterPayment] = useState<Booking["payment"] | "">("");
   function resetFilters() { filterCourt(""); filterPerson(""); filterStatus(""); filterPayment(""); }
   const admin = actor === "admin";
   const trainer = actor === "coach";
@@ -539,14 +540,16 @@ function CalendarPage() {
                   </select>
                 </label>}
                 <label>Оплата
-                  <select name="record-payment" value={payment} onChange={event => filterPayment(event.target.value)}>
+                  <select name="record-payment" autoComplete="off" value={payment}
+                    onChange={event => filterPayment(event.target.value as typeof payment)}>
                     <option value="">Все варианты</option>
-                    {Object.entries(payments).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+                    {Object.entries(paymentOptions).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
                   </select>
                 </label>
               </div>}
               {admin && <div className={s.line}>
                 <span role="status">{draft.date && day(draft.date)} · Найдено {records.length} из {dayRecords.length}
+                  {payment && " · " + payments[payment]}
                   {selectedCoach && " · " + selectedCoach.name}</span>
                 {filtering && <button type="button" onClick={() => {
                   resetFilters();

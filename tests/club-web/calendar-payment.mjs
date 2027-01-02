@@ -52,6 +52,8 @@ export async function inspectStates(page, capture) {
   const week = records.locator("[data-record-week]");
   const toggle = week.locator("summary");
   const article = records.getByRole("article");
+  const atBooking = n => ({ url: "/club#booking-52000000-0000-4000-8000-00000000000" + n,
+    ready: "main#club #records select[name=record-payment]" });
   const chosen = page.locator('input[name=slot][value="15:00-2"]');
   const button = name => page.getByRole("button", { name, exact: true });
   async function check(value, total, ids) {
@@ -92,22 +94,22 @@ export async function inspectStates(page, capture) {
   assert.equal(await chosen.isChecked(), false);
   assert.ok((await article.innerText()).includes("Запрошен полный возврат"));
   assert.deepEqual(state.reads, [{ actor: "admin" }]);
-  await capture("requested");
+  await capture("requested", atBooking(7));
   state.fail = true;
   await button("Обновить").press("Enter");
   await page.getByText(/Не удалось обновить расписание/).waitFor();
   await check("requested", 1, ["7"]);
-  await capture("unavailable");
+  await capture("unavailable", atBooking(7));
   state.fail = false;
   state.refunded = true;
   await button("Обновить расписание").press("Enter");
   await week.getByText("За неделю нет записей по этим условиям.").waitFor();
   await check("requested", 0, []);
-  await capture("empty");
+  await capture("empty", atBooking(7));
   await payment.selectOption("refunded");
   await check("refunded", 1, ["7"]);
   assert.ok((await article.innerText()).includes("Полный возврат подтверждён"));
-  await capture("refunded");
+  await capture("refunded", atBooking(7));
 
   await records.getByText("Найти по номеру", { exact: true }).press("Enter");
   const query = records.locator("#record-number");
@@ -117,11 +119,11 @@ export async function inspectStates(page, capture) {
   await focused(article.filter({ hasText: "MG-0008" }));
   await check("", 2, ["7", "8"]);
   assert.deepEqual(await Promise.all(["court", "status", "coach"].map(key => field(key).inputValue())), ["1", "cancelled", "5"]);
-  await capture("found");
+  await capture("found", atBooking(8));
   await payment.selectOption("review");
   await button("Сбросить фильтры").press("Enter");
   await focused(field("court"));
   await check("", 9, ["7", "8"]);
   assert.deepEqual(state.reads, Array(3).fill({ actor: "admin" }));
-  await capture("reset");
+  await capture("reset", atBooking(8));
 }
