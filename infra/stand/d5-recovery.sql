@@ -43,7 +43,15 @@ WITH ids AS (
         ('coach',coach,'[2044-01-15 14:03:00+00,2044-01-15 14:53:00+00)'::tstzrange,120,180)
     ) r(kind,resource,occupied,pre,post)
 )
-SELECT jsonb_build_object('guards',
+SELECT jsonb_build_object(
+    'pricePolicies', (
+        SELECT jsonb_agg(jsonb_build_array(p.polname,p.polcmd,p.polpermissive,
+                 ARRAY(SELECT pg_get_userbyid(r) FROM unnest(p.polroles) r ORDER BY 1),
+                 pg_get_expr(p.polqual,p.polrelid,true),pg_get_expr(p.polwithcheck,p.polrelid,true))
+                 ORDER BY p.polname COLLATE "C")
+        FROM pg_policy p WHERE p.polrelid='migo_d5_availability.service_price'::regclass
+    ),
+    'guards',
     NOT EXISTS (SELECT * FROM wanted EXCEPT ALL SELECT * FROM confirmed)
     AND NOT EXISTS (SELECT * FROM confirmed EXCEPT ALL SELECT * FROM wanted)
     AND (SELECT count(*)=1 AND bool_and(x.tenant_id=i.b AND x.venue_id=i.site1 AND x.resource_id=i.court

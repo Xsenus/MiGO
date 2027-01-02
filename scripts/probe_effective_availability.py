@@ -429,10 +429,32 @@ RECOVERY_TABLES = {
 }
 
 
+# PG18 pg_get_expr(..., true), independent of the installed policies. A copy
+# cannot inherit an already widened policy from the source as its reference.
+PRICE_SCOPE = (
+    "tenant_id = migo_catalog.tenant_scope() AND venue_id = migo_session_store.scope_uuid('migo.d4_venue_id'::text) "
+    "AND principal_id = migo_session_store.scope_uuid('migo.session_subject_id'::text)"
+)
+PRICE_APPEND = PRICE_SCOPE + (
+    " AND (EXISTS ( SELECT\n   FROM migo_d4_confirm.receipt r\n"
+    "  WHERE r.tenant_id = service_price.tenant_id AND r.venue_id = service_price.venue_id "
+    "AND r.principal_id = service_price.principal_id AND r.booking_id = service_price.booking_id "
+    "AND r.snapshot_id = service_price.snapshot_id AND r.operation = 'confirm_booking'::text "
+    "AND r.xmin = pg_current_xact_id()::xid))"
+)
+PRICE_POLICIES = [
+    ["d5_price_append", "a", True, ["migo_d4_writer"], None, PRICE_APPEND],
+    ["d5_price_read", "r", True, ["migo_d4_writer"], PRICE_SCOPE, None],
+]
+
+
 def recovery_snapshot(db):
     graph = (ROOT / "infra/stand/d5-recovery.sql").read_text(encoding="utf-8")
     raw = bootstrap(db, "D5 snapshot", confirmation.snapshot_sql(RECOVERY_TABLES, graph))
-    return confirmation.checked_snapshot(raw, availability=True)
+    snapshot = confirmation.checked_snapshot(raw, availability=True)
+    policies = snapshot.pop("pricePolicies", None)
+    require(json.dumps(policies) == json.dumps(PRICE_POLICIES), "D5: price policies differ from the PG18 contract.")
+    return snapshot
 
 
 def verify_price_fixture(payload, receipt, *, west):
@@ -616,7 +638,7 @@ def restore_availability(source, contract, d4, *, dotnet=None, evidence=None):
         confirmation.restore_closed(source, roles, d2, inspect)
         result = "No application login on the restored PG18."
     print("Availability recovery D5: 22 editions, 43 resource scopes, 333 windows, 5 receipt/audit/outbox sets. "
-          "Price protection, placement, occupancy and trigger definitions verified. "
+          "Price policies, placement, occupancy and trigger definitions verified. "
           f"Two revoked sessions and one released allocation preserved. Both v1 price fixtures matched. {result} "
           "Separate copy and archive removed.", flush=True)
 

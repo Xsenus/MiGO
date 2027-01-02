@@ -1272,7 +1272,9 @@ class AvailabilityRecoveryTest(TestCase):
 
     def test_both_original_prices_are_insufficient_if_the_guard_body_drifted(self):
         contents = {**self.data, **d4.confirmation_metadata(availability=True)}
-        d5.verify_recovery(d4.checked_snapshot(json.dumps(contents), availability=True))
+        contents["pricePolicies"] = d5.PRICE_POLICIES
+        with patch.object(d5, "bootstrap", return_value=json.dumps(contents)):
+            d5.verify_recovery(d5.recovery_snapshot(object()))
         binding = next(t for t in contents["triggers"] if t["name"] == "d5_price_immutable")
         guard = next(f for f in contents["routines"] if f["name"] == binding["function"])
         guard["body"] = sha256(b"changed").hexdigest()
@@ -1293,6 +1295,7 @@ class AvailabilityRecoveryTest(TestCase):
 
     def test_exact_snapshot_and_closed_observer(self):
         contents = {**self.data, **d4.confirmation_metadata(availability=True)}
+        contents["pricePolicies"] = d5.PRICE_POLICIES
         with patch.object(d5, "bootstrap", return_value=json.dumps(contents)) as sql:
             snapshot = d5.recovery_snapshot(object())
         d5.verify_recovery(snapshot, deepcopy(self.data))
@@ -1300,9 +1303,29 @@ class AvailabilityRecoveryTest(TestCase):
         self.assertTrue(query.startswith("BEGIN READ ONLY;") and query.endswith("ROLLBACK;"))
         self.assertIn("sha256(convert_to(p.prosrc", query)
         self.assertIn("FROM pg_trigger", query)
+        self.assertIn("pg_get_expr(p.polqual,p.polrelid,true)", query)
+        self.assertIn("pg_get_expr(p.polwithcheck,p.polrelid,true)", query)
         self.assertNotIn("SET ROLE", query)
         for name in self.data.keys() - {"guards"}:
             self.assertIn("FROM " + name, query)
+
+    def test_price_policies_check_the_subject_venue_and_exact_new_receipt(self):
+        contents = {**self.data, **d4.confirmation_metadata(availability=True)}
+        variants = [None, [], d5.PRICE_POLICIES[:1], d5.PRICE_POLICIES * 2]
+        for index, field, before in (
+            (0, 5, "r.xmin = pg_current_xact_id()::xid"), (0, 5, "r.snapshot_id = service_price.snapshot_id"),
+            (0, 5, "r.principal_id = service_price.principal_id"), (0, 5, "r.operation = 'confirm_booking'::text"),
+            (1, 4, "migo.d4_venue_id"), (1, 4, "migo.session_subject_id"), (1, 4, "migo_catalog.tenant_scope()"),
+        ):
+            policies = deepcopy(d5.PRICE_POLICIES)
+            self.assertIn(before, policies[index][field])
+            policies[index][field] = policies[index][field].replace(before, "private-fixture-sentinel")
+            variants.append(policies)
+        for policies in variants:
+            contents["pricePolicies"] = policies
+            with patch.object(d5, "bootstrap", return_value=json.dumps(contents)):
+                with self.assertRaisesRegex(RuntimeError, "^D5: price policies differ from the PG18 contract[.]$"):
+                    d5.recovery_snapshot(object())
 
     def test_reject_incomplete_source_and_missing_guards(self):
         for name in self.data:
