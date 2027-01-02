@@ -1,4 +1,4 @@
-"""One disposable D2 club, two real staff browser contexts and a restart. No live services."""
+"""Separate disposable D2 clubs for dispute decisions and the customer directory. No live services."""
 import json
 from pathlib import Path
 import subprocess
@@ -10,7 +10,7 @@ from check_club_staff import staff_client
 from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
-from check_local_club import Club, require
+from check_local_club import Club, choice, command, require
 from inspect_court_usage import Usage, inspect_usage
 from run_local_club import HOST, ROOT, clean_environment, port, web_server
 
@@ -83,5 +83,43 @@ def check():
               "two decisions after restart, 20 tables unchanged, three scopes OK.", flush=True)
 
 
+def check_directory():
+    clean = clean_environment()
+    for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
+        clean.pop(name, None)
+    with TemporaryDirectory(prefix="migo-directory-web-") as temp:
+        folder = Path(temp).resolve() / "club"
+        def prepare(api_port, key):
+            api = Club(api_port, key)
+            calendar = api.read("player")
+            for _ in range(7):
+                row = api.write("player", command("book", **choice(calendar, calendar["days"][4], "11:00", 1)))
+                api.write("player", command("cancel", row))
+            post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+            admin = login(2)
+            for revision in range(1,8):
+                action, reason = ("archive","request") if revision % 2 else ("restore","restore")
+                change = command(action, subject="player", revision=revision, reason=reason)
+                reply = post("/people", dict(actor="admin", run=api.run, **change), admin)
+                require(reply["result"] == "applied", "Failed to prepare customer history")
+
+        run(folder, clean, prepare, version=5)
+        codes = credentials(folder.with_suffix(".txt"))
+        def browser(api_port, key):
+            web = port()
+            with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
+                subprocess.run(["node", "tests/club-web/stand/customer-history.mjs"], cwd=ROOT, env=clean,
+                               input=json.dumps(dict(web=web, owner=codes[0], admin=codes[3])),
+                               text=True, encoding="utf-8", check=True)
+            post, login = staff_client(Club(api_port, key), codes)
+            data = post("/people", dict(actor="owner", action="read"), login(1))
+            card, = [c for c in data["cards"] if c["subject"] == "player"]
+            require(not card["archived"] and card["revision"] == 9 and card["events"][0]["reason"] == "restore"
+                    and card["events"][0]["actor"] == "owner", "Customer changed beyond the single restore")
+        run(folder, clean, browser)
+        print("D2 customer history: 7 same-hour visits, archive log after restart, stale admin page denied.", flush=True)
+
+
 if __name__ == "__main__":
     check()
+    check_directory()
