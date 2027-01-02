@@ -9,7 +9,7 @@ import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar
 import { requestInvitation, type InvitationCheck } from "./invitation";
 import { readQueueResult } from "./journal";
 import { useAccessChange } from "../access-change";
-import { Payment } from "../payment";
+import { Payment, providers } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
 import { LineCard, NewLine, QueueFields, invitationCost, names, stamp, readPolicy,
   type Accept, type Actor, type Line, type Player, type Policy } from "./queue";
@@ -376,8 +376,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           return;
         }
         clearPending(attempt);
-        booked = result === "confirmed" ? "Клуб выполнил заявку. Проверьте текущее состояние в списке." :
-          "Сверка завершена. В журнале нет этой заявки. Запрос не повторялся.";
+        const terms = typeof result === "object"
+          ? " Стоимость места при записи " + price(result.amount) + ". Тестовая оплата · " + providers[result.provider] + "."
+          : "";
+        booked = result === "absent" ? "Сверка завершена. В журнале нет этой заявки. Запрос не повторялся." :
+          "Клуб выполнил заявку." + terms + " Проверьте текущее состояние в списке.";
         setNotice(booked);
       } else if (courts && attempt?.command.action === "book") {
         const checked = await requestInvitation(role, { run: attempt.run, command: attempt.command },

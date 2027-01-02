@@ -1,9 +1,10 @@
 import { clubFetch, validClientPartition } from "../contract";
 import type { Actor } from "./queue";
+import { checkedSeatCharge, type SeatIntent } from "./seat-charge";
 
 // A journal read never contains a write, a board cursor, or the tab's local storage key.
 export async function readQueueResult(courts: boolean, actor: Actor, run: string, partition: string,
-  command: { key: string; id?: string }) {
+  command: SeatIntent & { key: string; id?: string }) {
   if (actor === "admin" || !validClientPartition(partition) || !command.key || !command.id)
     throw new Error("Missing signed queue request");
   const response = await clubFetch(courts ? "/club/wait/data" : "/club/play/data", {
@@ -16,8 +17,10 @@ export async function readQueueResult(courts: boolean, actor: Actor, run: string
   const reply = await response.json();
   if (response.status === 409 && reply?.error === "reset") return "reset";
   if (response.status !== 200 || reply?.lookup !== true || reply.key !== command.key || reply.run !== run ||
-      Object.keys(reply).length !== 5 || (reply.confirmed !== null && reply.confirmed !== command.id))
+      (reply.confirmed !== null && reply.confirmed !== command.id))
     throw new Error("Unverified queue receipt");
   if (reply.clientPartition !== partition) return "denied";
-  return reply.confirmed === null ? "absent" : "confirmed";
+  const charge = !courts && reply.confirmed !== null ? checkedSeatCharge(command, reply.seatCharge) : undefined;
+  if (Object.keys(reply).length !== (charge ? 6 : 5)) throw new Error("Unexpected queue receipt fields");
+  return charge ?? (reply.confirmed === null ? "absent" : "confirmed");
 }
