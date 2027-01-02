@@ -26,7 +26,7 @@ function elapsed(value: string) {
   return labels.join(" ");
 }
 
-function Calculation({ value }: { value: LessonCalculation }) {
+function Calculation({ value, confirmed = false }: { value: LessonCalculation; confirmed?: boolean }) {
   const rates = [];
   let start = 0n;
   for (const part of value.parts) {
@@ -37,7 +37,7 @@ function Calculation({ value }: { value: LessonCalculation }) {
     start += BigInt(part.durationTicks);
   }
   return <section className={s.calculation} aria-labelledby="price-detail">
-    <h3 id="price-detail">Расчёт цены</h3>
+    {confirmed ? <h2 id="price-detail">Расчёт при бронировании</h2> : <h3 id="price-detail">Расчёт цены</h3>}
     <dl>
       {rates}
       {value.discount !== "0" && <>
@@ -51,7 +51,7 @@ function Calculation({ value }: { value: LessonCalculation }) {
 const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" });
 type Result = "loading" | "ready" | "checking" | "checked" | "failed" | "expired" | "closed" | "storage";
 type Order = { row: LessonOption } & ({ status: "sending" | "looking" | "unknown"; recovery: string } |
-  { status: "booked"; booking: string; place: LessonPlace });
+  { status: "booked"; booking: string; place: LessonPlace; calculation: LessonCalculation });
 
 function Moment({ value, day, offset }: { value: string; day?: boolean; offset?: boolean }) {
   return <time dateTime={value}>
@@ -167,7 +167,8 @@ function useSchedule({ view, partition, proof }: ScheduleAccess) {
         return;
       }
       setOrder({ row, recovery, status: order ? "looking" : "sending" });
-      const reply = await sendLesson(view, signal, order ? "lookup" : "confirm", row, page, order ? recovery : undefined);
+      const reviewed = page && { ...page, calculation };
+      const reply = await sendLesson(view, signal, order ? "lookup" : "confirm", row, reviewed, order ? recovery : undefined);
       if (signal.aborted) return;
       if (reply === "unknown") return setOrder({ row, recovery, status: "unknown" });
       if (reply !== "closed") clearChoice(storage, saved);
@@ -176,7 +177,8 @@ function useSchedule({ view, partition, proof }: ScheduleAccess) {
         setPage(undefined);
         setChosen(undefined);
         setResult(reply);
-      } else setOrder({ row: reply.choice, status: "booked", booking: reply.booking, place: reply });
+      } else setOrder({ row: reply.choice, status: "booked", booking: reply.booking, place: reply,
+        calculation: reply.calculation });
     } catch {
       if (!signal.aborted) setOrder({ row, recovery, status: "unknown" });
     } finally { lock.current = false; }
@@ -272,6 +274,7 @@ function BookingResult({ page, order, feedback, submit, refresh }: Pick<ReturnTy
       <Interval row={order.row} />
       <div className={c.line}><span>{order.row.minutes} мин</span><strong>{units(order.row.minorUnits)}</strong></div>
       {order.status === "booked" && <>
+        <Calculation value={order.calculation} confirmed />
         <p className={s.hint}>Номер брони<br /><span className={s.number}>{order.booking}</span></p>
         <button type="button" className={c.primary} onClick={refresh}>Следующее занятие</button>
         <Link prefetch={false} href="/club/staff">В кабинет</Link>

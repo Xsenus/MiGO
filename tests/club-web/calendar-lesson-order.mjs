@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { prepare as schedule } from "./calendar-lessons.mjs";
 import { paintedFocus } from "./stand/painted-focus.mjs";
 
-export const requiredStates = ["review", "conflict", "sending", "unknown", "reload", "mismatch",
-  "other", "resumed", "recovered", "next", "booked", "storage"];
+export const requiredStates = ["review", "storage", "conflict", "sending", "unknown", "different-rates",
+  "reload", "mismatch", "incomplete", "other", "resumed", "recovered", "next", "booked"];
 const sessions = new WeakMap();
 const booking = "43000000-0000-0000-0000-000000000001";
 const second = "43000000-0000-0000-0000-000000000002";
@@ -34,7 +34,14 @@ export async function prepare(page) {
     const [quote, start, end, minutes, minorUnits] = claim;
     const choice = { quote, start, end, minutes, minorUnits };
     if (state.reply === "mismatch") choice.minorUnits = "1";
-    return route.fulfill({ json: { booking: state.next ? second : booking, choice,
+    const calculation = state.next
+      ? { basePrice: "2250", discount: "0", parts: [{ durationTicks: "27000000000", hourlyRate: "3000" }] }
+      : { basePrice: "2150", discount: "125", parts: [
+          { durationTicks: "15000000000", hourlyRate: "3000" },
+          { durationTicks: "12000000000", hourlyRate: "2700" }] };
+    if (state.reply === "different-rates") calculation.parts.reverse();
+    if (state.reply === "incomplete") calculation.parts.pop();
+    return route.fulfill({ json: { booking: state.next ? second : booking, choice, calculation,
       venue: "Запад", zone: "UTC", court: 1, withCoach: true } });
   });
 }
@@ -111,6 +118,19 @@ export async function inspectStates(page, capture) {
   assert.equal(await confirm.count(), 0);
   await capture("unknown");
   assert.deepEqual(state.steps, ["confirm", "confirm"]);
+  const pending = await stored();
+  assert.deepEqual(JSON.parse(pending), [original, state.calls.at(-1)]);
+  async function rejectedCalculation(mode) {
+    state.reply = mode;
+    await lookup.press("Enter");
+    await screen("Результат пока неизвестен");
+    assert.equal(await stored(), pending);
+    assert.equal(await confirm.count(), 0);
+    assert.equal(await root.locator("#price-detail").count(), 0);
+    assert.ok(!(await root.innerText()).includes(booking));
+    await capture(mode);
+  }
+  await rejectedCalculation("different-rates");
   await page.reload();
   await screen("Результат пока неизвестен");
   assert.equal(await confirm.count(), 0);
@@ -121,6 +141,7 @@ export async function inspectStates(page, capture) {
   await screen("Результат пока неизвестен");
   assert.ok(!(await root.innerText()).includes(booking));
   await capture("mismatch");
+  await rejectedCalculation("incomplete");
   state.identity = { ...state.identity, view: "d".repeat(32), lessonPartition: "e".repeat(32),
     lessonRecovery: "f".repeat(32) };
   await page.reload();
@@ -144,6 +165,10 @@ export async function inspectStates(page, capture) {
   assert.ok((await root.innerText()).includes(booking));
   assert.ok((await root.innerText()).includes("2 025 ед."));
   assert.ok((await root.innerText()).includes("Запад · Корт 1 · С тренером"));
+  const breakdown = root.getByRole("region", { name: "Расчёт при бронировании" });
+  const detail = async () => (await breakdown.innerText()).replace(/\s+/g, " ");
+  assert.match(await detail(), /25 мин.*3 000 ед.\/ч.*20 мин.*2 700 ед.\/ч.*По тарифу.*2 150 ед.*Скидка.*−125 ед/);
+  assert.equal(await stored(), null);
   await capture("recovered");
   state.next = true;
   await button("Следующее занятие").press("Enter");
@@ -152,6 +177,7 @@ export async function inspectStates(page, capture) {
   await paintedFocus(root.locator("p").filter({ hasText: "Местное время клуба" }));
   assert.ok(!(await root.innerText()).includes(booking));
   assert.equal(await root.getByRole("radio", { checked: true }).count(), 0);
+  assert.equal(await breakdown.count(), 0);
   await capture("next");
   await review();
   state.reply = "delayed";
@@ -165,12 +191,14 @@ export async function inspectStates(page, capture) {
   assert.ok((await root.innerText()).includes("Корт 1"));
   assert.ok((await root.innerText()).includes(second));
   assert.ok(!(await root.innerText()).includes(booking));
+  assert.match(await detail(), /45 мин.*3 000 ед.\/ч/);
+  assert.doesNotMatch(await detail(), /Скидка|125 ед|2 700 ед/);
   await capture("booked");
   assert.equal(await stored(), prior);
   await clearPrior();
   await page.reload();
   await root.getByRole("radio").first().waitFor();
   assert.equal(await lookup.count(), 0);
-  assert.deepEqual(state.steps, ["confirm", "confirm", "lookup", "lookup", "confirm"]);
+  assert.deepEqual(state.steps, ["confirm", "confirm", "lookup", "lookup", "lookup", "lookup", "confirm"]);
   assert.equal(state.ok, true);
 }

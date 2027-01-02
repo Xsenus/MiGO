@@ -153,11 +153,15 @@ export function validLessonClaim(value: unknown): value is LessonClaim {
 export type LessonPlace = Pick<LessonPage, "venue" | "zone" | "court" | "withCoach">;
 
 export function readLessonReceipt(value: unknown, claim: LessonClaim, previous?: LessonPage) {
-  const receipt = value as LessonPlace & { booking: string; choice: LessonOption };
-  if (!receipt || Object.keys(receipt).length !== 6 || !validId(receipt.booking)) throw new Error("Missing receipt");
-  const { venue, zone, court, withCoach, choice } = receipt;
-  readLessons({ venue, zone, court, withCoach, currency: "XXX", options: [choice] }, undefined, previous);
-  if (lessonClaim(choice).some((part, i) => part !== claim[i])) throw new Error("Unmatched receipt");
+  const receipt = value as LessonPlace & { booking: string; choice: LessonOption; calculation: LessonCalculation };
+  if (!receipt || Object.keys(receipt).length !== 7 || !validId(receipt.booking)) throw new Error("Missing receipt");
+  const { venue, zone, court, withCoach, choice, calculation } = receipt;
+  readLessons({ venue, zone, court, withCoach, currency: "XXX", options: [choice], calculation }, claim, previous);
+  const expected = previous?.calculation;
+  if (expected && (expected.basePrice !== calculation.basePrice || expected.discount !== calculation.discount ||
+      expected.parts.length !== calculation.parts.length || expected.parts.some((part, i) =>
+        part.hourlyRate !== calculation.parts[i].hourlyRate || part.durationTicks !== calculation.parts[i].durationTicks)))
+    throw new Error("Unmatched calculation");
   return receipt;
 }
 

@@ -59,7 +59,9 @@ async function run({ api, key, code, multiple = false, restart = null }) {
         await post(url, [...lookup.slice(0, -1), "1"], proof, 404);
         const found = await (await post(url, lookup, proof)).json();
         assert.deepEqual(found, { booking: saved.booking, choice: { quote, start, end, minutes, minorUnits },
-          venue: "Запад", zone: "UTC", court: 1, withCoach: true });
+          venue: "Запад", zone: "UTC", court: 1, withCoach: true,
+          calculation: { basePrice: minutes === 45 ? "1950" : "1300", discount: "150",
+            parts: [{ durationTicks: String(minutes * 600000000), hourlyRate: "2600" }] } });
       }
       await post(home + "/data", { action: "logout" }, device);
       await post(url, ["lookup", ...restart[0].claim], { ...device, "x-migo-recovery": restart[0].proof }, 404);
@@ -101,7 +103,7 @@ async function run({ api, key, code, multiple = false, restart = null }) {
     const found = await (await post(url, lookup, device)).json();
     assert.match(found.booking, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
     assert.deepEqual(found, { booking: found.booking, choice: row, venue: "Запад",
-      zone: "UTC", court: 1, withCoach: true });
+      zone: "UTC", court: 1, withCoach: true, calculation: checked.calculation });
     assert.deepEqual(await (await post(url, confirm, device)).json(), found);
     const after = await (await post(path + "/read", [], device)).json();
     assert.deepEqual(after.options.map(o => [o.minutes, o.minorUnits]), multiple ? durations : []);
@@ -117,8 +119,10 @@ async function run({ api, key, code, multiple = false, restart = null }) {
       const claim2 = [next.quote, next.start, next.end, next.minutes, next.minorUnits];
       const confirm2 = ["confirm", ...claim2];
       await post(url, confirm2, device, 409);
-      assert.deepEqual((await (await post(path + "/read", claim2, device)).json()).options, [next]);
+      const secondReview = await (await post(path + "/read", claim2, device)).json();
+      assert.deepEqual(secondReview.options, [next]);
       const saved = await (await post(url, confirm2, device)).json();
+      assert.deepEqual(saved.calculation, secondReview.calculation);
       assert.notEqual(saved.booking, found.booking);
       assert.deepEqual(saved.choice, next);
       other = { saved, lookup: ["lookup", ...claim2] };
