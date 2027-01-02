@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { paintedFocus } from "./stand/painted-focus.mjs";
 
-export const requiredStates = ["lost", "peer", "denied", "failed", "cancelled", "missing", "held", "closed"];
+export const requiredStates = ["lost", "peer", "denied", "failed", "cancelled", "missing", "held", "closed",
+  "stale-board", "refreshed"];
 const sessions = new WeakMap();
 const guid = n => "46000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const partition = guid(1), game = guid(2), date = "2044-01-16";
@@ -29,6 +30,7 @@ export async function prepare(page) {
       state.writes.push({ body, view });
       return r.fulfill({ status: 503, json: { error: "unavailable" } });
     }
+    if (!body.lookup && state.mode === "no-board") return r.fulfill({ status: 503, json: { error: "unavailable" } });
     if (!body.lookup) return r.fulfill({ json: { run, key: null, changed: null, board: [state.row], providers: ["local"] } });
     state.reads.push({ body, view });
     if (state.mode === "denied") return r.fulfill({ status: 403, json: { error: "denied" } });
@@ -144,5 +146,23 @@ export async function inspectStates(page, capture) {
   assert.equal(await saved(), null);
   assert.equal(state.reads.length, 10);
   assert.equal(state.writes.length, 3);
+
+  // In the same tab and run the previous card is still mounted when the journal answers.
+  await submit("cancel");
+  state.mode = "no-board";
+  state.row = { ...state.row, revision: 4, phase: "cancelled", participants: [], count: 0, refunded: 47000 };
+  await enter(check);
+  await message.filter({ hasText: "Клуб принял ваше решение отменить игру" }).waitFor();
+  assert.equal(await saved(), null);
+  assert.equal(await page.locator(ready).count(), 0, "Never offer another decision on a stale game");
+  await personal("stale-board", "Список игр не обновился");
+  state.mode = "found";
+  await enter("Обновить список");
+  await page.getByText(/Возвращено.*470/).waitFor();
+  await personal("refreshed", "Список обновлён");
+  assert.equal(await button("Провести игру").count(), 0);
+  assert.equal(await button("Отменить игру").count(), 0);
+  assert.equal(state.reads.length, 11);
+  assert.equal(state.writes.length, 4);
   assert.equal(new URL(page.url()).pathname, "/club/play");
 }
