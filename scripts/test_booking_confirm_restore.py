@@ -803,7 +803,7 @@ class RestoredAvailabilityReadTest(TestCase):
                                          "D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.\n"
                                          "D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.\n"
                                          "D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.\n"
-                                         f"{DIRECTORY_TIMES}\nD5 restored lessons: independent results checked first, protected journal and fresh D2 access, receipt matched by court time and ID at 1800, read only.\n",
+                                         f"{DIRECTORY_TIMES}\nD5 restored lessons: independent results checked first, protected journal and fresh D2 access, later journal refused after one match, same path retried, receipt matched by court time and ID at 1800, read only.\n",
                                          stderr="")))
         self.sql = self.enterContext(patch.object(d5, "bootstrap", return_value="t"))
         self.logged = self.enterContext(patch("builtins.print"))
@@ -1060,7 +1060,9 @@ class RestoredAvailabilityReadTest(TestCase):
     def test_require_the_independent_joint_restore_after_receipt_comparison(self):
         marker = d5.RESTORED_LESSON
         for replacement in ("", marker + "\n" + marker, marker.replace("1800", "1950"),
-                            marker.replace("fresh D2 access", "reused login"), marker.replace("read only", "write")):
+                            marker.replace("fresh D2 access", "reused login"), marker.replace("read only", "write"),
+                            marker.replace(", later journal refused after one match, same path retried", ""),
+                            marker.replace("one match", "zero matches"), marker.replace("same path", "another path")):
             output = self.run.return_value.stdout.replace(marker + "\n", replacement + "\n" if replacement else "")
             with self.subTest(case=replacement), patch.object(self.run.return_value, "stdout", output):
                 with self.assertRaises(RuntimeError):

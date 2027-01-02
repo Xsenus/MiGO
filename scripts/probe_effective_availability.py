@@ -530,7 +530,7 @@ def history_percentiles(line):
     return groups
 
 
-RESTORED_LESSON = "D5 restored lessons: independent results checked first, protected journal and fresh D2 access, receipt matched by court time and ID at 1800, read only."
+RESTORED_LESSON = "D5 restored lessons: independent results checked first, protected journal and fresh D2 access, later journal refused after one match, same path retried, receipt matched by court time and ID at 1800, read only."
 
 
 def read_restored(db, dotnet, evidence):

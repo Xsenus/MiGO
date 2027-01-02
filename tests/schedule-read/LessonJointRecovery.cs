@@ -25,7 +25,7 @@ internal static class LessonJointRecovery
         HistoryStaffSessions.Assignment staff,
         Func<HistoryStaffSessions.Assignment, CancellationToken, ValueTask<HistoryStaffSessions.Access>> check,
         IServiceSelectionLookup lookup, IServiceBookingHistory history, int count, CancellationToken ct,
-        DirectoryInfo? destination = null)
+        DirectoryInfo? destination = null, LessonRestoreMismatch? earlier = null, SubmittedServiceChoice? later = null)
     {
         if (!keys.Exists || keys.Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new ProofFailure("Missing original lesson protection.");
@@ -40,6 +40,11 @@ internal static class LessonJointRecovery
             try
             {
                 var target = destination ?? new DirectoryInfo(Path.Combine(root!.FullName, "recovered"));
+                if (earlier is not null)
+                    await earlier.RejectAsync(vault, expected, target, provider, sessions, ticket, ct);
+                if (later is { } choice)
+                    await new LessonRestoreMismatch(lookup, history).RejectLaterAsync(root!, vault, expected, target,
+                        provider, sessions, ticket, choice, ct);
                 if (await ServiceLessonRecovery.RestoreAsync(vault, expected, target, provider, sessions, ticket,
                     lookup, history, ct) != count)
                     throw new ProofFailure("No consistent lesson snapshot for this schedule.");
@@ -55,7 +60,7 @@ internal static class LessonJointRecovery
     }
 
     internal static async Task ReadAsync(HistoryStaffSessions.Assignment staff, PostgresBookingConfirm lookup,
-        PostgresServiceBookingHistory history, CancellationToken ct)
+        PostgresServiceBookingHistory history, SubmittedServiceChoice later, CancellationToken ct)
     {
         // The controller releases this reference only after it has verified all
         // independently reconstructed receipts, choices, directory and timings.
@@ -67,7 +72,7 @@ internal static class LessonJointRecovery
             throw new ProofFailure("Invalid lesson restore reference.");
         var root = Folder(name);
         await CheckAsync(new(Path.Combine(root.FullName, "keys")), new(Path.Combine(root.FullName, "vault")),
-            marker, staff, history.CheckStaffAsync, lookup, history, 1, ct);
-        Console.WriteLine("D5 restored lessons: independent results checked first, protected journal and fresh D2 access, receipt matched by court time and ID at 1800, read only.");
+            marker, staff, history.CheckStaffAsync, lookup, history, 1, ct, later: later);
+        Console.WriteLine("D5 restored lessons: independent results checked first, protected journal and fresh D2 access, later journal refused after one match, same path retried, receipt matched by court time and ID at 1800, read only.");
     }
 }

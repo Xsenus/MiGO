@@ -41,7 +41,8 @@ internal sealed partial class ServicePriceOfferProof
             SubmittedServiceChoice submitted, CancellationToken ct)
         {
             if (!Receipts.TryGetValue(submitted.Selection.Start, out var saved) || submitted != saved.Choice)
-                return ValueTask.FromResult(default(PricedConfirmationResult));
+                return ValueTask.FromResult(PricedConfirmationResult.Match(
+                    new(ConfirmationLookupStatus.Indeterminate), null, submitted.Displayed));
             var venue = submitted.Selection.Venue;
             var found = ConfirmationLookupResult.From(new(new(ConfirmBookingStatus.Confirmed,
                 new(saved.Booking, saved.Snapshot, venue)), ConfirmBookingPhase.Reconciled), venue);
@@ -110,6 +111,7 @@ internal sealed partial class ServicePriceOfferProof
               "court":{"beforeSeconds":300,"afterSeconds":600},"coach":{"beforeSeconds":120,"afterSeconds":180}}]
             """) ?? throw new ProofFailure("No test schedule.");
         var memory = new LocalLesson();
+        var earlier = new LocalLesson();
         if (prior is not null)
         {
             if (prior.Receipts.Length != 2) throw new ProofFailure("Missing synthetic receipts.");
@@ -145,8 +147,10 @@ internal sealed partial class ServicePriceOfferProof
             if (n > 2 || ticket.Staff != staff || ServiceChoiceDocument.Encode(expected) != pending.LookupDocument ||
                 !memory.Receipts.TryAdd(selected.Start, new(expected, price, Guid.NewGuid(), Guid.NewGuid())))
                 throw new ProofFailure("Invalid local selection.");
+            if (n == 1) earlier.Receipts[selected.Start] = memory.Receipts[selected.Start];
             return Task.CompletedTask;
-        }, ct, tab => RestartAsync(new(tab, tenant, venue, account, stamp, [.. memory.Receipts.Values]), ct), prior?.Tab);
+        }, ct, tab => RestartAsync(new(tab, tenant, venue, account, stamp, [.. memory.Receipts.Values]), ct), prior?.Tab,
+            new LessonRestoreMismatch(earlier, earlier));
         if (resume)
         {
             if (calls != 0) throw new ProofFailure("Unexpected write during recovery.");
@@ -155,7 +159,7 @@ internal sealed partial class ServicePriceOfferProof
         }
         if (calls != 2 || memory.Receipts.Values.Select(item => item.Choice.Key).Distinct().Count() != 2)
             throw new ProofFailure("Expected two independent local dispatches.");
-        Console.WriteLine("D5 local lesson: interruptions before and after acceptance passed, incomplete backup rejected, joint rollback rejected, independent backup restored into fresh directories, both receipts recovered in new processes, both matched by court time and ID.");
+        Console.WriteLine("D5 local lesson: interruptions before and after acceptance passed, incomplete backup rejected, joint rollback rejected, independent backup restored into fresh directories, earlier schedule rejected after one match, same path retried, both receipts recovered in new processes, both matched by court time and ID.");
         return 0;
     }
 }

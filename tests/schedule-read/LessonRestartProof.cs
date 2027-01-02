@@ -39,7 +39,8 @@ internal static class LessonRestartProof
         Func<HistoryStaffSessions.Assignment, CancellationToken, ValueTask<HistoryStaffSessions.Access>> check,
         Func<ServiceLessonRead> openReader, Func<Guid, string> keyFor, IServiceSelectionLookup lookup, IServiceBookingHistory history,
         Func<HistoryStaffSessions, ServiceLessonRead, ServiceLessonConfirmation, HistoryStaffSessions.Ticket, ServiceLessonRead.Option, CancellationToken, Task> write,
-        CancellationToken ct, Func<Handover, Task>? restartChild = null, Handover? previous = null)
+        CancellationToken ct, Func<Handover, Task>? restartChild = null, Handover? previous = null,
+        LessonRestoreMismatch? earlier = null)
     {
         var multiple = restartChild is not null || previous is not null;
         var root = previous?.Open() ?? Directory.CreateTempSubdirectory("migo-lessons-");
@@ -152,7 +153,9 @@ internal static class LessonRestartProof
                     throw new ProofFailure("Reopened a jointly rolled back lesson journal.");
                 }
                 catch (InvalidDataException) { }
-                await LessonJointRecovery.CheckAsync(keys, vault, expected, staff, check, lookup, history, tab.Count, ct, restored);
+                if (multiple && earlier is null) throw new ProofFailure("Missing earlier schedule.");
+                await LessonJointRecovery.CheckAsync(keys, vault, expected, staff, check, lookup, history, tab.Count, ct,
+                    restored, earlier);
                 if (!File.ReadAllBytes(marker).AsSpan().SequenceEqual(earlier))
                     throw new ProofFailure("Restore rewrote the original register.");
             }

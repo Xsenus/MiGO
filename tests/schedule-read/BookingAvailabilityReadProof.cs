@@ -246,7 +246,10 @@ internal static class BookingAvailabilityReadProof
             var lookup = new PostgresBookingConfirm(resolver, reader);
             var history = new PostgresServiceBookingHistory(resolver, reader);
             await ReadOriginalPriceAsync(lookup, history, ct);
-            await LessonJointRecovery.ReadAsync(new(B, Venue, "Администратор запада"), lookup, history, ct);
+            var later = Day.AddHours(15).AddMinutes(35);
+            var absent = new SubmittedServiceChoice(new(Venue, new(Id(4,21), Id(4,22)), Court, Coach.Id, later, 30),
+                "fixture-d5-after-copy", new(Guid.NewGuid(), new(later, later.AddMinutes(30)), "XXX", 1150));
+            await LessonJointRecovery.ReadAsync(new(B, Venue, "Администратор запада"), lookup, history, absent, ct);
             if (await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct) != pid)
                 throw new ProofFailure("D5 reader backend changed after price lookup.");
             await VerifyAsync(resolver, "migo_probe_resolver");
