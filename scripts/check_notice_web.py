@@ -474,7 +474,7 @@ def check_signed_transfer(folder, clean, codes, original, bindings):
                            text=True, encoding="utf-8", check=True)
         await_player_notices(api, next_day, {("move", "12:00", 1), ("move", "12:00", 2)})
 
-    def verify(api_port, key):
+    def verify(api_port, key, destination, version):
         for actor in ("admin", "player", "guest"):
             api = Club(api_port, key)
             post, login = staff_client(api, codes)
@@ -486,37 +486,62 @@ def check_signed_transfer(folder, clean, codes, original, bindings):
                 require(calendar["clientPartition"] == bindings[actor], "Client changed after transfer")
             for time in (original, *plan.values()):
                 offer = slot(calendar, time["date"], time["start"], time["court"])
-                require(offer["available"] == (time != plan["last"]), "Unexpected occupied hour after transfer")
+                require(offer["available"] == (time != destination), "Unexpected occupied hour after transfer")
             rows = [r for r in calendar["bookings"] if r["id"] == original["id"] or r["number"] == original["number"]]
             if actor == "guest":
                 require(not rows and not any(n["kind"] == "move" for n in calendar["notices"]),
                         "Guest can see another player's transfer")
                 continue
-            expected = dict(plan["last"], id=original["id"], number=original["number"],
-                            status="confirmed", payment="unpaid", version=3)
+            expected = dict(destination, id=original["id"], number=original["number"],
+                            status="confirmed", payment="unpaid", version=version)
             require(len(rows) == 1 and all(rows[0][k] == v for k, v in expected.items()),
                     "Staff race changed the wrong version or cancelled the new booking")
 
+    def verify_restart(destination, version, receipts, delivered):
+        protected = ("inbox", "outbox")
+        before = evidence(folder, clean, protected)
+        run(folder, clean, lambda port, key: verify(port, key, destination, version))
+        require(before == evidence(folder, clean, protected), "Reopening the transfer changed protected tables")
+        # Each pair of consecutive moves belongs to two distinct administrators.
+        totals = offline(folder, clean, b"""BEGIN READ ONLY;
+            SELECT count(*) AS entries FROM club.entry;
+            SELECT count(*) AS receipts FROM club.receipt;
+            SELECT count(*) AS moves, count(DISTINCT r.staff_id) AS authors, min(e.version) AS revision
+              FROM club.entry e JOIN club.receipt r ON (e.tenant,e.venue,e.id)=(r.tenant,r.venue,r.entry_id)
+              WHERE (e.tenant,e.venue)=(1,1) AND e.customer='player' AND (e.version,e.court) IN ((3,2),(5,1))
+                AND r.action='move' AND r.actor='admin' AND r.staff_id>0 AND r.version IN (e.version-1,e.version);
+            SELECT count(*) AS delivered FROM club.inbox WHERE recipient='player' AND kind='move';
+            SELECT count(*) AS cancelled FROM club.outbox WHERE kind='cancel';
+            COMMIT;""")
+        expected = dict(entries=5, receipts=receipts, moves=2, authors=2, revision=version, delivered=delivered, cancelled=0)
+        require(all(f'{label} = "{value}"'.encode("ascii") in totals for label, value in expected.items()),
+                "Unexpected transfer receipt, author or notice")
+
     run(folder, clean, transfer)
-    protected = ("inbox", "outbox")
-    before = evidence(folder, clean, protected)
-    run(folder, clean, verify)
-    require(before == evidence(folder, clean, protected), "Reopening the transfer changed protected tables")
-    totals = offline(folder, clean, b"""BEGIN READ ONLY;
-        SELECT count(*) AS entries FROM club.entry;
-        SELECT count(*) AS receipts FROM club.receipt;
-        SELECT count(*) AS moves, count(DISTINCT r.staff_id) AS authors
-          FROM club.entry e JOIN club.receipt r ON (e.tenant,e.venue,e.id)=(r.tenant,r.venue,r.entry_id)
-          WHERE (e.tenant,e.venue)=(1,1) AND e.customer='player' AND e.version=3 AND e.court=2
-            AND r.action='move' AND r.actor='admin' AND r.staff_id>0 AND r.version IN (2,3);
-        SELECT count(*) AS delivered FROM club.inbox WHERE recipient='player' AND kind='move';
-        SELECT count(*) AS cancelled FROM club.outbox WHERE kind='cancel';
-        COMMIT;""")
-    require(all(row in totals for row in (b'entries = "5"', b'receipts = "8"', b'moves = "2"', b'authors = "2"',
-                                          b'delivered = "2"', b'cancelled = "0"')),
-            "Unexpected transfer receipt, author or notice")
+    verify_restart(plan["last"], version=3, receipts=8, delivered=2)
     print("D2 staff transfer: two Chrome sessions, two moves, two conflicts, two authors, "
           "two player notices and 13 tables stable across restart.", flush=True)
+
+    def delayed_reply(api_port, key):
+        api = Club(api_port, key)
+        calendar = api.read("player")
+        delayed = choice(calendar, plan["last"]["date"], "13:00", 3)
+        latest = choice(calendar, original["date"], "19:00", 1)
+        require(delayed["price"] != latest["price"], "Late transfer needs two different rates")
+        plan.update(delayed=delayed, latest=latest)
+        web = port()
+        args = dict(web=web, admin=codes[2], peer=codes[3], id=original["id"], number=original["number"],
+                    delayed=delayed, latest=latest)
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club"):
+            subprocess.run(["node", "tests/club-web/stand/signed-late.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(args), text=True, encoding="utf-8", check=True)
+        for time in (delayed, latest):
+            await_player_notices(api, time["date"], {("move", time["start"], time["court"])})
+
+    run(folder, clean, delayed_reply)
+    verify_restart(plan["latest"], version=5, receipts=10, delivered=4)
+    print("D2 late reply: original price on version 4, current booking on version 5, two staff moves, "
+          "two reads, no replay and 13 tables stable across restart.", flush=True)
 
 
 def check_client_restart(clean):
