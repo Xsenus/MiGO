@@ -168,7 +168,8 @@ async function scenario(engine,width,hour) {
       await expect(slotLabel).toBeVisible();
       assert.equal(writes.length,3);
       assert.deepEqual(writes[2],writes[0]);
-      assert.deepEqual(Object.keys(writes[2]).sort(),["actor","command","run"]);
+      assert.deepEqual(Object.keys(writes[2]).sort(),["actor","command","requirePublic","run"]);
+      assert.equal(writes[2].requirePublic,true);
       if (section==="play") assert.equal(writes[2].command.fee,47000);
       assert.notEqual(writes[2].command.key,writes[1].command.key);
       await expect(card).toContainText(section==="play" ? "2 из 4" : "В очереди 2");

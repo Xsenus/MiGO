@@ -108,7 +108,8 @@ async function capture(page, name) {
     await expect(button(player,"Встать в очередь")).toHaveCount(0);
     await expect(player.getByRole("status")).toBeFocused();
     assert.equal(calls.length,2);
-    assert.deepEqual(calls[1], {actor:"player",run:calls[0].run,lookup:calls[0].command});
+    assert.equal(calls[0].requirePublic,true);
+    assert.deepEqual(calls[1], {actor:"player",requirePublic:true,run:calls[0].run,lookup:calls[0].command});
     const rows = (await calendar()).calendar.bookings.filter(b=>b.date===date && b.start==="14:00" && b.status==="confirmed");
     assert.equal(rows.length,1);
     assert(rows[0].coach && rows[0].payment==="unpaid" && rows[0].price===200000);

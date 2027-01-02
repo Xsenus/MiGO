@@ -1,12 +1,11 @@
 "use client";
 
 import { StaffHeader, useStaff } from "../staff/access";
-import { clubFetch } from "../contract";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { day, period, price } from "../club-schedule";
-import { requestClub, type Calendar, type Provider } from "../contract";
+import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider } from "../contract";
 import { useAccessChange } from "../access-change";
 import { Payment } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
@@ -26,9 +25,9 @@ type Game = {
 type Action = "create" | "join" | "leave" | "withdraw" | "decline" | "accept" | "wait" | "hold" | "cancel" | "invite";
 type Choice = { action: Action; id?: string; revision?: number; offer?: string; nominee?: Player; fee?: number; provider?: Provider;
   terms?: Rules; policy?: Policy; date?: string; start?: string; court?: number; coach?: boolean; coachId?: number; shortWindow?: boolean } | Accept;
-type Pending = { actor: Actor; run: string; command: Choice & { key: string };
+type Pending = { actor: Actor; run: string; command: Choice & { key: string }; clientPartition?: string | null;
   slot?: { date: string; start: string; court: number } };
-type Board = { run: string; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null;
+type Board = { run: string; clientPartition?: string | null; providers?: Provider[]; board: (Game | Line)[]; changed: string | null; key: string | null;
   previous?: string | null; next?: string | null; from?: string | null };
 const phases = { open: "Набор открыт", decision: "Ждём решения", running: "Игра состоится",
   cancelled: "Отменена", started: "Набор завершён" };
@@ -259,6 +258,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const [busy, setBusy] = useState(true);
   const [calendarStale, setCalendarStale] = useState(false);
   const [pending, setPending] = useState<Pending>();
+  const [blocked, setBlocked] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [volatile, setVolatile] = useState(false);
@@ -270,6 +270,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const keepPage = volatile && !!pending;
   usePendingNavigation(keepPage);
 
+  function checkAccess() {
+    setBlocked(true);
+    setData(undefined);
+    setCalendar(undefined);
+    setNotice("");
+    setError("Вход изменился. Вернитесь в прежний профиль и проверьте вход. Запрос сохранён.");
+  }
+
   useAccessChange(kind => {
     if (actor === "admin" && kind === "access") return;
     seq.current++;
@@ -277,21 +285,35 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setBusy(false);
     setMissing(false);
     setFailedMove(undefined);
+    if (pending && actor !== "admin") return checkAccess();
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
     setError(kind === "directory" ? "Состав клуба изменился. Обновите список." : "Условия входа изменились. Проверьте профиль и обновите список.");
   });
 
-  function requestSlot(role: Actor) {
+  function requestSlot(role: Actor, partition?: string | null) {
+    if (partition) return pendingName + "." + role + "." + partition;
     return staff === null ? pendingName + "." + role : pendingName;
+  }
+
+  function readPending(role: Actor, partition?: string | null): Pending | undefined {
+    try {
+      const current = sessionStorage.getItem(requestSlot(role, partition));
+      // Older public requests stay in place. Never use a shared slot after sign-in.
+      const legacy = !partition && staff === null ? sessionStorage.getItem(pendingName) : null;
+      const old = JSON.parse(current ?? legacy ?? "null");
+      if (old?.command?.key && old.run && old.actor === role &&
+          (old.clientPartition ?? null) === (partition ?? null)) return old;
+    } catch { setVolatile(true); }
   }
 
   function clearPending(completed: Pending) {
     setPending(undefined);
+    setBlocked(false);
     try {
-      sessionStorage.removeItem(requestSlot(completed.actor));
-      if (staff === null) {
+      sessionStorage.removeItem(requestSlot(completed.actor, completed.clientPartition));
+      if (staff === null && !completed.clientPartition) {
         const old = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
         if (old?.actor === completed.actor && old.run === completed.run && old.command?.key === completed.command.key)
           sessionStorage.removeItem(pendingName);
@@ -299,8 +321,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     } catch { setVolatile(true); }
   }
 
-  async function load(role: Actor, attempt?: Pending, lookup = false, move?: string) {
+  async function load(role: Actor, attempt?: Pending, lookup = false, move?: string): Promise<void> {
     if (writing.current) return;
+    const checking = blocked && !attempt ? pending : undefined;
+    const source = attempt ?? checking ?? (role === actor ? data : undefined);
+    const expected = role !== "admin" && source ? source.clientPartition ?? null : undefined;
     const serial = ++seq.current;
     restore.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setMissing(false);
@@ -313,13 +338,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     if (attempt && !lookup) {
       writing.current = true;
       setPending(attempt);
-      try { sessionStorage.setItem(requestSlot(role), JSON.stringify(attempt)); } catch { setVolatile(true); }
+      try { sessionStorage.setItem(requestSlot(role, expected), JSON.stringify(attempt)); } catch { setVolatile(true); }
     }
     let booked = "";
     try {
       if (courts && attempt?.command.action === "book") {
-        const reply = await requestClub(role, { run: attempt.run, command: attempt.command }, lookup);
+        const reply = await requestClub(role, { run: attempt.run, command: attempt.command }, lookup, expected);
         if (seq.current !== serial) return;
+        if (reply.error === "denied") return checkAccess();
         if (reply.unresolved) {
           setData(undefined);
           setCalendar(undefined);
@@ -347,7 +373,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       // The page is view state. A pending command survives navigation and reload without a cursor.
       const from = !courts && role === actor && data ? move ?? data.from : null;
       // The display snapshot is local to this tab and never participates in replay.
-      const body = request ? { actor: role, run: request.run, command: request.command } : { actor: role };
+      const profile = { actor: role, ...clientMode(expected) };
+      const body = request ? { ...profile, run: request.run, command: request.command } : profile;
       const response = await clubFetch(courts ? "/club/wait/data" : "/club/play/data", {
         method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(from ? { ...body, from, run: request?.run ?? data?.run } : body), signal: AbortSignal.timeout(10000),
@@ -357,6 +384,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       if (seq.current !== serial) return;
       if (!response.ok) {
         if (!Object.hasOwn(messages, next?.error)) throw new Error();
+        if (checking || (request && role !== "admin" && next.error === "denied")) return checkAccess();
         const gameConflict = next.error === "busy" && request?.command.action === "create" &&
           request.command.coachId != null;
         setError(gameConflict ? "Корт или тренер уже заняты. Обновите список и выберите свободное время." :
@@ -370,6 +398,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         }
         if (next.error === "denied" || next.error === "reset") { setData(undefined); setCalendar(undefined); }
       } else {
+        if ((next.clientPartition != null && (!validClientPartition(next.clientPartition) || role === "admin")) ||
+            (expected !== undefined && (next.clientPartition ?? null) !== expected)) {
+          if (checking || request && role !== "admin") return checkAccess();
+          setData(undefined);
+          setCalendar(undefined);
+          setError(booked || messages.denied);
+          return;
+        }
         if (!Array.isArray(next.board) || !next.run || next.key !== (request?.command.key ?? null) ||
             (from && next.run !== data?.run) ||
             ((next.previous || next.next) && !next.board.length) ||
@@ -380,6 +416,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           if (created.length !== 1 || created[0].coachId !== cmd.coachId || created[0].coach !== true ||
               created[0].date !== cmd.date || created[0].start !== cmd.start || created[0].court !== cmd.court)
             throw new Error("Unconfirmed trainer assignment");
+        }
+        if (!attempt && !move && role !== "admin") {
+          const saved = checking ?? readPending(role, next.clientPartition);
+          if (saved) return resume(saved);
         }
         setData(next);
         if (request) setNotice("Изменения сохранены. Список обновлён.");
@@ -423,17 +463,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     }
   }
 
-  function openProfile(recipient: Actor) {
-    let saved: Pending | undefined;
-    try {
-      // Read older requests in place. Never move a request into the other player's slot.
-      const current = sessionStorage.getItem(requestSlot(recipient));
-      const old = JSON.parse(current ?? (staff === null ? sessionStorage.getItem(pendingName) : null) ?? "null");
-      if (old?.command?.key && old.run && ["admin", "player", "guest"].includes(old.actor) &&
-          (staff === undefined || old.actor === recipient)) saved = old;
-    } catch { setVolatile(true); }
-    if (!saved) { void load(recipient); return; }
-
+  function resume(saved: Pending) {
+    setBlocked(false);
     setActor(saved.actor);
     setPending(saved);
     setCalendar(undefined);
@@ -448,6 +479,13 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     }
   }
 
+  function openProfile(recipient: Actor) {
+    // Client requests are only restored after the server identifies the current profile.
+    const saved = recipient === "admin" && readPending(recipient);
+    if (saved) resume(saved);
+    else void load(recipient);
+  }
+
   useEffect(() => {
     let recipient: Actor = "player";
     if (staff === null) recipient = publicCalendarRole();
@@ -457,6 +495,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         const link = (courts ? "migo.wait" : "migo.play") + ".recipient";
         const fromInbox = sessionStorage.getItem(link);
         if (fromInbox === "guest" || fromInbox === "admin") recipient = fromInbox;
+        const previous = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
+        if (previous?.command?.key && ["player", "guest", "admin"].includes(previous.actor)) recipient = previous.actor;
       } catch { setVolatile(true); }
     }
     openProfile(recipient);
@@ -467,7 +507,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     if (busy || !data || pending) return;
     const row = "id" in choice && choice.id ? data.board.find(item => item.id === choice.id) : undefined;
     const slot = row ? { date: row.date, start: row.start, court: row.court } : undefined;
-    void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() }, slot });
+    void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() }, slot,
+      clientPartition: data.clientPartition });
   }
   const movePage = (from: string) => void load(actor, undefined, false, from);
   const verify = pending?.command.action === "book" && !missing;
@@ -509,13 +550,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       {volatile && <p className={c.warning}>Хранилище недоступно. Дождитесь ответа перед закрытием вкладки.</p>}
       {busy ? <p role="status" className={c.progress}>Обновляем список…</p> :
         (error || notice) && <div ref={focus} role="status" tabIndex={-1} className={error ? c.warning : c.success}>
-          {pending ? <div className={c.request}>
+          {pending && !blocked ? <div className={c.request}>
             <RequestSummary pending={pending} courts={courts}/>
             <p>{error || notice}</p>
           </div> : <p>{error || notice}</p>}
-          {error && <button onClick={() => void load(actor, pending, verify, failedMove)}>
+          {error && (blocked ? <button onClick={() => void load(actor)}>Проверить вход</button> :
+          <button onClick={() => void load(actor, pending, verify, failedMove)}>
             {failedMove ? "Повторить переход" : verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
-          </button>}
+          </button>)}
         </div>}
       {data && <fieldset hidden={keepPage} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>

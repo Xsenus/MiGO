@@ -169,11 +169,14 @@ export function receiptBooking(original: OriginalReceipt, bookings: Booking[]) {
   return match;
 }
 
+export function validClientPartition(value: unknown): value is string {
+  return typeof value === "string" && uuid.test(value) && value !== "00000000-0000-0000-0000-000000000000";
+}
+
 function validCalendar(c: Calendar | undefined) {
   if (!c || !Array.isArray(c.days) || !c.days.length || !Array.isArray(c.slots) || !Array.isArray(c.bookings) ||
       typeof c.coachName !== "string" || typeof c.zone !== "string") return false;
-  if (c.clientPartition != null && (typeof c.clientPartition !== "string" || !uuid.test(c.clientPartition) ||
-      c.clientPartition === "00000000-0000-0000-0000-000000000000")) return false;
+  if (c.clientPartition != null && !validClientPartition(c.clientPartition)) return false;
   if (c.coaches != null && (!Array.isArray(c.coaches) || !c.coaches.every(t =>
     Number.isInteger(t.id) && t.id > 0 && typeof t.name === "string" && typeof t.enabled === "boolean" &&
     Array.isArray(t.hours) && t.hours.length === 14 && t.hours.every(Number.isInteger)))) return false;
@@ -239,11 +242,14 @@ export function checkedReply(status: number, reply: Reply, pending?: Pending, lo
   return reply;
 }
 
-export async function requestClub(actor: Actor, pending?: Pending, lookup = false, clientPartition?: string | null): Promise<Reply> {
+export function clientMode(clientPartition?: string | null) {
   // undefined discovers the current mode, null pins an unsigned calendar operation.
   // No account or partition leaves the browser. The server checks its own admission.
-  const requireClient = clientPartition ? true : undefined;
-  const requirePublic = clientPartition === null ? true : undefined;
+  return { requireClient: clientPartition ? true : undefined, requirePublic: clientPartition === null ? true : undefined };
+}
+
+export async function requestClub(actor: Actor, pending?: Pending, lookup = false, clientPartition?: string | null): Promise<Reply> {
+  const { requireClient, requirePublic } = clientMode(clientPartition);
   const response = await clubFetch("/club/gateway", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
