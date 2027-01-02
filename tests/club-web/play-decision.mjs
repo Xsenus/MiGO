@@ -49,7 +49,8 @@ export async function inspectStates(page, capture) {
   const status = root + " > div[role=status]";
   const message = page.locator(status);
   const button = name => page.getByRole("button", { name, exact: true });
-  const enter = name => button(name).press("Enter");
+  // The new game card arrives before its calendar. The fieldset remains disabled until both readbacks finish.
+  const enter = name => button(name).and(page.locator("button:enabled")).press("Enter");
   const check = "Проверить заявку", finish = "Завершить сверку", access = "Проверить вход";
   const saved = () => page.evaluate(k => sessionStorage.getItem(k), key);
   const personal = async (label, text) => {
