@@ -545,12 +545,47 @@ def check_signed_transfer(folder, clean, codes, original, bindings):
           flush=True)
 
 
+def start_restart_browser(clean, script, data):
+    browser = subprocess.Popen(["node", f"tests/club-web/stand/{script}.mjs"], cwd=ROOT, env=clean,
+                               stdin=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        with browser.stdin as stream:
+            stream.write(json.dumps(data))
+        deadline = time.monotonic() + 60
+        while not (Path(data["markers"]) / "submitted").exists():
+            require(browser.poll() is None, "Client tabs closed before losing the response")
+            require(time.monotonic() < deadline, "Client submissions timed out")
+            time.sleep(0.1)
+        return browser
+    except BaseException:
+        stop_restart_browser(browser, data["markers"])
+        raise
+
+
+def stop_restart_browser(browser, markers):
+    if browser is not None and browser.poll() is None:
+        (Path(markers) / "stop").touch()
+        try:
+            browser.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            browser.kill()
+            browser.wait()
+
+
 def check_signed_queues(folder, clean):
     """Run after the calendar totals have been verified. A full game occupies one court."""
     codes = credentials(folder.with_suffix(".txt"))
     targets = {}
+    lesson = {}
+    web = port()
+    url = f"http://{HOST}:{web}/club"
+    browser = None
+
+    def matching(calendar):
+        return [r for r in calendar["bookings"] if all(r[k] == lesson[k] for k in ("date", "start", "court"))]
 
     def prepare(api_port, key):
+        nonlocal browser
         api = Club(api_port, key)
         calendar = api.read("player")
         post, login = staff_client(api, codes)
@@ -564,29 +599,79 @@ def check_signed_queues(folder, clean):
         customer_login(api, post, "guest")
         join = command("join", id=targets["/play"], revision=1, fee=0)
         post("/play", dict(actor="guest", run=api.run, command=join, requireClient=True))
-        web = port()
         args = dict(web=web, game=targets["/play"], line=targets["/lines"])
-        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club"):
+        with web_server(clean, "staff", True, key, api_port, web, url):
             subprocess.run(["node", "tests/club-web/stand/signed-queues.mjs"], cwd=ROOT, env=clean,
                            input=json.dumps(args), text=True, encoding="utf-8", check=True)
 
+            # Only add a second line after the two public tabs have finished their checks.
+            client = Club(api_port, key)
+            player, _ = staff_client(client, codes)
+            customer_login(client, player, "player")
+            fresh = client.read("player")
+            free = next(s for s in fresh["slots"] if s["date"] in fresh["days"][1:6] and s["available"]
+                        and s["withCoach"] and s.get("availableCoaches") and s["coachedPrice"] > s["price"])
+            at = {k: free[k] for k in ("date", "start", "court")}
+            desk, access = staff_client(Club(api_port, key), codes)
+            repair = desk("", dict(actor="admin", run=api.run, command=command("repair", **at)), admin)["result"]
+            create = command("create", **at, coach=True, policy=policy)
+            line = desk("/lines", dict(actor="admin", run=api.run, command=create), admin)["changed"]
+            player("/lines", dict(actor="player", run=client.run, requireClient=True,
+                                  command=command("wait", id=line, revision=1)))
+            desk("", dict(actor="admin", run=api.run, command=command("cancel", repair)), admin)
+            lesson.update(**at, line=line, price=free["coachedPrice"], courtPrice=free["price"])
+            browser = start_restart_browser(clean, "wait-restart", dict(web=web, markers=markers, **lesson))
+            await_player_notices(client, at["date"], {("book", at["start"], at["court"])})
+            saved, = matching(client.read("player"))
+            require(saved["coach"] and saved["price"] == lesson["price"] and saved["status"] == "confirmed"
+                    and saved["payment"] == "unpaid", "Unexpected invitation booking")
+            lesson["number"] = saved["number"]
+
+            # The live total stays the same, but the original receipt must still show a coach surcharge.
+            owner = access(0)
+            plan = desk("/tariffs", dict(actor="owner", action="read"), owner)
+            hour = int(at["start"][:2])
+            band = {"from": at["date"], "through": at["date"], "days": list(range(1, 8)), "court": at["court"],
+                    "start": hour, "end": hour + 1, "price": lesson["price"], "coach": 0}
+            desk("/tariffs", dict(actor="owner", run=api.run, revision=plan["revision"],
+                                  **command("add", band=band)), owner)
+
     def verify(api_port, key):
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            (Path(markers) / "ready").touch(exist_ok=False)
+            require(browser.wait(timeout=60) == 0, "Invitation receipt recovery failed")
         for actor in ("player", "guest"):
             api = Club(api_port, key)
             post, _ = staff_client(api, codes)
             customer_login(api, post, actor)
-            partition = post("", dict(actor=actor, requireClient=True))["calendar"]["clientPartition"]
+            calendar = post("", dict(actor=actor, requireClient=True))["calendar"]
+            partition = calendar["clientPartition"]
+            require([(r["number"], r["payment"]) for r in matching(calendar)] ==
+                    ([(lesson["number"], "unpaid")] if actor == "player" else []), "Wrong invitation calendar")
             for path, target in targets.items():
                 board = post(path, dict(actor=actor, requireClient=True))
-                row, = board["board"]
+                require(len(board["board"]) == (2 if path == "/lines" else 1), "Unexpected board after restart")
+                row, = [r for r in board["board"] if r["id"] == target]
                 require(board["clientPartition"] == partition and row["id"] == target
                         and row["waitingCount"] == 1 and row["waiting"] == (actor == "player")
                         and row["revision"] == (3 if path == "/play" else 2), "Wrong queue after restart")
                 if path == "/play":
                     require(row["count"] == 1 and row["registered"] == (actor == "guest"), "Seat changed")
+                else:
+                    invite, = [r for r in board["board"] if r["id"] == lesson["line"]]
+                    require(invite["booked"] == (actor == "player") and not invite.get("offer")
+                            and invite["courtPrice"] == invite["price"] == lesson["price"], "Wrong live quote")
 
-    run(folder, clean, prepare)
-    run(folder, clean, verify)
+    with TemporaryDirectory(prefix="migo-invitation-") as markers:
+        try:
+            run(folder, clean, prepare)
+            protected = ("court_line", "line_log", "game", "play_log", "game_refund")
+            before = evidence(folder, clean, protected)
+            run(folder, clean, verify)
+            require(before == evidence(folder, clean, protected), "Invitation recovery changed protected tables")
+        finally:
+            stop_restart_browser(browser, markers)
+    print("D2 invitation restart: new live split, one unpaid lesson and 16 tables unchanged.", flush=True)
     print("D2 queues after restart: one player in each queue and one guest in the game.", flush=True)
 
 
@@ -616,15 +701,7 @@ def check_client_restart(clean):
                     price=first["coachedPrice"], courtPrice=first["price"], coachId=coach_id,
                     coachName=trainer["name"], guestNumber=guest["number"], guestPrice=second["price"])
         with web_server(clean, "staff", True, key, api_port, web, url):
-            browser = subprocess.Popen(["node", "tests/club-web/stand/client-restart.mjs"], cwd=ROOT, env=clean,
-                                       stdin=subprocess.PIPE, text=True, encoding="utf-8")
-            with browser.stdin as stream:
-                stream.write(json.dumps(data))
-            deadline = time.monotonic() + 60
-            while not (Path(markers) / "submitted").exists():
-                require(browser.poll() is None, "Client tabs closed before losing both responses")
-                require(time.monotonic() < deadline, "Client submissions timed out")
-                time.sleep(0.1)
+            browser = start_restart_browser(clean, "client-restart", data)
             await_player_notices(api, day, {("book", first["start"], first["court"])})
             saved, = api.read("player")["bookings"]
             require((saved["date"], saved["start"], saved["court"], saved["coachId"], saved["price"]) ==
@@ -650,13 +727,7 @@ def check_client_restart(clean):
             check_signed_race(folder, clean)
             check_signed_queues(folder, clean)
         finally:
-            if browser is not None and browser.poll() is None:
-                (Path(markers) / "stop").touch()
-                try:
-                    browser.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    browser.kill()
-                    browser.wait()
+            stop_restart_browser(browser, markers)
     print("D2 client restart: 13 tables unchanged after both clients signed in again and recovered receipts.", flush=True)
 
 
