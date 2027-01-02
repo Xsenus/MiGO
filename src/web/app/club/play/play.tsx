@@ -5,7 +5,8 @@ import { StaffHeader, useStaff } from "../staff/access";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { BookingCost, day, period, price } from "../club-schedule";
-import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider } from "../contract";
+import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider, type ReceiptPrice } from "../contract";
+import { requestInvitation, type InvitationCheck } from "./invitation";
 import { useAccessChange } from "../access-change";
 import { Payment } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
@@ -273,7 +274,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const seq = useRef(0);
   const { focus, refresh, restore } = usePlayFocus(busy, notice, error);
   const writing = useRef(false);
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState<false | "retry" | { run: string }>(false);
+  const [recoveredPrice, setRecoveredPrice] = useState<ReceiptPrice>();
   const [failedMove, setFailedMove] = useState<string>();
   const keepPage = volatile && !!pending;
   usePendingNavigation(keepPage);
@@ -322,7 +324,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setPending(undefined);
     setBlocked(false);
     try {
-      sessionStorage.removeItem(requestSlot(completed.actor, completed.clientPartition));
+      const key = requestSlot(completed.actor, completed.clientPartition);
+      const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+      if (saved?.actor === completed.actor && saved.run === completed.run &&
+          saved.command?.key === completed.command.key) sessionStorage.removeItem(key);
       if (staff === null && !completed.clientPartition) {
         const old = JSON.parse(sessionStorage.getItem(pendingName) ?? "null");
         if (old?.actor === completed.actor && old.run === completed.run && old.command?.key === completed.command.key)
@@ -331,7 +336,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     } catch { setVolatile(true); }
   }
 
-  async function load(role: Actor, attempt?: Pending, lookup = false, move?: string): Promise<void> {
+  async function load(role: Actor, attempt?: Pending, lookup: InvitationCheck = false, move?: string): Promise<void> {
     if (writing.current) return;
     const checking = blocked && !attempt ? pending : undefined;
     const source = attempt ?? checking ?? (role === actor ? data : undefined);
@@ -344,6 +349,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setBusy(true);
     setError("");
     setNotice("");
+    setRecoveredPrice(undefined);
     if (role !== actor) { setCalendar(undefined); setData(undefined); }
     if (attempt && !lookup) {
       writing.current = true;
@@ -353,8 +359,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     let booked = "";
     try {
       if (courts && attempt?.command.action === "book") {
-        const reply = await requestClub(role, { run: attempt.run, command: attempt.command }, lookup, expected);
-        if (seq.current !== serial) return;
+        const checked = await requestInvitation(role, { run: attempt.run, command: attempt.command },
+          lookup, expected, () => seq.current === serial);
+        if (!checked || seq.current !== serial) return;
+        const { reply, restarted, finish } = checked;
         if (reply.error === "denied") return checkAccess(attempt);
         if (reply.unresolved) {
           setData(undefined);
@@ -362,9 +370,15 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           setError("Нет подтверждения операции. После восстановления доступа проверьте бронь.");
           return;
         }
-        if (lookup && !reply.error && !reply.result) {
-          setMissing(true);
-          setError("Подтверждения пока нет. Можно повторить ту же заявку, пока приглашение действует.");
+        if ((lookup || restarted) && !reply.error && !reply.result && !finish) {
+          if (restarted && reply.run) {
+            setData(undefined);
+            setMissing({ run: reply.run });
+            setError("После перезапуска квитанция не найдена. Сверьте расписание. Завершение сверки уберёт заявку из вкладки без повторной отправки.");
+          } else {
+            setMissing("retry");
+            setError("Подтверждения пока нет. Можно повторить ту же заявку, пока приглашение действует.");
+          }
           return;
         }
         clearPending(attempt);
@@ -373,10 +387,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           setError(messages[reply.error]);
           return;
         }
-        const result = reply.result!;
-        const current = reply.calendar?.bookings.find(b => b.id === result.id);
-        booked = (current?.version === result.version ? "Бронь подтверждена" : "Бронь уже обработана, статус изменился")
-          + " · № " + result.number + ". Проверьте расписание под ролью «" + roles[role] + "».";
+        const result = reply.result;
+        if (result) {
+          const current = reply.calendar?.bookings.find(b => b.id === result.id);
+          booked = (restarted ? "После перезапуска найдена квитанция. " : "") +
+            (current?.version === result.version ? "Бронь подтверждена" : "Бронь уже обработана, статус изменился")
+            + " · № " + result.number + ". Проверьте расписание под ролью «" + roles[role] + "».";
+          if (restarted) setRecoveredPrice(reply.receiptPrice);
+        } else booked = "Сверка завершена. Квитанция не найдена. Запрос не повторялся.";
         setNotice(booked);
       }
       const request = booked ? undefined : attempt;
@@ -407,7 +425,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           setData(current => current && { ...current, board: current.board.map(row =>
             row.id === command.id && "terms" in row ? { ...row, outdated: true as const } : row) });
         }
-        if (next.error === "denied" || next.error === "reset") { setData(undefined); setCalendar(undefined); }
+        if (next.error === "denied" || next.error === "reset") {
+          setData(undefined);
+          setCalendar(undefined);
+          setNotice("");
+          setError(messages[next.error as "denied" | "reset"]);
+        }
       } else {
         if ((next.clientPartition != null && (!validClientPartition(next.clientPartition) || role === "admin")) ||
             (expected !== undefined && (next.clientPartition ?? null) !== expected)) {
@@ -415,7 +438,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           if (request && role !== "admin") return checkAccess(request);
           setData(undefined);
           setCalendar(undefined);
-          setError(booked || messages.denied);
+          setNotice("");
+          setError(messages.denied);
           return;
         }
         if (!Array.isArray(next.board) || !next.run || next.key !== (request?.command.key ?? null) ||
@@ -431,7 +455,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         }
         if (!attempt && !move && role !== "admin") {
           const saved = checking ?? readPending(role, next.clientPartition);
-          if (saved) return resume(saved);
+          if (saved) return resume(saved, next.run);
         }
         setData(next);
         if (request) setNotice("Изменения сохранены. Список обновлён.");
@@ -475,7 +499,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     }
   }
 
-  function resume(saved: Pending) {
+  function resume(saved: Pending, observedRun?: string) {
     setBlocked(false);
     setActor(saved.actor);
     setPending(saved);
@@ -484,7 +508,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setNotice("");
     setFailedMove(undefined);
     setMissing(false);
-    if (courts && saved.command.action === "book") void load(saved.actor, saved, true);
+    if (courts && saved.command.action === "book")
+      void load(saved.actor, saved, observedRun ? { run: observedRun } : true);
     else {
       setBusy(false);
       setError("Остался запрос без ответа. Повтор выполнит действие, если оно ещё не прошло.");
@@ -527,7 +552,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       clientPartition: data.clientPartition });
   }
   const movePage = (from: string) => void load(actor, undefined, false, from);
-  const verify = pending?.command.action === "book" && !missing;
+  const verify = pending?.command.action === "book" && missing !== "retry";
+  const previous = typeof missing === "object" ? missing : undefined;
   const title = courts ? "Очередь на корт" : "Открытые игры";
   return <div className={c.club}>
     {staff ? <StaffHeader user={staff}/> : <header className={c.top}>
@@ -569,11 +595,17 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {pending && !blocked ? <div className={c.request}>
             <RequestSummary pending={pending} courts={courts}/>
             <p>{error || notice}</p>
+          </div> : notice && recoveredPrice ? <div className={c.request}>
+            <p>{error || notice}</p>
+            <strong>Стоимость по квитанции</strong>
+            <BookingCost {...recoveredPrice}/>
           </div> : <p>{error || notice}</p>}
           {error && (blocked ? <button onClick={() => void load(actor)}>Проверить вход</button> :
-          <button onClick={() => void load(actor, pending, verify, failedMove)}>
+          <button onClick={() => void load(actor, pending, previous ?? verify, failedMove)}>
             {failedMove ? "Повторить переход" : verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
           </button>)}
+          {previous && pending && !blocked &&
+            <button onClick={() => void load(actor, pending, { ...previous, finish: true })}>Завершить сверку</button>}
         </div>}
       {data && <fieldset hidden={keepPage} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>

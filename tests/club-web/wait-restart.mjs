@@ -79,6 +79,7 @@ export async function inspectStates(page, capture) {
   state.signed = true;
   await page.reload();
   await message.waitFor();
+  assert.equal(await saved(), raw, "The original request must survive an empty lookup after restart");
   assert.deepEqual(state.calls[1], lookup(state.run, command), "Signed recovery must read in the newly observed run");
   await button(finish).waitFor();
   assert.equal(await button("Повторить запрос").count(), 0);
