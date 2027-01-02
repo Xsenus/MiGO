@@ -1,3 +1,4 @@
+using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using Xunit;
 
@@ -54,6 +55,43 @@ public sealed partial class PricedServiceStartsTests
             Assert.True(start.EqualsExact(match.Result.Start));
             Assert.False((receipts[1] with { Booking = Guid.NewGuid() }).Add(match));
             Assert.Null(match.Result);
+        }
+    }
+
+    [Fact]
+    public async Task BrokenRecorderCannotDiscloseAReceiptOrProveItsAbsence()
+    {
+        source.Indices = [0];
+        var chosen = await ReserveCourtAsync(Court, 1);
+        var issued = new PostgresVenueAuthority.ConfirmStamp(1, 2, Guid.NewGuid(), Guid.NewGuid());
+        var byTime = new ServiceHistoryQuery(Venue, null, Court, chosen.Price.Source.Slot.Start);
+        var byNumber = new ServiceHistoryQuery(Venue, chosen.Booking, null, null);
+        foreach (var query in new[] { byTime, byNumber })
+        foreach (bool found in new[] { false, true })
+        {
+            var candidate = new ServiceHistoryMatch(Context, query);
+            if (found) Assert.True(chosen.Add(candidate));
+            Assert.Equal(found, candidate.Result is not null);
+            var failure = candidate.Finish(issued, issued, recorderReady: false);
+            Assert.True(failure.Unavailable);
+            Assert.Null(failure.Match);
+
+            PostgresVenueAuthority.ConfirmStamp?[] changed = [null,
+                issued with { TenantRevision = 2 }, issued with { VenueGrantRevision = 3 },
+                issued with { Admission = Guid.NewGuid() }, issued with { Permission = Guid.NewGuid() }];
+            foreach (var current in changed)
+            foreach (bool ready in new[] { false, true })
+            {
+                var denied = candidate.Finish(issued, current, ready);
+                Assert.False(denied.Unavailable);
+                Assert.Null(denied.Match);
+            }
+            var retry = new ServiceHistoryMatch(Context, query);
+            if (found) Assert.True(chosen.Add(retry));
+            var ok = retry.Finish(issued, issued with { }, recorderReady: true);
+            Assert.False(ok.Unavailable);
+            Assert.Same(retry, ok.Match);
+            Assert.Equal(candidate.Result, ok.Match.Result);
         }
     }
 

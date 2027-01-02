@@ -108,17 +108,16 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
             // Check the installed recorder while holding the receipt relation lock, and check access
             // again after any waits. The operation key and raw document stay in this reader.
             phase = Stopwatch.GetTimestamp();
-            if (!await ConfirmationProfile.HistoryEffectsReadyAsync(c, tx, ct))
-                return default;
+            var recorderReady = await ConfirmationProfile.HistoryEffectsReadyAsync(c, tx, ct);
             times.Recorder = Stopwatch.GetElapsedTime(phase);
             phase = Stopwatch.GetTimestamp();
-            if (await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session.SessionId, ct) != authority)
-                return default;
+            var current = await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session.SessionId, ct);
             times.Permission += Stopwatch.GetElapsedTime(phase);
             await tx.RollbackAsync(ct);
             ct.ThrowIfCancellationRequested();
-            completed = true;
-            return (match, false);
+            var outcome = match.Finish(authority, current, recorderReady);
+            completed = outcome.Match is not null;
+            return outcome;
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
         {

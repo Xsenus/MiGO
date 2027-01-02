@@ -76,7 +76,8 @@ internal static partial class ServiceHistoryProfile
         return GuardReport(start, end, times);
     }
 
-    private static async Task<string> RecorderProfileAsync(NpgsqlConnection c, NpgsqlTransaction tx, CancellationToken ct)
+    private static async Task<string> RecorderProfileAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection scope, PostgresVenueAuthority.ConfirmStamp initial, Item item, CancellationToken ct)
     {
         var start = (await HistoryUsesAsync(c, ct)).Recorder;
         if (start.Total < 2) throw new ProofFailure("missing application recorder checks");
@@ -86,14 +87,31 @@ internal static partial class ServiceHistoryProfile
         var end = (await HistoryUsesAsync(c, ct)).Recorder;
 
         // Change only a test command's parameter. No DDL, role changes or writes.
+        // Keep the real document inside the reader until the second access check.
+        var foreign = scope with { Scope = scope.Scope with { TenantId = Id(1, 1) } };
+        var session = Actor.Session.SessionId;
         await using var probe = ConfirmationProfile.HistoryEffectsCommand(c, tx);
         await probe.PrepareAsync(ct);
         foreach (var other in new[] { "migo_d4_confirm.venue_permission", "migo_d4_confirm.absent_receipt" })
         {
+            await using var cmd = PostgresServiceBookingHistory.Candidates(c, tx, scope, item.Number);
+            var candidate = await ReadMatchAsync(cmd, item.Number, ct);
+            if (candidate.Result?.Booking != item.Booking) throw new ProofFailure("missing receipt before check");
             probe.Parameters["receipt"].Value = other;
-            if (await probe.ExecuteScalarAsync(ct) is not false) throw new ProofFailure("unexpected receipt target");
+            if (await probe.ExecuteScalarAsync(ct) is not bool ready || ready)
+                throw new ProofFailure("unexpected receipt target");
+            var current = await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session, ct);
+            var denied = await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, foreign, session, ct);
+            if (candidate.Finish(initial, current, ready) is not (null, true) ||
+                denied is not null || candidate.Finish(initial, denied, ready) is not (null, false))
+                throw new ProofFailure("recorder failure exposed a result");
         }
-        if (!await ConfirmationProfile.HistoryEffectsReadyAsync(c, tx, ct) ||
+        await using var retry = PostgresServiceBookingHistory.Candidates(c, tx, scope, item.Time);
+        var fresh = await ReadMatchAsync(retry, item.Time, ct);
+        var ok = await ConfirmationProfile.HistoryEffectsReadyAsync(c, tx, ct);
+        var final = await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session, ct);
+        var result = fresh.Finish(initial, final, ok);
+        if (result.Unavailable || result.Match?.Result?.Booking != item.Booking ||
             (await HistoryUsesAsync(c, ct)).Recorder.Total - end.Total != 3)
             throw new ProofFailure("recorder plan did not recheck the target");
         return GuardReport(start, end, times);

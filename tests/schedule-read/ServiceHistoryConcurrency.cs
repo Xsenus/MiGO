@@ -109,6 +109,9 @@ internal static partial class ServiceHistoryProfile
     }
 
     private static async Task<ServiceHistoryEntry?> InspectAsync(NpgsqlCommand cmd, ServiceHistoryQuery query,
+        CancellationToken ct) => (await ReadMatchAsync(cmd, query, ct)).Result;
+
+    private static async Task<ServiceHistoryMatch> ReadMatchAsync(NpgsqlCommand cmd, ServiceHistoryQuery query,
         CancellationToken ct)
     {
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -116,7 +119,7 @@ internal static partial class ServiceHistoryProfile
         while (await r.ReadAsync(ct))
             if (!match.Inspect(r.GetGuid(0), r.GetString(1), r.GetFieldValue<byte[]>(2), r.GetString(3), r.GetString(4)))
                 throw new ProofFailure("document");
-        return match.Result;
+        return match;
     }
 
     // Only A uses FindAsync during sampling. B runs the candidate command directly in the

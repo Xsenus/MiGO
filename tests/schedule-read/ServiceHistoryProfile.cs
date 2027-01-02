@@ -76,7 +76,7 @@ internal static partial class ServiceHistoryProfile
                 stage = 21;
                 permission = await PermissionProfileAsync(c, tx, scope, authority, ct);
                 stage = 22;
-                recorder = await RecorderProfileAsync(c, tx, ct);
+                recorder = await RecorderProfileAsync(c, tx, scope, authority, rows[0], ct);
                 stage = 25;
                 candidate = await CandidateProfileAsync(c, tx, scope, rows, ct);
                 stage = 20;

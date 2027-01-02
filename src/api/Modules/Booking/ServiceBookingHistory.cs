@@ -64,6 +64,15 @@ internal sealed class ServiceHistoryMatch(VerifiedVenueCalendarContext context, 
 
     internal ServiceHistoryEntry? Result => incomplete ? null : found?.Entry;
 
+    // Re-check the caller even on recorder failure. Only an authorized caller can
+    // learn that the check is unavailable, whether or not a receipt was found.
+    internal (ServiceHistoryMatch? Match, bool Unavailable) Finish(PostgresVenueAuthority.ConfirmStamp initial,
+        PostgresVenueAuthority.ConfirmStamp? current, bool recorderReady)
+    {
+        if (current is null || current != initial) return default;
+        return recorderReady ? (this, false) : (null, true);
+    }
+
     internal ServiceReceiptComparison? Compare(ServiceTariffComparison.Inspection inspection, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
