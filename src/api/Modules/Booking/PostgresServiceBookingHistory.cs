@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Pricing;
 using Npgsql;
@@ -49,6 +50,9 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         budget.CancelAfter(TimeSpan.FromSeconds(6));
         var ct = budget.Token;
+        var started = Stopwatch.GetTimestamp();
+        TimeSpan acquire = default, tenant = default, candidates = default;
+        var completed = false;
         try
         {
             if (!await PostgresVenueAuthority.MatchesRouteAsync(resolver, context, ct))
@@ -56,13 +60,17 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
             var session = context.Session;
             var scope = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, query.Venue),
                 session.Scope.AccountId);
+            var phase = Stopwatch.GetTimestamp();
             await using var c = await reader.OpenConnectionAsync(ct);
+            acquire = Stopwatch.GetElapsedTime(phase);
             await using var attempt = await PostgresAccessAttempt.BeginAsync(c, session.Scope, VenueSessionAuthority.Durable, ct);
             var tx = attempt.Transaction;
             await using (var mode = new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL lock_timeout='2500ms'", c, tx))
                 await mode.ExecuteNonQueryAsync(ct);
+            phase = Stopwatch.GetTimestamp();
             if (!await ConfirmationAccess.EnterTenantAsync(c, attempt, session.Scope, ct))
                 return null;
+            tenant = Stopwatch.GetElapsedTime(phase);
             var authority = await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct);
             if (authority is null || !await ConfirmationAccess.BindVenueAsync(c, tx, query.Venue, ct))
                 return null;
@@ -70,6 +78,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
                 !site.Valid || !await MatchesSiteAsync(c, tx, site, authority, session.SessionId, ct)))
                 return null;
 
+            phase = Stopwatch.GetTimestamp();
             var match = new ServiceHistoryMatch(context, query);
             await using (var command = Candidates(c, tx, scope, query))
             await using (var rows = await command.ExecuteReaderAsync(ct))
@@ -79,6 +88,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
                             rows.GetString(3), rows.GetString(4)))
                         return null;
             }
+            candidates = Stopwatch.GetElapsedTime(phase);
             // Check the installed recorder while holding the receipt relation lock, and check access
             // again after any waits. The operation key and raw document stay in this reader.
             if (!await ConfirmationProfile.EffectsReadyAsync(c, tx, ct) ||
@@ -86,12 +96,19 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
                 return null;
             await tx.RollbackAsync(ct);
             ct.ThrowIfCancellationRequested();
+            completed = true;
             return match;
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
         {
+            completed = false;
             cancellation.ThrowIfCancellationRequested();
             return null;
+        }
+        finally
+        {
+            // Outside the transaction and after returning the reader to the pool.
+            if (completed) ServiceHistoryMetrics.Record(Stopwatch.GetElapsedTime(started), acquire, tenant, candidates);
         }
     }
 
