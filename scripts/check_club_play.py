@@ -16,7 +16,10 @@ def check_play(api):
             client.connect()
             if gate:
                 gate.wait(timeout=8)
-            body = json.dumps(dict(actor=actor, run=run or api.run, command=cmd, lookup=lookup))
+            payload = dict(actor=actor, run=run or api.run, command=cmd)
+            if lookup is not None:
+                payload["lookup"] = lookup
+            body = json.dumps(payload)
             client.request("POST", "/local/club/play", body, api.headers)
             result = client.getresponse()
             raw = result.read()

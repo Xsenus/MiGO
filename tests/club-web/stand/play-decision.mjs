@@ -8,7 +8,7 @@ import { exercise, focused, press } from "./club.mjs";
 await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, game, revision, run, partition }) => {
   const page = await openPage(390);
   const path = "/club/play", url = origin + path, endpoint = url + "/data";
-  const ready = "main[data-club-play] [data-play-ready]";
+  const ready = "main[data-club-play] fieldset[data-play-ready]:enabled";
   const status = page.locator("main[data-club-play] > div[role=status]");
   const saved = () => page.evaluate(p => sessionStorage.getItem("migo.play.decision." + p), partition);
   const login = code => signInOn(page, code, "Открытые игры", path, ready);
