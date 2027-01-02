@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MiGO.Api.Modules.Access;
 using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
@@ -8,7 +9,12 @@ namespace MiGO.Api.Modules.LocalClub;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record CoachPayRequest(string Actor, string Action, Guid? Run, DateOnly? Day,
     Guid? Key, int? Revision, DateOnly? From, int? CoachId, CoachTerms? Terms, int? Before,
-    Guid? Entry, int? Version, int? Sequence, long? Amount, string? Reason);
+    Guid? Entry, int? Version, int? Sequence, long? Amount, string? Reason)
+{
+    // Keep the serialized input of existing persisted command fingerprints byte-for-byte unchanged.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Lookup { get; init; }
+}
 
 internal sealed partial class ClubStore
 {
@@ -19,8 +25,11 @@ internal sealed partial class ClubStore
             var cmd = await http.Request.ReadFromJsonAsync<CoachPayRequest>(ct);
             if (cmd?.Actor != "owner") throw new ClubFailure("denied");
             bool statement = cmd.Action=="statement";
-            bool write = !statement && cmd.Action is not ("read" or "journal");
-            if ((write || cmd.Run.HasValue) && cmd.Run != run) throw new ClubFailure("reset");
+            bool checking = cmd.Action=="lookup";
+            if (checking != (cmd.Lookup is not null)) throw new ClubFailure("invalid");
+            bool write = !statement && !checking && cmd.Action is not ("read" or "journal");
+            if ((write || checking || cmd.Run.HasValue) && cmd.Run != run) throw new ClubFailure("reset");
+            var reference = checking ? CoachPayReceipt.Parse(cmd) : null;
             await using var c = await data.OpenConnectionAsync(ct);
             // A multi-day statement must see a single snapshot even when a lesson
             // moves between two days while the projection is being read.
@@ -35,6 +44,14 @@ internal sealed partial class ClubStore
             await RequireWebAccess(tx,access,ct,write);
             await using (var exists = Query(c,"SELECT to_regclass('club.coach_policy') IS NOT NULL"))
                 if (await exists.ExecuteScalarAsync(ct) is not true) throw new ClubFailure("upgrade_required");
+            if (!access.Staff) throw new ClubFailure("denied");
+            var coachPayPartition = CalendarPartition.For(access.Scope);
+            if (reference is not null)
+            {
+                var saved = await FindCoachOperation(c, site, reference, ct);
+                await CommitWeb(tx,access,ct);
+                return Results.Json(new { run, coachPayPartition, cmd.Key, cmd.Lookup, saved });
+            }
             var midnight = ClubRules.Midnight(await Now(c,ct));
             var today = DateOnly.FromDateTime(midnight.Date);
             var day = cmd.Day ?? today;
@@ -106,7 +123,7 @@ internal sealed partial class ClubStore
                 recorded=lessons.Sum(l=>l.Posted?.Amount ?? 0)
             };
             await CommitWeb(tx,access,ct);
-            return Results.Json(new { run, today, day, revision, history, preview,
+            return Results.Json(new { run, coachPayPartition, today, day, revision, history, preview,
                 effective=rules.Select(p=>new { p.Revision,p.CoachId,p.From,p.Terms }) });
         }
         catch (JsonException) { return Results.Json(new { error="invalid" },statusCode:400); }
