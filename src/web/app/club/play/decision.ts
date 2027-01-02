@@ -1,4 +1,4 @@
-import type { Policy } from "./queue";
+import type { Player, Policy } from "./queue";
 
 type Slot = { date: string; start: string; court: number };
 type Terms = { minimum: number; capacity: number; fee: number; cutoffMinutes: number; seats: Policy };
@@ -8,10 +8,13 @@ type GameIdentity = Slot & { id: string; coach: boolean; coachId?: number | null
 
 // A replacement D2 view can recover only an unacknowledged creation or decision from the same assignment.
 // The namespace is local to this tab. The API derives staff identity from the current admission.
+type Queue = "court" | "seat";
 export type Decision = {
   actor: "admin";
   run: string;
-  command: { action: "hold" | "cancel"; key: string; id: string; revision: number } | Creation;
+  command: { action: "hold" | "cancel"; key: string; id: string; revision: number } | Creation |
+    { action: "invite"; key: string; id: string; revision: number; nominee: Player };
+  queue?: Queue;
   slot?: Slot;
 };
 type StorageApi = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -50,32 +53,37 @@ export function sameCreation(game: GameIdentity, cmd: Creation) {
     a.seats?.order === b.seats.order && a.seats.minutes === b.seats.minutes && a.seats.rejoin === b.seats.rejoin;
 }
 
-function decode(raw: string): Decision {
+function decode(raw: string, queue: Queue): Decision {
   if (!raw || raw.length > 1024) throw new DecisionStorageError();
   const value = JSON.parse(raw);
   const c = value?.command, s = value?.slot;
   if (value?.actor !== "admin" || !uuid(value.run) || !uuid(c?.key) || JSON.stringify(value) !== raw)
     throw new DecisionStorageError();
-  if (c.action === "create") {
+  if (queue === "seat" && c.action === "create") {
     if (Object.keys(value).length !== 3 || !isCreation(c)) throw new DecisionStorageError();
     return value;
   }
-  if (Object.keys(value).length !== 4 || !uuid(c.id) || !Number.isSafeInteger(c.revision) || c.revision <= 0 ||
-      (c.action !== "hold" && c.action !== "cancel") || Object.keys(c).length !== 4 ||
+  if (!uuid(c.id) || !Number.isSafeInteger(c.revision) || c.revision <= 0 ||
       !validSlot(s) || Object.keys(s).length !== 3) throw new DecisionStorageError();
+  if (c.action === "invite") {
+    if (value.queue !== queue || Object.keys(value).length !== 5 || Object.keys(c).length !== 5 ||
+        (c.nominee !== "guest" && c.nominee !== "player")) throw new DecisionStorageError();
+  } else if (queue !== "seat" || Object.keys(value).length !== 4 || Object.keys(c).length !== 4 ||
+      (c.action !== "hold" && c.action !== "cancel")) throw new DecisionStorageError();
   return value;
 }
 
-export function decisionStore(partition: string | undefined, view: string, storage: () => StorageApi = () => sessionStorage) {
-  const key = "migo.play.decision." + partition;
+export function decisionStore(partition: string | undefined, view: string, storage: () => StorageApi = () => sessionStorage,
+  queue: Queue = "seat") {
+  const key = (queue === "court" ? "migo.wait.decision." : "migo.play.decision.") + partition;
   function access(mode: "load" | "add" | "remove", request?: unknown) {
     try {
       if (!uuid(partition) || !/^[a-f\d]{32}$/.test(view)) throw new DecisionStorageError();
       const tab = storage();
       const previous = tab.getItem(key);
-      if (mode === "load") return previous === null ? undefined : decode(previous);
+      if (mode === "load") return previous === null ? undefined : decode(previous, queue);
       const raw = JSON.stringify(request);
-      decode(raw);
+      decode(raw, queue);
       if (mode === "add" && previous === null) tab.setItem(key, raw);
       else if (mode === "remove" && previous === raw) tab.removeItem(key);
       else throw new DecisionStorageError();

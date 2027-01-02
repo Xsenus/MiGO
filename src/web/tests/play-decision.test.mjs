@@ -43,9 +43,33 @@ function context() {
   const values = new Map();
   const storage = () => ({ getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v),
     removeItem: k => values.delete(k) });
-  const forView = (n, v) => decisionStore(id(n), v.repeat(32), storage);
+  const forView = (n, v, queue) => decisionStore(id(n), v.repeat(32), storage, queue);
   return { values, forView, first: forView(4, "a") };
 }
+
+test("court and game invitations stay separate even with the same key, target and signed view", () => {
+  const { values, first, forView } = context();
+  const court = forView(4, "a", "court");
+  const seat = { ...original, queue: "seat", command: { ...original.command, action: "invite", nominee: "guest" } };
+  const line = { ...seat, queue: "court", command: { ...seat.command, nominee: "player" } };
+  for (const bad of [held, seat, { actor: "admin", run: original.run, command: create }])
+    assert.throws(() => court.add(bad), DecisionStorageError);
+  assert.throws(() => first.add(line), DecisionStorageError);
+  for (const change of [{ nominee: "admin" }, { nominee: null }, { fee: 0 }, { name: "x" }, { revision: 0 }])
+    assert.throws(() => first.add({ ...seat, command: { ...seat.command, ...change } }), DecisionStorageError);
+  first.add(seat);
+  court.add(line);
+  assert.equal(values.size, 2);
+  assert.deepEqual(forView(4, "b", "court").load(), line);
+  assert.deepEqual(forView(4, "c", "seat").load(), seat);
+  for (const other of [5, 6]) for (const queue of ["court", "seat"])
+    assert.equal(forView(other, "a", queue).load(), undefined);
+  assert.throws(() => first.remove(line), DecisionStorageError);
+  court.remove(line);
+  assert.deepEqual(first.load(), seat);
+  first.remove(seat);
+  assert.equal(values.size, 0);
+});
 
 test("decisions follow the same assignment across views and cannot cross two clubs or administrators", () => {
   const { values, forView, first } = context();

@@ -76,6 +76,7 @@ function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean
   const { date, start, court } = slot ?? command;
   return <>
     <strong>{labels[command.action]} · {roles[actor]}</strong>
+    {command.action === "invite" && command.nominee && <div>Игрок · {names[command.nominee]}</div>}
     {typeof date === "string" && /^\d{4}-\d\d-\d\d$/.test(date) && Number.isFinite(Date.parse(date)) &&
       typeof start === "string" && /^(09|1\d|20):00$/.test(start) && court != null && [1,2,3].includes(court) &&
       <div>{day(date)} · {period(start)} · Корт {court}</div>}
@@ -271,13 +272,26 @@ function usePlayFocus(busy: boolean, notice: string, error: string) {
   return { focus, refresh, restore };
 }
 
-function decisionRecord({ actor, run, command, slot }: Pending) {
-  return { actor, run, command, slot };
+function decisionRecord({ actor, run, command, slot }: Pending, courts: boolean) {
+  const queue = command.action === "invite" ? courts ? "court" : "seat" : undefined;
+  return { actor, run, command, slot, queue };
+}
+
+function decisionResult({ command, slot }: Pending, courts: boolean) {
+  if (command.action === "invite" && command.nominee && slot) {
+    const target = courts ? "на корт" : "на место в игре";
+    return "Клуб оформил приглашение " + target + ". " + names[command.nominee] + " · " +
+      day(slot.date) + ", " + slot.start + " · Корт " + slot.court + ".";
+  }
+  if (command.action === "cancel") return "Клуб принял ваше решение отменить игру.";
+  if (command.action === "hold") return "Клуб принял ваше решение провести игру.";
+  return "Клуб выполнил заявку.";
 }
 
 export default function Play({ courts = false }: { courts?: boolean }) {
   const staff = useStaff();
-  const decisions = !courts && staff?.actor === "admin" ? decisionStore(staff.calendarPartition, staff.view) : undefined;
+  const decisions = staff?.actor === "admin"
+    ? decisionStore(staff.calendarPartition, staff.view, undefined, courts ? "court" : "seat") : undefined;
   const pendingName = (courts ? "migo.wait.pending" : "migo.play.pending") + (staff?.view ?? "");
   const [actor, setActor] = useState<Actor>("player");
   const [data, setData] = useState<Board>();
@@ -297,7 +311,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const [recoveredPrice, setRecoveredPrice] = useState<ReceiptPrice>();
   const [failedMove, setFailedMove] = useState<string>();
   const keepPage = volatile && !!pending;
-  const creating = pending?.decision && pending.command.action === "create";
+  const hideBoard = pending?.decision && (pending.command.action === "create" || pending.command.action === "invite");
   usePendingNavigation(keepPage);
 
   function checkAccess(request: Pending) {
@@ -343,7 +357,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   function clearPending(completed: Pending) {
     if (completed.decision) {
       if (!decisions) throw new DecisionStorageError();
-      decisions.remove(decisionRecord(completed));
+      decisions.remove(decisionRecord(completed, courts));
     }
     setJournalRun(undefined);
     setPending(undefined);
@@ -378,13 +392,13 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setRecoveredPrice(undefined);
     if (role !== actor) { setCalendar(undefined); setData(undefined); }
     let booked = "";
-    const refreshFailure = () => booked + (attempt?.decision ? " Список игр не обновился." : " Список очередей не обновился.");
+    const refreshFailure = () => booked + (attempt?.decision && !courts ? " Список игр не обновился." : " Список очередей не обновился.");
     try {
       if (attempt && !lookup) {
         writing.current = true;
         if (attempt.decision) {
           if (!decisions) throw new DecisionStorageError();
-          decisions.add(decisionRecord(attempt));
+          decisions.add(decisionRecord(attempt, courts));
           // A lost decision is only ever looked up, even on the original run.
           setJournalRun(attempt.run);
         } else {
@@ -434,8 +448,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           ? " Стоимость места при записи " + price(result.amount) + ". Тестовая оплата · " + providers[result.provider] + "."
           : "";
         booked = result === "absent" ? "Сверка завершена. В журнале нет этой заявки. Запрос не повторялся." :
-          attempt.decision ? (attempt.command.action === "cancel" ? "Клуб принял ваше решение отменить игру." :
-            "Клуб принял ваше решение провести игру.") :
+          attempt.decision ? decisionResult(attempt, courts) :
           "Клуб выполнил заявку." + terms + " Проверьте текущее состояние в списке.";
         setNotice(attempt.decision && result !== "absent" ? booked + " Проверьте текущее состояние в списке." : booked);
       } else if (courts && attempt?.command.action === "book") {
@@ -571,6 +584,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           }
           setCalendar(current.calendar);
           setCalendarStale(false);
+          if (!booked && !request && courts && error) setNotice("Список обновлён. Проверьте состояние очереди.");
           if (!booked && !request && !move && !courts && error) setNotice(!data || data.board.some(row => "terms" in row && row.outdated)
             ? "Список обновлён. Проверьте состояние игры."
             : "Список обновлён. Проверьте тренера и время игры.");
@@ -590,7 +604,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         setData(undefined);
         setCalendar(undefined);
         setNotice("");
-        setError("Не удалось сверить запись во вкладке. Проверьте хранилище браузера и обновите список игр.");
+        setError("Не удалось сверить запись во вкладке. Проверьте хранилище браузера и обновите " +
+          (courts ? "список очередей." : "список игр."));
       } else if (seq.current === serial && move) {
         setFailedMove(move);
         setError("Не удалось открыть страницу игр. Текущий список сохранён.");
@@ -659,7 +674,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     const row = "id" in choice && choice.id ? data.board.find(item => item.id === choice.id) : undefined;
     const slot = row ? { date: row.date, start: row.start, court: row.court } : undefined;
     void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() }, slot,
-      decision: decisions && (choice.action === "create" || choice.action === "hold" || choice.action === "cancel") ? true : undefined,
+      decision: decisions && (choice.action === "invite" ||
+        !courts && (choice.action === "create" || choice.action === "hold" || choice.action === "cancel")) ? true : undefined,
       clientPartition: data.clientPartition });
   }
   const movePage = (from: string) => void load(actor, undefined, false, from);
@@ -719,7 +735,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           {previous && pending && !blocked &&
             <button onClick={() => void load(actor, pending, { ...previous, finish: true })}>Завершить сверку</button>}
         </div>}
-      {data && <fieldset hidden={keepPage || creating} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
+      {data && <fieldset hidden={keepPage || hideBoard} className={s.layout} data-admin={actor === "admin"} disabled={busy || !!pending || calendarStale && actor === "admin"}
         aria-label={title} data-play-ready={courts ? undefined : ""} data-wait-ready={courts ? "" : undefined}>
         <div className={s.list}>
           {!courts && <GamePages data={data} move={movePage}/>}

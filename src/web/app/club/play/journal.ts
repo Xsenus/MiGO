@@ -1,15 +1,17 @@
 import { clubFetch, requestClub, validClientPartition } from "../contract";
 import { isCreation, sameCreation, type Creation } from "./decision";
-import type { Actor } from "./queue";
+import type { Actor, Player } from "./queue";
 import { checkedSeatCharge, type SeatIntent } from "./seat-charge";
 
 // A journal read never contains a write, a board cursor, or the tab's local storage key.
 export async function readQueueResult(courts: boolean, actor: Actor, run: string, partition: string,
-  command: SeatIntent & { key: string; id?: string }) {
+  command: SeatIntent & { key: string; id?: string; revision?: number; nominee?: Player }) {
   const admin = actor === "admin";
   const creation = admin && isCreation(command);
+  const invite = admin && command.action === "invite";
   if (!validClientPartition(partition) || !command.key || !creation && !command.id ||
-      admin && (courts || !creation && command.action !== "hold" && command.action !== "cancel"))
+      invite && (!command.nominee || !command.revision) ||
+      admin && !invite && (courts || !creation && command.action !== "hold" && command.action !== "cancel"))
     throw new Error("Missing signed queue request");
   const response = await clubFetch(courts ? "/club/wait/data" : "/club/play/data", {
     method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" },
@@ -24,6 +26,13 @@ export async function readQueueResult(courts: boolean, actor: Actor, run: string
       (reply.confirmed !== null && (creation ? !validClientPartition(reply.confirmed) : reply.confirmed !== command.id)))
     throw new Error("Unverified queue receipt");
   if ((admin ? reply.calendarPartition : reply.clientPartition) !== partition) return "denied";
+  if (invite) {
+    const receipt = reply.invitation;
+    if (receipt?.queue !== (courts ? "court" : "seat") || receipt.nominee !== command.nominee ||
+        receipt.revision !== command.revision || Object.keys(receipt).length !== 3 || Object.keys(reply).length !== 6)
+      throw new Error("Unverified invitation");
+    return reply.confirmed === null ? "absent" : "confirmed";
+  }
   const charge = !courts && reply.confirmed !== null ? checkedSeatCharge(command, reply.seatCharge) : undefined;
   if (Object.keys(reply).length !== (charge ? 6 : 5)) throw new Error("Unexpected queue receipt fields");
   if (creation && reply.confirmed !== null) return { created: reply.confirmed as string };
