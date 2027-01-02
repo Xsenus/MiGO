@@ -55,9 +55,9 @@ test("court creation binds the bundle and policy without borrowing a game slot o
   assert.ok(isLineCreation(command));
   assert.ok(sameLine({ ...command, revision: 3, price: 180000, reserved: true }, command));
   assert.throws(() => first.add(pending), DecisionStorageError);
-  for (const diff of [{ coach: false }, { start: "09:00" }, { court: 1 }, { date: "2044-01-17" },
+  for (const diff of [{ coach: false }, { start: "09:00" }, { court: 2 }, { date: "2044-01-17" },
     ...[{ minutes: 25 }, { order: "manual" }, { rejoin: false }].map(p => ({ policy: { ...terms.seats, ...p } }))])
-    assert.equal(sameLine({ ...command, ...diff }, command), false);
+    assert.equal(sameLine({ ...command, ...diff }, command), false, JSON.stringify(diff));
   for (const diff of [{ coach: null }, { coachId: 5 }, { id: id(3) }, { terms }, { price: 1 }, { policy: null },
     ...[{ minutes: 0 }, { minutes: 1441 }, { order: "x" }, { key: "x" }].map(p => ({ policy: { ...terms.seats, ...p } }))])
     assert.throws(() => court.add({ ...pending, command: { ...command, ...diff } }), DecisionStorageError);
