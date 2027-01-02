@@ -531,13 +531,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           }
           setCalendar(current.calendar);
           setCalendarStale(false);
-          if (!request && !move && !courts && error) setNotice(data?.board.some(row => "terms" in row && row.outdated)
+          if (!booked && !request && !move && !courts && error) setNotice(data?.board.some(row => "terms" in row && row.outdated)
             ? "Список обновлён. Проверьте состояние игры."
             : "Список обновлён. Проверьте тренера и время игры.");
         } catch {
           if (seq.current === serial) {
             setCalendarStale(true);
-            setError((request ? "Изменения сохранены. " : "") + "Не удалось обновить свободное время. Обновите список.");
+            const result = booked ? booked + " " : request ? "Изменения сохранены. " : "";
+            setError(result + "Не удалось обновить свободное время. Обновите список.");
           }
         }
       }
