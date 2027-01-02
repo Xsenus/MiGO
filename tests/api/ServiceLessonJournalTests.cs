@@ -96,9 +96,11 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(32)]
-    public async Task ChangedVolumeBeforeDispatchCannotBeOverwrittenByAnEarlierSnapshot(int length)
+    [InlineData(0, false)]
+    [InlineData(32, false)]
+    [InlineData(0, true)]
+    [InlineData(32, true)]
+    public async Task ChangedVolumeBeforeDispatchCannotBeOverwrittenByAnEarlierSnapshot(int length, bool duringRecheck)
     {
         var root = Directory.CreateTempSubdirectory("migo-stage-");
         try
@@ -107,8 +109,13 @@ public sealed partial class PricedServiceStartsTests
             var register = root.CreateSubdirectory("register");
             var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
             var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
+            var path = Path.Combine(working.FullName, duringRecheck ? "lessons.alt.bin" : "lessons.bin");
+            var other = RandomNumberGenerator.GetBytes(length);
             var sessions = new HistoryStaffSessions(clock, _ => staff, (_, _) =>
-                ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)));
+            {
+                if (duringRecheck && File.Exists(path)) File.WriteAllBytes(path, other);
+                return ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp));
+            });
             var device = await sessions.LoginAsync(Convert.ToHexString(RandomNumberGenerator.GetBytes(12)), default, default);
             var terms = Terms();
             var plan = new ServiceLessonRead.Plan("Берлин", "Europe/Berlin", 1, new(First, 3, 30, []), terms);
@@ -123,13 +130,16 @@ public sealed partial class PricedServiceStartsTests
             var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
                 (_, _, _, _) => throw new InvalidOperationException("Unexpected dispatch."), journal);
             order.Reviewed(device, Assert.IsType<ServiceLessonRead.Reply>(checkedPage));
-            var path = Path.Combine(working.FullName, "lessons.bin");
-            var other = RandomNumberGenerator.GetBytes(length);
-            File.WriteAllBytes(path, other);
+            if (!duringRecheck) File.WriteAllBytes(path, other);
             var error = await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(device, input, true, default));
             Assert.Equal("unavailable", error.Code);
             Assert.Null((await order.RunAsync(device, input, false, default)).Receipt);
-            Assert.Equal(0, lookup.Calls);
+            Assert.Equal(duringRecheck ? 1 : 0, lookup.Calls);
+            if (duringRecheck)
+            {
+                Assert.Null((await order.RunAsync(device, input, true, default)).Receipt);
+                Assert.Equal(2, lookup.Calls);
+            }
             Assert.Equal(other, File.ReadAllBytes(path));
         }
         finally { root.Delete(true); }

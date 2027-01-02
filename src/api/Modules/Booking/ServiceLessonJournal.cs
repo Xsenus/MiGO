@@ -83,6 +83,17 @@ internal sealed class ServiceLessonJournal : IDisposable
         }
     }
 
+    // Another attempt can legitimately advance the marker during the D2 wait.
+    // Our snapshots are append-only, so require the latest accepted state.
+    internal void RequirePublished()
+    {
+        lock (gate)
+        {
+            if (closed || !attached) throw new IOException("Lesson journal unavailable.");
+            storage.RequireCurrent();
+        }
+    }
+
     public void Dispose()
     {
         lock (gate)

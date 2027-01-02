@@ -27,6 +27,9 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
     private readonly Dictionary<Guid, Attempt> sent = journal?.Attach(actor, venue) ?? [];
     private readonly Guid seed = journal?.Seed ?? Guid.NewGuid();
 
+    private static bool StorageFailure(Exception error) =>
+        error is IOException or InvalidDataException or UnauthorizedAccessException or CryptographicException;
+
     // This value only selects a storage slot in the tab. It is never accepted as authorization.
     internal Guid? Partition(HistoryStaffSessions.Ticket ticket)
     {
@@ -75,8 +78,7 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
                     original = new(partition, SHA256.HashData(ticket.Recovery.ToByteArray()), latest, key,
                         pending.LookupDocument) { View = ticket.View };
                     try { journal?.Remember(original); }
-                    catch (Exception error) when (error is IOException or InvalidDataException or
-                        UnauthorizedAccessException or CryptographicException)
+                    catch (Exception error) when (StorageFailure(error))
                     {
                         throw new ClubFailure("unavailable");
                     }
@@ -86,7 +88,13 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
             }
             if (send)
             {
-                if (journal is not null) await sessions.RequireOpenAsync(ticket, ct);
+                if (journal is not null)
+                {
+                    await sessions.RequireOpenAsync(ticket, ct);
+                    try { journal.RequirePublished(); }
+                    catch (Exception error) when (StorageFailure(error)) { throw new ClubFailure("unavailable"); }
+                    ct.ThrowIfCancellationRequested();
+                }
                 await dispatch(pending!, ticket, choice, ct);
             }
         }

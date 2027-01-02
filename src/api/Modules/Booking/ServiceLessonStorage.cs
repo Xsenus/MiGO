@@ -97,7 +97,7 @@ internal sealed class ServiceLessonStorage : IDisposable
             throw new IOException("Lesson publication did not match.");
     }
 
-    private void RequireCurrent()
+    internal void RequireCurrent()
     {
         if (accepted is null) return;
         if (!Read(marker, MarkerSize).AsSpan().SequenceEqual(accepted) ||
