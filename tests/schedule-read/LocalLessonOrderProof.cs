@@ -42,7 +42,8 @@ internal sealed partial class ServicePriceOfferProof
         {
             if (!Receipts.TryGetValue(submitted.Selection.Start, out var saved) || submitted != saved.Choice)
                 return ValueTask.FromResult(PricedConfirmationResult.Match(
-                    new(ConfirmationLookupStatus.Indeterminate), null, submitted.Displayed));
+                    ConfirmationLookupResult.From(new(new(ConfirmBookingStatus.Indeterminate),
+                        ConfirmBookingPhase.MissingReceipt), submitted.Selection.Venue), null, submitted.Displayed));
             var venue = submitted.Selection.Venue;
             var found = ConfirmationLookupResult.From(new(new(ConfirmBookingStatus.Confirmed,
                 new(saved.Booking, saved.Snapshot, venue)), ConfirmBookingPhase.Reconciled), venue);
