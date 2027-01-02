@@ -54,6 +54,21 @@ public sealed class ClubDisputeTests
     }
 
     [Fact]
+    public void OwnDecisionLookupUsesItsOriginalPositionWithoutResubmittingTheClose()
+    {
+        var input = new { actor = "owner", action = "lookup", run = Guid.NewGuid(), revision = 4,
+            number = "OP-0001-2", sequence = 1, proof = new string('a', 64) };
+        var lookup = JsonSerializer.Deserialize<DisputeRequest>(JsonSerializer.Serialize(input), JsonSerializerOptions.Web)!;
+        lookup.Validate();
+        (lookup with { Actor = "finance" }).Validate();
+        foreach (var bad in new[] { lookup with { Decision = "duplicate" }, lookup with { Stamp = Close.Stamp },
+            lookup with { Date = Close.Date }, lookup with { Start = Close.Start }, lookup with { Finance = true },
+            lookup with { Revision = null }, lookup with { Number = null }, lookup with { Actor = "admin" },
+            lookup with { Run = null }, lookup with { Before = 2 }, lookup with { Action = "close" } })
+            Assert.Throws<ClubFailure>(bad.Validate);
+    }
+
+    [Fact]
     public void CallersCannotSpecifyAnotherScopeOrAuthor()
     {
         foreach (var field in new[] { "tenant", "venue", "accountId", "sessionId", "staffId", "permitted" })
