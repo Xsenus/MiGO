@@ -10,7 +10,8 @@ internal sealed class ServiceLessonStorage : IDisposable
     private const int MarkerSize = 1 + SHA256.HashSizeInBytes;
     private readonly FileStream writer, control;
     private readonly string working, marker;
-    private byte[]? accepted;
+    private byte[]? accepted, pending;
+    private readonly bool resume;
 
     private static bool Outside(DirectoryInfo parent, DirectoryInfo child)
     {
@@ -33,6 +34,7 @@ internal sealed class ServiceLessonStorage : IDisposable
             Link(root.FullName) || Link(register.FullName))
             throw new ArgumentException("Expected separate trusted lesson directories.");
         working = root.FullName;
+        this.resume = resume;
         marker = Path.Combine(register.FullName, "accepted.bin");
         writer = LockFile(Path.Combine(working, "lessons.bin.lock"), resume);
         try { control = LockFile(marker + ".lock", resume); }
@@ -61,6 +63,8 @@ internal sealed class ServiceLessonStorage : IDisposable
 
     internal (int Revision, byte[] Payload) Open()
     {
+        ObjectDisposedException.ThrowIf(!writer.CanWrite, this);
+        if (!resume || accepted is not null) throw new InvalidOperationException();
         var mark = Read(marker, MarkerSize);
         if (mark.Length != MarkerSize || mark[0] > ServiceLessonOrder.Capacity)
             throw new InvalidDataException("Invalid lesson checkpoint.");
@@ -103,19 +107,32 @@ internal sealed class ServiceLessonStorage : IDisposable
 
     // Only the marker replacement commits. Until then a restart opens the prior
     // slot even when a complete, newer protected payload is already on disk.
-    internal void Publish(int revision, byte[] bytes)
+    internal void Stage(int revision, byte[] bytes)
     {
+        ObjectDisposedException.ThrowIf(!writer.CanWrite, this);
+        if (pending is not null) throw new IOException("Reopen the lesson journal after an interrupted publication.");
+        if (resume && accepted is null) throw new InvalidOperationException();
         if (revision != (accepted is null ? 0 : accepted[0] + 1) || revision > ServiceLessonOrder.Capacity ||
             bytes.Length is <= 0 or > MaxBytes) throw new InvalidDataException("Invalid lesson publication.");
         RequireCurrent();
         var destination = Slot(revision);
         if (File.Exists(destination) && Link(destination)) throw new InvalidDataException("Unexpected lesson slot link.");
         Replace(destination, bytes, overwrite: revision != 0);
+        pending = Checkpoint(revision, bytes);
+    }
+
+    internal void Accept()
+    {
+        ObjectDisposedException.ThrowIf(!writer.CanWrite, this);
+        var next = pending ?? throw new InvalidOperationException();
         RequireCurrent();
-        var next = Checkpoint(revision, bytes);
+        var revision = next[0];
+        if (!Checkpoint(revision, Read(Slot(revision), MaxBytes)).AsSpan().SequenceEqual(next))
+            throw new IOException("Staged lesson changed before acceptance.");
         Replace(marker, next, overwrite: revision != 0);
         accepted = next;
         RequireCurrent();
+        pending = null;
     }
 
     public void Dispose()

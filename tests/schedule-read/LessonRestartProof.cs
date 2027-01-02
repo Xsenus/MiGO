@@ -104,6 +104,7 @@ internal static class LessonRestartProof
             }
             await StartAsync(false);
             if (tab.Count != (multiple ? 2 : 1)) throw new ProofFailure("Missing tab selections.");
+            await LessonInterruptionProof.CheckAsync(ct);
             var even = Path.Combine(working.FullName, "lessons.bin");
             var odd = Path.Combine(working.FullName, "lessons.alt.bin");
             var marker = Path.Combine(register.FullName, "accepted.bin");

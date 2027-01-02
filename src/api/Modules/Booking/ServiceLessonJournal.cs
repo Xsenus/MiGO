@@ -54,8 +54,11 @@ internal sealed class ServiceLessonJournal : IDisposable
         }
     }
 
-    private void Publish(Snapshot snapshot) =>
-        storage.Publish(snapshot.Attempts.Length, protector.Protect(JsonSerializer.SerializeToUtf8Bytes(snapshot)));
+    private void Publish(Snapshot snapshot)
+    {
+        storage.Stage(snapshot.Attempts.Length, protector.Protect(JsonSerializer.SerializeToUtf8Bytes(snapshot)));
+        storage.Accept();
+    }
 
     internal Dictionary<Guid, ServiceLessonOrder.Attempt> Attach(VerifiedVenueCalendarContext actor, Guid venue)
     {

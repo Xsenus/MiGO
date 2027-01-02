@@ -2,6 +2,9 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--stage-lesson-fixture"])
+    return LessonInterruptionProof.Write();
+
 if (args is ["--lesson-order-local" or "--resume-lesson-local"])
 {
     try { return await ServicePriceOfferProof.CheckLocalOrderAsync(args[0] == "--resume-lesson-local"); }
