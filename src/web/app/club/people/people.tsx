@@ -92,7 +92,8 @@ function Details({ card, locked, edit, ...scope }: DirectoryScope & { card: Card
     {books && <HistorySection {...scope} locked={locked} card={card} part="visits"
       render={v => "number" in v && <li key={v.number}>
         <div><strong>{v.game ? "Открытая игра" : "Бронь"} · Корт {v.court}</strong>
-          <time dateTime={v.starts}>{stamp.format(new Date(v.starts))} · MG-{String(v.number).padStart(4, "0")}</time></div>
+          <time dateTime={v.starts}>{stamp.format(new Date(v.starts))} ·{" "}
+            <span className={s.reference} translate="no">MG-{String(v.number).padStart(4, "0")}</span></time></div>
         <span>{statuses[v.status]}</span>
       </li>}/>}
     <HistorySection {...scope} locked={locked} card={card} part="events"

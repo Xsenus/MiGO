@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { clubFetch, staffView } from "../contract";
-import { checkedPage, type Part, type HistoryPage, type Visit, type AccessEvent } from "./history";
+import { checkedPage, type PageRequest, type Part, type HistoryPage, type Visit, type AccessEvent } from "./history";
 import c from "../club.module.css";
 import s from "./people.module.css";
 
@@ -12,6 +12,21 @@ type Inputs = DirectoryScope & {
   part: Part;
   render: (row: Visit | AccessEvent) => ReactNode;
 };
+
+async function fetchPage(request: PageRequest, signal: AbortSignal) {
+  const view = staffView();
+  const response = await clubFetch("/club/people/data", {
+    method:"POST", cache:"no-store", redirect:"error", headers:{"Content-Type":"application/json"},
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), body: JSON.stringify(request),
+  });
+  if (response.status === 403 || view !== staffView())
+    return "Доступ изменился. Проверьте вход и загрузите список заново.";
+  if (response.status === 409) return "Карточка изменилась или стенд перезапущен. Обновите список.";
+  if (!response.ok) throw new Error("unavailable");
+  const data = await response.json();
+  if (staffView() !== view) return "Вход изменился. Загрузите список заново.";
+  return checkedPage(request, data);
+}
 
 export function HistorySection({ run, actor, card, part, locked, onLost, render }: Inputs) {
   const first = { entries: card[part], earlier: card.earlier?.[part] ?? null };
@@ -47,43 +62,25 @@ export function HistorySection({ run, actor, card, part, locked, onLost, render 
     }
     const task = new AbortController();
     controller.current = task;
-    const view = staffView();
     const request = {run, actor, subject:card.subject, revision:card.revision, action:part, before};
     setBusy(true);
     try {
-      const response = await clubFetch("/club/people/data", {
-        method:"POST", cache:"no-store", redirect:"error", headers:{"Content-Type":"application/json"},
-        signal: AbortSignal.any([task.signal, AbortSignal.timeout(10000)]), body: JSON.stringify(request),
-      });
+      const result = await fetchPage(request, task.signal);
       if (task.signal.aborted) return;
-      if (response.status === 403 || view !== staffView()) {
-        onLost("Доступ изменился. Проверьте вход и загрузите список заново.");
-        return;
-      }
-      if (response.status === 409) {
-        onLost("Карточка изменилась или стенд перезапущен. Обновите список.");
-        return;
-      }
-      if (!response.ok) throw new Error("unavailable");
-      const data = await response.json();
-      if (task.signal.aborted) return;
-      if (staffView() !== view) {
-        onLost("Вход изменился. Загрузите список заново.");
-        return;
-      }
-      setPage(checkedPage(request, data));
+      if (typeof result === "string") return onLost(result);
+      setPage(result);
       setPath(next);
     } catch {
       if (!task.signal.aborted) setRetry(next);
     } finally {
       controller.current = null;
-      if (!task.signal.aborted) setBusy(false);
+      setBusy(false);
     }
   }
 
   return <section className={s.section} aria-labelledby={part+"-title"} aria-busy={busy}>
     <h3 id={part+"-title"} ref={heading} tabIndex={-1}>{title}
-      {(page.earlier || path.length > 0) && <span> · Страница {path.length+1}</span>}
+      {(page.earlier || path.length > 0) && <span className={s.pageNumber}>Страница {path.length+1}</span>}
     </h3>
     {page.entries.length ? <ol>{page.entries.map(render)}</ol> :
       <p>{visits ? "Пока нет записей на корт." : "Доступ ещё не меняли."}</p>}

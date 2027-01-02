@@ -91,8 +91,9 @@
 .section li { padding: 12px 0; border-top: 1px solid var(--line); gap: 4px 12px; }
 .section li:first-child { border-top: none; }
 .section li > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
-.section h3 { overflow-wrap: anywhere; }
-.section h3 span { font-weight: 500; white-space: nowrap; }
+.section h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; overflow-wrap: anywhere; }
+.pageNumber { font-weight: 500; letter-spacing: normal; }
+.reference { display: inline-block; max-width: 100%; }
 .pages { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
 .pages button { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .section p, .section time, .section span, .person p, .none p { color: var(--muted); font-size: .9375rem; }
