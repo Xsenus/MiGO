@@ -197,6 +197,14 @@ function reconcile(calendar: Calendar, draft: Draft) {
 
 type Operation = { request: Pending; clientPartition?: string };
 
+// A receipt can grow above the focused control after a read has finished.
+function revealFocus(node: HTMLElement) {
+  const { top, bottom, height } = node.getBoundingClientRect();
+  if (top < 12 || bottom > window.innerHeight - 12) {
+    node.scrollIntoView({ block: height + 24 > window.innerHeight ? "start" : "center", behavior: "instant" });
+  }
+}
+
 export function useCalendar(closeReview: () => void, reviewing: boolean) {
   const staff = useStaff();
   const adminStore = staff?.actor === "admin" ? adminPending(staff.calendarPartition, staff.view) : undefined;
@@ -231,12 +239,15 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
       returning.current = false;
       const before = restoreFocus.current;
       // An automatic read should not steal focus from an edit or a new destination.
-      if (document.activeElement !== document.body && document.activeElement !== before) {
+      const active = document.activeElement;
+      if (active !== document.body && active !== before) {
+        if (active instanceof HTMLElement && active.matches(":focus-visible")) revealFocus(active);
         restoreFocus.current = null;
         return;
       }
       if (!notice?.error && (!before || (before.isConnected && !before.matches(":disabled")))) {
         before?.focus({ preventScroll: true });
+        if (before?.matches(":focus-visible")) revealFocus(before);
         restoreFocus.current = null;
         return;
       }
@@ -244,10 +255,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
     if (node) {
       // WebKit can leave the outline above the viewport after the confirmation dialog closes.
       node.focus({ preventScroll: true });
-      const { top, bottom, height } = node.getBoundingClientRect();
-      if (top < 12 || bottom > window.innerHeight - 12) {
-        node.scrollIntoView({ block: height + 24 > window.innerHeight ? "start" : "center", behavior: "instant" });
-      }
+      revealFocus(node);
     } else if (document.activeElement === document.body && restoreFocus.current) {
       if (restoreFocus.current.isConnected) restoreFocus.current.focus();
       // The retry button disappears on success. Resume on the selected shift or date.
