@@ -1,37 +1,51 @@
 using System.Diagnostics;
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.Booking;
 using Npgsql;
 
 namespace MiGO.Schedule.ReadProbe;
 
 internal static partial class ServiceHistoryProfile
 {
-    // Count only this one protocol statement on the current physical backend. Names,
+    // Count only the two history statements on the current physical backend. Names,
     // command text, parameter values and session identifiers are never returned.
     private readonly record struct Uses(long Generic, long Custom)
     {
         internal long Total => Generic + Custom;
     }
 
-    private static async Task<Uses> PermissionUsesAsync(NpgsqlConnection c, CancellationToken ct)
+    private readonly record struct Checks(Uses Permission, Uses Recorder);
+
+    private static async Task<Checks> HistoryUsesAsync(NpgsqlConnection c, CancellationToken ct)
     {
         await using var q = new NpgsqlCommand("""
-            SELECT generic_plans,custom_plans FROM pg_catalog.pg_prepared_statements
-            WHERE NOT from_sql AND pg_catalog.starts_with(statement, '/* migo_d5_history_permission */ ')
-              AND pg_catalog.cardinality(parameter_types)=4 AND 'uuid'::regtype=ALL(parameter_types)
+            SELECT generic_plans,custom_plans,pg_catalog.cardinality(parameter_types)
+            FROM pg_catalog.pg_prepared_statements
+            WHERE NOT from_sql AND (
+                (pg_catalog.starts_with(statement, '/* migo_d5_history_permission */ ')
+                 AND pg_catalog.cardinality(parameter_types)=4 AND 'uuid'::regtype=ALL(parameter_types))
+                OR (pg_catalog.starts_with(statement, '/* migo_d5_history_recorder */ ')
+                 AND pg_catalog.cardinality(parameter_types)=1 AND 'text'::regtype=ALL(parameter_types)))
+            ORDER BY pg_catalog.cardinality(parameter_types) DESC
             """, c);
         await using var r = await q.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct)) throw new ProofFailure("missing permission plan");
-        var uses = new Uses(r.GetInt64(0), r.GetInt64(1));
-        if (await r.ReadAsync(ct)) throw new ProofFailure("duplicate permission plan");
-        return uses;
+        var permission = await ReadAsync(4);
+        var recorder = await ReadAsync(1);
+        if (await r.ReadAsync(ct)) throw new ProofFailure("duplicate history plan");
+        return new(permission, recorder);
+
+        async Task<Uses> ReadAsync(int size)
+        {
+            if (!await r.ReadAsync(ct) || r.GetInt32(2) != size) throw new ProofFailure("missing history plan");
+            return new(r.GetInt64(0), r.GetInt64(1));
+        }
     }
 
-    private static async Task<Uses> PoolUsesAsync(NpgsqlDataSource writer, int expectedPid, CancellationToken ct)
+    private static async Task<Checks> PoolUsesAsync(NpgsqlDataSource writer, int expectedPid, CancellationToken ct)
     {
         await using var c = await writer.OpenConnectionAsync(ct);
-        if (c.ProcessID != expectedPid) throw new ProofFailure("permission backend changed");
-        return await PermissionUsesAsync(c, ct);
+        if (c.ProcessID != expectedPid) throw new ProofFailure("history backend changed");
+        return await HistoryUsesAsync(c, ct);
     }
 
     private static async Task<string> PermissionProfileAsync(NpgsqlConnection c, NpgsqlTransaction tx,
@@ -39,8 +53,56 @@ internal static partial class ServiceHistoryProfile
     {
         var session = Actor.Session.SessionId;
         // The same backend has already served full application reads in A, then B.
-        var start = await PermissionUsesAsync(c, ct);
+        var start = (await HistoryUsesAsync(c, ct)).Permission;
         if (start.Total < 4) throw new ProofFailure("missing application observations");
+        var times = await CompareGuardsAsync(async prepared =>
+            (prepared ? await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session, ct)
+                      : await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session, ct)) == expected);
+        var end = (await HistoryUsesAsync(c, ct)).Permission;
+
+        var wrongClub = scope with { Scope = scope.Scope with { TenantId = Id(1, 1) } };
+        var wrongVenue = scope with { Scope = scope.Scope with { VenueId = Id(2, 2) } };
+        foreach (var wrong in new[] { wrongClub, wrongVenue, scope with { SubjectId = Id(3, 5) } })
+            if (await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, wrong, session, ct) is not null)
+                throw new ProofFailure("permission parameter changed");
+        if (await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, Id(5, 6), ct) is not null ||
+            await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session, ct) != expected)
+            throw new ProofFailure("permission session changed");
+        return GuardReport(start, end, times);
+    }
+
+    private static async Task<string> RecorderProfileAsync(NpgsqlConnection c, NpgsqlTransaction tx, CancellationToken ct)
+    {
+        var start = (await HistoryUsesAsync(c, ct)).Recorder;
+        if (start.Total < 2) throw new ProofFailure("missing application recorder checks");
+        var times = await CompareGuardsAsync(prepared => prepared
+            ? ConfirmationProfile.HistoryEffectsReadyAsync(c, tx, ct)
+            : ConfirmationProfile.EffectsReadyAsync(c, tx, ct));
+        var end = (await HistoryUsesAsync(c, ct)).Recorder;
+
+        // Change only a test command's parameter. No DDL, role changes or writes.
+        await using var probe = ConfirmationProfile.HistoryEffectsCommand(c, tx);
+        await probe.PrepareAsync(ct);
+        foreach (var other in new[] { "migo_d4_confirm.venue_permission", "migo_d4_confirm.absent_receipt" })
+        {
+            probe.Parameters["receipt"].Value = other;
+            if (await probe.ExecuteScalarAsync(ct) is not false) throw new ProofFailure("unexpected receipt target");
+        }
+        if (!await ConfirmationProfile.HistoryEffectsReadyAsync(c, tx, ct) ||
+            (await HistoryUsesAsync(c, ct)).Recorder.Total - end.Total != 3)
+            throw new ProofFailure("recorder plan did not recheck the target");
+        return GuardReport(start, end, times);
+    }
+
+    private static string GuardReport(Uses start, Uses end, string times)
+    {
+        if (end.Total - start.Total != 300 || end.Generic < start.Generic || end.Custom < start.Custom)
+            throw new ProofFailure("history reuse count");
+        return $"{end.Generic - start.Generic} {end.Custom - start.Custom} {times}";
+    }
+
+    private static async Task<string> CompareGuardsAsync(Func<bool, Task<bool>> check)
+    {
         var report = new List<string>();
         for (int round = 0; round < 3; round++)
         {
@@ -54,28 +116,14 @@ internal static partial class ServiceHistoryProfile
             report.Add(Triple(plain));
             report.Add(Triple(prepared));
         }
-        var end = await PermissionUsesAsync(c, ct);
-        if (end.Total - start.Total != 300 || end.Generic < start.Generic || end.Custom < start.Custom)
-            throw new ProofFailure("permission reuse count");
-
-        var wrongClub = scope with { Scope = scope.Scope with { TenantId = Id(1, 1) } };
-        var wrongVenue = scope with { Scope = scope.Scope with { VenueId = Id(2, 2) } };
-        foreach (var wrong in new[] { wrongClub, wrongVenue, scope with { SubjectId = Id(3, 5) } })
-            if (await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, wrong, session, ct) is not null)
-                throw new ProofFailure("permission parameter changed");
-        if (await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, Id(5, 6), ct) is not null ||
-            await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session, ct) != expected)
-            throw new ProofFailure("permission session changed");
-        return $"{end.Generic - start.Generic} {end.Custom - start.Custom} " + string.Join(" ", report);
+        return string.Join(" ", report);
 
         async Task<long> SampleAsync(bool prepared)
         {
             var stamp = Stopwatch.GetTimestamp();
-            var value = prepared
-                ? await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session, ct)
-                : await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session, ct);
+            var valid = await check(prepared);
             var micros = Stopwatch.GetElapsedTime(stamp).Ticks / 10;
-            if (value != expected || micros <= 0) throw new ProofFailure("permission pair");
+            if (!valid || micros <= 0) throw new ProofFailure("history guard pair");
             return micros;
         }
 

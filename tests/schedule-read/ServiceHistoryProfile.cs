@@ -51,7 +51,7 @@ internal static partial class ServiceHistoryProfile
             if (a is not { MinorUnits: 1100 } || b is not { MinorUnits: 1800 } ||
                 !await PostgresVenueAuthority.MatchesRouteAsync(resolver, Actor, ct))
                 return stage;
-            string result, parallel, permission;
+            string result, parallel, permission, recorder;
             int otherPid;
             stage = 12;
             await using (var c = await writer.OpenConnectionAsync(ct))
@@ -74,6 +74,8 @@ internal static partial class ServiceHistoryProfile
                 result = await CompareAsync(c, tx, scope, rows, stats, ct);
                 stage = 21;
                 permission = await PermissionProfileAsync(c, tx, scope, authority, ct);
+                stage = 22;
+                recorder = await RecorderProfileAsync(c, tx, ct);
                 stage = 20;
                 otherPid = await EffectiveAvailabilityD5Proof.CleanAsync(writer, socket.Run, ct);
                 if (otherPid == pid) return stage;
@@ -101,6 +103,7 @@ internal static partial class ServiceHistoryProfile
             Console.WriteLine(result);
             Console.WriteLine(parallel);
             Console.WriteLine(permission);
+            Console.WriteLine(recorder);
             return 0;
         }
         catch (OperationCanceledException)

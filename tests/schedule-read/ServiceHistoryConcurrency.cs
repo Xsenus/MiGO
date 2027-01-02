@@ -58,11 +58,15 @@ internal static partial class ServiceHistoryProfile
         // All 600 application searches must read live access both before and after the
         // document. Then try a revoked session on that very backend and recover with A.
         var after = await PoolUsesAsync(writer, otherPid, ct);
-        if (after.Total - before.Total != 1200) throw new ProofFailure("missing revalidation");
+        if (after.Permission.Total - before.Permission.Total != 1200 ||
+            after.Recorder.Total - before.Recorder.Total != 600)
+            throw new ProofFailure("missing revalidation");
         var revoked = other with { Session = other.Session with { SessionId = BookingAvailabilityReadProof.RevokedLookup } };
         if (await history.FindAsync(revoked, timeA, ct) is not null) throw new ProofFailure("revoked session");
         await ReadAAsync();
-        if ((await PoolUsesAsync(writer, otherPid, ct)).Total - after.Total != 3)
+        var recovered = await PoolUsesAsync(writer, otherPid, ct);
+        if (recovered.Permission.Total - after.Permission.Total != 3 ||
+            recovered.Recorder.Total - after.Recorder.Total != 1)
             throw new ProofFailure("permission reuse after revocation");
         return string.Join("\n", reports);
 
@@ -115,7 +119,7 @@ internal static partial class ServiceHistoryProfile
     private sealed class ReadMetrics : IDisposable
     {
         private readonly MeterListener listener = new();
-        private readonly List<long>[] samples = [[], [], [], []];
+        private readonly List<long>[] samples = [[], [], [], [], [], [], []];
         private bool invalid;
 
         internal ReadMetrics()
@@ -133,6 +137,9 @@ internal static partial class ServiceHistoryProfile
                     "migo.booking.history.connection.duration" => 1,
                     "migo.booking.history.tenant_entry.duration" => 2,
                     "migo.booking.history.candidates.duration" => 3,
+                    "migo.booking.history.route.duration" => 4,
+                    "migo.booking.history.permission.duration" => 5,
+                    "migo.booking.history.recorder.duration" => 6,
                     _ => -1
                 };
                 if (index < 0 || !tags.IsEmpty || instrument.Unit != "s" ||
@@ -149,7 +156,8 @@ internal static partial class ServiceHistoryProfile
             if (invalid || samples.Any(x => x.Count != 100))
                 throw new ProofFailure("metric samples");
             for (int i = 0; i < 100; i++)
-                if (samples[0][i] == 0 || samples[1][i] + samples[2][i] + samples[3][i] > samples[0][i] + 3)
+                // Every phase is rounded up separately to a whole microsecond.
+                if (samples[0][i] == 0 || samples.Skip(1).Sum(s => s[i]) > samples[0][i] + samples.Length - 1)
                     throw new ProofFailure("metric boundaries");
             return $"{round} {(busy ? 1 : 0)} 100 {completed} " + string.Join(" ", samples.Select(Triple));
 
