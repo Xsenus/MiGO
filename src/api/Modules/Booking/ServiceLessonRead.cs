@@ -21,10 +21,19 @@ internal sealed class ServiceLessonRead(ServiceOfferBook offers, TimeProvider cl
         // Only the slices actually charged, in elapsed time even across a clock
         // change. The quote rounds the sum once, never an individual slice.
         internal static Breakdown From(QuoteSnapshot quote) =>
-            new(quote.BasePrice.MinorUnits.ToString(Culture), (quote.Discount?.MinorUnits ?? 0).ToString(Culture),
-                quote.BasePrice.Slices.Select(s => new RatePart(
+            From(quote.BasePrice.MinorUnits, quote.Discount?.MinorUnits, quote.BasePrice.Slices);
+
+        internal static Breakdown From(HistoricalServicePrice price) =>
+            From(price.BaseMinorUnits, price.DiscountMinorUnits, price.Slices);
+
+        private static Breakdown From(long amount, long? discount, IEnumerable<HourlyRate> slices) =>
+            new(amount.ToString(Culture), (discount ?? 0).ToString(Culture),
+                slices.Select(s => new RatePart(
                     (s.Window.End - s.Window.Start).Ticks.ToString(Culture),
                     s.MinorUnitsPerHour.ToString(Culture))).ToArray());
+
+        internal bool Matches(Breakdown? other) => other is not null && BasePrice == other.BasePrice &&
+            Discount == other.Discount && Parts.SequenceEqual(other.Parts);
     }
 
     internal sealed record Reply(string Venue, string Zone, int Court, bool WithCoach, string Currency, Option[] Options)

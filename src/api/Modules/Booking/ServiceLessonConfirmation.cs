@@ -17,6 +17,11 @@ internal sealed class ServiceLessonConfirmation
     // displayed choice can be checked without this instance or the live book.
     internal string LookupDocument { get; }
 
+    internal bool MatchesReview(ServiceLessonRead.Reply review) =>
+        review.Venue == choice.Plan.Name && review.Zone == choice.Plan.Zone && review.Court == choice.Plan.Court &&
+        review.WithCoach == choice.Request.Coach.HasValue && review.Currency == choice.Claim.Currency &&
+        ServiceLessonRead.Breakdown.From(price.Source.Offer.Price).Matches(review.Calculation);
+
     private ServiceLessonConfirmation(VerifiedVenueCalendarContext actor, ServiceLessonRead reader,
         ServiceLessonRead.Choice choice, string key, PreparedServicePrice price, string document) =>
         (this.actor, this.reader, this.choice, this.key, this.price, LookupDocument) =

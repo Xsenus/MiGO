@@ -16,7 +16,7 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
 {
     internal const int Capacity = 128;
     internal sealed record Receipt(Guid Booking, ServiceLessonRead.Option Choice, string Venue, string Zone,
-        int Court, bool WithCoach);
+        int Court, bool WithCoach, ServiceLessonRead.Breakdown Calculation);
     internal sealed record Result(bool Changed, Receipt? Receipt);
     internal sealed record Attempt(Guid Partition, byte[] Proof, ServiceLessonRead.Reply Checked, string Key, string Document)
     {
@@ -48,7 +48,8 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
     {
         if (ticket.Staff.Actor != actor || ticket.Staff.Venue != venue ||
             reply is not { Calculation: not null, Options: [_] }) return;
-        lock (gate) reviewed.AddOrUpdate(ticket, reply with { Options = [reply.Options[0]], Calculation = null });
+        lock (gate) reviewed.AddOrUpdate(ticket, reply with { Options = [reply.Options[0]],
+            Calculation = reply.Calculation with { Parts = [.. reply.Calculation.Parts] } });
     }
 
     internal async Task<Result> RunAsync(HistoryStaffSessions.Ticket ticket, JsonElement displayed, bool confirm,
@@ -77,12 +78,15 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
                 if (!sent.TryGetValue(choice.Quote, out original))
                 {
                     if (pending is null || sent.Count >= Capacity || sent.Values.Any(item => item.Key == key) ||
-                        !reviewed.TryGetValue(ticket, out var latest) || latest.Options[0] != choice)
+                        !reviewed.TryGetValue(ticket, out var latest) || latest.Options[0] != choice ||
+                        !pending.MatchesReview(latest))
                         return new(true, null);
                     // Publish the exact recovery document before the first I/O with the writer.
                     original = new(partition, SHA256.HashData(ticket.Recovery.ToByteArray()), latest, key,
                         pending.LookupDocument) { View = ticket.View };
-                    try { journal?.Remember(original); }
+                    // Rates already live in the immutable PostgreSQL price document.
+                    // Keep the protected v1 lookup journal free of a second price copy.
+                    try { journal?.Remember(original with { Checked = latest with { Calculation = null } }); }
                     catch (Exception error) when (StorageFailure(error))
                     {
                         throw new ClubFailure("unavailable");
@@ -114,7 +118,6 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
             (ticket.View != original.View && (!recovery.HasValue ||
                 original.View is { } view && sessions.IsOpen(view))))
             throw new ClubFailure("denied");
-        var booking = await ServiceChoiceDocument.FindBookingAsync(lookup, actor, original.Document, ct);
-        return new(false, booking is { } id ? new(id, choice, page.Venue, page.Zone, page.Court, page.WithCoach) : null);
+        return new(false, await ServiceChoiceDocument.FindLessonAsync(lookup, actor, venue, original, ct));
     }
 }
