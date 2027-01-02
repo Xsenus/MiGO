@@ -14,48 +14,67 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try { await queue.SettleTestRefunds(stoppingToken); }
-            catch (NpgsqlException) { log.LogWarning("Local test refund confirmation deferred."); }
+            catch (Exception ex) when (StorageFailure(ex)) { log.LogWarning("Local test refund confirmation deferred."); }
             if (tick++ % 5 == 0)
             {
                 // Resume one bounded batch per tick. The last batch wraps back to the first.
                 try { nextGame = await ClubStore.ProcessGameDeadlines(games, nextGame, stoppingToken); }
-                catch (Exception ex) when (ex is NpgsqlException or ClubFailure or System.Text.Json.JsonException)
+                catch (Exception ex) when (StorageFailure(ex) || ex is ClubFailure or System.Text.Json.JsonException)
                 {
                     log.LogWarning("Local game deadlines deferred. Reads still evaluate current time.");
                 }
                 try { await ClubStore.ProcessCourtDeadlines(games, stoppingToken); }
-                catch (Exception ex) when (ex is NpgsqlException or ClubFailure or System.Text.Json.JsonException)
+                catch (Exception ex) when (StorageFailure(ex) || ex is ClubFailure or System.Text.Json.JsonException)
                 {
                     log.LogWarning("Local club deadlines deferred. Reads still evaluate current time.");
                 }
             }
             await DispatchOnceAsync(queue, log, stoppingToken);
             try { await queue.RouteMessages(stoppingToken); }
-            catch (NpgsqlException) { log.LogWarning("Test channel simulation deferred. Inbox remains independent."); }
+            catch (Exception ex) when (StorageFailure(ex))
+            {
+                log.LogWarning("Test channel simulation deferred. Inbox remains independent.");
+            }
         }
     }
 
+    private static bool StorageFailure(Exception error) => error is NpgsqlException or TimeoutException;
+
     internal static async Task DispatchOnceAsync(INoticeDelivery queue, ILogger<ClubWorker> logger, CancellationToken ct)
     {
-        try
+        ct.ThrowIfCancellationRequested();
+        List<NoticeLease> batch;
+        try { batch = await queue.Claim(ct); }
+        catch (Exception ex) when (StorageFailure(ex))
         {
-            foreach (var item in await queue.Claim(ct))
+            ct.ThrowIfCancellationRequested();
+            logger.LogWarning("Local inbox temporarily unavailable. Unacknowledged leases will expire.");
+            return;
+        }
+
+        // Claim already consumed an attempt for every item. An uncertain result for
+        // one lease must not abandon the other leases or trigger another claim.
+        bool deferred = false, uncertain = false;
+        foreach (var item in batch)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { await queue.Deliver(item, ct); }
+            catch (Exception ex) when (StorageFailure(ex))
             {
-                try
+                ct.ThrowIfCancellationRequested();
+                deferred = true;
+                // Fail is guarded by the original token and deadline. It cannot
+                // requeue a delivery that committed before its response was lost.
+                try { await queue.Fail(item, ct); }
+                catch (Exception failure) when (StorageFailure(failure))
                 {
-                    await queue.Deliver(item, ct);
-                }
-                catch (NpgsqlException)
-                {
-                    logger.LogWarning("Local inbox delivery deferred.");
-                    await queue.Fail(item, ct);
+                    ct.ThrowIfCancellationRequested();
+                    uncertain = true;
                 }
             }
         }
-        catch (NpgsqlException)
-        {
-            logger.LogWarning("Local inbox temporarily unavailable. Unacknowledged leases will expire.");
-        }
+        if (uncertain) logger.LogWarning("Local inbox retry status unknown. Unacknowledged leases will expire.");
+        else if (deferred) logger.LogWarning("Local inbox delivery deferred.");
     }
 }
 

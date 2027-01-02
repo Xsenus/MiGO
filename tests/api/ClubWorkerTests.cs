@@ -63,7 +63,54 @@ public sealed class ClubWorkerTests
         Assert.Equal(1, queue.Claims);
         Assert.Equal(queue.Items, queue.Sent);
         Assert.Equal(new[] { queue.Items[0], queue.Items[4] }, queue.Deferred);
-        Assert.DoesNotContain(warnings.Lines, line => line.Contains("private"));
+        Assert.Equal("Local inbox retry status unknown. Unacknowledged leases will expire.", Assert.Single(warnings.Lines));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RepeatedTimeoutsEmitOneWarningAndNeverRetryInPlace(bool unableToReschedule)
+    {
+        var queue = new Batch
+        {
+            Send = _ => throw new TimeoutException("private"),
+            Reschedule = _ => unableToReschedule ? throw new TimeoutException("private") : 0
+        };
+        var warnings = new Warnings();
+        await ClubWorker.DispatchOnceAsync(queue, warnings, default);
+        Assert.Equal(1, queue.Claims);
+        Assert.Equal(queue.Items, queue.Sent);
+        Assert.Equal(queue.Items, queue.Deferred);
+        Assert.Equal(unableToReschedule
+            ? "Local inbox retry status unknown. Unacknowledged leases will expire."
+            : "Local inbox delivery deferred.", Assert.Single(warnings.Lines));
+    }
+
+    [Fact]
+    public async Task StoppingTheWorkerDoesNotRescheduleOrStartTheNextDelivery()
+    {
+        using var stop = new CancellationTokenSource();
+        var warnings = new Warnings();
+        var queue = new Batch { Send = _ => { stop.Cancel(); throw new NpgsqlException("private"); } };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ClubWorker.DispatchOnceAsync(queue, warnings, stop.Token));
+        Assert.Single(queue.Sent);
+        Assert.Empty(queue.Deferred);
+        Assert.Empty(warnings.Lines);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ClubWorker.DispatchOnceAsync(queue, warnings, stop.Token));
+        Assert.Equal(1, queue.Claims);
+    }
+
+    [Fact]
+    public async Task NoWriteIsNotAnErrorAndUnexpectedFailuresStillSurface()
+    {
+        var queue = new Batch { Send = _ => 0 };
+        var warnings = new Warnings();
+        await ClubWorker.DispatchOnceAsync(queue, warnings, default);
+        Assert.Equal(queue.Items, queue.Sent);
+        queue.Send = _ => throw new InvalidOperationException();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ClubWorker.DispatchOnceAsync(queue, warnings, default));
+        Assert.Empty(queue.Deferred);
+        Assert.Empty(warnings.Lines);
     }
 
     [Fact]

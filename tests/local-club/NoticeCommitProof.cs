@@ -4,7 +4,7 @@ using Npgsql;
 
 internal static class NoticeCommitProof
 {
-    private sealed class WatchLog : ILogger<NoticeWatch>
+    private sealed class WarningLog<T> : ILogger<T>
     {
         internal List<string> Lines { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
@@ -20,6 +20,48 @@ internal static class NoticeCommitProof
     private static void Require(bool ok, string detail)
     {
         if (!ok) throw new InvalidOperationException("Inbox commit: " + detail);
+    }
+
+    // Take the lock after the real claim commits. FOR UPDATE SKIP LOCKED would
+    // otherwise skip this item. Both failures must be real PostgreSQL lock waits.
+    private sealed class LockedFirst(NoticeQueue queue, NpgsqlConnection blocker) : INoticeDelivery
+    {
+        internal int DeliveryWaits, RetryWaits, Claims;
+        internal NoticeLease? First;
+
+        public async Task<List<NoticeLease>> Claim(CancellationToken ct)
+        {
+            var items = await queue.Claim(ct);
+            Require(++Claims == 1 && items.Count == 8, "expected one full batch");
+            First = items[0];
+            await using var q = new NpgsqlCommand("""
+                SELECT id FROM club.outbox WHERE tenant=1 AND venue=1 AND id=$1 AND lease=$2 FOR UPDATE
+                """, blocker);
+            q.Parameters.AddWithValue(First.Id);
+            q.Parameters.AddWithValue(First.Token);
+            Require(await q.ExecuteScalarAsync(ct) is Guid id && id == First.Id, "first lease not locked");
+            return items;
+        }
+
+        public async Task<int> Deliver(NoticeLease item, CancellationToken ct)
+        {
+            try { return await queue.Deliver(item, ct); }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && item == First)
+            {
+                DeliveryWaits++;
+                throw;
+            }
+        }
+
+        public async Task<int> Fail(NoticeLease item, CancellationToken ct)
+        {
+            try { return await queue.Fail(item, ct); }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && item == First)
+            {
+                RetryWaits++;
+                throw;
+            }
+        }
     }
 
     internal static async Task Run(NpgsqlConnection init, NpgsqlDataSource dispatch, string connectionString)
@@ -55,7 +97,7 @@ internal static class NoticeCommitProof
         Require(await queue.ReadDelays(60,ct)==default && await branchQueue.ReadDelays(60,ct)==delivery &&
             await otherQueue.ReadDelays(60,ct)==delivery && await otherQueue.ReadDelays(180,ct)==default,
             "wait threshold or club scope lost");
-        var log = new WatchLog();
+        var log = new WarningLog<NoticeWatch>();
         using var watch = new NoticeWatch(queue, 60, log);
         await watch.CheckOnce(ct);
         await Sql("UPDATE club.outbox SET available_at=now()-interval '2 hours' WHERE tenant=1 AND venue=1");
@@ -200,7 +242,7 @@ internal static class NoticeCommitProof
         Require(await restart.ReadDelays(60,ct)==final && await restart.ReadDelays(180,ct)==default &&
             await branchQueue.ReadDelays(60,ct)==default && await otherQueue.ReadDelays(60,ct)==default,
             "final lease threshold or club scope lost");
-        var finalLog = new WatchLog();
+        var finalLog = new WarningLog<NoticeWatch>();
         using var finalWatch = new NoticeWatch(restart,60,finalLog);
         await using (var locked = await init.BeginTransactionAsync(ct))
         {
@@ -226,6 +268,47 @@ internal static class NoticeCommitProof
             ""","missing dead letter");
         await Sql("DELETE FROM club.inbox; DELETE FROM club.outbox");
         Console.WriteLine("Inbox commit: fourth delivery, restart, rollback, legacy retry, 8 workers, lock wait, expiry, delay watch, overdue final lease, dead letter and 3 scopes OK.");
+
+        // Same eight ids in A and B. Block only A's first lease and keep the lock
+        // while checking the other seven deliveries. The dispatcher has its own pool.
+        await Sql("""
+            INSERT INTO club.outbox(tenant,venue,id,recipient,kind,starts,court)
+            SELECT t,1,('40000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,
+                   CASE t WHEN 1 THEN 'player' ELSE 'guest' END,'book',now(),1
+            FROM generate_series(1,8) n CROSS JOIN generate_series(1,2) t
+            """);
+        var blockedBatch = new LockedFirst(queue, init);
+        var workerLog = new WarningLog<ClubWorker>();
+        await using (var block = await init.BeginTransactionAsync(ct))
+        {
+            await ClubWorker.DispatchOnceAsync(blockedBatch, workerLog, ct);
+            Require(blockedBatch is { Claims: 1, DeliveryWaits: 1, RetryWaits: 1 } &&
+                    workerLog.Lines is ["Local inbox retry status unknown. Unacknowledged leases will expire."],
+                "expected delivery and retry timeouts and one warning");
+            await Check("""
+                SELECT count(*)=8 AND bool_and(o.attempts=1)
+                    AND count(*) FILTER(WHERE o.state='leased' AND o.lease IS NOT NULL AND i.id IS NULL)=1
+                    AND count(*) FILTER(WHERE o.state='done' AND o.lease IS NULL AND i.recipient='player')=7
+                FROM club.outbox o LEFT JOIN club.inbox i USING(tenant,venue,id)
+                WHERE o.tenant=1 AND o.venue=1
+                """, "one lock stopped unrelated deliveries");
+            await block.RollbackAsync(ct);
+        }
+        await Sql(expire);
+        await ClubWorker.DispatchOnceAsync(queue, workerLog, ct);
+        Require(workerLog.Lines.Count == 1 && blockedBatch.First is { } firstLease &&
+            await queue.Deliver(firstLease,ct) == 0 && await queue.Fail(firstLease,ct) == 0,
+            "stale lease changed retry");
+        await Check("""
+            SELECT count(*)=16
+                AND count(*) FILTER(WHERE o.tenant=1 AND o.state='done' AND o.attempts=1 AND i.recipient='player')=7
+                AND count(*) FILTER(WHERE o.tenant=1 AND o.state='done' AND o.attempts=2 AND i.recipient='player')=1
+                AND count(*) FILTER(WHERE o.tenant=2 AND o.state='ready' AND o.attempts=0 AND i.id IS NULL)=8
+                AND bool_and(o.lease IS NULL)
+            FROM club.outbox o LEFT JOIN club.inbox i USING(tenant,venue,id)
+            """, "unexpected retry, duplicate delivery or cross-club processing");
+        await Sql("DELETE FROM club.inbox; DELETE FROM club.outbox");
+        Console.WriteLine("Inbox batch: both lock timeouts, 7 delivered, 1 recovered, 8 untouched in other club OK.");
 
         // Legacy copies may already have the same key with the wrong body.
         // Changes here are confined to this bootstrap-only disposable fixture.
