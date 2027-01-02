@@ -197,10 +197,55 @@ def stop_database(control, base, *, observe_exit=None):
             raise TimeoutError("LocalClub postmaster did not exit after pg_ctl stop")
 
 
+def verify_inbox_restart(setup, private, base, control, start, db):
+    """Keep the original worker alive across one shutdown of the disposable cluster."""
+    with subprocess.Popen([*setup, "--notice-outage"], cwd=ROOT, env=private, bufsize=0,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        def expect(message, seconds):
+            deadline = time.monotonic() + seconds
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while message:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(timeout=remaining):
+                        raise TimeoutError("Inbox outage check stalled")
+                    data = os.read(child.stdout.fileno(), len(message))
+                    if not data or not message.startswith(data):
+                        raise RuntimeError("Unexpected inbox outage response")
+                    message = message[len(data):]
+
+        try:
+            expect(b"inbox ready\n", 20)
+            stop_database(control, base, observe_exit=db)
+            try:
+                child.stdin.write(b"stopped\n")
+                child.stdin.close()
+                expect(b"inbox offline\n", 32)
+            finally:
+                # Restore the original port and data directory even if the worker failed.
+                subprocess.run(start, env=base, check=True)
+            expect(b"inbox recovered\n", 16)
+            if child.wait(timeout=5) or child.stdout.read(1):
+                raise RuntimeError("Incomplete inbox recovery check")
+        finally:
+            if child.poll() is None:
+                child.kill()
+    print("Inbox restart: worker survived PG18 downtime beyond the 20s lease, 5 outages and recoveries, "
+          "1 committed, 1 repeated, 1 exhausted, 3 untouched in B.", flush=True)
+
+
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
         cutover=False, staff_check=False, state=None, verify=None, verify_upgrade=False, recovery_fixture=None,
-        recovery_restart=None, finance_pressure=None, receipt_read=False):
+        recovery_restart=None, finance_pressure=None, receipt_read=False, notice_outage=False):
     db = Path(directory).resolve() / "data"
+    if notice_outage and (sys.platform != "linux" or not db.parent.name.startswith("migo-outage-")
+                          or any(db.parent.iterdir()) or not args.database_only or state is not None
+                          or args.staff_codes or args.append_staff or getattr(args, "staff_roster", None)
+                          or getattr(args, "state_dir", None) or getattr(args, "channel_links", False)
+                          or directory_checks or report_limit or tariffs or tariff_sites or staff_check or cutover
+                          or verify or verify_upgrade or recovery_fixture or recovery_restart or receipt_read
+                          or finance_pressure is not None):
+        raise ValueError("Inbox outage requires its own empty disposable directory")
     init = secrets.token_hex(32)
     private = dict(base, CLUB_PORT=str(port()), CLUB_PASSWORD=secrets.token_hex(32),
                    CLUB_OWNER_SESSION=secrets.token_hex(16), CLUB_ADMIN_SESSION=secrets.token_hex(16),
@@ -264,10 +309,14 @@ def run(args, base, directory, *, directory_checks=False, report_limit=False, ta
     opts = f"-h {HOST} -p {private['CLUB_PORT']} -c log_statement=none -c log_min_error_statement=panic"
     if os.name != "nt":
         opts += " -c unix_socket_directories=''"
-    subprocess.run([*control, "-l", db.parent / "postgres.log", "-o", opts, "start"],
-                   env=base, check=True)
+    start = [*control, "-l", db.parent / "postgres.log", "-o", opts, "start"]
+    subprocess.run(start, env=base, check=True)
     try:
         setup = ["dotnet", "tests/local-club/bin/Release/net10.0/MiGO.LocalClub.dll"]
+        if notice_outage:
+            verify_inbox_restart(setup, dict(private, CLUB_INIT=init, CLUB_PRIVATE_PATH=db.as_posix()),
+                                 base, control, start, db)
+            return
         if resume:
             setup.append("--resume")
             if verify_upgrade:
@@ -509,6 +558,9 @@ if __name__ == "__main__":
                 run(profile, clean, temp, receipt_read=True)
             if options.receipt_read:
                 raise SystemExit(0)
+            if sys.platform == "linux":
+                with tempfile.TemporaryDirectory(prefix="migo-outage-") as temp:
+                    run(profile, clean, temp, notice_outage=True)
         if options.channel_lab:
             from channel_lab import run_lab
             run_lab(run, options, clean, ROOT, web_server, port(), staff_roster)

@@ -29,6 +29,64 @@ class ReceiptReadTests(unittest.TestCase):
             process.assert_not_called()
 
 
+class NoticeOutageTests(unittest.TestCase):
+    def test_outage_cannot_open_an_existing_club_or_reuse_another_fixture(self):
+        args = SimpleNamespace(append_staff=None, staff_codes=None, database_only=True)
+        with TemporaryDirectory(prefix="migo-outage-") as temp, patch.object(runner.sys, "platform", "linux"), \
+                patch.object(runner.subprocess, "run") as process, patch.object(runner.subprocess, "Popen") as child:
+            for other in ({"state": {"format": club_state.FORMAT}}, {"staff_check": True}, {"receipt_read": True},
+                          {"finance_pressure": "quiet"}, {"verify": lambda: None}, {"cutover": True},
+                          {"directory_checks": True}, {"recovery_fixture": lambda: None}):
+                with self.subTest(other=other), self.assertRaisesRegex(ValueError, "Inbox outage"):
+                    runner.run(args, {}, temp, notice_outage=True, **other)
+            for option in ("staff_codes", "append_staff", "state_dir", "channel_links", "staff_roster"):
+                with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Inbox outage"):
+                    runner.run(SimpleNamespace(**{**vars(args), option: "set"}), {}, temp, notice_outage=True)
+            args.database_only = False
+            with self.assertRaisesRegex(ValueError, "Inbox outage"):
+                runner.run(args, {}, temp, notice_outage=True)
+            args.database_only = True
+            (Path(temp) / "data").mkdir()
+            with self.assertRaisesRegex(ValueError, "Inbox outage"):
+                runner.run(args, {}, temp, notice_outage=True)
+            process.assert_not_called()
+            child.assert_not_called()
+
+    def test_restart_once_after_acknowledged_shutdown_even_if_worker_fails(self):
+        for outcome in ("complete", "not-ready", "stopped", "failed", "timeout"):
+            with self.subTest(outcome=outcome), patch.object(runner.subprocess, "Popen") as proc, \
+                    patch.object(runner, "stop_database") as stop, patch.object(runner.subprocess, "run") as start, \
+                    patch.object(runner.selectors, "DefaultSelector") as selector, \
+                    patch.object(runner.os, "read") as read, patch("builtins.print") as report:
+                child = proc.return_value.__enter__.return_value
+                child.wait.return_value = 1 if outcome == "failed" else 0
+                child.poll.return_value = None if outcome in ("not-ready", "stopped", "timeout") else 0
+                child.stdout.read.return_value = b""
+                selector.return_value.__enter__.return_value.select.side_effect = [
+                    True, True, outcome != "timeout", True]
+                read.side_effect = [b"private" if outcome == "not-ready" else b"inbox ", b"ready\n",
+                                    b"private" if outcome == "stopped" else b"inbox offline\n", b"inbox recovered\n"]
+                def check():
+                    runner.verify_inbox_restart(["fixture"], {}, {}, ["control"], ["start"], Path("data"))
+                if outcome == "complete":
+                    check()
+                    report.assert_called_once()
+                else:
+                    with self.assertRaises((RuntimeError, TimeoutError)) as error:
+                        check()
+                    self.assertNotIn("private", str(error.exception))
+                    report.assert_not_called()
+                if outcome == "not-ready":
+                    stop.assert_not_called()
+                    start.assert_not_called()
+                else:
+                    stop.assert_called_once_with(["control"], {}, observe_exit=Path("data"))
+                    start.assert_called_once_with(["start"], env={}, check=True)
+                    child.stdin.write.assert_called_once_with(b"stopped\n")
+                if child.poll.return_value is None:
+                    child.kill.assert_called_once()
+
+
 class NoticeWatchTests(unittest.TestCase):
     def test_watch_is_explicit_and_never_inherited(self):
         with patch.dict(os.environ, {"CLUB_NOTICE_WAIT_MINUTES": "55"}):
