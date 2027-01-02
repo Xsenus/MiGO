@@ -159,7 +159,7 @@ export async function inspectStates(page, capture) {
   state.mode = "found";
   await enter("Обновить список");
   await page.getByText(/Возвращено.*470/).waitFor();
-  await personal("refreshed", "Список обновлён");
+  await personal("refreshed", "Список обновлён. Проверьте состояние игры.");
   assert.equal(await button("Провести игру").count(), 0);
   assert.equal(await button("Отменить игру").count(), 0);
   assert.equal(state.reads.length, 11);
