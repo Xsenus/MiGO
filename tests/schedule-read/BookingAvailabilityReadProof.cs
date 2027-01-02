@@ -214,16 +214,51 @@ internal static class BookingAvailabilityReadProof
         var tab = System.Text.Encoding.UTF8.GetBytes($"D5/tab/v1\n{partition:D}\n{reply}");
         var berlin = new ServiceBookingProof.PricedReceipt(receipt, claim, exact);
         var afternoon = new ServiceBookingProof.PricedReceipt(westReceipt, westClaim, westPrice);
-        await ServiceBookingProof.CheckAlternatingAsync(service, A, B, submitted, berlin,
-            new(submitted.Selection with { Start = westClaim.Window.Start }, west.Key, westClaim), afternoon, ct);
+        var westChoice = new SubmittedServiceChoice(submitted.Selection with { Start = westClaim.Window.Start },
+            west.Key, westClaim);
+        await CheckIdentityAsync(prices, service, history, A, B, original, submitted, receipt.Booking, ct);
+        await CheckIdentityAsync(prices, service, history, B, A, west, westChoice, westReceipt.Booking, ct);
+        await ServiceBookingProof.CheckAlternatingAsync(service, A, B, submitted, berlin, westChoice, afternoon, ct);
         Console.WriteLine(ServiceBookingProof.ReceiptEvidence(berlin, afternoon, legacy));
         Console.WriteLine("D5 tab evidence: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tab)));
         Console.WriteLine(catalog.Evidence);
-        Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, read only.");
+        Console.WriteLine("D5 restored price: original 1100, two exact rate windows, stable receipt and quote, wrong offset and mismatches denied, both clubs denied mismatched D2 route, account and session by price, selection, ID and time, read only.");
         Console.WriteLine("D5 restored choice: matched the original receipt without service configuration or supplied buffers, read only.");
         Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.");
         Console.WriteLine("D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.");
         Console.WriteLine(await ServiceHistoryCatalogProof.MeasureAsync(directory, A, catalog, ct));
+    }
+
+    // Keep the correct key, display, court and booking. Vary only one part of the D2 context.
+    // A missing receipt is not an access denial for a valid selection.
+    private static async Task CheckIdentityAsync(IServicePriceLookup prices, IServiceSelectionLookup selections,
+        IServiceBookingHistory history, VerifiedVenueCalendarContext actor, VerifiedVenueCalendarContext other,
+        ConfirmBookingCommand command, SubmittedServiceChoice choice, Guid booking, CancellationToken ct)
+    {
+        var session = actor.Session;
+        VerifiedVenueCalendarContext[] mismatches =
+        [
+            actor with { RegisteredPublicId = other.RegisteredPublicId },
+            actor with { Session = session with { Scope = session.Scope with { AccountId = Id(3, 7) } } },
+            actor with { Session = session with { SessionId = other.Session.SessionId } }
+        ];
+        var byId = new ServiceHistoryQuery(Venue, booking, null, null);
+        var byTime = new ServiceHistoryQuery(Venue, null, Court, choice.Displayed.Window.Start);
+        foreach (var wrong in mismatches)
+        {
+            if (await prices.ReadStoredPriceAsync(wrong, command, ct) is not null ||
+                await prices.LookupPricedAsync(wrong, command, choice.Displayed, ct) is not
+                    { Status: ConfirmationLookupStatus.Unavailable, Price: null, Receipt: null } ||
+                await selections.LookupSelectionAsync(wrong, choice, ct) is not
+                    { Status: ConfirmationLookupStatus.Unavailable, Price: null, Receipt: null } ||
+                await history.FindAsync(wrong, byId, ct) is not null ||
+                await history.FindAsync(wrong, byTime, ct) is not null)
+                throw new ProofFailure("Restored receipt did not reject a mismatched D2 identity.");
+        }
+        var found = await history.FindAsync(actor, byTime, ct);
+        if (found?.Booking != booking || found.MinorUnits != choice.Displayed.MinorUnits ||
+            await history.FindAsync(actor, byId, ct) != found)
+            throw new ProofFailure("Restored receipt became unavailable after a denied lookup.");
     }
 
     // Test the receipt projection with the same D2 reader as the private cabinet.
