@@ -11,13 +11,31 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import run_local_club as launcher
-from check_club_staff import staff_client
+from check_club_staff import customer_login, staff_client
 from check_local_club import Club, choice, command, require, slot
 from club_state import installation
 
 
 def action(name, row, **fields):
     return command(name, id=row["id"], revision=row["revision"], **fields)
+
+
+def signed_player(port, key, codes):
+    client = Club(port, key)
+    post, _ = staff_client(client, codes)
+    customer_login(client, post, "player")
+    return post, dict(actor="player", run=client.run, requireClient=True)
+
+
+def check_paid_join(port, key, codes, cmd, *, local):
+    post, profile = signed_player(port, key, codes)
+    partition = post("", dict(actor="player", requireClient=True))["calendar"]["clientPartition"]
+    expected = dict(run=profile["run"], clientPartition=partition, key=cmd["key"], lookup=True,
+                    confirmed=cmd["id"] if local else None)
+    if local:
+        expected["seatCharge"] = dict(currency="RUB", amount=47000, provider="local")
+    require(partition and post("/play", dict(profile, lookup=cmd)) == expected,
+            "Missing original price for a refunded seat or disclosure in a different club")
 
 
 def enable_test_routes(post, owner, run):
@@ -374,6 +392,7 @@ def check():
 
             if saved:
                 require(day == saved["day"], "Club day changed during test")
+                check_paid_join(port, key, codes, saved["paid_join"], local=True)
                 post("/staff", dict(action="current"), saved["admin"], 403)
                 require(play()["board"] == saved["board"], "Game changed on restart")
                 before = play("guest")["board"]
@@ -401,13 +420,19 @@ def check():
             hours(0, 0)
             enable_test_routes(post, owner, api.run)
             fifo = dict(order="fifo", minutes=10, rejoin=True)
+            signed, profile = signed_player(port, key, codes)
             for hour, minimum, capacity, fee in ((10,1,1,0),(11,2,2,47000),(12,2,2,0),(13,1,2,0)):
                 moment = dict(date=day, start=f"{hour}:00", court=2)
                 terms = dict(minimum=minimum, capacity=capacity, cutoffMinutes=60, fee=fee, seats=fifo)
                 cmd = command("create", **moment, coach=True, coachId=6, shortWindow=True, terms=terms)
                 game = at(play("admin", cmd)["board"], hour)
                 require(game["coachId"] == 6 and game["phase"] == "open", "Wrong coach or game phase")
-                play("player", action("join", game, fee=fee))
+                registration = action("join", game, fee=fee)
+                if fee:
+                    paid_join = registration
+                    signed("/play", dict(profile, command=paid_join))
+                else:
+                    play("player", registration)
                 if hour in (10, 11):
                     lines("admin", command("create", **moment, coach=False, policy=fifo))
                     target = at(lines(), hour)
@@ -520,6 +545,7 @@ def check():
                 time.sleep(0.5)
             require(at(play("guest")["board"],11)["refunded"] == 0, "Guest inherited another refund")
             saved.update(admin=admin, day=day, cancel=cancel, hold=hold, board=play()["board"], seat=accept_seat,
+                         paid_join=paid_join,
                          deadlines=(offer["offer"]["until"], pending["offer"]["until"], target["offer"]["until"]),
                          inboxes=decision_inboxes(api, post, admin, day),
                          accept=accept, receipt=receipt,
@@ -533,6 +559,7 @@ def check():
             post, login = staff_client(api, codes)
             admin, finance = login(2), login(6)
             board = dict(actor="admin", run=api.run)
+            check_paid_join(port, key, codes, saved["paid_join"], local=False)
             require(not post("/play", board, admin)["board"] and not post("/lines", board, admin)["board"],
                     "Foreign roster, court or seat in new club")
             post("/play", dict(board, command=saved["cancel"]), admin, 403)
@@ -581,6 +608,7 @@ def check():
         check_offer_deadlines(club, clean, saved["day"], *saved["deadlines"])
         print("D2 offer deadlines: 3 seats, 1 court, matching outbox and inbox after restart OK.")
         check_stopped_hours(club, clean, saved)
+        print("D2 signed paid join: original simulator and fee after full refund, private in the second club.")
         print("D2 queues: N-1/N/N+1, hold, cancel, seat vs court, competing claims, refund, second club and restart OK.")
 
 

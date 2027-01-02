@@ -572,11 +572,80 @@ def stop_restart_browser(browser, markers):
             browser.wait()
 
 
+def seat_providers(desk, owner, run, *, accepting):
+    settings = desk("/options", dict(actor="owner", action="read"), owner)
+    choices = dict(settings["choices"], localPay=accepting, tBank=accepting, yooKassa=not accepting)
+    desk("/options", dict(actor="owner", run=run, revision=settings["revision"],
+                          **command("save", choices=choices)), owner)
+
+
+def prepare_paid_invitation(desk, admin, guest, player, run, fresh, terms):
+    free = next(s for s in fresh["slots"] if s["date"] == fresh["days"][5] and s["available"])
+    at = {k: free[k] for k in ("date", "start", "court")}
+    fee = 100050
+    create = command("create", **at, coach=False, terms=dict(terms, fee=fee))
+    game = desk("/play", dict(actor="admin", run=run, command=create), admin)["changed"]
+
+    def send(post, actor, action, revision, **fields):
+        cmd = command(action, id=game, revision=revision, **fields)
+        return post("/play", dict(actor=actor, run=run, requireClient=True, command=cmd))
+
+    send(guest, "guest", "join", 1, fee=fee, provider="local")
+    send(player, "player", "wait", 2)
+    send(guest, "guest", "leave", 3)
+    board = player("/play", dict(actor="player", requireClient=True))
+    offered, = [g for g in board["board"] if g["id"] == game]
+    require(offered["offer"] and offered["count"] == 0 and offered["revision"] == 4,
+            "The player must hold the only available seat")
+    return dict(**at, game=game, offer=offered["offer"]["id"], fee=fee)
+
+
+def seat_statement(desk, finance, paid, *, wait=False):
+    # Compare both sides of the handoff. The first customer is refunded asynchronously.
+    deadline = time.monotonic() + 32
+    while True:
+        report = desk("/report", dict(actor="finance", date=paid["date"]), finance)
+        rows = [r for r in report["rows"] if r["seat"] and r["start"] == paid["start"]]
+        require(len(rows) == 2 and len({r["number"] for r in rows}) == 2
+                and all(r["matched"] and r["price"] == paid["fee"] for r in rows),
+                "Expected two separate, reconciled seat records")
+        status = sorted((r["provider"], r["payment"]) for r in rows)
+        if status == [("local", "refunded"), ("tbank", "paid")]:
+            return rows
+        require(wait and status == [("local", "requested"), ("tbank", "paid")] and time.monotonic() < deadline,
+                "Wrong seat payment or missing refund")
+        time.sleep(0.3)
+
+
+def check_seat_orders(folder, clean):
+    # Count the actual commitments, independently of the current roster and the finance projection.
+    result = offline(folder, clean, b"""BEGIN READ ONLY;
+        SELECT count(*) AS seat_orders FROM club.payment_order WHERE kind='seat';
+        SELECT count(*) FILTER (WHERE l.actor='guest' AND l.action='join' AND l.revision=2
+                    AND o.provider='local' AND o.closed AND a.amount=o.amount) AS returned,
+               count(*) FILTER (WHERE l.actor='player' AND l.action='accept' AND l.revision=5
+                    AND o.provider='tbank' AND NOT o.closed AND a.seat_id IS NULL) AS accepted,
+               count(DISTINCT l.game_id) AS games
+        FROM club.play_log l
+        JOIN club.payment_order o ON (o.tenant,o.venue,o.entry_id,o.item_id,o.customer,o.request_id,o.revision)
+            =(l.tenant,l.venue,l.game_id,l.seat_id,l.actor,l.request_id,l.revision)
+        JOIN club.payment_event e ON (e.tenant,e.venue,e.order_id)=(o.tenant,o.venue,o.id)
+        LEFT JOIN club.game_refund_ack a ON (a.tenant,a.venue,a.game_id,a.seat_id)=(l.tenant,l.venue,l.game_id,l.seat_id)
+        WHERE (l.tenant,l.venue,l.amount)=(1,1,100050) AND o.kind='seat' AND o.state='confirmed'
+          AND l.provider=o.provider AND l.amount=o.amount AND o.currency='RUB'
+          AND (e.provider,e.provider_payment,e.amount,e.currency)=(o.provider,o.provider_payment,o.amount,o.currency)
+          AND e.outcome='confirmed' AND e.decision='applied';
+        COMMIT;""")
+    require(all(field in result for field in (b'seat_orders = "2"', b'returned = "1"', b'accepted = "1"',
+                                              b'games = "1"')), "Wrong seat payment, event or refund count")
+
+
 def check_signed_queues(folder, clean):
-    """Run after the calendar totals have been verified. A full game occupies one court."""
+    """Run after the calendar totals have been verified. Keep the two games on separate days."""
     codes = credentials(folder.with_suffix(".txt"))
     targets = {}
     lesson = {}
+    paid = {}
     requests = {}
     web = port()
     url = f"http://{HOST}:{web}/club"
@@ -611,10 +680,13 @@ def check_signed_queues(folder, clean):
             player, _ = staff_client(client, codes)
             customer_login(client, player, "player")
             fresh = client.read("player")
-            free = next(s for s in fresh["slots"] if s["date"] in fresh["days"][1:6] and s["available"]
+            free = next(s for s in fresh["slots"] if s["date"] in fresh["days"][1:5] and s["available"]
                         and s["withCoach"] and s.get("availableCoaches") and s["coachedPrice"] > s["price"])
             at = {k: free[k] for k in ("date", "start", "court")}
             desk, access = staff_client(Club(api_port, key), codes)
+            owner = access(0)
+            seat_providers(desk, owner, api.run, accepting=True)
+            paid.update(prepare_paid_invitation(desk, admin, post, player, api.run, fresh, terms))
             repair = desk("", dict(actor="admin", run=api.run, command=command("repair", **at)), admin)["result"]
             create = command("create", **at, coach=True, policy=policy)
             line = desk("/lines", dict(actor="admin", run=api.run, command=create), admin)["changed"]
@@ -624,15 +696,16 @@ def check_signed_queues(folder, clean):
             desk("", dict(actor="admin", run=api.run, command=command("cancel", repair)), admin)
             lesson.update(**at, line=line, price=free["coachedPrice"], courtPrice=free["price"])
             browser = start_restart_browser(clean, "wait-restart",
-                                            dict(web=web, markers=markers, requests=requests, **lesson))
+                                            dict(web=web, markers=markers, requests=requests, paid=paid, **lesson))
             await_player_notices(client, at["date"], {("book", at["start"], at["court"])})
             saved, = matching(client.read("player"))
             require(saved["coach"] and saved["price"] == lesson["price"] and saved["status"] == "confirmed"
                     and saved["payment"] == "unpaid", "Unexpected invitation booking")
             lesson["number"] = saved["number"]
 
+            seat_providers(desk, owner, api.run, accepting=False)
+            paid["statement"] = seat_statement(desk, access(6), paid, wait=True)
             # The live total stays the same, but the original receipt must still show a coach surcharge.
-            owner = access(0)
             plan = desk("/tariffs", dict(actor="owner", action="read"), owner)
             hour = int(at["start"][:2])
             band = {"from": at["date"], "through": at["date"], "days": list(range(1, 8)), "court": at["court"],
@@ -644,6 +717,8 @@ def check_signed_queues(folder, clean):
         with web_server(clean, "staff", True, key, api_port, web, url):
             (Path(markers) / "ready").touch(exist_ok=False)
             require(browser.wait(timeout=60) == 0, "Invitation receipt recovery failed")
+        desk, access = staff_client(Club(api_port, key), codes)
+        require(seat_statement(desk, access(6), paid) == paid["statement"], "Seat finance changed after verification")
         for actor in ("player", "guest"):
             api = Club(api_port, key)
             post, _ = staff_client(api, codes)
@@ -669,13 +744,18 @@ def check_signed_queues(folder, clean):
                     unsigned, _ = staff_client(Club(api_port, key), codes)
                     unsigned(path, check, expected=403)
                 board = post(path, dict(actor=actor, requireClient=True))
-                require(len(board["board"]) == (2 if path == "/lines" else 1), "Unexpected board after restart")
+                require(len(board["board"]) == 2, "Unexpected board after restart")
                 row, = [r for r in board["board"] if r["id"] == target]
                 require(board["clientPartition"] == partition and row["id"] == target
                         and row["waitingCount"] == 1 and row["waiting"] == (actor == "player")
                         and row["revision"] == (3 if path == "/play" else 2), "Wrong queue after restart")
                 if path == "/play":
                     require(row["count"] == 1 and row["registered"] == (actor == "guest"), "Seat changed")
+                    seat, = [r for r in board["board"] if r["id"] == paid["game"]]
+                    require(board["providers"] == ["yookassa"] and seat["count"] == 1 and seat["revision"] == 5
+                            and seat["registered"] == (actor == "player") and not seat.get("offer")
+                            and seat["refunded"] == (paid["fee"] if actor == "guest" else 0),
+                            "Wrong payment option, seat or private refund after restart")
                 else:
                     invite, = [r for r in board["board"] if r["id"] == lesson["line"]]
                     require(invite["booked"] == (actor == "player") and not invite.get("offer")
@@ -684,13 +764,17 @@ def check_signed_queues(folder, clean):
     with TemporaryDirectory(prefix="migo-invitation-") as markers:
         try:
             run(folder, clean, prepare)
-            protected = ("court_line", "line_log", "game", "play_log", "game_refund")
+            check_seat_orders(folder, clean)
+            protected = ("court_line", "line_log", "game", "play_log", "game_refund", "game_refund_ack",
+                         "options", "payment_issue")
             before = evidence(folder, clean, protected)
             run(folder, clean, verify)
             require(before == evidence(folder, clean, protected), "Invitation recovery changed protected tables")
         finally:
             stop_restart_browser(browser, markers)
-    print("D2 invitation restart: new live split, one unpaid lesson and 16 tables unchanged.", flush=True)
+    print("D2 invitation restart: new live split, one unpaid lesson and 19 tables unchanged.", flush=True)
+    print("D2 paid handoff: original simulator refund for guest and T-Bank seat for player, two finance rows intact.",
+          flush=True)
     print("D2 queue journals: both authors, unknown keys, guest isolation, mixed requests, unsigned and stale reads OK.",
           flush=True)
     print("D2 queues after restart: one player in each queue and one guest in the game.", flush=True)

@@ -4,8 +4,9 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { button, exercise, focused, press } from "./club.mjs";
+import { losePaidSeat } from "./paid-seat.mjs";
 
-await exercise(async ({ origin, openPage, signInClient, markers, step, date, start, court, price, courtPrice, requests }) => {
+await exercise(async ({ origin, openPage, signInClient, markers, step, date, start, court, price, courtPrice, requests, paid }) => {
   const page = await openPage(390);
   const wait = origin + "/club/wait";
   const gateway = origin + "/club/gateway";
@@ -52,6 +53,7 @@ await exercise(async ({ origin, openPage, signInClient, markers, step, date, sta
   const saved = () => page.evaluate(p => sessionStorage.getItem("migo.wait.pending.player." + p), partition);
   const raw = await saved();
   assert.deepEqual(JSON.parse(raw), { actor: "player", command, run, clientPartition: partition });
+  const seat = await losePaidSeat(page, origin, step, paid, run, partition);
 
   step("wait for a new tariff and a new process");
   writeFileSync(join(markers, "submitted"), "", { flag: "wx" });
@@ -60,6 +62,7 @@ await exercise(async ({ origin, openPage, signInClient, markers, step, date, sta
     if (existsSync(join(markers, "stop")) || Date.now() > deadline) throw new Error("Restart not available");
     await pause(100);
   }
+  await seat.checkPublic();
   step("skip signed invitation in public mode");
   await page.reload();
   await page.locator(ready).waitFor();
@@ -84,6 +87,7 @@ await exercise(async ({ origin, openPage, signInClient, markers, step, date, sta
   const guest = await openPage(768);
   await signInClient(guest, "guest");
   await guest.locator(calendar).waitFor();
+  await seat.recover(calls[1].run, guest);
   step("isolate guest and reject a different split");
   const read = (tab, data) => tab.request.post(gateway, { headers: { Origin: origin }, data, maxRedirects: 0 });
   const other = await read(guest, { ...calls[1], actor: "guest" });
