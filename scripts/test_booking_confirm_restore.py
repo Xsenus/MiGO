@@ -163,6 +163,12 @@ class ConfirmRecoveryTest(TestCase):
                 data["effects"][row][field] = value
                 d4.verify_recovery(data)
 
+    def test_missing_executable_inventory_is_not_a_valid_snapshot(self):
+        for module in (d4, d5):
+            with self.subTest(module=module.__name__), patch.object(module, "bootstrap", return_value=json.dumps(self.data)):
+                with self.assertRaisesRegex(RuntimeError, "^routines$"):
+                    module.recovery_snapshot(object())
+
     def test_read_only_snapshot_uses_compiled_fixture_names(self):
         with patch.object(d4, "bootstrap", return_value=json.dumps(self.data)) as sql:
             self.assertEqual(self.data, d4.recovery_snapshot(object()))
