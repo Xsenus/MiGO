@@ -66,6 +66,39 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
+    public void FullJournalSurvivesLossOfBothSourceDirectoriesWithoutResettingCapacity()
+    {
+        var root = Directory.CreateTempSubdirectory("migo-lesson-full-");
+        try
+        {
+            var source = root.CreateSubdirectory("source");
+            var vault = root.CreateSubdirectory("vault");
+            var target = new DirectoryInfo(Path.Combine(root.FullName, "recovered"));
+            var keys = new EphemeralDataProtectionProvider();
+            var quotes = Enumerable.Range(0, ServiceLessonOrder.Capacity).Select(_ => Guid.NewGuid()).ToArray();
+            string id;
+            using (var journal = new ServiceLessonJournal(source.CreateSubdirectory("working"),
+                source.CreateSubdirectory("register"), vault, keys, Context, Venue, false))
+            {
+                journal.Attach(Context, Venue);
+                foreach (var quote in quotes) journal.Remember(BackupAttempt(quote));
+                id = journal.BackupId();
+            }
+            // Only the synthetic working pair is lost. No restore input comes from it.
+            source.Delete(true);
+            ServiceLessonJournal.Restore(vault, id, target, keys, Context, Venue);
+            using var restored = new ServiceLessonJournal(new DirectoryInfo(Path.Combine(target.FullName, "working")),
+                new DirectoryInfo(Path.Combine(target.FullName, "register")), vault, keys, Context, Venue, true);
+            var attempts = restored.Attach(Context, Venue);
+            Assert.Equal(quotes.Length, attempts.Count);
+            Assert.All(quotes, quote => Assert.Contains(quote, attempts.Keys));
+            Assert.Throws<IOException>(() => restored.Remember(BackupAttempt(Guid.NewGuid())));
+            Assert.Equal(id, restored.BackupId());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void RestoredWriterCanAdvanceButItsPredecessorAndAnEarlierBackupStayClosed()
     {
         var root = Directory.CreateTempSubdirectory("migo-lesson-advance-");
