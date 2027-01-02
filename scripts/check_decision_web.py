@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from check_club_discrepancies import EXTRA, ISSUES, check_summary, decision_scope, prepare_issue_orders
 from check_club_finance_copy import evidence
 from check_club_staff import staff_client
-from check_club_upgrade import credentials
+from check_club_upgrade import credentials, snapshot
 from check_coach_statement import offline
 from check_coach_upgrade import run
 from check_local_club import Club, choice, command, require
@@ -83,7 +83,57 @@ def check():
               "two decisions after restart, 20 tables unchanged, three scopes OK.", flush=True)
 
 
-def check_directory():
+def upgrade_directory(source, clean, version):
+    """Recreate the last short directory in a disposable club with real D2 commands."""
+    from check_owner_summary_copy import refuse
+    from club_state import reopen
+    from upgrade_local_club import CustomerHistoryRefused, upgrade
+
+    flags = dict(customer_history_format=version)
+    target = source.with_name("updated")
+    tables = ("access", "profile_event", "game", "court_line")
+    original = evidence(source, clean, tables)
+    offline(source, clean, (ROOT / "tests/local-club/previous-directory.sql").read_bytes())
+    # Inspect three incompatible copies independently before testing the supported one.
+    offline(source, clean, b"REVOKE SELECT(roster) ON club.game FROM club_directory;")
+    refuse(source, flags, failure=CustomerHistoryRefused)
+    offline(source, clean, b"GRANT SELECT(roster) ON club.game TO club_directory;")
+    offline(source, clean, b"ALTER FUNCTION club.directory_items(int,int) RESET search_path;")
+    refuse(source, flags, failure=CustomerHistoryRefused)
+    offline(source, clean, b"ALTER FUNCTION club.directory_items(int,int) SET search_path = pg_catalog, club;")
+    offline(source, clean, b"UPDATE club.access SET card_version=10 WHERE tenant=1 AND venue=1 AND actor='player';")
+    refuse(source, flags, failure=CustomerHistoryRefused)
+    offline(source, clean, b"UPDATE club.access SET card_version=8 WHERE tenant=1 AND venue=1 AND actor='player';")
+    require(evidence(source, clean, tables) == original, "Legacy fixture changed the stored history")
+    frozen = snapshot(source)
+    require(upgrade(source, target, **flags) == version and reopen(target) == reopen(source),
+            "Customer history changed installation identity")
+    require(snapshot(source) == frozen and evidence(target, clean, tables) == original,
+            "Customer history copy changed the source, bookings, cards or audit")
+    refuse(target, flags, failure=CustomerHistoryRefused)
+    result = offline(target, clean, b"""BEGIN READ ONLY;
+        SET LOCAL ROLE club_runtime;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='admin';
+        SELECT revision=8 AND jsonb_array_length(items)=7 AS present
+            FROM club.customer_history(1,1,'player','events','infinity',100);
+        SELECT NOT EXISTS (SELECT FROM club.customer_history(2,1,'player','visits','infinity',100))
+           AND NOT EXISTS (SELECT FROM club.customer_history(1,2,'player','events','infinity',100)) AS hidden;
+        SET LOCAL club.tenant='2';
+        SELECT revision=1 AND items='[]' AS empty_card
+            FROM club.customer_history(2,1,'player','events','infinity',100);
+        SELECT NOT EXISTS (SELECT FROM club.customer_history(1,1,'player','events','infinity',100)) AS hidden;
+        SET LOCAL club.tenant='1'; SET LOCAL club.venue='2';
+        SELECT revision=1 AND items='[]' AS empty_card
+            FROM club.customer_history(1,2,'player','visits','infinity',100);
+        SET LOCAL club.venue='1'; SET LOCAL club.actor='finance';
+        SELECT NOT EXISTS (SELECT FROM club.customer_history(1,1,'player','visits','infinity',100)) AS hidden;
+        ROLLBACK;""")
+    require(b'present = "t"' in result and result.count(b'hidden = "t"') == 3
+            and result.count(b'empty_card = "t"') == 2, "Unscoped directory after copy")
+    return target, frozen
+
+
+def check_directory(version=5, *, previous=False):
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
         clean.pop(name, None)
@@ -103,8 +153,12 @@ def check_directory():
                 reply = post("/people", dict(actor="admin", run=api.run, **change), admin)
                 require(reply["result"] == "applied", "Failed to prepare customer history")
 
-        run(folder, clean, prepare, version=5)
+        run(folder, clean, prepare, version=version)
         codes = credentials(folder.with_suffix(".txt"))
+        target = folder
+        if previous:
+            target, frozen = upgrade_directory(folder, clean, version)
+
         def browser(api_port, key):
             web = port()
             with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club/staff"):
@@ -116,10 +170,16 @@ def check_directory():
             card, = [c for c in data["cards"] if c["subject"] == "player"]
             require(not card["archived"] and card["revision"] == 9 and card["events"][0]["reason"] == "restore"
                     and card["events"][0]["actor"] == "owner", "Customer changed beyond the single restore")
-        run(folder, clean, browser)
+        run(target, clean, browser)
+        if previous:
+            require(snapshot(folder) == frozen, "Use of the updated club changed the original")
+            print(f"D2 customer history copy {version}: source intact, rows identical, cross-club access denied.",
+                  flush=True)
         print("D2 customer history: 7 same-hour visits, archive log after restart, stale admin page denied.", flush=True)
 
 
 if __name__ == "__main__":
     check()
     check_directory()
+    for saved_format in (3, 5):
+        check_directory(saved_format, previous=True)
