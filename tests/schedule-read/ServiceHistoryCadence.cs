@@ -40,6 +40,24 @@ internal static partial class ServiceHistoryProfile
 
         await DenyOtherAsync(left, right);
         await DenyOtherAsync(right, left);
+        // Hold one checkout so both clubs must use the same physical connector.
+        // Four time searches, one by number. Do not retain a result between calls.
+        await using (var held = await writer.OpenConnectionAsync(ct))
+        {
+            var available = held.ProcessID == pid ? otherPid : pid;
+            var initial = await PoolUsesAsync(writer, available, ct);
+            await ReadAsync(left);
+            await ReadAsync(right);
+            await ReadAsync(left with { Request = JsonSerializer.SerializeToElement(new[] { a.Booking }) });
+            await ReadAsync(right);
+            await ReadAsync(left);
+            var final = await PoolUsesAsync(writer, available, ct);
+            if (final.Candidate.Total - initial.Candidate.Total != 4 ||
+                final.Permission.Total - initial.Permission.Total != 10 ||
+                final.Recorder.Total - initial.Recorder.Total != 5 ||
+                await EffectiveAvailabilityD5Proof.CleanAsync(writer, run, ct) != available)
+                throw new ProofFailure("paced connector reuse");
+        }
         for (int i = 0; i < 5; i++)
             await Task.WhenAll(ReadAsync(left), ReadAsync(right));
 
@@ -59,7 +77,8 @@ internal static partial class ServiceHistoryProfile
                 if (busy && overlap == 0) throw new ProofFailure("missing paced overlap");
                 var after = await TotalsAsync();
                 var reads = left.Count + (busy ? right.Count : 0);
-                if (after.Permission - before.Permission != reads * 2 || after.Recorder - before.Recorder != reads)
+                if (after.Permission - before.Permission != reads * 2 || after.Recorder - before.Recorder != reads ||
+                    after.Candidate - before.Candidate != reads)
                     throw new ProofFailure("paced guards");
                 before = after;
                 reports.Add($"paced {round} {(busy ? 1 : 0)} {x.Length} {y.Length} {overlap} " +
@@ -95,7 +114,7 @@ internal static partial class ServiceHistoryProfile
             return samples;
         }
 
-        async Task<(long Permission, long Recorder)> TotalsAsync()
+        async Task<(long Permission, long Recorder, long Candidate)> TotalsAsync()
         {
             await using var first = await writer.OpenConnectionAsync(ct);
             await using var second = await writer.OpenConnectionAsync(ct);
@@ -105,7 +124,8 @@ internal static partial class ServiceHistoryProfile
                 throw new ProofFailure("paced backend");
             var one = await HistoryUsesAsync(first, ct);
             var two = await HistoryUsesAsync(second, ct);
-            return (one.Permission.Total + two.Permission.Total, one.Recorder.Total + two.Recorder.Total);
+            return (one.Permission.Total + two.Permission.Total, one.Recorder.Total + two.Recorder.Total,
+                one.Candidate.Total + two.Candidate.Total);
         }
     }
 

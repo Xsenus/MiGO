@@ -7,14 +7,14 @@ namespace MiGO.Schedule.ReadProbe;
 
 internal static partial class ServiceHistoryProfile
 {
-    // Count only the two history statements on the current physical backend. Names,
+    // Count only the three history statements on the current physical backend. Names,
     // command text, parameter values and session identifiers are never returned.
     private readonly record struct Uses(long Generic, long Custom)
     {
         internal long Total => Generic + Custom;
     }
 
-    private readonly record struct Checks(Uses Permission, Uses Recorder);
+    private readonly record struct Checks(Uses Permission, Uses Recorder, Uses Candidate);
 
     private static async Task<Checks> HistoryUsesAsync(NpgsqlConnection c, CancellationToken ct)
     {
@@ -24,15 +24,20 @@ internal static partial class ServiceHistoryProfile
             WHERE NOT from_sql AND (
                 (pg_catalog.starts_with(statement, '/* migo_d5_history_permission */ ')
                  AND pg_catalog.cardinality(parameter_types)=4 AND 'uuid'::regtype=ALL(parameter_types))
+                OR (pg_catalog.starts_with(statement, '/* migo_d5_history_at_time */ ')
+                 AND pg_catalog.cardinality(parameter_types)=5
+                 AND pg_catalog.cardinality(pg_catalog.array_positions(parameter_types,'uuid'::regtype))=3
+                 AND 'timestamptz'::regtype=ANY(parameter_types) AND 'integer'::regtype=ANY(parameter_types))
                 OR (pg_catalog.starts_with(statement, '/* migo_d5_history_recorder */ ')
                  AND pg_catalog.cardinality(parameter_types)=1 AND 'text'::regtype=ALL(parameter_types)))
             ORDER BY pg_catalog.cardinality(parameter_types) DESC
             """, c);
         await using var r = await q.ExecuteReaderAsync(ct);
+        var candidate = await ReadAsync(5);
         var permission = await ReadAsync(4);
         var recorder = await ReadAsync(1);
         if (await r.ReadAsync(ct)) throw new ProofFailure("duplicate history plan");
-        return new(permission, recorder);
+        return new(permission, recorder, candidate);
 
         async Task<Uses> ReadAsync(int size)
         {

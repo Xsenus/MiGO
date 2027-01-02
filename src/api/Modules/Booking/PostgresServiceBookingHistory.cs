@@ -91,8 +91,11 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
             phase = Stopwatch.GetTimestamp();
             var match = new ServiceHistoryMatch(context, query);
             await using (var command = Candidates(c, tx, scope, query))
-            await using (var rows = await command.ExecuteReaderAsync(ct))
             {
+                // Only the measured time lookup reuses a plan. Rebind every scope and
+                // instant on this transaction and keep checking the document itself.
+                if (!query.Booking.HasValue) await command.PrepareAsync(ct);
+                await using var rows = await command.ExecuteReaderAsync(ct);
                 while (await rows.ReadAsync(ct))
                     if (!match.Inspect(rows.GetGuid(0), rows.GetString(1), rows.GetFieldValue<byte[]>(2),
                             rows.GetString(3), rows.GetString(4)))
@@ -161,7 +164,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
         // Keep both key predicates inside a bounded lookup per active snapshot. The outer
         // limit still includes the overflow row across ALL snapshots at this instant.
         const string atTime = $"""
-            {active}
+            /* migo_d5_history_at_time */ {active}
             SELECT hit.booking_id,hit.command_key,hit.fingerprint,hit.checksum,hit.payload
             FROM active a
             CROSS JOIN LATERAL (

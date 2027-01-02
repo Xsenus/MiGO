@@ -26,6 +26,7 @@ internal static partial class ServiceHistoryProfile
         foreach (var query in new[] { timeA, new ServiceHistoryQuery(Venue, a.Booking, null, null) })
         {
             await using var q = PostgresServiceBookingHistory.Candidates(c, tx, foreign, query);
+            if (!query.Booking.HasValue) await q.PrepareAsync(ct);
             await using var reader = await q.ExecuteReaderAsync(ct);
             if (await reader.ReadAsync(ct)) throw new ProofFailure("cross-tenant SQL");
         }
@@ -59,6 +60,7 @@ internal static partial class ServiceHistoryProfile
         // document. Then try a revoked session on that very backend and recover with A.
         var after = await PoolUsesAsync(writer, otherPid, ct);
         if (after.Permission.Total - before.Permission.Total != 1200 ||
+            after.Candidate.Total - before.Candidate.Total != 600 ||
             after.Recorder.Total - before.Recorder.Total != 600)
             throw new ProofFailure("missing revalidation");
         var revoked = other with { Session = other.Session with { SessionId = BookingAvailabilityReadProof.RevokedLookup } };
@@ -66,6 +68,7 @@ internal static partial class ServiceHistoryProfile
         await ReadAAsync();
         var recovered = await PoolUsesAsync(writer, otherPid, ct);
         if (recovered.Permission.Total - after.Permission.Total != 3 ||
+            recovered.Candidate.Total - after.Candidate.Total != 1 ||
             recovered.Recorder.Total - after.Recorder.Total != 1)
             throw new ProofFailure("permission reuse after revocation");
         return string.Join("\n", reports);
@@ -91,6 +94,8 @@ internal static partial class ServiceHistoryProfile
                 ct.ThrowIfCancellationRequested();
                 var row = rows[(completed * 73 + round * 101) % Size];
                 await using var cmd = PostgresServiceBookingHistory.Candidates(c, tx, scope, row.Time);
+                // Keep the continuous background load on the original unprepared path.
+                cmd.CommandText = "/* unprepared */ " + cmd.CommandText;
                 var result = await InspectAsync(cmd, row.Time, ct);
                 if (result is not { Zone: "UTC", Currency: "XXX", MinorUnits: 1200 } ||
                     result.Booking != row.Booking || !row.Time.Matches(result) ||

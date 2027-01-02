@@ -14,11 +14,8 @@ internal static partial class ServiceHistoryProfile
         async Task<ServiceHistoryEntry?> SearchAsync(ServiceHistoryQuery query, bool prepared)
         {
             await using var q = PostgresServiceBookingHistory.Candidates(c, tx, scope, query);
-            if (prepared)
-            {
-                q.CommandText = "/* migo_d5_history_at_time */ " + q.CommandText;
-                await q.PrepareAsync(ct);
-            }
+            if (prepared) await q.PrepareAsync(ct);
+            else q.CommandText = "/* unprepared */ " + q.CommandText;
             return await InspectAsync(q, query, ct);
         }
 
@@ -36,26 +33,29 @@ internal static partial class ServiceHistoryProfile
                 found.End.EqualsExact(item.Start.AddHours(1));
         });
         var after = await CandidateUsesAsync(c, ct);
+        // Change just one scope component at a time on the same connection. Even a
+        // row the price decoder would later reject must not leave the database.
+        foreach (var wrong in new[]
+        {
+            scope with { Scope = scope.Scope with { TenantId = Id(1, 1) } },
+            scope with { Scope = scope.Scope with { VenueId = Id(2, 2) } },
+            scope with { SubjectId = Id(3, 5) }
+        })
+        {
+            var request = rows[0].Time with { Venue = wrong.Scope.VenueId!.Value };
+            await using var q = PostgresServiceBookingHistory.Candidates(c, tx, wrong, request);
+            await q.PrepareAsync(ct);
+            await using var reader = await q.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct)) throw new ProofFailure("candidate scope");
+        }
         if (call != 600 || await SearchAsync(rows[0].Time with { Start = First.AddTicks(-10) }, true) is not null ||
             await SearchAsync(rows[0].Time with { Start = First.AddHours(Size) }, true) is not null ||
             (await SearchAsync(rows[^1].Time, true))?.Booking != rows[^1].Booking ||
-            (await CandidateUsesAsync(c, ct)).Total - after.Total != 3)
+            (await CandidateUsesAsync(c, ct)).Total - after.Total != 6)
             throw new ProofFailure("candidate boundary");
         return GuardReport(before, after, times);
     }
 
-    private static async Task<Uses> CandidateUsesAsync(NpgsqlConnection c, CancellationToken ct)
-    {
-        await using var q = new NpgsqlCommand("""
-            SELECT generic_plans,custom_plans,pg_catalog.cardinality(parameter_types)
-            FROM pg_catalog.pg_prepared_statements
-            WHERE NOT from_sql AND pg_catalog.starts_with(statement, '/* migo_d5_history_at_time */ ')
-            """, c);
-        await using var r = await q.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct) || r.GetInt32(2) != 5)
-            throw new ProofFailure("missing candidate plan");
-        var result = new Uses(r.GetInt64(0), r.GetInt64(1));
-        if (await r.ReadAsync(ct)) throw new ProofFailure("duplicate candidate plan");
-        return result;
-    }
+    private static async Task<Uses> CandidateUsesAsync(NpgsqlConnection c, CancellationToken ct) =>
+        (await HistoryUsesAsync(c, ct)).Candidate;
 }
