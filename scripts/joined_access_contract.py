@@ -90,7 +90,7 @@ def profile_predicates():
 
 def joined_metadata(base, contract, *, profiles=False):
     """C6 plus the exact D1/D2 policies and the sole function with a separate owner."""
-    result = c6.expected_metadata(base)
+    result = c6.expected_metadata(base, joined=True, profiles=profiles)
     result["schemas"].update(dict.fromkeys(
         ("migo_session_store", "migo_d2_scope", "migo_d2_control"), base["databaseOwner"]))
     guard = contract["definer"]
@@ -138,6 +138,9 @@ def joined_metadata(base, contract, *, profiles=False):
 # Each mutation runs only inside a rolled-back bootstrap transaction in the disposable cluster.
 # Reject a different failure category too. A SQL error or missing result never passes a negative control.
 CONTROLS = (
+    ("routines", "CREATE OR REPLACE FUNCTION migo_resolver_gate.default_function_probe() "
+                 "RETURNS integer LANGUAGE sql AS 'SELECT 2';"),
+    ("triggers", "ALTER TABLE migo_session_store.verified_session ENABLE ALWAYS TRIGGER revoke_session;"),
     ("D2", "GRANT SELECT (account_id) ON migo_c1_read.session TO migo_d2_writer;"),
     ("effective", "GRANT SELECT (account_id) ON migo_session_store.verified_session TO migo_probe_resolver;"),
     ("effective", "GRANT USAGE ON SCHEMA migo_session_store TO migo_c2_writer;"),
@@ -152,6 +155,7 @@ CONTROLS = (
 
 
 PROFILE_CONTROLS = (
+    ("triggers", "ALTER TABLE migo_d2_scope.coach_admission ENABLE ALWAYS TRIGGER revoke_coach;"),
     ("policies", "ALTER POLICY d2_client ON migo_c1_read.booking USING (true);"),
     ("policies", "ALTER POLICY d2_coach ON migo_d2_scope.booking_coach USING (true);"),
     ("policies", "ALTER POLICY d2_client ON migo_session_store.verified_session "
@@ -162,6 +166,7 @@ PROFILE_CONTROLS = (
 
 
 def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored=False, profiles=False):
+    require(not (negative and restored), "D2 negative controls are source-only.")
     base = json.loads(c6.MANIFEST.read_text(encoding="utf-8"))
     require(base["version"] == 2 and base["database"] == "migo_stand"
             and base["postgresMajor"] == contract["postgresMajor"] == 18, "Unsupported joined stand manifest.")
@@ -214,3 +219,6 @@ def verify_joined_contract(db, contract, d2_sql, valid_d2, *, negative, restored
                 raise RuntimeError(f"Joined stand accepted drift: {category}.")
         verify()
         print(f"Joined session D2: {len(controls)} negative controls rejected and rolled back.", flush=True)
+    if restored:
+        print(f"Joined session D2: restored {len(expected_objects['routines'])} function bodies and "
+              f"{len(expected_objects['triggers'])} trigger bindings verified.", flush=True)

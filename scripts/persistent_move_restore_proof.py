@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import tempfile
 
+from joined_routines import EXECUTABLE_SQL, executable_metadata
 from probe_resolver_acl import bootstrap, require, require_stand_marker, GUARD_QUERY
 from run_stand import Database, ROOT
 
@@ -61,7 +62,7 @@ class ManifestMismatch(RuntimeError):
 
 
 def metadata_sql():
-    return """
+    return f"""
         WITH schemas AS (
             SELECT * FROM pg_namespace
             WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
@@ -111,11 +112,12 @@ def metadata_sql():
                   pg_get_userbyid(p.proowner),p.proconfig))
               FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace
               WHERE p.prosecdef
-          ));
+          ),
+          {EXECUTABLE_SQL});
         """
 
 
-def expected_metadata(contract):
+def expected_metadata(contract, *, joined=False, profiles=False):
     policies = []
     for relation in sorted(contract["rlsRelations"]):
         policy = "tenant_scope"
@@ -139,6 +141,7 @@ def expected_metadata(contract):
         "rls": sorted(contract["rlsRelations"]), "policies": policies, "extends": contract["extensions"],
         "effectColumns": contract["effectColumns"],
         "defaults": sorted(contract["defaultAcl"]), "definers": sorted(contract["securityDefiners"]),
+        **executable_metadata(joined=joined, profiles=profiles),
     }
     return expected
 
@@ -326,6 +329,9 @@ def verify_joined_restore(source, dotnet, probe, snapshot, expected):
                 require(bootstrap(target, "нет сессий после C6", f"""
                     SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({quoted_roles(enabled)}));
                     """, database="postgres") == "t", "После C6 сохранилась временная акторская сессия.")
+            verify_target_manifest(target, contract)
+            print("Persistent receipt 105-05C6: restored function bodies and triggers verified before and "
+                  "after temporary access.", flush=True)
     require(not location.exists(), "Архив и временный целевой кластер C6 не удалены.")
     print("Persistent receipt 105-05C6: custom dump to fresh PostgreSQL cluster; versioned roles, ownership and effective ACL, "
           "source unchanged; temporary archive and target removed.", flush=True)
