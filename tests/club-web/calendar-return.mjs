@@ -48,11 +48,11 @@ export async function inspectStates(page, capture) {
   const { calls, gate } = sessions.get(page);
   assert.equal(page.url(), new URL("/club", page.url()).href);
   const calendar = page.locator("main#club [data-club-calendar]");
-  const payment = calendar.locator("[name=record-payment]");
+  const payment = page.locator("main#club #records [name=record-payment]");
   const customer = calendar.locator("[name=customer]");
   const first = calendar.locator('input[name=slot][value="14:00-1"]');
   const second = calendar.locator('input[name=slot][value="15:00-2"]');
-  const check = calendar.getByRole("button", { name: "К проверке", exact: true });
+  const check = page.getByRole("button", { name: "К проверке", exact: true });
   const dialog = page.getByRole("dialog");
   const notice = page.locator("main#club > div[role=status]");
   async function focused(node) {
