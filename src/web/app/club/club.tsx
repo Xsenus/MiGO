@@ -447,25 +447,27 @@ function CalendarPage() {
                       <BookingTime label="Сейчас" value={target}/>
                     </dl> : <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>}
                   </div>
-                ) : target && notice?.receiptVersion != null && target.version !== notice.receiptVersion ? (
+                ) : target && notice?.receipt && (notice.rechecked || target.version !== notice.receipt.version) ? (
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
-                    {notice.receiptPrice && <>
+                    {notice.receipt.price && <>
                       <p>Стоимость по исходной квитанции</p>
-                      <BookingCost {...notice.receiptPrice}/>
+                      <BookingCost {...notice.receipt.price}/>
                     </>}
-                    <p>После этого запись изменили.</p>
+                    <p>{target.version === notice.receipt.version ? "Запись не изменилась." : "После этого запись изменили."}</p>
                     <p>Сейчас · {statuses[target.status]}</p>
                     <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
                   </div>
-                ) : notice?.receiptPrice ? (
+                ) : notice?.receipt?.price && !notice.error ? (
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
-                    <BookingCost {...notice.receiptPrice}/>
+                    <BookingCost {...notice.receipt.price}/>
                   </div>
                 ) : <p>{notice?.text}</p>}
                 {target && <a tabIndex={0} href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>}
-                {notice?.storage ? <button type="button" disabled={offline} onClick={club.restorePending}>
+                {admin && notice?.receipt?.canRecheck ? <button type="button" disabled={offline} onClick={club.recheck}>
+                  {notice.error ? "Повторить сверку" : "Сверить запись"}
+                </button> : notice?.storage ? <button type="button" disabled={offline} onClick={club.restorePending}>
                   {notice.storage === "unavailable" ? "Проверить хранилище" : "Проверить сохранённую заявку"}
                 </button> : notice?.error
                   ? <button type="button" disabled={offline} onClick={club.refresh}>Обновить расписание</button>

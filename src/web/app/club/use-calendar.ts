@@ -2,12 +2,13 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { available } from "./coach-options";
 import { occupiedRecord } from "./occupied-record";
+import { checkedDeskRead, type CalendarReceipt } from "./desk-read";
 import { transferComparison, type TransferComparison } from "./transfer-comparison";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
 import { adminPending, clientPending, type StorageProblem } from "./admin-pending";
 import { comparisonPrice, draftPrice, readDraftPrice, type Draft } from "./draft-price";
-import type { Actor, Booking, Calendar, Command, Pending, ReceiptPrice, Slot } from "./contract";
+import type { Actor, Booking, Calendar, Command, Pending, Slot } from "./contract";
 
 export type { Draft } from "./draft-price";
 
@@ -42,8 +43,8 @@ type Notice = {
   lostLesson?: { date: string; start: string };
   previousPrice?: number;
   previousCourtPrice?: number;
-  receiptVersion?: number;
-  receiptPrice?: ReceiptPrice;
+  receipt?: CalendarReceipt;
+  rechecked?: boolean;
 };
 
 export const amount = (slot: Slot, draft: Draft) => draft.coach ? slot.coachedPrice : slot.price;
@@ -284,10 +285,12 @@ export function useCalendar(closeReview: () => void) {
   }
 
   async function run(role: Actor, choice: Draft, operation?: Operation,
-    mode: "send" | "retry" | "check" | "finish" = "send", observedRun?: string): Promise<void> {
+    mode: "send" | "retry" | "check" | "finish" | "recheck" = "send", observedRun?: string): Promise<void> {
     if (writing.current) return;
     if (staff && staffView() !== staff.view) return;
     const attempt = operation?.request;
+    const receipt = mode === "recheck" && role === "admin" && !attempt ? notice?.receipt : undefined;
+    if (mode === "recheck" && (!receipt?.canRecheck || pending || busy)) return;
     const partition = operation?.clientPartition;
     const stored = partition && (role === "player" || role === "guest") ? clientPending(partition, role) : adminStore;
     const lookup = mode === "check" || mode === "finish";
@@ -299,7 +302,7 @@ export function useCalendar(closeReview: () => void) {
     restoreFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
       ? document.activeElement : null;
     const key = role + ".pending";
-    setChecking(lookup);
+    setChecking(lookup || !!receipt);
     setMissing(false);
     if (attempt && stored) {
       const problem = lookup ? stored.verify(attempt, false) : stored.stage(attempt, mode === "retry");
@@ -353,6 +356,8 @@ export function useCalendar(closeReview: () => void) {
         if (problem) return storageIssue(problem);
       }
       const previous = role === actor && current === session.current ? calendar : undefined;
+      const verified = role === "admin" && previous && updated && !attempt
+        ? checkedDeskRead(previous.bookings, updated.bookings, receipt) : undefined;
       if (unresolved) {
         setCalendar(undefined);
         session.current = undefined;
@@ -399,8 +404,14 @@ export function useCalendar(closeReview: () => void) {
           command.action === "cancel" && row.payment === "refunded" ? "Запись отменена. Тестовая сумма возвращена" :
           outcomes[command.action];
         const prefix = restarted ? "После перезапуска найдена квитанция. " : "";
-        setNotice({ text: prefix + outcome + " · № " + result.number, id: result.id, receiptVersion: result.version, receiptPrice });
+        setNotice({ text: prefix + outcome + " · № " + result.number, id: result.id,
+          receipt: { id: result.id, number: result.number, version: result.version, price: receiptPrice,
+            canRecheck: role === "admin" && !!row && (command.action === "book" || command.action === "move") } });
         if (command.date) next = { ...initial, date: command.date };
+      } else if (receipt && !error) {
+        setNotice(verified ? { text: "Сверка с квитанцией · № " + receipt.number, id: verified.id, receipt, rechecked: true }
+          : { error: true, text: previous ? "Запись недоступна в текущем расписании."
+            : "Тестовый клуб перезапущен. Найдите запись заново." });
       } else if (error) {
         const row = error === "stale" ? changedBooking(role, updated, command) : undefined;
         const conflict = row && (
@@ -458,6 +469,8 @@ export function useCalendar(closeReview: () => void) {
         setCalendar(undefined);
         session.current = undefined;
         setNotice({ error: true, text: "Не удалось сверить квитанцию после перезапуска. Заявка сохранена. Проверьте результат ещё раз." });
+      } else if (receipt) {
+        setNotice({ text: "Не удалось сверить запись. Сохранённое расписание не обновлено.", error: true, receipt });
       } else if (!command) {
         setNotice({ text: "Не удалось обновить расписание. Проверьте соединение и повторите запрос.", error: true });
       }
@@ -524,6 +537,7 @@ export function useCalendar(closeReview: () => void) {
     actor, calendar, draft, change, pending: pending?.request, checking, missing, busy, volatile, feedback, notice, switchRole,
     offline: connection === "offline", needsRefresh: connection === "reconnected",
     refresh: () => run(actor, draft),
+    recheck: () => run(actor, draft, undefined, "recheck"),
     restorePending: () => switchRole(actor),
     checkPending: () => pending && run(actor, draft, pending, "check"),
     finishCheck: () => pending && missing === "previous" && run(actor, draft, pending, "finish"),
