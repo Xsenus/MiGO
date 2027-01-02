@@ -366,6 +366,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setRecoveredPrice(undefined);
     if (role !== actor) { setCalendar(undefined); setData(undefined); }
     let booked = "";
+    const refreshFailure = () => booked + (attempt?.decision ? " Список игр не обновился." : " Список очередей не обновился.");
     try {
       if (attempt && !lookup) {
         writing.current = true;
@@ -395,14 +396,19 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           return;
         }
         clearPending(attempt);
+        if (attempt.decision) {
+          // A verified decision releases the pending lock. Never re-enable the old game during a failed refresh.
+          setData(undefined);
+          setCalendar(undefined);
+        }
         const terms = typeof result === "object"
           ? " Стоимость места при записи " + price(result.amount) + ". Тестовая оплата · " + providers[result.provider] + "."
           : "";
         booked = result === "absent" ? "Сверка завершена. В журнале нет этой заявки. Запрос не повторялся." :
           attempt.decision ? (attempt.command.action === "cancel" ? "Клуб принял ваше решение отменить игру." :
-            "Клуб принял ваше решение провести игру.") + " Проверьте текущее состояние в списке." :
+            "Клуб принял ваше решение провести игру.") :
           "Клуб выполнил заявку." + terms + " Проверьте текущее состояние в списке.";
-        setNotice(booked);
+        setNotice(attempt.decision && result !== "absent" ? booked + " Проверьте текущее состояние в списке." : booked);
       } else if (courts && attempt?.command.action === "book") {
         const checked = await requestInvitation(role, { run: attempt.run, command: attempt.command },
           lookup, expected, () => seq.current === serial);
@@ -468,7 +474,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         const gameConflict = next.error === "busy" && request?.command.action === "create" &&
           request.command.coachId != null;
         setError(gameConflict ? "Корт или тренер уже заняты. Обновите список и выберите свободное время." :
-          booked || messages[next.error as keyof typeof messages]);
+          booked && attempt?.decision ? refreshFailure() : booked || messages[next.error as keyof typeof messages]);
         // A rejected command invalidates this card until a fresh board arrives.
         // A lost response instead keeps the original pending command for replay.
         const command = request?.command;
@@ -554,7 +560,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       } else if (seq.current === serial && move) {
         setFailedMove(move);
         setError("Не удалось открыть страницу игр. Текущий список сохранён.");
-      } else if (seq.current === serial) setError(booked ? booked + " Список очередей не обновился." :
+      } else if (seq.current === serial) setError(booked ? refreshFailure() :
         lookup && attempt?.command.action !== "book" ? "Не удалось проверить заявку. Повторите сверку." :
         attempt?.decision ? "Ответ не получен. Проверьте решение в журнале клуба." :
         attempt?.command.action === "book" ? "Ответ не получен. Проверьте статус брони перед повтором." :
