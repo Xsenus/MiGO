@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { exercise, focused, press } from "./club.mjs";
+import { loseLineCreation } from "./wait-create.mjs";
 
 await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, run, partition, targets }) => {
   const page = await openPage(390);
@@ -49,6 +50,9 @@ await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, 
       slot: { date: row.date, court: row.court, start: row.start } });
     commands[section] = command;
   }
+  const creation = await loseLineCreation({ origin, openPage, signInOn, step, admin, run, partition,
+    date: JSON.parse(pending.play).slot.date });
+  commands.creation = { command: creation.command, id: creation.id };
   step("wait for the player response and restart");
   assert.equal(await saved("play"), pending.play);
   writeFileSync(join(markers, "commands.json"), JSON.stringify(commands), { flag: "wx" });
@@ -85,4 +89,5 @@ await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, 
     assert.deepEqual(calls[section][1], { actor: "admin", run: current, lookup: commands[section] });
   }
   console.log("D2 invitation recovery in Chrome: two queues in one tab, two lost replies, peer isolated, one read per offer.");
+  await creation.check(calls.wait[1].run);
 });

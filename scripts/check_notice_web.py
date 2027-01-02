@@ -972,21 +972,49 @@ def check_manual_restart(clean):
             browser = start_restart_browser(clean, "manual-invite", dict(
                 web=web, markers=markers, admin=codes[2], peer=codes[3], targets=targets, run=api.run, partition=partition))
             commands = json.loads((Path(markers) / "commands.json").read_text(encoding="utf-8"))
-            saved.update(partition=partition, commands=commands, admin=admin)
+            saved.update(partition=partition, commands=commands, admin=admin, day=day)
+            saved["created"] = created_line(post)
             for section, path, _ in paths:
-                row, = post(path, dict(actor="guest"))["board"]
+                row, = [r for r in post(path, dict(actor="guest"))["board"] if r["id"] == targets[section]["id"]]
                 require(row["offer"] and row["id"] == targets[section]["id"] and
                         row["revision"] == targets[section]["revision"] + 1 and
-                        not post(path, dict(actor="player"))["board"][0]["offer"], "Missing or misdirected offer")
+                        not any(r["offer"] for r in post(path, dict(actor="player"))["board"]),
+                        "Missing or misdirected offer")
                 if path == "/play":
                     row = send(path, "guest", command("accept", id=row["id"], revision=row["revision"],
                                                        offer=row["offer"]["id"], fee=0))
                     require(row["registered"] and not row["reserved"] and row["count"] == 1, "Seat not taken")
                 saved[section] = row
 
+    def created_line(post):
+        lines = post("/lines", dict(actor="guest"))["board"]
+        row, = [r for r in lines if r["id"] == saved["commands"]["creation"]["id"]]
+        require(len(lines) == 2 and row["date"] == saved["day"] and row["start"] == "14:00" and row["court"] == 1
+                and row["coach"] and not row["free"] and row["revision"] == 1 and row["waitingCount"] == 0
+                and row["policy"] == dict(order="manual", minutes=25, rejoin=False), "Wrong new court queue")
+        return row
+
     def journal(post, run_id, who, *, author):
         partition = post("/staff", dict(action="current"), who)["calendarPartition"]
         require((partition == saved["partition"]) == author, "Wrong administrator namespace")
+        creation = saved["commands"]["creation"]
+        cmd = creation["command"]
+        read = dict(actor="admin", run=run_id, lookup=cmd)
+        expected = dict(key=cmd["key"], lookup=True, run=run_id, calendarPartition=partition,
+                        confirmed=creation["id"] if author else None, queue="court")
+        require(post("/lines", read, who) == expected, "Court queue creation leaked or missing")
+        for changed in (dict(cmd, coach=False), dict(cmd, court=2), dict(cmd, start="15:00"),
+                        dict(cmd, policy=dict(cmd["policy"], minutes=10)),
+                        dict(cmd, policy=dict(cmd["policy"], order="fifo")),
+                        dict(cmd, policy=dict(cmd["policy"], rejoin=True))):
+            reply = post("/lines", dict(read, lookup=changed), who, 400 if author else 200)
+            if not author:
+                require(reply == expected, "Foreign creator identified a court queue")
+        if author:
+            post("/lines", read, expected=403)
+            post("/lines", read, saved["admin"], 403)
+            post("/lines", dict(read, command=cmd), who, 400)
+            post("/lines", dict(read, run=str(uuid4())), who, 409)
         for section, path, queue in paths:
             cmd = saved["commands"][section]
             read = dict(actor="admin", run=run_id, lookup=cmd)
@@ -1019,10 +1047,13 @@ def check_manual_restart(clean):
         journal(post, api.run, login(2), author=True)
         journal(post, api.run, login(3), author=False)
         coach = login(5)
+        require(created_line(post) == saved["created"], "Changed queue after recovering a lost creation")
+        post("/lines", dict(actor="admin", run=api.run, lookup=saved["commands"]["creation"]["command"]), coach, 403)
         for section, path, _ in paths:
             post(path, dict(actor="admin", run=api.run, lookup=saved["commands"][section]), coach, 403)
-            require(post(path, dict(actor="guest"))["board"] == [saved[section]] and
-                    not post(path, dict(actor="player"))["board"][0]["offer"],
+            board = post(path, dict(actor="guest"))["board"]
+            require(len(board) == (1 if section == "play" else 2) and saved[section] in board and
+                    not any(r["offer"] for r in post(path, dict(actor="player"))["board"]),
                     "Changed recipient, accepted seat, offer token or deadline")
 
     def foreign(api_port, key):
@@ -1047,6 +1078,7 @@ def check_manual_restart(clean):
             stop_restart_browser(browser, markers)
     print("D2 invitation restart: seat taken, court offer unchanged, 18 tables stable, peer and second club isolated.",
           flush=True)
+    print("D2 court queue restart: one coached line, exact policy, peer and second club isolated.", flush=True)
 
 
 def check():
