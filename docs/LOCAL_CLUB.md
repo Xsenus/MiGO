@@ -1362,7 +1362,7 @@ python -B scripts/upgrade_local_club.py --source $source --destination $destinat
 
 ### Проверка решений в браузере
 
-После сборки Release на машине с Chrome, Node.js из `.node-version` и PostgreSQL 18 в PATH выполните из корня репозитория следующие команды. В [Stand](../.github/workflows/stand.yml) они входят в задание `club-reports-and-queues`.
+После сборки Release на машине с Chrome, Node.js из `.node-version` и PostgreSQL 18 в PATH выполните из корня репозитория следующие команды. В [Stand](../.github/workflows/stand.yml) они входят в задание `club-browser`.
 
 ```powershell
 npm --prefix src/web ci --ignore-scripts --no-audit --no-fund
