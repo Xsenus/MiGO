@@ -22,7 +22,8 @@ export async function prepare(page) {
     const req = route.request(), q = req.postDataJSON();
     assert.equal(q.actor,actor);
     assert.equal(req.headers()["x-club-view"],view);
-    if (q.action==="read") return route.fulfill({json:{run,cards:[player,guest],result:"read"}});
+    if (q.action==="read") return route.fulfill({json:{run,cards:[player,guest],result:"read",
+      cardPartition:"105f56cd-ba7e-4606-88b6-5e1b720929af"}});
     if (q.action==="restore" || q.action==="archive") state.writes++;
     assert.deepEqual(q,{actor,run,revision:14,subject:"player",action:q.action,before:q.before});
     const mode = state.mode;

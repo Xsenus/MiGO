@@ -1,7 +1,8 @@
 "use client";
 
 import { StaffHeader, useStaff } from "../staff/access";
-import { clubFetch } from "../contract";
+import { clubFetch, staffView } from "../contract";
+import { cardJournal, type CardChange, type MissingChange } from "./card-recovery";
 import { HistorySection, type DirectoryScope } from "./history-section";
 import type { Visit, AccessEvent, Part } from "./history";
 
@@ -32,10 +33,29 @@ type Card = {
   subject: Subject; archived: boolean; revision: number; canManage: boolean; blocker: keyof typeof conflicts | null;
   visits: Visit[]; events: AccessEvent[]; earlier?: Record<Part,string|null>;
 };
-type ResponseData = { run: string; cards: Card[]; result: "read" | "applied" | "duplicate" };
+type ResponseData = { run: string; cards: Card[]; result: "read" | "applied" | "duplicate" | "recorded" | "missing";
+  cardPartition?: string | null; key?: string | null; outcome?: CardChange | null };
 type Mutation = { actor: Role; action: "archive" | "restore"; key: string; revision: number;
   subject: Subject; reason: Reason; run: string };
-type Feedback = { text: string; error?: boolean; retry?: Mutation };
+type Feedback = { text: string; error?: boolean; retry?: Mutation; check?: boolean; waiting?: MissingChange };
+
+class DirectoryFailure extends Error {}
+
+async function directoryRequest(body: object, view?: string): Promise<ResponseData> {
+  if (view !== staffView()) throw new DirectoryFailure("denied");
+  const response = await clubFetch("/club/people/data", {
+    method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (view !== staffView()) throw new DirectoryFailure("denied");
+  if (response.status === 403) throw new DirectoryFailure("denied");
+  if ((response.status === 409 || response.status === 400) && typeof result?.error === "string")
+    throw new DirectoryFailure(result.error);
+  if (!response.ok || !result?.run || !Array.isArray(result.cards) ||
+      !result.cards.every((x:Card) => Object.hasOwn(people, x.subject))) throw new Error();
+  return result;
+}
 const stamp = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Novosibirsk",
   day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
@@ -124,51 +144,104 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
   const sequence = useRef(0);
   const locked = busy || !!feedback?.error;
 
-  async function send(actor: Role, command?: Mutation, initial = false) {
+  async function send(actor: Role, command?: Mutation, initial = false, finish?: MissingChange) {
     const id = ++sequence.current;
+    const view = staff?.view;
+    let journal: ReturnType<typeof cardJournal> | undefined;
+    let checking = false, storage = false;
     setBusy(true);
     setFeedback(undefined);
     try {
-      const response = await clubFetch("/club/people/data", {
-        method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(command ?? { actor, action: "read" }),
-      });
-      const value = await response.json();
-      if (id !== sequence.current) return;
-      if (response.status >= 500) throw new Error();
-      if (!response.ok) {
-        if (response.status === 403 || value.error === "reset") setData(undefined);
-        const reason = Object.hasOwn(conflicts, value.error) ? conflicts[value.error as keyof typeof conflicts][0] :
-          value.error === "stale" ? "Карточка уже изменилась" : value.error === "reset" ? "Стенд перезапущен" :
-            response.status === 403 ? "Доступ ограничен" : "Не удалось выполнить действие";
-        setFeedback({ error: true, text: reason + ". Обновите список перед следующим действием." });
-        return;
+      if (staff && command) {
+        if (!data?.cardPartition || data.run !== command.run) throw new DirectoryFailure("reset");
+        storage = true;
+        journal = cardJournal({run: data.run, cardPartition: data.cardPartition});
+        journal.stage(command.key);
+        storage = false;
       }
-      const result: ResponseData = value;
-      if (!result.run || !Array.isArray(result.cards) || !result.cards.every(x => Object.hasOwn(people, x.subject)) ||
-        (command && (result.run !== command.run || !["applied", "duplicate"].includes(result.result)))) throw new Error();
-      setData({ ...result, generation: id });
+      const request = command ? { ...command, cardPartition: staff ? data?.cardPartition : undefined }
+        : { actor, action: "read", track: staff ? true : undefined };
+      let result = await directoryRequest(request, view);
+      if (id !== sequence.current) return;
       if (command) {
         const card = result.cards.find(x => x.subject === command.subject);
-        if (!card) throw new Error();
+        if (!card || result.run !== command.run || !["applied", "duplicate"].includes(result.result) ||
+            !Number.isInteger(card.revision) || card.revision < command.revision + 1 ||
+            (card.revision === command.revision + 1 && card.archived !== (command.action === "archive")) ||
+            (staff && (result.key !== command.key || result.cardPartition !== data?.cardPartition))) throw new Error();
+        journal?.clear(command.key);
         setSelected(card.subject);
         setFilter(old => old === "all" ? old : card.archived ? "archive" : "active");
         setFeedback({ text: people[card.subject][0] + (card.archived ? " · Профиль в архиве." : " · Профиль активен.") +
           (result.result === "duplicate" ? " Запрос уже обработан." : "") });
         if (result.result === "applied" || card.revision === command.revision + 1) accessChanged("directory");
-      } else if (!initial) setFeedback({ text: "Список обновлён." });
-    } catch {
-      if (id === sequence.current) setFeedback({ error: true, retry: command,
+      } else {
+        if (result.result !== "read") throw new Error();
+        if (staff && result.cardPartition) {
+          const { run, cardPartition } = result;
+          storage = true;
+          journal = cardJournal({ run, cardPartition });
+          const key = journal.load();
+          storage = false;
+          if (key) {
+            checking = true;
+            result = await directoryRequest({ actor, action: "lookup", run, cardPartition, key }, view);
+            if (id !== sequence.current) return;
+            const { waiting, record } = journal.resolve(key, result, finish);
+            if (waiting) {
+              setFeedback({ error: true, check: true, waiting, text:
+                "В журнале пока нет вашего изменения. При завершении проверим ещё раз." });
+            } else if (record) {
+              const card = result.cards.find(x => x.subject === record.subject)!;
+              setSelected(record.subject);
+              setTerm("");
+              setFilter("all");
+              const action = record.archived ? "Вы перенесли профиль в архив." : "Вы восстановили профиль.";
+              const now = card.revision === record.revision ? "" :
+                (card.archived ? " Сейчас профиль в архиве." : " Сейчас профиль активен.") + " Версия " + card.revision + ".";
+              setFeedback({ text: people[record.subject][0] + " · " + action + " Версия " + record.revision + "." + now });
+            } else setFeedback({ text: "Сверка завершена. В журнале нет вашего изменения. Проверьте карточку." });
+          }
+        }
+        if (staff && !result.cardPartition)
+          setFeedback({ error: true, text: "Для изменения доступа обновите историю клиентов на копии клуба." });
+        else if (!checking && !initial) setFeedback({ text: "Список обновлён." });
+      }
+      setData({ ...result, generation: id });
+    } catch (error) {
+      if (id !== sequence.current) return;
+      const code = error instanceof DirectoryFailure ? error.message : "";
+      if (code === "denied" || code === "reset" || checking || storage) setData(undefined);
+      if (storage) {
+        setFeedback({ error:true, text: "Не удалось проверить сохранённый запрос вкладки. Новое изменение не отправлено. Проверьте доступ к хранилищу." });
+      } else if (code && (code === "denied" || code === "reset" || !checking)) {
+        const reason = Object.hasOwn(conflicts, code) ? conflicts[code as keyof typeof conflicts][0] :
+          code === "stale" ? "Карточка уже изменилась" : code === "reset" ? "Стенд перезапущен" :
+            code === "denied" ? "Доступ ограничен" : "Не удалось выполнить действие";
+        if (command && journal && (Object.hasOwn(conflicts, code) || code === "stale" || code === "invalid")) {
+          try { journal.clear(command.key); } catch { /* Re-read pending state on refresh. */ }
+        }
+        setFeedback({ error: true, text: reason + ". Обновите список перед следующим действием." });
+      } else if (checking || (command && staff)) {
+        setData(undefined);
+        setFeedback({ error: true, check: true, text: checking ?
+          "Не удалось проверить журнал. Повторите проверку." : "Ответ потерян. Проверьте изменение в журнале." });
+      } else setFeedback({ error: true, retry: command,
         text: command ? "Ответ потерян. Повторите тот же запрос, чтобы проверить результат." :
           "Не удалось загрузить список. Проверьте соединение и попробуйте ещё раз." });
     } finally { if (id === sequence.current) setBusy(false); }
   }
 
   useEffect(() => {
+    setRole(initialRole);
+    setData(undefined);
+    setConfirm(undefined);
+    setTerm("");
+    setFilter("all");
+    setSelected("player");
     void send(initialRole, undefined, true);
     return () => { sequence.current++; };
-  }, [initialRole]);
+  }, [initialRole, staff?.view]);
   useEffect(() => {
     if (feedback && !busy) message.current?.focus();
   }, [feedback, busy]);
@@ -206,9 +279,11 @@ export default function People({ initialRole: suggested }: { initialRole: Role }
         </button>
       </div>
       {feedback && <div role="status" tabIndex={-1} ref={message} className={feedback.error ? c.warning : c.success}>
-        {feedback.text}
+        <span className={c.request}>{feedback.text}</span>
         {feedback.error && <button onClick={() => void send(role, feedback.retry)}>
-          {feedback.retry ? "Повторить запрос" : "Загрузить заново"}</button>}
+          {feedback.check ? "Проверить изменение" : feedback.retry ? "Повторить запрос" : "Загрузить заново"}</button>}
+        {feedback.waiting && <button onClick={() => void send(role, undefined, false, feedback.waiting)}>
+          Завершить сверку</button>}
       </div>}
       {data && <div className={s.grid} data-people-ready="">
         <div ref={list} className={s.list}>
