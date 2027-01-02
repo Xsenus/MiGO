@@ -159,8 +159,37 @@ public sealed class QueueLookupTests
             line with { Lookup = line.Lookup with { Key = Guid.Empty } },
             line with { Lookup = line.Lookup with { Revision = 0 } },
             line with { Lookup = line.Lookup with { Offer = Guid.NewGuid() } },
-            line with { Lookup = new LineCommand(invite.key, "create", null, null, "2044-01-16",
-                "14:00", 1, false, new OfferPolicy("manual", 15, false), null, null) } })
+            line with { Lookup = line.Lookup with { Action = "create" } } })
+            Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => invalid.ValidateLookup(run)).Code);
+    }
+
+    [Theory]
+    [InlineData(true, "manual")]
+    [InlineData(false, "fifo")]
+    public void CourtQueueCreationLookupRequiresAnOriginalPolicyAndNoAssignedId(bool coach, string order)
+    {
+        var run = Guid.NewGuid();
+        var body = JsonSerializer.SerializeToElement(new { actor = "admin", run,
+            lookup = new { key = Guid.NewGuid(), action = "create", date = "2044-01-16", start = "14:00",
+                court = 2, coach, policy = new { order, minutes = 15, rejoin = false } } });
+        var read = body.Deserialize<LineRequest>(JsonSerializerOptions.Web)!;
+        var request = read.Lookup!;
+        read.ValidateLookup(run);
+        Assert.Null(read.Command);
+        Assert.Null(request.Id);
+        Assert.Throws<JsonException>(() => body.Deserialize<PlayRequest>(JsonSerializerOptions.Web));
+        Assert.Equal("reset", Assert.Throws<ClubFailure>(() => read.ValidateLookup(Guid.NewGuid())).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() =>
+            (read with { Actor = "player", RequireClient = true }).ValidateLookup(run)).Code);
+        foreach (var invalid in new[] {
+            read with { Command = request }, read with { Actor = "coach" },
+            read with { RequireClient = true }, read with { RequirePublic = true },
+            read with { Lookup = request with { Nominee = "guest" } },
+            read with { Lookup = request with { Id = Guid.NewGuid() } },
+            read with { Lookup = request with { Revision = 1 } },
+            read with { Lookup = request with { Coach = null } },
+            read with { Lookup = request with { Policy = null } },
+            read with { Lookup = request with { Policy = new OfferPolicy(order, 0, true) } } })
             Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => invalid.ValidateLookup(run)).Code);
     }
 
