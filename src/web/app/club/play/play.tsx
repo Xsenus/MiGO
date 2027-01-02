@@ -4,12 +4,12 @@ import { StaffHeader, useStaff } from "../staff/access";
 
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
-import { day, period, price } from "../club-schedule";
+import { BookingCost, day, period, price } from "../club-schedule";
 import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider } from "../contract";
 import { useAccessChange } from "../access-change";
 import { Payment } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
-import { LineCard, NewLine, QueueFields, names, stamp, readPolicy,
+import { LineCard, NewLine, QueueFields, invitationCost, names, stamp, readPolicy,
   type Accept, type Actor, type Line, type Player, type Policy } from "./queue";
 import c from "../club.module.css";
 import s from "./play.module.css";
@@ -52,12 +52,13 @@ function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean
   const { date, start, court } = slot ?? command;
   const amount = command.action === "book" ? command.price :
     command.action === "join" || command.action === "accept" ? command.fee : undefined;
+  const cost = command.action === "book" && command.coach ? invitationCost(amount, command.expectedCourtPrice) : undefined;
   return <>
     <strong>{labels[command.action]} · {roles[actor]}</strong>
     {typeof date === "string" && /^\d{4}-\d\d-\d\d$/.test(date) && Number.isFinite(Date.parse(date)) &&
       typeof start === "string" && /^(09|1\d|20):00$/.test(start) && court != null && [1,2,3].includes(court) &&
       <div>{day(date)} · {period(start)} · Корт {court}</div>}
-    {amount != null && Number.isSafeInteger(amount) && amount >= 0 &&
+    {cost ? <BookingCost {...cost}/> : amount != null && Number.isSafeInteger(amount) && amount >= 0 &&
       <div>{amount === 0 ? "Бесплатно" : price(amount) + (command.action === "book" ? " за час" : " за место")}</div>}
   </>;
 }

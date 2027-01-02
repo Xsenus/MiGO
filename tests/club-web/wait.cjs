@@ -89,6 +89,7 @@ async function capture(page, name) {
     }
     await player.emulateMedia({reducedMotion:"no-preference"});
     await button(player,"Принять приглашение").click();
+    await expect(player.getByRole("dialog").locator("dl dd")).toHaveText([/1\s*200\s*₽/, /800\s*₽/, /2\s*000\s*₽/]);
     const calls = [];
     player.on("request", r => {
       if (r.url() === base + "/gateway") calls.push(r.postDataJSON());
@@ -109,6 +110,8 @@ async function capture(page, name) {
     await expect(player.getByRole("status")).toBeFocused();
     assert.equal(calls.length,2);
     assert.equal(calls[0].requirePublic,true);
+    assert.equal(calls[0].command.expectedCourtPrice,120000);
+    assert.equal(calls[0].command.price,200000);
     assert.deepEqual(calls[1], {actor:"player",requirePublic:true,run:calls[0].run,lookup:calls[0].command});
     const rows = (await calendar()).calendar.bookings.filter(b=>b.date===date && b.start==="14:00" && b.status==="confirmed");
     assert.equal(rows.length,1);

@@ -1,5 +1,5 @@
 import { useId, useRef, type FormEvent } from "react";
-import { day, period, price } from "../club-schedule";
+import { BookingCost, day, period, price } from "../club-schedule";
 import type { Calendar, Command } from "../contract";
 import { rememberCalendarRole } from "../use-calendar";
 import c from "../club.module.css";
@@ -12,9 +12,17 @@ export const names = { player: "Саша", guest: "Женя" };
 export type Target = { date: string; start: string; court: number; coach: boolean };
 export type Line = Target & {
   id: string; revision: number; policy: Policy; waitingCount: number; waiting: boolean; canRejoin: boolean;
-  free: boolean; booked: boolean; reserved: boolean; nominees?: Player[]; price: number; offer?: { id: string; until: string };
+  free: boolean; booked: boolean; reserved: boolean; nominees?: Player[]; price: number; courtPrice?: number;
+  offer?: { id: string; until: string };
 };
-export type Accept = Pick<Command, "price" | "invitation"> & Target & { action: "book" };
+export type Accept = Pick<Command, "price" | "invitation" | "expectedCourtPrice"> & Target & { action: "book" };
+
+// Missing splits on legacy commands remain recoverable. A new coached offer needs both amounts.
+export function invitationCost(total?: number, court?: number) {
+  if (total == null || court == null || !Number.isSafeInteger(total) || !Number.isSafeInteger(court) ||
+      court < 1 || court > 100_000_000 || total < court || total - court > 100_000_000) return;
+  return { court, coach: total - court, total };
+}
 type Move = { id: string; revision: number; action: "wait" | "withdraw" | "invite" | "decline";
   offer?: string; nominee?: Player };
 type Create = Target & { action: "create"; policy: Policy };
@@ -84,6 +92,8 @@ export function LineCard({ line: l, actor, apply }: {
   const label = l.offer ? "Ваше приглашение" : l.booked ? "Ваша бронь" : l.waiting ? "Вы в очереди" :
     l.reserved ? "Ждём ответа" : !l.free ? "Время занято" : "Время свободно";
   const subject = "Корт " + l.court + (l.coach ? " с тренером" : " без тренера");
+  const cost = l.coach ? invitationCost(l.price, l.courtPrice) : undefined;
+  const incomplete = l.coach && !cost;
   return <article className={s.game}>
     <div className={c.line}><h2 id={offerId+"-time"}>{day(l.date)} · {period(l.start)}</h2><strong className={s.phase}>{label}</strong></div>
     <p id={offerId+"-rate"}>{subject} · {price(l.price)} за час</p>
@@ -103,17 +113,20 @@ export function LineCard({ line: l, actor, apply }: {
     </> : <div className={s.actions}>
       {l.offer ? <>
         <b id={offerId+"-until"}>Ответьте до {stamp(l.offer.until)}</b>
-        <button aria-describedby={offerContext} className={s.primary} onClick={() => dialog.current?.showModal()}>Принять приглашение</button>
+        {incomplete && <p>Не удалось проверить стоимость корта и тренера. Обновите список.</p>}
+        <button aria-describedby={offerContext} disabled={incomplete} className={s.primary}
+          onClick={() => dialog.current?.showModal()}>Принять приглашение</button>
         <button aria-describedby={offerContext} onClick={() => apply({ action: "decline", offer: l.offer!.id, ...id })}>Отказаться</button>
         <dialog ref={dialog} className={c.review} aria-label="Подтверждение брони">
           <h2>Забронировать корт?</h2>
           <p>{day(l.date)} · {period(l.start)} · {subject}</p>
-          <p>{price(l.price)} за час. Оплатить можно после бронирования в расписании.</p>
+          {cost ? <BookingCost {...cost}/> : <p>{price(l.price)} за час.</p>}
+          <p>Оплатить можно после бронирования в расписании.</p>
           <div className={s.actions}>
             <button onClick={() => dialog.current?.close()}>Назад</button>
-            <button className={s.primary} onClick={() => {
+            <button className={s.primary} disabled={incomplete} onClick={() => {
               dialog.current?.close();
-              apply({ action: "book", ...target, price: l.price, invitation: l.offer!.id });
+              apply({ action: "book", ...target, price: l.price, expectedCourtPrice: cost?.court, invitation: l.offer!.id });
             }}>Подтвердить бронь</button>
           </div>
         </dialog>
