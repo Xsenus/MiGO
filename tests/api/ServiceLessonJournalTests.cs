@@ -40,9 +40,12 @@ public sealed partial class PricedServiceStartsTests
             Guid? partition;
             string document = "";
             byte[] initial;
+            var marker = Path.Combine(register.FullName, "accepted.bin");
+            byte[] initialMark;
             using (var file = new ServiceLessonJournal(working, register, DataProtectionProvider.Create(keys), Context, Venue, false))
             {
                 initial = File.ReadAllBytes(Path.Combine(working.FullName, "lessons.bin"));
+                initialMark = File.ReadAllBytes(marker);
                 var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
                     (prepared, _, _, _) =>
                     {
@@ -74,6 +77,19 @@ public sealed partial class PricedServiceStartsTests
                 Assert.Equal(initial, File.ReadAllBytes(active));
             }
             finally { File.WriteAllBytes(active, latest); }
+            // Both the initial slot and its own valid checkpoint have survived.
+            // A joint rollback must not make the lost dispatch disappear.
+            var latestMark = File.ReadAllBytes(marker);
+            File.WriteAllBytes(marker, initialMark);
+            try
+            {
+                Assert.Throws<InvalidDataException>(() =>
+                {
+                    using var stale = new ServiceLessonJournal(working, register, DataProtectionProvider.Create(keys), Context, Venue, true);
+                });
+                Assert.Equal(initialMark, File.ReadAllBytes(marker));
+            }
+            finally { File.WriteAllBytes(marker, latestMark); }
             var replacement = Sessions();
             var fresh = await replacement.LoginAsync(code, default, default);
             var offline = new ServiceLessonRead(Book(terms), clock, _ => throw new InvalidOperationException());
