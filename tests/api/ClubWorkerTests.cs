@@ -114,6 +114,40 @@ public sealed class ClubWorkerTests
     }
 
     [Fact]
+    public async Task RepeatedClaimOutagesReportEachTransitionOnceAndOnlyForTheAffectedQueue()
+    {
+        var a = new Batch { ClaimError = new TimeoutException("private") };
+        var b = new Batch();
+        var left = new Warnings();
+        var right = new Warnings();
+        for (int i = 0; i < 120; i++)
+            await ClubWorker.DispatchOnceAsync(a, left, default);
+        Assert.Single(left.Lines);
+        await ClubWorker.DispatchOnceAsync(b, right, default);
+        Assert.Empty(right.Lines);
+        Assert.Equal(b.Items, b.Sent);
+        a.ClaimError = new NpgsqlException("private");
+        await ClubWorker.DispatchOnceAsync(a, left, default);
+        Assert.Single(left.Lines);
+        Assert.Empty(a.Sent);
+        Assert.Empty(a.Deferred);
+        a.ClaimError = null;
+        await ClubWorker.DispatchOnceAsync(a, left, default);
+        Assert.Equal(a.Items, a.Sent);
+        a.Items.Clear();
+        await ClubWorker.DispatchOnceAsync(a, left, default);
+        a.ClaimError = new TimeoutException("private");
+        await ClubWorker.DispatchOnceAsync(a, left, default);
+        Assert.Equal(124, a.Claims);
+        Assert.Equal(new[]
+        {
+            "Local inbox temporarily unavailable. Unacknowledged leases will expire.",
+            "Local club worker resumed InboxClaim.",
+            "Local inbox temporarily unavailable. Unacknowledged leases will expire."
+        }, left.Lines);
+    }
+
+    [Fact]
     public async Task ClaimTimeoutDoesNotStopTheNextTickOrAnIndependentQueue()
     {
         var a = new Batch { ClaimError = new TimeoutException("private") };
