@@ -11,7 +11,8 @@ internal static partial class ServiceHistoryProfile
     // other slot of the same pool, including when B is idle. No new database principal.
     private static async Task<string> ParallelReadsAsync(PostgresServiceBookingHistory history,
         VerifiedVenueCalendarContext other, ServiceHistoryEntry a, ServiceHistoryEntry b,
-        NpgsqlConnection c, NpgsqlTransaction tx, BookingSelection scope, Item[] rows, CancellationToken ct)
+        NpgsqlConnection c, NpgsqlTransaction tx, BookingSelection scope, Item[] rows,
+        NpgsqlDataSource writer, int otherPid, CancellationToken ct)
     {
         var timeA = ServiceBookingHistoryProof.Time;
         var timeB = ServiceBookingHistoryProof.WestTime;
@@ -38,6 +39,7 @@ internal static partial class ServiceHistoryProfile
 
         for (int i = 0; i < 6; i++)
             await ReadAAsync();
+        var before = await PoolUsesAsync(writer, otherPid, ct);
         var reports = new List<string>();
         for (int round = 1; round <= 3; round++)
         {
@@ -53,6 +55,15 @@ internal static partial class ServiceHistoryProfile
                 reports.Add(capture.Report(round, busy, count));
             }
         }
+        // All 600 application searches must read live access both before and after the
+        // document. Then try a revoked session on that very backend and recover with A.
+        var after = await PoolUsesAsync(writer, otherPid, ct);
+        if (after.Total - before.Total != 1200) throw new ProofFailure("missing revalidation");
+        var revoked = other with { Session = other.Session with { SessionId = BookingAvailabilityReadProof.RevokedLookup } };
+        if (await history.FindAsync(revoked, timeA, ct) is not null) throw new ProofFailure("revoked session");
+        await ReadAAsync();
+        if ((await PoolUsesAsync(writer, otherPid, ct)).Total - after.Total != 3)
+            throw new ProofFailure("permission reuse after revocation");
         return string.Join("\n", reports);
 
         async Task ReadAAsync()
