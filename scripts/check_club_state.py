@@ -33,7 +33,10 @@ def check_roster(original, actual, *, extended=False):
 
 def exercise(api, post, login):
     calendar = api.read("player")
-    day, next_day = calendar["days"][1:3]
+    # Compare complete coach calendars across restarts, including fullRefund.
+    # Tomorrow's lesson can cross its 24-hour boundary between two reads.
+    # Days 3 and 4 already have separate named-game and linked-account fixtures.
+    day, next_day = calendar["days"][5:7]
     owner, admin, one, two = (login(n) for n in (0, 2, 4, 5))
     require([c["id"] for c in calendar["coaches"]] == [5, 6], "Wrong training staff")
     hours = [10, 14]*7
@@ -146,9 +149,8 @@ class PaidTariff:
 SAVED_AMOUNT = dict(currency="RUB", court=157500, coach=62500, total=220000)
 
 
-def capture_tariff(api, post, owner):
+def capture_tariff(api, post, owner, day):
     # Existing fixture: coach 5 starts at 10, with later bookings on the same day.
-    day = api.read("player")["days"][1]
     read = dict(actor="owner", action="read", run=api.run)
     previous = post("/tariffs", read, owner)
     band = {"from": day, "through": day, "days": [date.fromisoformat(day).isoweekday()],
@@ -403,6 +405,8 @@ def check_existing_links(run, args, clean, repo, root, codes, linked_codes, rost
         personal = post("", coach, old)["calendar"]
         separate.extend([old, login(6), personal["bookings"]])
         require(separate[2], "No assigned lesson for linked staff")
+        require(all(row["fullRefund"] is True for row in separate[2]),
+                "Linked coach calendar must start outside the refund cutoff")
         first = find(personal, lesson)
         require(first["coachId"] == 5, "Wrong primary lesson fixture")
         admin = login(2)
@@ -612,7 +616,7 @@ def check_state(run, options, clean, repo):
             post, login = staff_client(api, access)
             if not saved:
                 saved.extend(exercise(api, post, login))
-                paid_tariff = capture_tariff(api, post, login(0))
+                paid_tariff = capture_tariff(api, post, login(0), saved[1]["date"])
                 return
             previous, first, receipt, roster, former, named, accrual = saved
             api.headers["X-Club-Session"] = former

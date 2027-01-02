@@ -14,6 +14,26 @@ public sealed class LocalClubTests
         new(Guid.NewGuid(), action, Visit.Id, Visit.Version, null, null, null, null, null, null);
 
     [Fact]
+    public void CoachCalendarRefundFlagChangesAfterTheExactCutoffWithoutEditingTheLesson()
+    {
+        var lesson = Visit with { Starts = Noon.AddHours(1).ToUniversalTime(), CoachId = 5 };
+        var cutoff = lesson.Starts.AddDays(-1);
+        JsonElement View(DateTimeOffset now) =>
+            JsonSerializer.SerializeToElement(lesson.Show("coach", now), JsonSerializerOptions.Web);
+
+        var before = View(cutoff.AddSeconds(-1));
+        var exact = View(cutoff);
+        var after = View(cutoff.AddSeconds(2));
+        Assert.Equal("13:00", exact.GetProperty("start").GetString());
+        Assert.Equal(before.GetRawText(), exact.GetRawText());
+        Assert.True(exact.GetProperty("fullRefund").GetBoolean());
+        Assert.False(after.GetProperty("fullRefund").GetBoolean());
+        Assert.Equal(exact.EnumerateObject().Count(), after.EnumerateObject().Count());
+        foreach (var field in exact.EnumerateObject().Where(field => field.Name != "fullRefund"))
+            Assert.Equal(field.Value.GetRawText(), after.GetProperty(field.Name).GetRawText());
+    }
+
+    [Fact]
     public void CalendarDistinguishesReleasedRepairsFromUnpaidBookings()
     {
         var now = Noon.AddHours(-2);
