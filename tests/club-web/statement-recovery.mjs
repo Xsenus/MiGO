@@ -32,7 +32,7 @@ export async function prepare(page) {
   });
   await page.route("**/club/coach-pay/data", route => {
     const body = route.request().postDataJSON();
-    if (body.action==="read") return route.fulfill({json:{run,day,today:day,revision:0,history:[],effective:[],
+    if (body.action==="read") return route.fulfill({json:{run,coachPayPartition:"11111111-2222-4333-8444-555555555556",day,today:day,revision:0,history:[],effective:[],
       preview:{rows:[],recorded:0,total:0}}});
     if (body.action!=="statement") {
       state.unexpected.push(body.action);

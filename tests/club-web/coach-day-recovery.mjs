@@ -18,7 +18,7 @@ function snapshot(day) {
     payment:"paid",start:"11:00",court:1,quoteVersion:1,tariffRevision:1,canRecord:false,noShowAmount:null,
     estimate:{ruleRevision:1,fee:50001,reason:"lesson",amount},
     posted:{sequence:1,ruleRevision:1,amount,reason:"lesson",outcome:"lesson"}};
-  return {run,today,day,revision:1,effective:[policy],
+  return {run,coachPayPartition:"11111111-2222-4333-8444-555555555556",today,day,revision:1,effective:[policy],
     history:[{...policy,author:"Владелец",at:today+"T09:00:00+07:00"}],
     preview:{rows:[row],total:amount,recorded:amount}};
 }
@@ -37,7 +37,12 @@ export async function prepare(page) {
     const body = route.request().postDataJSON();
     if (body.action==="stop" && body.actor==="owner") {
       state.stops.push([body.coachId,body.from]);
+      state.key=body.key;
       return route.fulfill({status:503,json:{}});
+    }
+    if (body.action==="lookup" && body.key===state.key && body.lookup==="stop" && body.revision===1) {
+      return route.fulfill({json:{run,coachPayPartition:snapshot(today).coachPayPartition,
+        key:state.key,lookup:"stop",saved:null}});
     }
     if (body.action!=="read" || body.actor!=="owner") {
       state.unexpected.push(body.action);
@@ -217,6 +222,9 @@ export async function inspectStates(page,capture) {
   state.error=null;
   await retry.press("Enter");
   await desk.getByText(/MG-0003/).waitFor();
+  await focus(issue);
+  assert.ok(await date.isDisabled());
+  await button("Завершить сверку").press("Enter");
   await focus(status);
   assert.equal(await date.inputValue(),alternate);
   assert.ok(await date.isEnabled());
@@ -236,7 +244,7 @@ export async function inspectStates(page,capture) {
     assert.match(await issue.innerText(),error==="denied" ? /Доступ изменился/ : /нужно обновление/);
     await capture(error,{ready:"main[data-coach-pay] [role=alert]"});
   }
-  assert.deepEqual(state.reads,[null,failed,failed,alternate,failed,failed,null,"2030-01-01",today,alternate,alternate,alternate,null,today]);
+  assert.deepEqual(state.reads,[null,failed,failed,alternate,failed,failed,null,"2030-01-01",today,alternate,alternate,alternate,alternate,null,today]);
   assert.deepEqual(state.stops,[[6,alternate]]);
   assert.deepEqual(state.unexpected,[]);
 }

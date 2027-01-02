@@ -8,12 +8,14 @@ import { amountLabel, checkJournal, Denial, minor, paymentLabels, plus, readDay,
   type Entry, type History, type Log, type Policy, type Snapshot, type Terms, type Trainer, type Write } from "./contract";
 import { RuleForm, TermsSummary } from "./rule-form";
 import { CoachStatement } from "./statement";
+import { operationJournal, reference, type Dismissal, type Receipt } from "./operation-journal";
 import c from "../club.module.css";
 import s from "./pay.module.css";
 
 type Review = {body: Write; title: string; detail: string; terms?: Terms};
 type Panel = {kind:"rule"; current?:Policy} | {kind:"lesson"; row:Entry} | {kind:"history"};
-type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms; today?:string};
+type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms; today?:string; dismiss?:Dismissal};
+type Pending = {day:string; detail:string; terms?:Terms; key:string; partition:string};
 
 export default function CoachPay() {
   const user = useStaff();
@@ -52,7 +54,7 @@ function Owner({user}:{user:Staff}) {
   const [review,check] = useState<Review>();
   const [uncertain,setUncertain] = useState(false);
   const [lost,setLost] = useState(false);
-  const [reconcile,setReconcile] = useState<{day:string; detail:string; terms?:Terms}>();
+  const [reconcile,setReconcile] = useState<Pending>();
   const [logs,setLogs] = useState<Log[]>([]);
   const [history,setHistory] = useState<History[]>([]);
   const [pageStart,setPageStart] = useState(-1);
@@ -101,33 +103,54 @@ function Owner({user}:{user:Staff}) {
       (lostReply ? " После входа сверьте историю перед повторной записью." : ""),error:true});
   }
 
-  async function load(date?:string, note?:string, saved=false) {
+  async function load(date?:string, note?:string, saved=false, dismiss?:Dismissal, pending=reconcile) {
     // A reply may be lost after commit. Re-read only the affected day, even after a failed read.
-    const target = reconcile?.day ?? date;
+    const target = pending?.day ?? date;
     const index = ++latest.current;
     // Hide the previous day's amounts as soon as the owner requests a read.
     setData(undefined);
     pick(target ?? "");
     setBusy(true);
     say(undefined);
+    let checking=false;
     try {
       const [next, roster] = await Promise.all([
         readDay(view,target),
         request<{members:(Trainer & {role:string})[]}>(view,{action:"team"},true),
       ]);
       if (latest.current!==index) return;
+      checking=true;
+      const journal=operationJournal(next);
+      const ref=journal.load();
+      if (pending && (pending.partition!==next.coachPayPartition || pending.key!==ref?.key))
+        throw new Error("Changed pending operation");
+      let verified;
+      if (ref) {
+        const reply=await request<Receipt>(view,{action:"lookup",run:next.run,...ref});
+        if (latest.current!==index) return;
+        verified=journal.resolve(ref,reply,dismiss);
+      }
       const people = roster.members.filter(m=>m.role==="coach");
       setTrainers(people);
       setData(next);
       setHistory(next.history);
       pick(next.day);
-      if (reconcile) {
+      if (verified?.dismiss) {
+        say({...verified,error:true,reload:true});
+      } else if (pending) {
         setReconcile(undefined);
-        say({text:"Данные обновлены. Сверьте историю с запросом. "+reconcile.detail,terms:reconcile.terms});
+        say({text:"Данные обновлены. "+verified?.text+" Сверьте историю с запросом. "+pending.detail,terms:pending.terms});
+      } else if (verified) {
+        say(verified);
       } else if (note) say({text:note});
     } catch (e) {
       if (latest.current!==index) return;
       if (e instanceof Denial && e.message==="denied") return denied();
+      if (checking) {
+        say({text:"Не удалось проверить запись. Проверьте соединение и доступ к хранилищу вкладки. Повторите загрузку.",
+          error:true,reload:true,today:data?.today ?? feedback?.today});
+        return;
+      }
       const reason = e instanceof Denial ? e.message : "";
       const issue = reason==="upgrade_required" ? "Этой копии клуба нужно обновление для работы с начислениями." :
         reason==="inconsistent" ? "Данные не сходятся. Проверьте бронь, оплату, тариф и правило начисления." :
@@ -237,6 +260,16 @@ function Owner({user}:{user:Staff}) {
   async function confirm() {
     if (!review || !data || posting.current) return;
     const body = review.body;
+    const ref=reference(body);
+    let journal;
+    try {
+      journal=operationJournal(data);
+      if (uncertain) journal.ensure(ref);
+      else journal.stage(ref);
+    } catch {
+      say({error:true,text:"Запрос не отправлен. Проверьте хранилище вкладки и обновите день перед новой операцией."});
+      return;
+    }
     const index = ++latest.current;
     posting.current=true;
     setBusy(true);
@@ -246,6 +279,7 @@ function Owner({user}:{user:Staff}) {
       if (index!==latest.current) return;
       const expected = typeof body.sequence==="number" ? body.sequence+1 : body.revision+1;
       if (response.run!==body.run || response.saved!==expected) throw new Error();
+      journal.clear(ref);
       const changedRule = typeof body.from==="string";
       const chosen = typeof body.from==="string" ? body.from : data.day;
       close(false);
@@ -260,6 +294,8 @@ function Owner({user}:{user:Staff}) {
         if (e.message==="denied") return denied();
         // A reset or conflict on a retry cannot disprove the first commit.
         if (uncertain) return reconcileReply(review,data.day);
+        try { journal.clear(ref); }
+        catch { return reconcileReply(review,data.day); }
         if (e.message==="invalid") {
           check(undefined);
           setUncertain(false);
@@ -270,7 +306,7 @@ function Owner({user}:{user:Staff}) {
         }
       } else {
         setUncertain(true);
-        say({error:true,text:"Ответ не получен. Повторите тот же запрос, чтобы узнать результат без дубликата."});
+        say({error:true,text:"Ответ не получен. Проверьте запись в журнале без повторного сохранения."});
       }
     } finally {
       posting.current=false;
@@ -295,17 +331,25 @@ function Owner({user}:{user:Staff}) {
     {reconcile && <p>{reconcile.detail}</p>}
     {reconcile?.terms && <TermsSummary terms={reconcile.terms}/>}
     {feedback.terms && <TermsSummary terms={feedback.terms}/>}
+    {uncertain && review && data && <button disabled={busy} onClick={()=>reconcileReply(review,data.day,true)}>
+      Проверить запись</button>}
     {feedback.reload && <button disabled={busy} onClick={()=>void load(day || undefined,"Данные обновлены.")}>
       Повторить загрузку</button>}
+    {feedback.dismiss && <button disabled={busy} onClick={()=>void load(day || undefined,undefined,false,feedback.dismiss)}>
+      Завершить сверку</button>}
     {lost && <a href="/club/staff">В кабинет</a>}
   </div>;
   const active = data?.effective.filter(r=>r.terms) ?? [];
   const locked = busy || !!reconcile || !!feedback?.reload || day!==data?.day;
-  function reconcileReply(change:Review, lessonDay:string) {
+  function reconcileReply(change:Review, lessonDay:string, now=false) {
+    if (!data) return;
     const target = typeof change.body.from==="string" ? change.body.from : lessonDay;
-    setReconcile({day:target,detail:change.title+" · "+change.detail,terms:change.terms});
+    const pending={day:target,detail:change.title+" · "+change.detail,terms:change.terms,
+      key:change.body.key,partition:data.coachPayPartition};
+    setReconcile(pending);
     pick(target);
     close(false);
+    if (now) return void load(target,undefined,false,undefined,pending);
     say({text:"Результат сохранения неизвестен. Ниже показаны прежние данные. Нажмите «Повторить загрузку» и сверьте историю.",error:true,reload:true});
   }
   function dismiss() {

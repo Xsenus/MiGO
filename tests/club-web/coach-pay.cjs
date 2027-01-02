@@ -612,6 +612,9 @@ async function check(engine,width,index) {
       await expect(warning).toBeFocused();
       await expect(button("Добавить правило")).toBeDisabled();
       await press("Повторить загрузку");
+      await expect(warning).toContainText("В журнале пока нет записи");
+      await expect(dateField).toBeDisabled();
+      await press("Завершить сверку");
       await expect(status).toContainText("Данные обновлены.");
       await expect(row).toContainText("Аннулировано");
       await p.getByRole("button",{name:/Изменить правило · Светлана/}).click();

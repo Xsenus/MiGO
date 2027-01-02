@@ -18,7 +18,7 @@ export type Log = Pick<Posted,"sequence"|"ruleRevision"|"amount"|"reason"> & {
   version: number; quoteVersion: number; fee: number; personalCoach: number | null;
 };
 export type Snapshot = {
-  run: string; revision: number; today: string; day: string; history: History[]; effective: Policy[];
+  run: string; coachPayPartition: string; revision: number; today: string; day: string; history: History[]; effective: Policy[];
   preview: {rows: Entry[]; total: number; recorded: number};
 };
 export type Trainer = {person: number; name: string; enabled: boolean};
