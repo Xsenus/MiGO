@@ -341,6 +341,7 @@ if (args is ["--notice-outage"])
     await using var notifications = NpgsqlDataSource.Create(dispatchSettings.ConnectionString);
     await using var playPool = NpgsqlDataSource.Create(playSettings.ConnectionString);
     await NoticeOutageProof.Run(init, notifications, playPool);
+    await NoticeIsolationProof.Run(init, dispatchSettings.ConnectionString, playSettings.ConnectionString);
     return;
 }
 
