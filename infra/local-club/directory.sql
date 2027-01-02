@@ -76,24 +76,54 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, club AS $$
 $$;
 ALTER FUNCTION club.card_blocker(int,int,text) OWNER TO club_directory;
 
+-- Same bounded projection for the card and every continuation. One extra
+-- customer row answers "is there an older page?" without a separate count.
+CREATE FUNCTION club.card_events(t int,v int,person text,prior bigint) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = pg_catalog, club AS $$
+    SELECT coalesce(jsonb_agg(ev ORDER BY ev.revision DESC),'[]'::jsonb) FROM (
+        SELECT h.actor,h.revision,h.reason,h.recorded_at AS at FROM club.profile_event h
+        WHERE h.tenant=t AND h.venue=v AND h.subject=person AND h.revision<prior
+        ORDER BY h.revision DESC LIMIT CASE WHEN person IN ('player','guest') THEN 7 ELSE 6 END
+    ) ev
+$$;
+ALTER FUNCTION club.card_events(int,int,text,bigint) OWNER TO club_directory;
+
+CREATE FUNCTION club.card_visits(t int,v int,person text,prior timestamptz,ref bigint) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = pg_catalog, club AS $$
+    SELECT coalesce(jsonb_agg(visit ORDER BY visit.starts DESC,visit.number DESC),'[]'::jsonb) FROM (
+        SELECT e.number,e.starts,e.court,
+          CASE WHEN person IN ('player','guest') AND g.id IS NOT NULL AND
+            NOT g.roster->'Seats' @> jsonb_build_array(jsonb_build_object('Actor',person,'State','confirmed'))
+            THEN 'cancelled' ELSE e.status END AS status,e.customer='openplay' AS game
+        FROM club.entry e LEFT JOIN club.game g ON (g.tenant,g.venue,g.id)=(e.tenant,e.venue,e.id)
+        WHERE e.tenant=t AND e.venue=v AND (e.starts,e.number)<(prior,ref)
+          AND (person='coach' AND e.coach OR person IN ('player','guest') AND
+            (e.customer=person OR g.roster->'Seats' @> jsonb_build_array(jsonb_build_object('Actor',person))))
+        ORDER BY e.starts DESC,e.number DESC LIMIT CASE WHEN person IN ('player','guest') THEN 6 ELSE 5 END
+    ) visit
+$$;
+ALTER FUNCTION club.card_visits(int,int,text,timestamptz,bigint) OWNER TO club_directory;
+
+CREATE FUNCTION club.customer_history(t int,v int,person text,part text,prior timestamptz,ref bigint)
+RETURNS TABLE(revision int,items jsonb)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+    SELECT a.card_version,CASE WHEN part='events' THEN club.card_events(t,v,person,ref)
+        ELSE club.card_visits(t,v,person,prior,ref) END
+    FROM club.access a WHERE a.tenant=t AND a.venue=v AND a.enabled AND a.actor=person
+      AND person IN ('player','guest') AND part IN ('visits','events') AND ref>0
+      AND club.allowed(t,v) AND club.actor() IN ('admin','owner')
+$$;
+ALTER FUNCTION club.customer_history(int,int,text,text,timestamptz,bigint) OWNER TO club_directory;
+GRANT EXECUTE ON FUNCTION club.customer_history(int,int,text,text,timestamptz,bigint) TO club_runtime;
+
 CREATE FUNCTION club.directory_items(t int,v int)
 RETURNS TABLE(subject text,archived boolean,revision int,can_manage boolean,blocker text,events jsonb,visits jsonb)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$
     SELECT a.actor,a.archived,a.card_version,
       a.actor IN ('player','guest') OR (club.actor()='owner' AND a.actor IN ('coach','finance')),
       CASE WHEN NOT a.archived THEN club.card_blocker(t,v,a.actor) END,
-      COALESCE((SELECT jsonb_agg(ev ORDER BY ev.revision DESC) FROM (
-        SELECT h.actor,h.revision,h.reason,h.recorded_at AS at FROM club.profile_event h
-        WHERE h.tenant=t AND h.venue=v AND h.subject=a.actor ORDER BY h.revision DESC LIMIT 6) ev),'[]'::jsonb),
-      COALESCE((SELECT jsonb_agg(visit ORDER BY visit.starts DESC,visit.number DESC) FROM (
-        SELECT e.number,e.starts,e.court,
-          CASE WHEN a.actor IN ('player','guest') AND g.id IS NOT NULL AND
-            NOT g.roster->'Seats' @> jsonb_build_array(jsonb_build_object('Actor',a.actor,'State','confirmed'))
-            THEN 'cancelled' ELSE e.status END AS status,e.customer='openplay' AS game
-        FROM club.entry e LEFT JOIN club.game g ON (g.tenant,g.venue,g.id)=(e.tenant,e.venue,e.id)
-        WHERE e.tenant=t AND e.venue=v AND (a.actor='coach' AND e.coach OR a.actor IN ('player','guest') AND
-          (e.customer=a.actor OR g.roster->'Seats' @> jsonb_build_array(jsonb_build_object('Actor',a.actor))))
-        ORDER BY e.starts DESC,e.number DESC LIMIT 5) visit),'[]'::jsonb)
+      club.card_events(t,v,a.actor,9223372036854775807),
+      club.card_visits(t,v,a.actor,'infinity',9223372036854775807)
     FROM club.access a WHERE a.tenant=t AND a.venue=v AND club.allowed(t,v) AND a.enabled
       AND club.actor() IN ('admin','owner') AND (a.actor IN ('player','guest','admin','coach') OR
          (club.actor()='owner' AND a.actor IN ('owner','finance')))
