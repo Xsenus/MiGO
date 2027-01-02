@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
@@ -64,6 +66,24 @@ public sealed class ServiceHistoryReadTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             read.FindAsync(Actor, ByTime, new CancellationToken(true)).AsTask());
         Assert.Empty(reader.Calls);
+    }
+
+    [Fact]
+    public async Task ResolverFailureIsDifferentFromAnEmptyReceipt()
+    {
+        // Reserve a loopback port without listening. No real database, credentials or fixed endpoint.
+        using var reserved = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        reserved.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var port = ((IPEndPoint)reserved.LocalEndPoint!).Port;
+        var local = $"Host=127.0.0.1;Port={port};Timeout=1;Pooling=false;Username=fixture;Database=fixture";
+        await using var resolver = Npgsql.NpgsqlDataSource.Create(local);
+        await using var reader = Npgsql.NpgsqlDataSource.Create(local);
+        var history = new PostgresServiceBookingHistory(resolver, reader);
+        var read = new ServiceHistoryRead(history, Site);
+        var failure = await read.FindAsync(Actor, ByNumber, default);
+        Assert.NotNull(failure);
+        Assert.Null(failure.Receipt);
+        Assert.NotEqual(new ServiceHistoryRead.Reply(null), failure);
     }
 
     [Fact]
