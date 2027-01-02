@@ -47,6 +47,10 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         new DateTimeOffset(r.GetDateTime(3)), r.GetInt32(4), r.GetBoolean(5), r.GetInt64(6),
         r.GetString(7), r.GetString(8), r.GetInt32(9), r.IsDBNull(10) ? null : r.GetInt32(10));
 
+    // A public tab namespace, derived only from the verified D2 binding. Demo profiles have none.
+    private static Guid? ClientPartition(VenueAccess? admission) =>
+        admission is { Staff: false } ? CalendarPartition.For(admission.Scope) : null;
+
     private static async Task<(ClubChoices, VenueAccess?)> BindCalendar(
         NpgsqlTransaction tx, string actor, CalendarMode mode, HttpContext http, CancellationToken ct)
     {
@@ -151,8 +155,7 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
                 }
             }
         }
-        // A public tab namespace, derived only from the verified D2 binding. Demo profiles have none.
-        Guid? clientPartition = admission is { Staff: false } ? CalendarPartition.For(admission.Scope) : null;
+        var clientPartition = ClientPartition(admission);
         return new { providers = options.Providers, players, coachAvailable, coaches, days, slots, bookings = entries,
             notices, coachName = personal ? "Тренер клуба" : "Алексей", zone = ClubRules.Zone, clientPartition };
     }

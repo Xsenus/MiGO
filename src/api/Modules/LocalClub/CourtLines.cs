@@ -6,7 +6,11 @@ using System.Text.Json.Serialization;
 namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record LineRequest(string Actor, Guid? Run, LineCommand? Command);
+internal sealed record LineRequest(string Actor, Guid? Run, LineCommand? Command,
+    bool RequireClient = false, bool RequirePublic = false)
+{
+    internal CalendarMode Mode => new(RequireClient, RequirePublic);
+}
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record LineCommand(Guid Key, string Action, Guid? Id, int? Revision, string? Date, string? Start,
@@ -65,6 +69,8 @@ internal sealed partial class ClubStore
         {
             var input = await http.Request.ReadFromJsonAsync<LineRequest>(ct);
             if (input?.Actor is not ("admin" or "player" or "guest")) throw new ClubFailure("denied");
+            var mode = input.Mode;
+            if (!mode.ValidFor(input.Actor)) throw new ClubFailure("invalid");
             var actor = input.Actor;
             await using var c = await service.OpenConnectionAsync(ct);
             Guid? changed = null;
@@ -73,17 +79,18 @@ internal sealed partial class ClubStore
                 if (input.Run != run) throw new ClubFailure("reset");
                 cmd.Validate(actor);
                 await using var tx = await c.BeginTransactionAsync(ct);
-                var (_,admission) = await BindProfile(tx, actor, http, ct);
+                var (_,admission) = await BindCalendar(tx, actor, mode, http, ct);
                 changed = await ChangeLine(c, actor, cmd, ct);
                 await CommitWeb(tx,admission,ct);
                 committed = true;
             }
             await using var read = await c.BeginTransactionAsync(ct);
-            var (_,readAccess) = await BindProfile(read, actor, http, ct);
+            var (_,readAccess) = await BindCalendar(read, actor, mode, http, ct);
             var coachAvailable = (await Profiles(c, ct)).Contains("coach");
             var board = await LineBoard(c, actor, coachAvailable, ct);
             await CommitWeb(read,readAccess,ct);
-            return Results.Json(new { run, coachAvailable, changed, key = input.Command?.Key, board });
+            return Results.Json(new { run, coachAvailable, changed, key = input.Command?.Key,
+                clientPartition = ClientPartition(readAccess), board });
         }
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
         { return Results.Json(new { error = "unavailable" }, statusCode: 503); }

@@ -35,6 +35,13 @@ def check_options(port, secret):
     state = send(action="read", actor="owner")
     initial = state["choices"]
     require(not api.read("player").get("clientPartition"), "Unsigned calendar received a personal slot")
+    for path in ("/play", "/lines"):
+        require(not send(path, actor="player", requirePublic=True).get("clientPartition"),
+                "Unsigned board received a personal slot")
+        send(path, actor="player", requireClient=True, expected=403)
+        send(path, actor="guest", requireClient=True, requirePublic=True, expected=400)
+        send(path, actor="admin", requirePublic=True, expected=400)
+        send(path, actor="player", clientPartition=str(uuid4()), expected=400)
     send("", actor="admin", requireClient=True, expected=400)
     send("", actor="admin", requirePublic=True, expected=400)
     send("", actor="coach", requirePublic=True, expected=400)
@@ -134,8 +141,26 @@ def check_options(port, secret):
         return command("join", id=result["changed"], revision=1, fee=fee)
 
     join = dict(game(free[1], 50000), provider="tbank")
+    # The game occupies the court. No player has joined it yet.
+    line = send("/lines", actor="admin", command=command(
+        "create", date=day, start=free[1]["start"], court=free[1]["court"], coach=False,
+        policy=dict(order="fifo", minutes=15, rejoin=True)))
+    wait = command("wait", id=line["changed"], revision=1)
+    for path, action, field in (("/lines", wait, "waiting"), ("/play", join, "registered")):
+        send(path, actor="player", requirePublic=True, expected=403)
+        send(path, actor="player", requirePublic=True, command=action, expected=403)
+        board = send(path, actor="player", requireClient=True)
+        row = next(item for item in board["board"] if item["id"] == action["id"])
+        require(board["clientPartition"] == partition and not row[field] and row["revision"] == 1,
+                "Rejected queue action changed the board or the profile")
     send("/play", actor="player", command=dict(join, provider="local"), expected=409)
-    seat = send("/play", actor="player", command=join)
+    joined = send("/lines", actor="player", command=wait, requireClient=True)
+    require(any(r["id"] == wait["id"] and r["waiting"] for r in joined["board"]), "Missing court request")
+    send("/lines", actor="player", command=wait, requirePublic=True, expected=403)
+    send("/lines", actor="player", command=command("withdraw", id=wait["id"], revision=2), requireClient=True)
+    seat = send("/play", actor="player", command=join, requireClient=True)
+    send("/play", actor="player", command=join, requirePublic=True, expected=403)
+    require(seat["clientPartition"] == joined["clientPartition"] == partition, "Queue login changed")
     save(dict(routes, tBank=False, yooKassa=False))
     require(api.read("player")["providers"] == [], "Disabled routes still available")
     require(api.post("player", pay)["result"] == paid["result"], "Old charge lost after routing change")
@@ -181,6 +206,11 @@ def check_options(port, secret):
     send("", actor="player", expected=403)
     save(initial)
     # Optional code mode is public again. An in-flight signed command still requires the original login.
+    for path, action in (("/lines", wait), ("/play", join)):
+        send(path, actor="player", requireClient=True, command=action, expected=403)
+        require(not send(path, actor="player", requirePublic=True).get("clientPartition"),
+                "Public board inherited a signed client slot")
+    print("D2 queues: signed and public reads, court wait, game seat, refused cross-mode writes and replays OK.")
     send("", actor="player", requireClient=True, lookup=book, expected=403)
     send("", actor="player", requireClient=True, command=book, expected=403)
     send("", actor="player", requireClient=True, lookup=book, run=str(uuid4()), expected=403)

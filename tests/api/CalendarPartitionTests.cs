@@ -7,6 +7,30 @@ namespace MiGO.Api.Tests;
 public sealed class CalendarPartitionTests
 {
     [Theory]
+    [InlineData("guest")]
+    [InlineData("player")]
+    public void BothBoardsUseTheCalendarAdmissionBeforeCommandReplay(string actor)
+    {
+        var binding = new BookingSelection(new(Guid.NewGuid(), RoleScopeKind.Venue, Guid.NewGuid()), Guid.NewGuid());
+        var play = new PlayRequest(actor, null, null);
+        var line = new LineRequest(actor, null, null);
+        Assert.Equal(default, play.Mode);
+        Assert.Equal(default, line.Mode);
+        foreach (var mode in new[] { (play with { RequireClient = true }).Mode, (line with { RequireClient = true }).Mode })
+        {
+            mode.Check(actor, binding);
+            Assert.False(mode.ValidFor("admin"));
+            Assert.Equal("denied", Assert.Throws<ClubFailure>(() => mode.Check(actor, null)).Code);
+        }
+        foreach (var mode in new[] { (play with { RequirePublic = true }).Mode, (line with { RequirePublic = true }).Mode })
+        {
+            mode.Check(actor, null);
+            Assert.False(mode.ValidFor("admin"));
+            Assert.Equal("denied", Assert.Throws<ClubFailure>(() => mode.Check(actor, binding)).Code);
+        }
+    }
+
+    [Theory]
     [InlineData("player")]
     [InlineData("guest")]
     public void PublicCalendarCannotFollowALoginInEitherClub(string actor)
