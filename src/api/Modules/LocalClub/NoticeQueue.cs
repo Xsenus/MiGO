@@ -5,9 +5,16 @@ namespace MiGO.Api.Modules.LocalClub;
 internal sealed record NoticeLease(Guid Id, Guid Token);
 internal readonly record struct NoticeDelays(bool Delivery, bool FinalLease);
 
+internal interface INoticeDelivery
+{
+    Task<List<NoticeLease>> Claim(CancellationToken ct);
+    Task<int> Deliver(NoticeLease item, CancellationToken ct);
+    Task<int> Fail(NoticeLease item, CancellationToken ct);
+}
+
 // One configured pair per worker in the fixture. No HTTP request supplies a scope.
 // Claim is a separate transaction. The internal inbox shares a database with the queue.
-internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue)
+internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue) : INoticeDelivery
 {
     private async Task<T> Run<T>(string sql, NoticeLease? lease, Func<NpgsqlCommand, Task<T>> execute,
         CancellationToken ct)
@@ -55,7 +62,7 @@ internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue)
             return new(reader.GetBoolean(0),reader.GetBoolean(1));
         },ct);
 
-    internal Task<List<NoticeLease>> Claim(CancellationToken ct) => Run("""
+    public Task<List<NoticeLease>> Claim(CancellationToken ct) => Run("""
         WITH due AS (
             SELECT id FROM club.outbox WHERE tenant=$1 AND venue=$2 AND state IN ('ready','leased')
                 AND available_at<=statement_timestamp()
@@ -95,7 +102,7 @@ internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue)
 
     // Both writes commit together. No inbox read permission is needed, even for
     // an older worker's separately committed insert. Skip expired invitations.
-    internal Task<int> Deliver(NoticeLease item, CancellationToken ct) => Run(Owned + """
+    public Task<int> Deliver(NoticeLease item, CancellationToken ct) => Run(Owned + """
         , acknowledged AS (
             UPDATE club.outbox q SET state='done',lease=NULL
             FROM owned WHERE q.tenant=$1 AND q.venue=$2 AND q.id=owned.id
@@ -109,7 +116,7 @@ internal sealed class NoticeQueue(NpgsqlDataSource data, int tenant, int venue)
         """,item,q => q.ExecuteNonQueryAsync(ct),ct);
 
     // In particular, a lost commit response must never requeue a completed event.
-    internal Task<int> Fail(NoticeLease item, CancellationToken ct) => Run(Owned + """
+    public Task<int> Fail(NoticeLease item, CancellationToken ct) => Run(Owned + """
         UPDATE club.outbox q SET
             state=CASE WHEN attempts>=4 THEN 'dead' ELSE 'ready' END,
             lease=NULL, available_at=clock_timestamp()+make_interval(secs=>power(2,attempts))

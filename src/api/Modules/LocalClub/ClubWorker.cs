@@ -29,27 +29,32 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
                     log.LogWarning("Local club deadlines deferred. Reads still evaluate current time.");
                 }
             }
-            try
-            {
-                foreach (var item in await queue.Claim(stoppingToken))
-                {
-                    try
-                    {
-                        await queue.Deliver(item, stoppingToken);
-                    }
-                    catch (NpgsqlException)
-                    {
-                        log.LogWarning("Local inbox delivery deferred.");
-                        await queue.Fail(item, stoppingToken);
-                    }
-                }
-            }
-            catch (NpgsqlException)
-            {
-                log.LogWarning("Local inbox temporarily unavailable. Unacknowledged leases will expire.");
-            }
+            await DispatchOnceAsync(queue, log, stoppingToken);
             try { await queue.RouteMessages(stoppingToken); }
             catch (NpgsqlException) { log.LogWarning("Test channel simulation deferred. Inbox remains independent."); }
+        }
+    }
+
+    internal static async Task DispatchOnceAsync(INoticeDelivery queue, ILogger<ClubWorker> logger, CancellationToken ct)
+    {
+        try
+        {
+            foreach (var item in await queue.Claim(ct))
+            {
+                try
+                {
+                    await queue.Deliver(item, ct);
+                }
+                catch (NpgsqlException)
+                {
+                    logger.LogWarning("Local inbox delivery deferred.");
+                    await queue.Fail(item, ct);
+                }
+            }
+        }
+        catch (NpgsqlException)
+        {
+            logger.LogWarning("Local inbox temporarily unavailable. Unacknowledged leases will expire.");
         }
     }
 }
