@@ -59,6 +59,7 @@ internal sealed record ClubEntry(Guid Id, long Number, string Customer, DateTime
         {
             Id, number = Reference(Number), date = ClubRules.Date(local), start = ClubRules.Time(local), Court, Coach, CoachId,
             game = Customer == "openplay",
+            repair = Customer == "admin",
             player = Customer switch { "player" => "Саша", "guest" => "Женя", "openplay" => "Open Play", _ => "Ремонт" },
             price = actor == "coach" ? 0 : Price, Status, Version,
             provider = actor == "coach" ? null : provider,

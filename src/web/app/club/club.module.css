@@ -519,7 +519,6 @@
   margin-block: 8px;
 }
 .records .filters label { grid-template-columns: 3.75rem minmax(0, 1fr); }
-.records .filters label:nth-child(3) { grid-column: 1 / -1; }
 .records .filters select { text-overflow: ellipsis; }
 .records > .line a { font-size: .875rem; }
 .list {

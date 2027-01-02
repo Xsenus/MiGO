@@ -26,6 +26,7 @@ export type Provider = "local" | "yookassa" | "tbank";
 export type Booking = {
   provider?: Provider | null;
   game: boolean;
+  repair?: boolean;
   id: string;
   number: string;
   date: string;

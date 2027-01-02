@@ -58,6 +58,9 @@ const payments = {
   unpaid: "Без оплаты", paid: "Оплачено", requested: "Запрошен полный возврат",
   refunded: "Полный возврат подтверждён", review: "Возврат на проверке",
 };
+function paymentOf(booking: Booking) {
+  return booking.game || booking.repair || booking.status === "maintenance" ? undefined : booking.payment;
+}
 const requests = {
   book: "Бронирование", move: "Перенос", cancel: "Отмена", repair: "Ремонт",
   attend: "Отметка о посещении", pay: "Тестовая оплата",
@@ -254,7 +257,7 @@ function Reservation({ booking, actor, blocked, move, review, coachName }: {
         {booking.player && " · " + booking.player}{booking.coach && !locked && " · " + (coachName ?? "С тренером")}
       </>}</p>
       {booking.game && admin && !blocked && <a href="/club/play">К открытым играм</a>}
-      {!locked && !repair && !booking.game && <div className={s.line}>
+      {!locked && paymentOf(booking) && <div className={s.line}>
         <span>{payments[payment]}{booking.provider && " · " + providers[booking.provider]}</span><strong>{price(booking.price)}</strong>
       </div>}
       {!locked && (booking.canChange || booking.canAttend) &&
@@ -302,7 +305,8 @@ function CalendarPage() {
   const [court, filterCourt] = useState("");
   const [person, filterPerson] = useState("");
   const [status, filterStatus] = useState("");
-  function resetFilters() { filterCourt(""); filterPerson(""); filterStatus(""); }
+  const [payment, filterPayment] = useState("");
+  function resetFilters() { filterCourt(""); filterPerson(""); filterStatus(""); filterPayment(""); }
   const admin = actor === "admin";
   const trainer = actor === "coach";
   const player = !admin && !trainer;
@@ -322,9 +326,10 @@ function CalendarPage() {
   const courts = admin && calendar ? [...new Set(calendar.slots.map(slot => slot.court))].sort((a, b) => a - b) : [];
   const selectedCourt = courts.includes(Number(court)) ? Number(court) : undefined;
   const selectedCoach = admin ? calendar?.coaches?.find(t => t.id === Number(person)) : undefined;
-  const filtering = admin && !!(selectedCourt || selectedCoach || status);
+  const filtering = admin && !!(selectedCourt || selectedCoach || status || payment);
   const weekRecords = filtering ? bookings.filter(b => (!selectedCourt || b.court === selectedCourt) &&
-    (!selectedCoach || b.coachId === selectedCoach.id) && (!status || b.status === status)) : bookings;
+    (!selectedCoach || b.coachId === selectedCoach.id) && (!status || b.status === status) &&
+    (!payment || paymentOf(b) === payment)) : bookings;
   const records = filtering ? weekRecords.filter(b => b.date === draft.date) : dayRecords;
   const heading = player ? "Мои брони" : trainer ? "Мои тренировки" : "Записи на день";
   const target = notice?.id && calendar?.bookings.find(b => b.id === notice.id);
@@ -336,6 +341,7 @@ function CalendarPage() {
     if (selectedCourt && booking.court !== selectedCourt) filterCourt("");
     if (selectedCoach && booking.coachId !== selectedCoach.id) filterPerson("");
     if (status && booking.status !== status) filterStatus("");
+    if (payment && paymentOf(booking) !== payment) filterPayment("");
   }
 
   function check() {
@@ -532,6 +538,12 @@ function CalendarPage() {
                     {calendar.coaches.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                   </select>
                 </label>}
+                <label>Оплата
+                  <select name="record-payment" value={payment} onChange={event => filterPayment(event.target.value)}>
+                    <option value="">Все варианты</option>
+                    {Object.entries(payments).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+                  </select>
+                </label>
               </div>}
               {admin && <div className={s.line}>
                 <span role="status">{draft.date && day(draft.date)} · Найдено {records.length} из {dayRecords.length}
