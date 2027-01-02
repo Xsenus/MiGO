@@ -101,10 +101,13 @@ public sealed partial class PricedServiceStartsTests
         Assert.False(Add(Guid.NewGuid(), "not-the-original"));
         Assert.Null(match.Result);
         match = new(Context, new(Venue, Receipt.Booking, null, null));
-        for (var i = 1; i < ServiceHistoryMatch.Limit; i++) Assert.True(Add(Guid.NewGuid()));
         Assert.True(Add(Receipt.Booking));
         Assert.NotNull(match.Result);
         Assert.False(Add(Guid.NewGuid()));
+        Assert.Null(match.Result);
+        match = new(Context, new(Venue, Receipt.Booking, null, null));
+        Assert.True(Add(Guid.NewGuid()));
+        Assert.False(Add(Receipt.Booking));
         Assert.Null(match.Result);
     }
 

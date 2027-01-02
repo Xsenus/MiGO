@@ -96,7 +96,8 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
     }
 
     // One scoped projection for either access path. A booking has a unique D4 receipt per tenant.
-    // EXISTS avoids counting the court and the coach twice. Neither type nor buffer is taken from the client.
+    // Every required resource covers the start of play. A buffer on just one member
+    // of a pair must not consume a candidate. The verified price still decides the exact match.
     internal static NpgsqlCommand Candidates(NpgsqlConnection c, NpgsqlTransaction tx, BookingSelection scope,
         ServiceHistoryQuery query)
     {
@@ -111,17 +112,17 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
               AND r.operation='confirm_booking' AND pg_catalog.current_setting('transaction_read_only')='on'
             """;
         const string atTime = """
-            EXISTS (
-                SELECT FROM migo_booking.snapshot_requirement s
+            (
+                SELECT pg_catalog.bool_and(s.during @> @instant)
+                FROM migo_booking.snapshot_requirement s
                 WHERE (s.tenant_id,s.venue_id,s.booking_id,s.snapshot_id) =
-                      (r.tenant_id,r.venue_id,r.booking_id,r.snapshot_id)
-                  AND s.during @> @instant)
+                      (r.tenant_id,r.venue_id,r.booking_id,r.snapshot_id))
             """;
         var condition = query.Booking.HasValue ? "r.booking_id=@booking" : atTime;
         var q = new NpgsqlCommand(select + " AND " + condition + " LIMIT @limit", c, tx);
         PostgresVenueAuthority.AddScope(q, scope);
         q.Parameters.AddWithValue("subject", scope.SubjectId);
-        q.Parameters.AddWithValue("limit", ServiceHistoryMatch.Limit + 1);
+        q.Parameters.AddWithValue("limit", query.CandidateLimit + 1);
         if (query.Booking is Guid booking)
             q.Parameters.AddWithValue("booking", booking);
         else

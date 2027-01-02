@@ -8,6 +8,10 @@ internal readonly record struct ServiceHistoryQuery(Guid Venue, Guid? Booking, G
 {
     internal HistoryVenue? Site { get; init; }
 
+    // A booking ID is unique. At a given instant the same operator may have booked every
+    // court. Never size a historical search from today's (possibly shorter) court list.
+    internal int CandidateLimit => Booking.HasValue ? 1 : HistoryVenue.MaxCourts;
+
     internal bool Valid => Venue != Guid.Empty && (Booking is Guid id
         ? id != Guid.Empty && Court is null && Start is null
         : Court is Guid court && court != Guid.Empty && Start is { } time && time.UtcTicks > 0 &&
@@ -34,7 +38,6 @@ internal interface IServiceBookingHistory
 // Keep the operation key and internal price data inside the database reader.
 internal sealed class ServiceHistoryMatch(VerifiedVenueCalendarContext context, ServiceHistoryQuery query)
 {
-    internal const int Limit = 16;
     private int count;
     private (ServiceHistoryEntry Entry, HistoricalServicePrice Price)? found;
     private bool incomplete;
@@ -42,7 +45,7 @@ internal sealed class ServiceHistoryMatch(VerifiedVenueCalendarContext context, 
     // A requirement includes buffers. It selects candidates only. Never accept a first or nearest match.
     internal bool Inspect(Guid booking, string key, byte[] fingerprint, string checksum, string payload)
     {
-        if (incomplete || ++count > Limit || !query.Valid || booking == Guid.Empty ||
+        if (incomplete || ++count > query.CandidateLimit || !query.Valid || booking == Guid.Empty ||
             PreparedServicePrice.FromHistory(context, query.Venue, booking, key, fingerprint, checksum, payload)
                 is not { } candidate)
         {

@@ -128,7 +128,6 @@ public sealed partial class PricedServiceStartsTests
         }
         var many = new ServiceHistoryMatch(Context, history.ById);
         Assert.True(history.Add(many, Receipt.Booking));
-        for (int i = 1; i < ServiceHistoryMatch.Limit; i++) Assert.True(history.Add(many, Guid.NewGuid()));
         Assert.False(history.Add(many, Guid.NewGuid()));
         Assert.Null(many.Preview(pending, default));
     }

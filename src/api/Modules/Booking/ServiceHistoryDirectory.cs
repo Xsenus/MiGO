@@ -9,13 +9,15 @@ namespace MiGO.Api.Modules.Booking;
 // each receipt read must check them against the live D2 assignment and the D5 catalogue.
 internal sealed record HistoryVenue(Guid Tenant, Guid Venue, string Name, string Zone, Guid[] Courts)
 {
+    internal const int MaxCourts = 64;
+
     internal BookingSelection Assignment(StandAccountScope account) =>
         new(new(Tenant, RoleScopeKind.Venue, Venue), account.AccountId);
 
     internal bool Valid => Tenant != Guid.Empty && Venue != Guid.Empty &&
         !string.IsNullOrWhiteSpace(Name) && Name.Length <= 80 && !Name.Any(char.IsControl) &&
         !string.IsNullOrWhiteSpace(Zone) && Zone.Length <= 80 &&
-        Courts is { Length: > 0 and <= 64 } && !Courts.Contains(Guid.Empty) && Courts.Distinct().Count() == Courts.Length;
+        Courts is { Length: > 0 and <= MaxCourts } && !Courts.Contains(Guid.Empty) && Courts.Distinct().Count() == Courts.Length;
 }
 
 internal interface IServiceHistoryAccess : IServiceBookingHistory
