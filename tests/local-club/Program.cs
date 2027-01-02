@@ -115,6 +115,12 @@ if (args is ["--resume"] or ["--resume","--link-staff" or "--unlink-staff" or "-
 }
 
 var bootstrap = Required("CLUB_INIT");
+if (args is ["--notice-outage"] && (!OperatingSystem.IsLinux() || !Console.IsInputRedirected ||
+    !Console.IsOutputRedirected || Required("CLUB_MODE") != "demo" ||
+    Environment.GetEnvironmentVariable("CLUB_INSTALLATION") is not null ||
+    Environment.GetEnvironmentVariable("CLUB_ROSTER") is not null ||
+    !new DirectoryInfo(Required("CLUB_PRIVATE_PATH")).Parent!.Name.StartsWith("migo-outage-", StringComparison.Ordinal)))
+    throw new InvalidOperationException("Expected a disposable club for the inbox outage.");
 var password = Required("CLUB_PASSWORD");
 if (bootstrap.Length != 64 || password.Length != 64 ||
     !bootstrap.All(char.IsAsciiHexDigit) || !password.All(char.IsAsciiHexDigit))
@@ -323,6 +329,19 @@ async Task ConfigureDispatch()
           EXECUTE format('ALTER ROLE club_dispatch PASSWORD %L',current_setting('club.worker_pass'));
         END $$;
         """);
+}
+
+if (args is ["--notice-outage"])
+{
+    await ConfigureDispatch();
+    var dispatchSettings = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+        { Username="club_dispatch",Password=Required("CLUB_WORKER_PASSWORD"),MaxPoolSize=2,Timeout=4,CommandTimeout=5 };
+    var playSettings = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+        { Username="club_play",Password=Required("CLUB_PLAY_PASSWORD"),MaxPoolSize=6,Timeout=4,CommandTimeout=5 };
+    await using var notifications = NpgsqlDataSource.Create(dispatchSettings.ConnectionString);
+    await using var playPool = NpgsqlDataSource.Create(playSettings.ConnectionString);
+    await NoticeOutageProof.Run(init, notifications, playPool);
+    return;
 }
 
 if (args is ["--receipt-read"])

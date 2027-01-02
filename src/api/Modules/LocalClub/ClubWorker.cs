@@ -108,9 +108,6 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
             signals.Failed(ClubWork.InboxClaim);
             return;
         }
-        ct.ThrowIfCancellationRequested();
-        signals.Resumed(ClubWork.InboxClaim);
-
         // Claim already consumed an attempt for every item. An uncertain result for
         // one lease must not abandon the other leases or trigger another claim.
         bool deferred = false, uncertain = false;
@@ -132,6 +129,8 @@ internal sealed class ClubWorker([FromKeyedServices("dispatch")] NpgsqlDataSourc
                 }
             }
         }
+        ct.ThrowIfCancellationRequested();
+        signals.Resumed(ClubWork.InboxClaim);
         if (deferred) signals.Deferred(uncertain);
     }
 }
