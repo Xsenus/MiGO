@@ -568,10 +568,10 @@
 .request { flex: 1 1 28rem; min-width: 0; overflow-wrap: anywhere; }
 .request strong { display: block; margin-bottom: 4px; text-wrap: balance; }
 .when { display: inline-block; max-width: 100%; }
-.request .transfer { margin-top: 8px; display: grid; gap: 6px; color: var(--ink); }
-.transfer > div { display: flex; flex-wrap: wrap; column-gap: 12px; }
-.transfer dt { flex: 0 0 7rem; color: var(--muted); }
-.transfer > div:last-child { font-weight: 700; }
+.request .timeComparison { margin-top: 8px; display: grid; gap: 6px; color: var(--ink); }
+.timeComparison > div { display: flex; flex-wrap: wrap; column-gap: 12px; }
+.timeComparison dt { flex: 0 0 7rem; color: var(--muted); }
+.timeComparison > div:last-child { font-weight: 700; }
 
 .review {
   color: var(--ink);

@@ -441,7 +441,7 @@ function CalendarPage() {
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
                     <p>№ {target.number} · {statuses[target.status]}</p>
-                    {notice.transfer ? <dl aria-label="Сравнение времени записи" className={s.transfer}>
+                    {notice.transfer ? <dl aria-label="Сравнение времени записи" className={s.timeComparison}>
                       <BookingTime label="Было" value={notice.transfer.before}/>
                       {notice.transfer.requested && <BookingTime label="Вы выбрали" value={notice.transfer.requested}/>}
                       <BookingTime label="Сейчас" value={target}/>

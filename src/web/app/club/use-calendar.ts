@@ -253,8 +253,9 @@ export function useCalendar(closeReview: () => void) {
   function change(next: Draft) {
     const slot = calendar && selected(calendar, next);
     saveDraft(next, actor, draftPrice(actor, next, calendar?.run, slot));
-    // Only the user's new choice resolves a slot conflict. Keep receipts and other warnings.
+    // Keep comparisons while navigating to the record, until the next concrete choice.
     setNotice(current => current?.shifted || current?.previousPrice != null ||
+      (current?.transfer && (next.move || next.start || next.repair)) ||
       (current?.slotConflict && (next.start || next.date !== draft.date || next.coach !== draft.coach ||
         next.coachId !== draft.coachId)) ? undefined : current);
   }

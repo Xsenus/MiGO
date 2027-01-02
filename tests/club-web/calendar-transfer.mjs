@@ -68,8 +68,10 @@ export async function inspectStates(page, capture) {
   async function compare(labels, times) {
     assert.equal(await comparison.count(), 1);
     assert.deepEqual(await comparison.locator("dt").allInnerTexts(), labels);
-    const values = await comparison.locator("dd").allInnerTexts();
-    assert.deepEqual(values.map(t => t.replace(/\s+/g, " ")), times);
+    // WebKit can drop whitespace at the soft wrap before the time range.
+    const values = comparison.locator("dd");
+    assert.deepEqual(await values.allTextContents(), times);
+    for (const value of await values.all()) assert.ok(await value.locator("span").isVisible());
   }
   await court.selectOption("3");
   await payment.selectOption("unpaid");
@@ -92,6 +94,7 @@ export async function inspectStates(page, capture) {
   assert.equal(await court.inputValue(), "");
   assert.equal(await payment.inputValue(), "unpaid");
   assert.equal(calls.length, 2);
+  assert.ok(await comparison.isVisible());
   await capture("record", atRecord);
 
   await press(row, "Отменить");
