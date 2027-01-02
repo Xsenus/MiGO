@@ -5,6 +5,7 @@ import { ReceiptFinder } from "./receipt-finder";
 
 import { useEffect, useRef, useState } from "react";
 import type { Actor, Booking, ClubNotice, Command, Provider } from "./contract";
+import type { TransferComparison } from "./transfer-comparison";
 import { actions, amount, initial, roles, selected, useCalendar, usePendingNavigation } from "./use-calendar";
 import { useAccessChange } from "./access-change";
 import { Payment, providers } from "./payment";
@@ -152,6 +153,13 @@ function ReviewDialog({ review, coachName, options, close, submit }: {
       <button type="button" onClick={dismiss}>Вернуться к выбору</button>
     </dialog>
   );
+}
+
+function BookingTime({ label, value }: { label: string; value: TransferComparison["before"] }) {
+  return <div>
+    <dt>{label}</dt>
+    <dd>{day(value.date)} · <span className={s.when}>{period(value.start)} · Корт {value.court}</span></dd>
+  </div>;
 }
 
 function BookingFinder({ bookings, reveal, chosenDay, blocked }: {
@@ -433,7 +441,11 @@ function CalendarPage() {
                   <div className={s.request}>
                     <strong>{notice.text}</strong>
                     <p>№ {target.number} · {statuses[target.status]}</p>
-                    <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>
+                    {notice.transfer ? <dl aria-label="Сравнение времени записи" className={s.transfer}>
+                      <BookingTime label="Было" value={notice.transfer.before}/>
+                      {notice.transfer.requested && <BookingTime label="Вы выбрали" value={notice.transfer.requested}/>}
+                      <BookingTime label="Сейчас" value={target}/>
+                    </dl> : <p>{day(target.date)} · {period(target.start)} · Корт {target.court}</p>}
                   </div>
                 ) : target && notice?.receiptVersion != null && target.version !== notice.receiptVersion ? (
                   <div className={s.request}>

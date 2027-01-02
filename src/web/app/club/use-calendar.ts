@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { available } from "./coach-options";
 import { occupiedRecord } from "./occupied-record";
+import { transferComparison, type TransferComparison } from "./transfer-comparison";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
 import { adminPending, clientPending, type StorageProblem } from "./admin-pending";
@@ -37,6 +38,7 @@ type Notice = {
   id?: string;
   shifted?: boolean;
   slotConflict?: boolean;
+  transfer?: TransferComparison;
   lostLesson?: { date: string; start: string };
   previousPrice?: number;
   previousCourtPrice?: number;
@@ -410,7 +412,8 @@ export function useCalendar(closeReview: () => void) {
         const occupied = error === "busy" ? occupiedRecord(role, updated, command) : undefined;
         const text = error === "busy" && updated && command && matchesChoice(command, choice)
           ? slotProblem(updated, choice) : problems[error];
-        setNotice(row && conflict ? { text: "Данные изменились. " + conflict, error: true, id: row.id }
+        setNotice(row && conflict ? { text: "Данные изменились. " + conflict, error: true, id: row.id,
+          transfer: mode === "send" ? transferComparison(previous, attempt, row) : undefined }
           : { text, ...occupied, error: true, slotConflict: error === "busy",
             lostLesson: error === "busy" ? lostLesson(choice) : undefined });
         if (error === "busy") next = { ...choice, start: undefined };
