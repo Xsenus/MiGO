@@ -91,8 +91,11 @@ internal static partial class ServiceHistoryProfile
             Console.WriteLine(stats.Report(stage));
             return 18;
         }
+        catch (HistoryJoinExceeded) { return 19; }
         catch (Exception) { return stage; } // No generated documents, commands, plans or login data in the logs.
     }
+
+    private sealed class HistoryJoinExceeded : Exception { }
 
     // Keep a bounded, numeric explanation even if the run hits the shared deadline.
     private sealed class Diagnostics
@@ -140,13 +143,18 @@ internal static partial class ServiceHistoryProfile
                 plan.GetProperty("Temp Written Blocks").GetInt64() != 0 || plan.GetProperty("Temp Read Blocks").GetInt64() != 0)
                 throw new ProofFailure("shape");
             var nodes = Nodes(plan).ToArray();
-            return new((int)Math.Ceiling(report.GetProperty("Execution Time").GetDecimal() * 1000),
+            var sample = new Sample((int)Math.Ceiling(report.GetProperty("Execution Time").GetDecimal() * 1000),
                 plan.GetProperty("Plan Rows").GetInt32(),
                 plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64(),
                 (int)Math.Ceiling(report.GetProperty("Planning Time").GetDecimal() * 1000),
                 nodes.Max(n => (long)n.GetProperty("Actual Loops").GetDouble()),
                 nodes.Max(n => n.TryGetProperty("Rows Removed by Join Filter", out var removed)
                     ? (long)(removed.GetDouble() * n.GetProperty("Actual Loops").GetDouble()) : 0));
+            // Only one snapshot covers each tested instant. Allow linear work, but reject
+            // the 526850 pairwise rejects seen before the lookup was bound to that snapshot.
+            if (!previous && sample.Removed > 4L * Size)
+                throw new HistoryJoinExceeded();
+            return sample;
         }
 
         async Task<ServiceHistoryEntry?> FindAsync(ServiceHistoryQuery query, bool previous)

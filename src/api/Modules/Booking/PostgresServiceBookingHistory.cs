@@ -124,10 +124,22 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
                           (s.tenant_id,s.venue_id,s.booking_id,s.snapshot_id)
                       AND NOT (other.during @> @instant)))
             """;
-        var sql = query.Booking.HasValue
-            ? select + " AND r.booking_id=@booking"
-            : active + " " + select + " AND (r.booking_id,r.snapshot_id) IN (SELECT booking_id,snapshot_id FROM active)";
-        var q = new NpgsqlCommand(sql + " LIMIT @limit", c, tx);
+        // A semi-join may compare every receipt to every price before testing membership.
+        // Keep both key predicates inside a bounded lookup per active snapshot. The outer
+        // limit still includes the overflow row across ALL snapshots at this instant.
+        const string atTime = $"""
+            {active}
+            SELECT hit.booking_id,hit.command_key,hit.fingerprint,hit.checksum,hit.payload
+            FROM active a
+            CROSS JOIN LATERAL (
+                {select}
+                  AND r.booking_id=a.booking_id AND r.snapshot_id=a.snapshot_id
+                LIMIT @limit
+            ) hit
+            LIMIT @limit
+            """;
+        var sql = query.Booking.HasValue ? select + " AND r.booking_id=@booking LIMIT @limit" : atTime;
+        var q = new NpgsqlCommand(sql, c, tx);
         PostgresVenueAuthority.AddScope(q, scope);
         q.Parameters.AddWithValue("subject", scope.SubjectId);
         q.Parameters.AddWithValue("limit", query.CandidateLimit + 1);
