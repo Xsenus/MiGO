@@ -2,6 +2,7 @@
 // completes the next transfer in the meantime. Never replay a command.
 import assert from "node:assert/strict";
 import { exercise, focused, press } from "./club.mjs";
+import { returnToDesk } from "./tab-visibility.mjs";
 
 await exercise(async ({ origin, step, signIn, signInOn, openPage, admin, peer, id, number, delayed, latest }) => {
   const ready = "main#club [data-club-calendar]";
@@ -61,10 +62,12 @@ await exercise(async ({ origin, step, signIn, signInOn, openPage, admin, peer, i
   const held = send(desk, delayed, 3);
   try {
     assert.ok(await Promise.race([committed.promise, held.then(() => false)]));
-    step("peer reads the new hour before the first browser receives it");
+    step("return during a staff write must leave the held request alone");
+    await returnToDesk(desk);
+    step("peer returns to the new hour before the first browser receives it");
     const [refresh] = await Promise.all([
       other.waitForResponse(r => r.url() === gateway),
-      press(other, "Обновить"),
+      returnToDesk(other),
     ]);
     assert.equal(refresh.status(), 200);
     assert.deepEqual(refresh.request().postDataJSON(), { actor: "admin" });
@@ -90,29 +93,34 @@ await exercise(async ({ origin, step, signIn, signInOn, openPage, admin, peer, i
   assert.equal(calls.length, 3);
   assert.deepEqual(calls[1], { actor: "admin" });
   assert.notEqual(calls[0].command.key, calls[2].command.key);
-  step("recheck the delayed confirmation without another write");
-  const [read] = await Promise.all([
-    desk.waitForResponse(r => r.url() === gateway),
-    press(notice(desk), "Сверить запись"),
-  ]);
-  assert.equal(read.status(), 200);
-  const data = await read.json();
-  assert.ok(!data.key && !data.result && !data.lookup && !data.receiptPrice);
-  const current = data.calendar.bookings.filter(b => b.id === id);
-  assert.equal(current.length, 1);
-  assert.equal(current[0].version, 5);
-  for (const field of Object.keys(latest)) assert.equal(current[0][field], latest[field]);
   const result = notice(desk).filter({ hasText: "После этого запись изменили." });
-  await focused(result);
-  const text = (await result.innerText()).replace(/\s/g, "");
-  assert.ok(text.includes(number) && text.includes(latest.start + "–") && text.includes("Корт" + latest.court));
-  assert.ok(text.includes(delayed.price / 100 + "₽") && !text.includes(latest.price / 100 + "₽"));
-  assert.equal(await row(desk).count(), 0);
+  for (const automatic of [true, false]) {
+    step(automatic ? "reconcile the late reply on tab return" : "manual recheck after returning");
+    const [read] = await Promise.all([
+      desk.waitForResponse(r => r.url() === gateway),
+      automatic ? returnToDesk(desk) : press(notice(desk), "Сверить запись"),
+    ]);
+    assert.equal(read.status(), 200);
+    assert.deepEqual(read.request().postDataJSON(), { actor: "admin" });
+    const data = await read.json();
+    assert.ok(!data.key && !data.result && !data.lookup && !data.receiptPrice);
+    const current = data.calendar.bookings.filter(b => b.id === id);
+    assert.equal(current.length, 1);
+    assert.equal(current[0].version, 5);
+    for (const field of Object.keys(latest)) assert.equal(current[0][field], latest[field]);
+    await focused(result);
+    const text = (await result.innerText()).replace(/\s/g, "");
+    assert.ok(text.includes(number) && text.includes(latest.start + "–") && text.includes("Корт" + latest.court));
+    assert.ok(text.includes(delayed.price / 100 + "₽") && !text.includes(latest.price / 100 + "₽"));
+    assert.equal(await row(desk).count(), 0);
+    assert.equal(calls.length, automatic ? 4 : 5);
+  }
   await result.getByRole("link").press("Enter");
   await focused(row(desk));
   assert.equal(desk.url(), origin + "/club#booking-" + id);
   assert.ok(await day(desk, latest.date).isChecked());
   assert.ok((await row(desk).innerText()).replace(/\s/g, "").includes(latest.price / 100 + "₽"));
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.deepEqual(calls[3], { actor: "admin" });
+  assert.deepEqual(calls[4], { actor: "admin" });
 });

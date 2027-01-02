@@ -541,7 +541,8 @@ def check_signed_transfer(folder, clean, codes, original, bindings):
     run(folder, clean, delayed_reply)
     verify_restart(plan["latest"], version=5, receipts=10, delivered=4)
     print("D2 late reply: original price on version 4, current booking on version 5, two staff moves, "
-          "two reads, no replay and 13 tables stable across restart.", flush=True)
+          "two reads on simulated tab returns, one manual recheck, no replay and 13 tables stable across restart.",
+          flush=True)
 
 
 def check_client_restart(clean):
