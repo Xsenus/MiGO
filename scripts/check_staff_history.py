@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 from check_club_staff import staff_client
 from check_club_upgrade import credentials
@@ -102,6 +103,15 @@ def check():
     with TemporaryDirectory(prefix="migo-staff-history-") as root:
         first, second = (Path(root)/name for name in ("first", "second"))
         saved = {}
+        rule_key = str(uuid4())
+
+        def receipt(post, session, run_id, expected_partition, saved_version):
+            query = dict(actor="owner", action="lookup", lookup="set", run=run_id, key=rule_key, revision=0)
+            if expected_partition is None:
+                post("/coach-pay", query, session, 403)
+                return
+            require(post("/coach-pay", query, session) == dict(run=run_id, key=rule_key, lookup="set",
+                    coachPayPartition=expected_partition, saved=saved_version), "Owner receipt crossed a D2 boundary")
 
         def exercise(port, key):
             codes = credentials(first.with_suffix(".txt"))
@@ -144,13 +154,23 @@ def check():
             require([(e["enabled"],e["revision"],e["author"]) for e in history] == [(True,3,2),(False,2,1)]
                     and all(datetime.fromisoformat(e["at"]).utcoffset().total_seconds() == 7*3600 for e in history), "Lost access events")
             # A second owner can read their own events even when both optional grants are off.
+            pay_day = post("/coach-pay", dict(actor="owner", action="read"), peer)
+            partition = pay_day["coachPayPartition"]
+            rule = {"actor": "owner", "action": "set", "from": pay_day["today"], "run": run_id,
+                    "revision": 0, "key": rule_key, "terms": dict(lesson=dict(kind="percent", value=3750))}
+            require(post("/coach-pay", rule, peer)["saved"] == 1, "Missing training rule")
+            receipt(post, peer, run_id, partition, 1)
+            saved.update(pay_slot=partition, pay_owner=peer)
             self_access = dict(action="access", actor="owner", run=run_id, revision=0)
             pause = dict(action="access", person=2, role="owner", revision=1, enabled=False)
             post("/staff", pause, owner)
+            receipt(post, peer, run_id, None, None)
             post(PATH, self_access, peer, 403)
             post("/staff", dict(pause, revision=2, enabled=True), owner)
+            receipt(post, peer, run_id, None, None)
             post(PATH, self_access, peer, 403)
             peer = login(1)
+            receipt(post, peer, run_id, partition, 1)
             owner_events = post(PATH, self_access, peer)["history"]
             require(not owner_events["more"] and
                     [(e["revision"], e["enabled"], e["author"]) for e in owner_events["entries"]]
@@ -209,11 +229,16 @@ def check():
             post(PATH, options, saved["owner"], 403)
             policy = post(PATH, options, owner)
             require(policy["revision"] == 0 and not policy["personal"] and not policy["adminShifts"], "Foreign policy")
+            peer = login(1)
+            pay = post("/coach-pay", dict(actor="owner", action="read"), peer)
+            require(pay["coachPayPartition"] != saved["pay_slot"], "Different clubs shared a recovery slot")
+            receipt(post, peer, policy["run"], pay["coachPayPartition"], None)
+            receipt(post, saved["pay_owner"], policy["run"], None, None)
             post(PATH, saved["shifts"], owner, 409)
             request = dict(saved["shifts"], run=policy["run"])
             require(not post(PATH, request, owner)["history"]["entries"], "Foreign shifts")
             same_number = dict(action="access", actor="owner", run=policy["run"], revision=0)
-            require(post(PATH, same_number, login(1))["history"] == dict(entries=[], more=False),
+            require(post(PATH, same_number, peer)["history"] == dict(entries=[], more=False),
                     "Owner history from the other club")
             post("/staff", dict(action="hours", person=5, role="coach", revision=1, hours=[12, 19]*7), owner)
             event, = post(PATH, request, owner)["history"]["entries"]
@@ -226,6 +251,8 @@ def check():
             owner, admin = login(0), login(2)
             policy = post(PATH, dict(actor="owner", action="options"), owner)
             require(policy["revision"] == 3 and policy["personal"] and policy["adminShifts"], "Lost policy")
+            peer = login(1)
+            receipt(post, peer, policy["run"], saved["pay_slot"], 1)
             query = dict(saved["shifts"], run=policy["run"], revision=3)
             require(post(PATH, query, owner)["history"] == saved["page"], "History changed across restart")
             admin_tail = dict(query, actor="admin", before=3)
@@ -240,10 +267,11 @@ def check():
             post(PATH, coach_tail, coach, 403)
             post(PATH, dict(query, revision=4, actor="coach", person=None, role=None), login(4), 403)
             own = dict(action="access", actor="owner", run=policy["run"], revision=4)
-            require(post(PATH, own, login(1))["history"] == saved["owner_events"],
+            require(post(PATH, own, peer)["history"] == saved["owner_events"],
                     "Owner history changed across restart or revocation")
 
         run(first, clean, reopened)
+        print("Coach receipts: matching owner numbers across clubs, suspension, reinstatement and restart OK.")
         print("Staff history: two clubs with matching staff numbers, restart and revocation OK.")
         linked_assignments(second, clean)
 

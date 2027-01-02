@@ -14,6 +14,21 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     day = days[3]
     read = dict(action="read", day=day)
     initial = pay(read)
+    partition = initial["coachPayPartition"]
+    peer_partition = pay(read, second)["coachPayPartition"]
+    require(partition and peer_partition and partition != peer_partition, "Two owners share a coach pay slot")
+
+    def reference(operation, lookup=None):
+        source = "sequence" if "sequence" in operation else "revision"
+        return dict(action="lookup", lookup=lookup or operation["action"], run=player.run,
+                    key=operation["key"], **{source: operation[source]})
+
+    def verify(operation, version, who=first, *, lookup=None):
+        query = reference(operation, lookup)
+        expected = dict(run=player.run, coachPayPartition=partition if who is first else peer_partition,
+                        lookup=query["lookup"], key=query["key"], saved=version)
+        require(pay(query, who) == expected, "Coach receipt missing, foreign, or exceeded the reference")
+
     require(initial["revision"] == 0 and initial["preview"] == {"rows": [], "total": 0, "recorded": 0},
             "Pay enabled by default")
     pay(dict(read, tenant=2), expected=400)
@@ -27,7 +42,17 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     pay(dict(standard, terms=dict(terms, trigger="unknown")), expected=400)
     pay(dict(standard, terms=dict(lesson=dict(kind="percent", value=10001))), expected=400)
     pay(dict(standard, run=str(uuid4())), expected=409)
+    verify(standard, None)
+    require(pay(read) == initial, "Checking a new rule published it")
     require(pay(standard)["saved"] == 1, "Missing first rule")
+    verify(standard, 1)
+    verify(standard, None, second)
+    rule_check = reference(standard)
+    pay(dict(standard, lookup="set"), expected=400)
+    for fields in (dict(amount=0), dict(coachId=5), dict(sequence=0), dict(revision=1),
+                   dict(lookup="stop"), dict(lookup="other"), dict(tenant=2), dict(venue=2)):
+        pay(dict(rule_check, **fields), expected=400)
+    pay(dict(rule_check, run=str(uuid4())), expected=409)
     pay(standard, second, 409)
     pay(dict(standard, coachId=5), expected=400)
 
@@ -78,7 +103,12 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     other_day = dict(record, day=days[4])
     pay(dict(other_day, key=str(uuid4())), expected=403)
     require(not pay(journal)["journal"], "Wrong day created an accrual")
+    verify(record, None)
+    require(not pay(journal)["journal"], "Checking a new posting created a row")
     require(pay(record)["saved"] == pay(record)["saved"] == 1, "Duplicate base")
+    verify(record, 1)
+    verify(record, None, second)
+    pay(reference(record, "record_no_show"), expected=400)
     pay(other_day, expected=400)
     pay(dict(record, key=str(uuid4())), second, 409)
     original, = pay(journal)["journal"]
@@ -117,8 +147,17 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
             and latest["author"] == roster[1][2] and latest["terms"] == changed
             and latest["ruleRevision"] == 2 and pay(read)["preview"]["recorded"] == 12500
             and pay(dict(journal, before=2))["journal"] == [original], "Correction lost the original rule")
-    require(pay(dict(correction, sequence=2, key=str(uuid4()), amount=0, reason="void"))["saved"] == 3,
-            "Void not recorded")
+    void = dict(correction, sequence=2, key=str(uuid4()), amount=0, reason="void")
+    require(pay(void)["saved"] == 3, "Void not recorded")
+    saved = pay(journal)
+    verify(record, 1)
+    verify(correction, 2, second)
+    verify(correction, None)
+    verify(void, 3, lookup="void")
+    pay(reference(void), expected=400)
+    pay(reference(correction, "void"), second, 400)
+    pay(dict(reference(correction), sequence=2), second, 400)
+    require(pay(journal) == saved, "A lookup rewrote the posting or correction")
     require(sum(line["delta"] for line in pay(journal)["journal"]) == pay(read)["preview"]["recorded"] == 0,
             "Accrual journal did not balance")
     print("Coach pay: D2, two owners, move, reprice, cancellation, correction, void, history and replay OK.")
@@ -140,6 +179,7 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
                        key=str(uuid4()), revision=4, action=action, amount=amount)
         pay(dict(confirm, action="record" if coach == 6 else "record_no_show"), expected=409)
         require(pay(confirm)["saved"] == pay(confirm)["saved"] == 1, "Posting replay")
+        verify(confirm, 1)
         proof, = pay(dict(journal, entry=confirm["entry"]))["journal"]
         require(proof["reason"] == ("lesson" if coach == 5 else "no_show") and proof["amount"] == amount,
                 "Posted the wrong outcome")
@@ -164,6 +204,10 @@ def check_coach_pay(post, first, second, player, days, roster, fixture):
     require(pay(future)["saved"] == 5, "Missing planned restart")
     stop_all = dict(action="stop", key=str(uuid4()), revision=5, run=player.run, **{"from": day})
     require(pay(stop_all)["saved"] == 6, "Missing general stop")
+    verify(stop_all, 6)
+    verify(standard, 1)
+    verify(personal, 2, second)
+    print("Coach receipts: two owners, set, stop, record, no-show, correction and void read without replay.")
     require(all(r["terms"] is None for r in pay(read)["effective"]), "Rule survived same-day stop")
     resumed, = [r for r in pay(dict(read, day=next_day))["effective"] if r["coachId"] is None]
     require(resumed["revision"] == 5 and resumed["terms"]["lesson"] == terms["lesson"], "Planned rule lost")

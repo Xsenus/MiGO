@@ -134,7 +134,8 @@ def exercise(api, post, login):
     audit = dict(action="journal", actor="owner", entry=accepted["id"])
     journal = post("/coach-pay", audit, owner)["journal"]
     require(len(journal) == 1 and journal[0]["amount"] == 7000, "Original cancellation missing")
-    return admin, first, receipt, original, api.headers["X-Club-Session"], named, (rule, record, audit, journal)
+    partition = post("/coach-pay", dict(action="read", actor="owner", day=day), owner)["coachPayPartition"]
+    return admin, first, receipt, original, api.headers["X-Club-Session"], named, (rule, record, audit, journal, partition)
 
 
 @dataclass(frozen=True)
@@ -645,8 +646,19 @@ def check_state(run, options, clean, repo):
             require(post("/staff/receipt", dict(run=api.run, number=paid_tariff.receipt["number"]), admin)
                     == dict(run=api.run, receipt=None), "Administrator inherited the player's own purchase")
             print("D2 original receipt: restart, court and coach split, stale session, player and peer isolated.")
-            rule, record, audit, journal = accrual
+            rule, record, audit, journal, partition = accrual
             post("/coach-pay", audit, admin, 403)
+            for operation, field in ((rule, "revision"), (record, "sequence")):
+                lookup = dict(actor="owner", action="lookup", lookup=operation["action"], run=api.run,
+                              key=operation["key"], **{field: 0})
+                post("/coach-pay", lookup, admin, 403)
+                post("/coach-pay", lookup, previous, 403)
+                post("/coach-pay", dict(lookup, run=operation["run"]), owner, 409)
+                require(post("/coach-pay", lookup, owner) == dict(run=api.run, key=operation["key"],
+                        lookup=operation["action"], coachPayPartition=partition, saved=1),
+                        "A saved coach receipt or the owner's scope changed on restart")
+            require(post("/coach-pay", audit, owner)["journal"] == journal, "Reading receipts changed the journal")
+            print("Coach receipts after restart: both matched before replay, old session and administrator denied.")
             for operation in (rule, record):
                 post("/coach-pay", operation, owner, 409)
                 require(post("/coach-pay", dict(operation, run=api.run), owner)["saved"] == 1,
