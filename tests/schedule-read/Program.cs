@@ -2,6 +2,64 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
+if (args is ["--stage-lesson-fixture"])
+    return LessonInterruptionProof.Write();
+
+if (args is ["--lesson-order-local" or "--resume-lesson-local"])
+{
+    try { return await ServicePriceOfferProof.CheckLocalOrderAsync(args[0] == "--resume-lesson-local"); }
+    catch (Exception error) when (args[0] == "--resume-lesson-local")
+    {
+        // Expose only categories. Never print the tab, receipt, key ring or temp path.
+        return error switch
+        {
+            ProofFailure { Message: "Unexpected lesson handover." } => 10,
+            ProofFailure { Message: "Missing temporary lesson volume." or "Missing private lesson key ring." } => 11,
+            ProofFailure => 12,
+            System.Text.Json.JsonException => 13,
+            System.Security.Cryptography.CryptographicException => 14,
+            IOException or UnauthorizedAccessException => 15,
+            OperationCanceledException => 16,
+            _ => 17
+        };
+    }
+    catch (ProofFailure error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
+if (args is ["--publish-history-order"])
+    return HistoryOrderProcess.Publish();
+
+if (args is ["--check-history-orders"])
+    return await HistoryOrderProcess.CheckAsync();
+
+if (args is ["--history-orders", "watch", ..])
+    return await HistoryOrderProcess.WatchAsync(args, Console.Out);
+
+if (args is ["--history-orders", ..])
+    return HistoryOrderProcess.Offline(args, Console.Out);
+
+if (args is ["--read-tariff-history"])
+    return TariffArchiveProof.Read();
+
+if (args is ["--follow-tariff-history"])
+    return TariffArchiveProof.Follow();
+
+if (args is ["--joined-restored-profiles", var profileSocket])
+    return await JoinedDurableSessionProof.RunRestoredProfilesAsync(profileSocket);
+
+if (args is ["--channel-d2"])
+    return await ChannelLinkProof.RunAsync();
+
+if (args is ["--busy-court-migrated", var busySocket])
+    return await BusyCourtProof.RunMigratedAsync(busySocket);
+
+if (args is ["--busy-court"])
+    return await BusyCourtProof.RunAsync();
+
 if (args.Length == 2 && args[0] is "--booking-rls-write" or "--booking-rls-write-lifecycle")
     return await BookingRlsWriteProof.RunAsync(args[1], withLifecycle: args[0] == "--booking-rls-write-lifecycle");
 
@@ -24,6 +82,15 @@ if (args.Length == 2 && args[0] is "--commit-move-receipt" or "--reconcile-move-
 
 if (args.Length == 2 && args[0] == "--persistent-booking-move")
     return await PersistentBookingMoveProof.RunAsync(args[1]);
+
+if (args is ["--read-restored-availability", var restoredAvailabilitySocket])
+    return await BookingAvailabilityReadProof.RestoredAsync(restoredAvailabilitySocket);
+
+if (args is ["--profile-d5-fixture"])
+    return await ServiceHistoryProfile.CheckFixtureAsync();
+
+if (args is ["--profile-d5-history", var historyProfileSocket])
+    return await ServiceHistoryProfile.RunAsync(historyProfileSocket);
 
 if (args is ["--confirm-effective-availability", var availabilitySocket])
     return await EffectiveAvailabilityD5Proof.RunAsync(availabilitySocket);
@@ -97,8 +164,12 @@ if (args is ["--enrolled-hold-holder", var holderSocket])
 if (args is ["--confirm-durable-booking", var confirmSocket])
     return await DurableBookingConfirmProof.RunAsync(confirmSocket);
 
-if (args.Length == 2 && args[0] == "--joined-durable-session")
-    return await JoinedDurableSessionProof.RunAsync(args[1]);
+if (args is ["--lookup-durable-booking", var lookupSocket])
+    return await DurableBookingConfirmProof.LookupAfterExitAsync(lookupSocket);
+
+if (args.Length == 2 && args[0] is "--joined-durable-session" or "--joined-restored-session" or "--joined-profile-session")
+    return await JoinedDurableSessionProof.RunAsync(args[1],
+        restored: args[0] == "--joined-restored-session", profiles: args[0] == "--joined-profile-session");
 
 if (args.Length == 2 && args[0] is "--session-store-live" or "--session-store-restored")
     return await DurableSessionStoreProof.RunAsync(args[1], restored: args[0] == "--session-store-restored");

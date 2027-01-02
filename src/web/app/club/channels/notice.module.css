@@ -1,0 +1,44 @@
+.desk {
+  margin-top: 24px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+}
+.desk h2 button {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: 20px;
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+.body { padding: 0 clamp(16px, 3vw, 24px) 20px; }
+.hint, .rows p, .entry p { color: var(--muted); font-size: .9375rem; line-height: 1.5; }
+.policy { margin-top: 16px; padding-block: 16px; border-block: 1px solid var(--line); }
+.policy label {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  cursor: pointer;
+  min-height: 44px;
+}
+.policy input { margin: 0; width: 22px; height: 22px; accent-color: var(--ring); }
+.filter { display: grid; gap: 8px; max-width: 20rem; margin-top: 20px; font-weight: 600; }
+.filter select { width: 100%; font-size: 1rem; }
+.desk .info { margin-block: 20px 12px; font-weight: 650; }
+.rows { list-style: none; padding: 0; margin: 0; }
+.rows li, .entry { padding-block: 16px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.rows p, .entry p { margin-top: 4px; }
+.desk .status { color: var(--strong); font-weight: 650; }
+.desk .warn { color: var(--warn); font-weight: 650; }
+.rows button, .entry button, .policy button { margin-top: 12px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+@media (max-width: 32rem) {
+  .body button { width: 100%; }
+  .desk h2 button { padding-inline: 16px; }
+}

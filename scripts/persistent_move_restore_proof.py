@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import tempfile
 
+from joined_routines import EXECUTABLE_SQL, SCHEMAS_SQL, executable_metadata
 from probe_resolver_acl import bootstrap, require, require_stand_marker, GUARD_QUERY
 from run_stand import Database, ROOT
 
@@ -33,10 +34,9 @@ def cluster_marker(db):
     return marker
 
 
-def check_roles(db, contract, enabled):
-    known = [*contract["offlineRoles"], *contract["standActors"]]
+def role_sql(known):
     roles = quoted_roles(known)
-    raw = bootstrap(db, "роли и членства C6", f"""
+    return f"""
         SELECT jsonb_build_object(
           'roles', (SELECT jsonb_object_agg(rolname, jsonb_build_array(rolcanlogin,rolinherit,rolpassword IS NOT NULL))
                     FROM pg_authid WHERE rolname IN ({roles})),
@@ -45,8 +45,12 @@ def check_roles(db, contract, enabled):
           'membership', (SELECT jsonb_agg(jsonb_build_array(g.rolname,m.rolname,a.admin_option,a.inherit_option,a.set_option))
                          FROM pg_auth_members a JOIN pg_roles g ON g.oid=a.roleid JOIN pg_roles m ON m.oid=a.member
                          WHERE g.rolname IN ({roles}) OR m.rolname IN ({roles})));
-        """, database="postgres")
-    state = json.loads(raw)
+        """
+
+
+def check_roles(db, contract, enabled):
+    known = [*contract["offlineRoles"], *contract["standActors"]]
+    state = json.loads(bootstrap(db, "роли и членства C6", role_sql(known), database="postgres"))
     expect = {role: [role in enabled, role in contract["inheritingRoles"], role in enabled] for role in known}
     require(state == {"roles": expect, "privileged": False, "membership": contract["membership"]},
             "C6 не подтвердил точный граф / LOGIN / отсутствие привилегированных ролей из manifest.")
@@ -58,19 +62,20 @@ class ManifestMismatch(RuntimeError):
 
 
 def metadata_sql():
-    return """
-        WITH schemas AS (
-            SELECT * FROM pg_namespace
-            WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
-              AND nspname !~ '^pg_(toast_)?temp_[0-9]+$'
-        )
+    return f"""
+        {SCHEMAS_SQL}
         SELECT jsonb_build_object(
           'owner', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()),
           'schemas', (SELECT jsonb_object_agg(nspname,pg_get_userbyid(nspowner)) FROM schemas),
           'wrongOwner', EXISTS (
               SELECT FROM pg_class c JOIN schemas n ON n.oid=c.relnamespace
               WHERE c.relkind IN ('r','p','v','m','S','f') AND c.relowner<>n.nspowner
-          ) OR EXISTS (SELECT FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace WHERE p.proowner<>n.nspowner),
+          ),
+          'routineOwners', COALESCE((
+              SELECT jsonb_agg(jsonb_build_array(n.nspname || '.' || p.proname || '(' ||
+                         oidvectortypes(p.proargtypes) || ')',pg_get_userbyid(p.proowner)))
+              FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace WHERE p.proowner<>n.nspowner
+          ),'[]'),
           'rls', (SELECT jsonb_agg(n.nspname || '.' || c.relname ORDER BY n.nspname,c.relname)
                   FROM pg_class c JOIN schemas n ON n.oid=c.relnamespace
                   WHERE c.relrowsecurity AND c.relforcerowsecurity
@@ -103,11 +108,12 @@ def metadata_sql():
                   pg_get_userbyid(p.proowner),p.proconfig))
               FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace
               WHERE p.prosecdef
-          ));
+          ),
+          {EXECUTABLE_SQL});
         """
 
 
-def validate_metadata(actual, contract):
+def expected_metadata(contract, *, joined=False, profiles=False):
     policies = []
     for relation in sorted(contract["rlsRelations"]):
         policy = "tenant_scope"
@@ -126,11 +132,21 @@ def validate_metadata(actual, contract):
         expression = contract["policyExpressions"][variant]
         policies.append([relation, policy, "*", True, sorted(members), expression, expression])
     expected = {
-        "owner": contract["databaseOwner"], "schemas": contract["schemaOwners"], "wrongOwner": False,
+        "owner": contract["databaseOwner"], "schemas": dict(contract["schemaOwners"]), "wrongOwner": False,
+        "routineOwners": [],
         "rls": sorted(contract["rlsRelations"]), "policies": policies, "extends": contract["extensions"],
         "effectColumns": contract["effectColumns"],
         "defaults": sorted(contract["defaultAcl"]), "definers": sorted(contract["securityDefiners"]),
+        **executable_metadata(joined=joined, profiles=profiles),
     }
+    return expected
+
+
+def validate_metadata(actual, contract):
+    check_metadata(actual, expected_metadata(contract))
+
+
+def check_metadata(actual, expected):
     for key in ("defaults", "definers"):
         actual[key] = sorted(actual[key] or [], key=lambda row: json.dumps(row))
         expected[key] = sorted(expected[key], key=lambda row: json.dumps(row))
@@ -309,6 +325,9 @@ def verify_joined_restore(source, dotnet, probe, snapshot, expected):
                 require(bootstrap(target, "нет сессий после C6", f"""
                     SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename IN ({quoted_roles(enabled)}));
                     """, database="postgres") == "t", "После C6 сохранилась временная акторская сессия.")
+            verify_target_manifest(target, contract)
+            print("Persistent receipt 105-05C6: restored function bodies and triggers verified before and "
+                  "after temporary access.", flush=True)
     require(not location.exists(), "Архив и временный целевой кластер C6 не удалены.")
     print("Persistent receipt 105-05C6: custom dump to fresh PostgreSQL cluster; versioned roles, ownership and effective ACL, "
           "source unchanged; temporary archive and target removed.", flush=True)

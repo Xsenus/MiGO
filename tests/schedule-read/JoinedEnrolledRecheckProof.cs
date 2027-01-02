@@ -102,7 +102,7 @@ internal static class JoinedEnrolledRecheckProof
             await SeedAsync(owner,A,sharedLiveTarget,A2Court,sharedLive.CourtLo.AddSeconds(Pad),
                 sharedLive.CourtHi.AddSeconds(-Pad),ct);
             var settled=At(dayA,A1,17);
-            var legacyConfirm=new PostgresBookingConfirm(resolver,d4,ConfirmAvailabilityMode.Persisted);
+            var legacyConfirm=new PostgresBookingConfirm(resolver,d4,ConfirmAvailabilityMode.D6CompanionOnly);
             var booked=await legacyConfirm.ConfirmObservedAsync(confirmOnly.Context,AsConfirm(settled,"fixture-d6c2-settled"),ct);
             Require(booked is {Phase:ConfirmBookingPhase.Committed,Result.Receipt:not null},"Нужно уже подтверждённое точное назначение с receipt.");
             await PastAsync(observer,ends.Max(),ct);

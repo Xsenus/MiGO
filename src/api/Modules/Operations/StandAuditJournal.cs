@@ -51,24 +51,46 @@ internal sealed class StandAuditJournal
     {
         lock (gate)
         {
-            if (!journal.TryGetValue(tenant, out var state) || !IsKnown(kind))
-                return StandGuardResult.Invalid;
-            var rows = state.Rows;
-            var now = clock.GetUtcNow().ToUniversalTime();
-            if (now == default || (rows.Count != 0 && now < rows[^1].OccurredAt) || rows.Count == maxRows)
-                return StandGuardResult.Unavailable;
-
-            var row = new StandAuditRow(rows.Count + 1, kind, now);
-            // Снимок принятой истории всегда помещается: учитываем всю новую запись и разделитель массива.
-            var nextBytes = state.CanonicalBytes + JsonSerializer.SerializeToUtf8Bytes(row, SnapshotJson).Length +
-                (rows.Count == 0 ? 0 : 1);
-            if (nextBytes > maxSnapshotBytes)
-                return StandGuardResult.Unavailable;
-
-            rows.Add(row);
-            journal[tenant] = state with { CanonicalBytes = nextBytes };
-            return StandGuardResult.Accepted;
+            return AppendLocked(tenant, kind, clock.GetUtcNow(), null);
         }
+    }
+
+    // The local editor already holds the session and policy locks. Do not wait after
+    // sampling the session time. The only commit here is a nonblocking plan swap.
+    internal bool TryRecordTariffChange(Guid tenant, DateTimeOffset sessionTime, Func<bool> tryPublish)
+    {
+        if (!Monitor.TryEnter(gate)) return false;
+        try
+        {
+            return AppendLocked(tenant, StandAuditKind.TariffVersionChanged, sessionTime, tryPublish)
+                == StandGuardResult.Accepted;
+        }
+        finally { Monitor.Exit(gate); }
+    }
+
+    private StandGuardResult AppendLocked(Guid tenant, StandAuditKind kind, DateTimeOffset instant, Func<bool>? tryPublish)
+    {
+        if (!journal.TryGetValue(tenant, out var state) || !IsKnown(kind))
+            return StandGuardResult.Invalid;
+        var rows = state.Rows;
+        var now = instant.ToUniversalTime();
+        if (now == default || (rows.Count != 0 && now < rows[^1].OccurredAt) || rows.Count == maxRows)
+            return StandGuardResult.Unavailable;
+
+        var row = new StandAuditRow(rows.Count + 1, kind, now);
+        // Reserve the entire row before publishing. Capture and Restore share this lock.
+        var nextBytes = state.CanonicalBytes + JsonSerializer.SerializeToUtf8Bytes(row, SnapshotJson).Length +
+            (rows.Count == 0 ? 0 : 1);
+        if (nextBytes > maxSnapshotBytes)
+            return StandGuardResult.Unavailable;
+
+        var next = state with { CanonicalBytes = nextBytes };
+        rows.EnsureCapacity(rows.Count + 1);
+        if (tryPublish is not null && !tryPublish())
+            return StandGuardResult.Unavailable;
+        rows.Add(row);
+        journal[tenant] = next;
+        return StandGuardResult.Accepted;
     }
 
     internal StandAuditArchive? Capture(Guid tenant)

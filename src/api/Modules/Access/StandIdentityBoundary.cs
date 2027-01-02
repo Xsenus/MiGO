@@ -41,6 +41,19 @@ internal sealed class StandIdentityBoundary(TimeProvider clock, IEnumerable<Stan
             return CurrentSessionUnderLock(selection, clock.GetUtcNow()) is not null;
     }
 
+    internal TimeProvider Clock => clock;
+
+    // Only for short, synchronous stand operations. RevokeSession and RevokeMembership
+    // cannot run between the final check and publication. Never wait for I/O here.
+    internal bool TryUseCurrent(StandSessionSelection selection, Func<DateTimeOffset, bool> operation)
+    {
+        lock (gate)
+        {
+            var now = clock.GetUtcNow();
+            return CurrentSessionUnderLock(selection, now) is not null && operation(now);
+        }
+    }
+
     internal void RevokeSession(Guid sessionId)
     {
         lock (gate)

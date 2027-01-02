@@ -21,7 +21,7 @@ internal enum StandRole
     Unknown, Viewer, Client, Coach, VenueAdmin, Finance, ClubOwner
 }
 
-internal enum StandPermit { None, MoveVenueBooking }
+internal enum StandPermit { None, MoveVenueBooking, ChangeTariff }
 
 internal enum StandAction
 {
@@ -70,6 +70,11 @@ internal static class StandRolePolicy
             return false;
         }
 
+        // Dedicated server assignment. It cannot also read calendars, move bookings or enumerate venues.
+        if (grant.Permit == StandPermit.ChangeTariff)
+            return action == StandAction.ChangeTariff && IsVenue(target) &&
+                ctx.Scope == target.Scope && HasNoPersonalTarget(target);
+
         // Роли не наследуют возможности друг друга. Отсутствие allow означает отказ.
         return (grant.Role, action) switch
         {
@@ -109,8 +114,9 @@ internal static class StandRolePolicy
             StandRole.Client or StandRole.Finance => grant.Permit == StandPermit.None,
             StandRole.Coach => grant.Scope.Kind == RoleScopeKind.Venue && grant.Permit == StandPermit.None,
             StandRole.VenueAdmin => grant.Scope.Kind == RoleScopeKind.Venue &&
-                grant.Permit is StandPermit.None or StandPermit.MoveVenueBooking,
-            StandRole.ClubOwner => grant.Scope.Kind == RoleScopeKind.Tenant && grant.Permit == StandPermit.None,
+                grant.Permit is StandPermit.None or StandPermit.MoveVenueBooking or StandPermit.ChangeTariff,
+            StandRole.ClubOwner => grant.Scope.Kind == RoleScopeKind.Tenant &&
+                grant.Permit is StandPermit.None or StandPermit.ChangeTariff,
             _ => false
         };
     }

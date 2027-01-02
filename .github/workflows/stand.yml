@@ -10,9 +10,63 @@ on:
       - 'MiGO.slnx'
       - 'src/**'
       - 'tests/api/**'
+      - 'tests/club-web/stand/**'
       - 'tests/catalog-pool/**'
       - 'tests/schedule-read/**'
+      - 'tests/stand-busy-observer/**'
+      - 'scripts/busy_observer.py'
+      - 'scripts/probe_busy_court.py'
+      - 'scripts/probe_busy_court_linux.py'
+      - 'scripts/test_busy*.py'
       - 'tests/booking-race/**'
+      - 'tests/local-club/**'
+      - 'infra/local-club/**'
+      - 'scripts/run_local_club.py'
+      - 'scripts/check_local_club.py'
+      - 'scripts/check_club_people.py'
+      - 'scripts/check_club_channels.py'
+      - 'scripts/check_club_reports.py'
+      - 'scripts/check_club_discrepancies.py'
+      - 'scripts/check_decision_web.py'
+      - 'scripts/check_notice_web.py'
+      - 'scripts/check_reason_search.py'
+      - 'scripts/check_owner_summary_copy.py'
+      - 'scripts/check_cash_receipts.py'
+      - 'scripts/check_club_finance_copy.py'
+      - 'scripts/check_club_play.py'
+      - 'scripts/check_club_options.py'
+      - 'scripts/check_club_wait.py'
+      - 'scripts/check_club_tariffs.py'
+      - 'scripts/check_club_staff.py'
+      - 'scripts/check_club_links.py'
+      - 'scripts/check_club_reissue.py'
+      - 'scripts/check_club_recovery.py'
+      - 'scripts/upgrade_local_club.py'
+      - 'scripts/club_state.py'
+      - 'scripts/check_club_state.py'
+      - 'scripts/check_club_upgrade.py'
+      - 'scripts/channel_lab.py'
+      - 'scripts/check_channel_lab.py'
+      - 'scripts/check_channel_client.py'
+      - 'scripts/check_channel_client_coaches.py'
+      - 'scripts/check_recovery_approvals.py'
+      - 'scripts/check_recovery_restart.py'
+      - 'scripts/check_coach_upgrade.py'
+      - 'scripts/check_coach_pay.py'
+      - 'scripts/check_coach_statement.py'
+      - 'scripts/check_staff_history.py'
+      - 'scripts/check_play_coach.py'
+      - 'scripts/check_play_queues.py'
+      - 'scripts/inspect_court_usage.py'
+      - 'scripts/test_inspect_court_usage.py'
+      - 'scripts/inspect_notice_history.py'
+      - 'scripts/inspect_stopped_club.py'
+      - 'scripts/inspect_disputes.py'
+      - 'scripts/test_inspect_disputes.py'
+      - 'scripts/inspect_refunds.py'
+      - 'scripts/test_inspect_refunds.py'
+      - 'scripts/check_notice_history.py'
+      - 'scripts/test_notice_history.py'
       - 'infra/stand/**'
       - 'scripts/run_stand.py'
       - 'scripts/check_catalog.py'
@@ -23,9 +77,19 @@ on:
       - 'scripts/persistent_move_restore_proof.py'
       - 'scripts/probe_resolver_acl.py'
       - 'scripts/probe_session_store.py'
+      - 'scripts/probe_channel_d2.py'
       - 'scripts/probe_joined_session.py'
+      - 'scripts/joined_access_contract.py'
+      - 'scripts/test_joined_access_contract.py'
+      - 'scripts/joined_routines.py'
+      - 'scripts/confirmation_routines.py'
+      - 'scripts/test_joined_routines.py'
+      - 'scripts/joined_restore.py'
+      - 'scripts/test_joined_restore.py'
       - 'scripts/probe_booking_ledger.py'
       - 'scripts/probe_booking_confirm.py'
+      - 'scripts/confirm_effects.py'
+      - 'scripts/test_booking_confirm_restore.py'
       - 'scripts/probe_effective_availability.py'
       - 'scripts/probe_booking_hold.py'
       - 'scripts/probe_booking_promotion.py'
@@ -60,25 +124,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  stand:
-    name: product-stand
+  services:
+    name: services-and-storage
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    env:
+    env: &build-env
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - &dotnet
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.node-version'
           package-manager-cache: false
-      - name: Install signed PostgreSQL binaries on the disposable runner
+      - &postgres
+        name: Install signed PostgreSQL binaries on the disposable runner
         shell: bash
         run: |
           set -euo pipefail
@@ -104,10 +172,13 @@ jobs:
           version=18.7-1.pgdg24.04+5
           sudo apt-get install -y --no-install-recommends "postgresql-18=$version" "postgresql-client-18=$version"
           /usr/lib/postgresql/18/bin/postgres --version
-      - name: Restore, build and test API
+      - &build
+        name: Restore and build API
         run: |
           dotnet restore MiGO.slnx --locked-mode -m:1
           dotnet build MiGO.slnx -c Release --no-restore --warnaserror -m:1
+      - name: Test API and migration contracts
+        run: |
           dotnet test MiGO.slnx -c Release --no-build --no-restore -m:1
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-catalog
@@ -119,6 +190,8 @@ jobs:
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-promotion
           dotnet src/migrations/bin/Release/net10.0/MiGO.Stand.Migrations.dll --describe-hold-holder
           python3 scripts/smoke_api_contract.py
+      - name: Verify court occupancy on a separate migrated PostgreSQL 18 cluster
+        run: python3 scripts/probe_busy_court_linux.py
       - name: Test, build and typecheck Web
         working-directory: src/web
         run: |
@@ -144,6 +217,9 @@ jobs:
       - name: Prove disposable joined durable-session authority
         run: python3 scripts/probe_joined_session.py --pg-bin /usr/lib/postgresql/18/bin
 
+      - name: Prove signed channel links under D2 and reopen the same private PG18
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/probe_channel_d2.py
+
       - name: Prove disposable opt-in booking ledger D3
         run: python3 scripts/probe_booking_ledger.py --pg-bin /usr/lib/postgresql/18/bin
 
@@ -152,6 +228,20 @@ jobs:
 
       - name: Prove disposable effective availability before D5 confirmation
         run: python3 scripts/probe_effective_availability.py --pg-bin /usr/lib/postgresql/18/bin
+
+  # Each probe creates its own PostgreSQL cluster. No D5 files or live
+  # databases cross runners. Keep the entire hold suite mandatory.
+  holds:
+    name: booking-holds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
 
       - name: Prove versioned expiry on canonical booking ledger D6A
         run: python3 scripts/probe_booking_hold.py --pg-bin /usr/lib/postgresql/18/bin
@@ -218,3 +308,91 @@ jobs:
 
       - name: Prove D6B5 atomic enrolled effects and D6B6 isolated recovery
         run: python3 scripts/probe_enrolled_effects.py --pg-bin /usr/lib/postgresql/18/bin
+
+  club:
+    name: local-club
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
+      - name: Verify the disposable local club and concurrent reservations
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/run_local_club.py --check
+
+  # These scripts each initialize a fresh cluster. Keep their setup and state
+  # on a different runner from the full local club exercise.
+  reports:
+    name: club-reports-and-queues
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
+      - name: Compare finance reasons with owner totals on a disposable two-club fixture
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_club_discrepancies.py
+
+      - name: Reconcile synthetic cash receipts for bookings and Open Play on disposable LocalClub
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_cash_receipts.py
+
+      - name: Check D2 staff history, role changes and revocation across clubs and restarts
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_staff_history.py
+
+      - name: Inspect final leases and inbox records on disposable copies of both LocalClub formats
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_notice_history.py
+
+      - name: Reconcile D2 Open Play queues, cancellations, refunds and court usage
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 scripts/check_play_queues.py
+
+  browser:
+    name: club-browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *build-env
+    steps:
+      - *checkout
+      - *dotnet
+      - *node
+      - *postgres
+      - *build
+      - name: Exercise owner and finance decisions through Chrome, Web, D2 and a fresh club
+        run: |
+          google-chrome --version
+          npm --prefix src/web ci --ignore-scripts --no-audit --no-fund
+          npm --prefix src/web run build
+          npm --prefix tests/club-web/stand ci --ignore-scripts --no-audit --no-fund
+          PATH="/usr/lib/postgresql/18/bin:$PATH" python3 -B scripts/check_decision_web.py
+
+      - name: Check coach statements, historical rates and day recovery through Chrome and D2
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 -B scripts/check_coach_statement.py --browser
+
+      - name: Recover notices through Chrome and verify recipient calendars after a restart
+        run: PATH="/usr/lib/postgresql/18/bin:$PATH" python3 -B scripts/check_notice_web.py
+
+  # Preserve the combined check even when a prerequisite fails or is skipped.
+  stand:
+    name: product-stand
+    needs: [services, holds, club, reports, browser]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 1
+    steps:
+      - name: Require all five isolated suites
+        env:
+          SERVICES: ${{ needs.services.result }}
+          HOLDS: ${{ needs.holds.result }}
+          CLUB: ${{ needs.club.result }}
+          REPORTS: ${{ needs.reports.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: |
+          test "$SERVICES" = success && test "$HOLDS" = success &&
+          test "$CLUB" = success &&
+          test "$REPORTS" = success && test "$BROWSER" = success

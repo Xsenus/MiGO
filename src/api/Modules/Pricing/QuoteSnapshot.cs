@@ -13,7 +13,12 @@ internal readonly record struct ApprovedQuoteDiscount(string Currency, long Mino
 internal enum QuoteIssueStatus { Unavailable, InvalidTerms, PriceUnavailable, InvalidDiscount, Issued }
 internal enum QuoteCheckStatus { Unavailable, TimeUnavailable, NotYetValid, Expired, DifferentOffer, Accepted }
 internal readonly record struct QuoteIssue(QuoteIssueStatus Status, QuoteSnapshot? Snapshot = null);
-internal readonly record struct QuoteClaim(Guid QuoteId, ScheduleWindow Window, string? Currency, long MinorUnits);
+internal readonly record struct QuoteClaim(Guid QuoteId, ScheduleWindow Window, string? Currency, long MinorUnits)
+{
+    // D5 presents a local interval. Each endpoint can have a different offset.
+    internal bool MatchesDisplay(DateTimeOffset start, DateTimeOffset end) =>
+        Window.Start.EqualsExact(start) && Window.End.EqualsExact(end);
+}
 internal readonly record struct QuoteCheck(QuoteCheckStatus Status, QuoteSnapshot? Snapshot = null);
 
 internal sealed class QuoteSnapshot

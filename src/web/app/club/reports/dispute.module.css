@@ -1,0 +1,79 @@
+.dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  row-gap: 8px;
+  width: min(34rem, calc(100% - 24px));
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.dialog[open] h2 { font-size: clamp(1rem, 10vw, 1.375rem); }
+.dialog button svg { display: block; margin: auto; }
+/* Scroll the records independently and leave room for the keyboard focus ring. */
+.body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  margin: 0 -8px -8px;
+}
+.body > button { width: 100%; margin-top: 8px; }
+.dialog .meta { color: var(--muted); font-size: .9375rem; line-height: 1.5; }
+.policy { padding-block: 16px; border-bottom: 1px solid var(--line); }
+.policy label {
+  display: grid;
+  align-items: start;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.policy input { margin: 0; width: 22px; height: 22px; accent-color: var(--ring); }
+.policy button { margin-top: 12px; }
+.browse { margin-block: 16px; }
+.cases { margin-top: 16px; }
+.search { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-block: 16px; }
+.search label { flex: 1 1 15rem; min-width: 0; }
+.search select { width: 100%; }
+.caseRows { padding: 0; list-style: none; }
+.caseRows button { margin-top: 8px; }
+.fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+}
+.fields label, .choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: .9375rem;
+  font-weight: 600;
+}
+.fields label:first-child { grid-column: 1 / -1; }
+.fields input {
+  padding: 8px 12px;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--frame);
+  border-radius: 12px;
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--surface);
+}
+.fields input::placeholder { color: var(--muted); }
+.dialog :is(select, input[type="text"], input[name="bookingNumber"]) { font-size: 1rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.actions button { flex: 1 1 auto; }
+.dialog .target { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.result { color: var(--ring); font-weight: 700; overflow-wrap: anywhere; }
+.event { border-top: 1px solid var(--line); padding-block: 14px; }
+.event p { margin-block: 4px; }
+@media (max-width: 32rem) {
+  .search button, .caseRows button, .browse { width: 100%; }
+  .dialog[open] { width: 100%; padding: 16px; border-radius: 16px; }
+  .actions button { flex-basis: 100%; }
+}
+@media (max-width: 23rem) {
+  .fields { grid-template-columns: minmax(0, 1fr); }
+}
