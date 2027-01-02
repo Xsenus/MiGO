@@ -8,14 +8,14 @@ import { amountLabel, checkJournal, Denial, minor, paymentLabels, plus, readDay,
   type Entry, type History, type Log, type Policy, type Snapshot, type Terms, type Trainer, type Write } from "./contract";
 import { RuleForm, TermsSummary } from "./rule-form";
 import { CoachStatement } from "./statement";
-import { operationJournal, reference, type Dismissal, type Receipt } from "./operation-journal";
+import { operationJournal, reference, type Dismissal, type Receipt, type Reference } from "./operation-journal";
 import c from "../club.module.css";
 import s from "./pay.module.css";
 
 type Review = {body: Write; title: string; detail: string; terms?: Terms};
 type Panel = {kind:"rule"; current?:Policy} | {kind:"lesson"; row:Entry} | {kind:"history"};
 type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms; today?:string; dismiss?:Dismissal};
-type Pending = {day:string; detail:string; terms?:Terms; key:string; partition:string};
+type Pending = {day:string; detail:string; terms?:Terms; ref:Reference; partition:string};
 
 export default function CoachPay() {
   const user = useStaff();
@@ -114,21 +114,31 @@ function Owner({user}:{user:Staff}) {
     say(undefined);
     let checking=false;
     try {
-      const [next, roster] = await Promise.all([
+      const [initial, roster] = await Promise.all([
         readDay(view,target),
         request<{members:(Trainer & {role:string})[]}>(view,{action:"team"},true),
       ]);
       if (latest.current!==index) return;
       checking=true;
-      const journal=operationJournal(next);
+      let next=initial;
+      const journal=operationJournal(initial);
       const ref=journal.load();
-      if (pending && (pending.partition!==next.coachPayPartition || pending.key!==ref?.key))
-        throw new Error("Changed pending operation");
+      if (pending) {
+        if (pending.partition!==initial.coachPayPartition) throw new Error("Changed owner");
+        journal.ensure(pending.ref);
+      }
       let verified;
       if (ref) {
         const reply=await request<Receipt>(view,{action:"lookup",run:next.run,...ref});
         if (latest.current!==index) return;
-        verified=journal.resolve(ref,reply,dismiss);
+        // The posting can commit between the first day read and this lookup.
+        // Its sequence is local to the lesson, not the revision of the rule book.
+        if (reply.saved!==null && ("sequence" in ref || reply.saved>initial.revision)) {
+          next=await readDay(view,initial.day,initial.run);
+          if (latest.current!==index) return;
+          if (next.coachPayPartition!==initial.coachPayPartition) throw new Error("Changed owner");
+        }
+        verified=operationJournal(next).resolve(ref,reply,dismiss);
       }
       const people = roster.members.filter(m=>m.role==="coach");
       setTrainers(people);
@@ -137,9 +147,9 @@ function Owner({user}:{user:Staff}) {
       pick(next.day);
       if (verified?.dismiss) {
         say({...verified,error:true,reload:true});
-      } else if (pending) {
+      } else if (pending && verified) {
         setReconcile(undefined);
-        say({text:"Данные обновлены. "+verified?.text+" Сверьте историю с запросом. "+pending.detail,terms:pending.terms});
+        say({text:"Данные обновлены. "+verified.text+" Сверьте историю с запросом. "+pending.detail,terms:pending.terms});
       } else if (verified) {
         say(verified);
       } else if (note) say({text:note});
@@ -345,7 +355,7 @@ function Owner({user}:{user:Staff}) {
     if (!data) return;
     const target = typeof change.body.from==="string" ? change.body.from : lessonDay;
     const pending={day:target,detail:change.title+" · "+change.detail,terms:change.terms,
-      key:change.body.key,partition:data.coachPayPartition};
+      ref:reference(change.body),partition:data.coachPayPartition};
     setReconcile(pending);
     pick(target);
     close(false);

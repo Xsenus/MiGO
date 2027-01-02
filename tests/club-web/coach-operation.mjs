@@ -8,7 +8,7 @@ const today="2028-02-29", partition=id(2);
 const trainer={person:6,role:"coach",name:"Александра Константинова-Разумовская",enabled:true};
 const terms={lesson:{kind:"fixed",value:25001},trigger:"paid_attended",noShow:null,cancellation:null};
 function snapshot(state) {
-  const stopped=state.mode==="recovered", posted=state.mode!=="missing";
+  const stopped=state.mode==="recovered", posted=state.posted;
   const revision=stopped?2:1;
   const policy={revision:1,coachId:6,terms,from:today,author:"Владелец",at:today+"T09:00:00+07:00"};
   const latest={...policy,revision:2,terms:null};
@@ -21,7 +21,7 @@ function snapshot(state) {
 }
 
 export async function prepare(page) {
-  const state={run:id(1),slot:partition,writes:[],reads:[],mode:"missing",errors:[]};
+  const state={run:id(1),slot:partition,writes:[],reads:[],mode:"missing",errors:[],posted:false};
   cases.set(page,state);
   await page.route("**/club/staff/data",route=>{
     const {action}=route.request().postDataJSON();
@@ -41,6 +41,7 @@ export async function prepare(page) {
     }
     if (body.action!=="lookup" || state.slot!==partition) state.errors.push(body.action);
     state.reads.push(body);
+    if (state.mode==="late") state.posted=true;
     if (state.mode==="unavailable") return route.fulfill({status:503,json:{}});
     const saved=state.mode==="missing"?null:body.lookup==="stop"?2:1;
     return route.fulfill({json:{run:state.run,key:body.key,lookup:body.lookup,saved,
@@ -97,6 +98,7 @@ export async function inspectStates(page,capture) {
   state.mode="late";
   await press("Завершить сверку");
   await focus(status,/Начисление сохранено/);
+  assert.deepEqual((await root.locator("dl dd").allTextContents()).map(s=>s.replace(/\s/g,"")),["250,01₽","250,01₽"]);
   assert.equal(await stored(),null);
   const query={actor:"owner",action:"lookup",run:state.run,...base};
   assert.deepEqual(state.reads,[query,query]);

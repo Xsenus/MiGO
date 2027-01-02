@@ -615,6 +615,7 @@ async function check(engine,width,index) {
       await expect(warning).toContainText("В журнале пока нет записи");
       await expect(dateField).toBeDisabled();
       await press("Завершить сверку");
+      await expect(status).toContainText("Запись не найдена");
       await expect(status).toContainText("Данные обновлены.");
       await expect(row).toContainText("Аннулировано");
       await p.getByRole("button",{name:/Изменить правило · Светлана/}).click();

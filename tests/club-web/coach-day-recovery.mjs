@@ -225,6 +225,7 @@ export async function inspectStates(page,capture) {
   await focus(issue);
   assert.ok(await date.isDisabled());
   await button("Завершить сверку").press("Enter");
+  await status.filter({hasText:"Запись не найдена"}).waitFor();
   await focus(status);
   assert.equal(await date.inputValue(),alternate);
   assert.ok(await date.isEnabled());
