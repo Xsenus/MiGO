@@ -584,6 +584,43 @@ class UpgradeTests(unittest.TestCase):
             copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, dispute_format=5)
         self.assertNotIn("private", str(error.exception))
 
+    def test_customer_history_copy_only_upgrades_the_previous_reader(self):
+        from hashlib import sha256
+
+        for invalid in (0, 2, 4, 6):
+            with self.assertRaises(ValueError):
+                copy.route(False, False, customer_history_format=invalid)
+        for option in ("accounts", "channels", "history_format", "inbox_match_format", "dispute_moves_format"):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                copy.route(**dict({"accounts": False, "channels": False, "customer_history_format": 5}, **{option: 5}))
+        previous = (copy.ROOT / "tests/local-club/previous-directory.sql").read_text(encoding="utf-8")
+        digest = sha256(previous.split("$$")[1].encode()).hexdigest().encode()
+        fresh = (copy.SQL / "directory.sql").read_text(encoding="utf-8")
+        result = subprocess.CompletedProcess([], 0, stdout=b'migo_upgrade_complete = "ok"')
+        with patch.object(subprocess, "run", return_value=result) as process:
+            for version in (3, 5):
+                self.assertEqual(copy.route(False, False, customer_history_format=version), (version, version))
+                self.assertEqual(copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {},
+                                              channels=False, customer_history_format=version), {})
+                block = process.call_args.kwargs["input"]
+                self.assertLess(block.index(digest), block.index(b"CREATE FUNCTION club.card_events("))
+                self.assertLess(block.index(b"Unexpected customer history privileges"), block.index(b"COMMIT;"))
+                for name in ("card_events", "card_visits", "customer_history", "directory_items"):
+                    definition = copy.report_definition(fresh, name, paged=True)
+                    self.assertIn(f"FUNCTION club.{name}({definition}".encode(), block)
+                self.assertIn(b"CREATE OR REPLACE FUNCTION club.directory_items(", block)
+                self.assertEqual(block.count(b"UPDATE club."), 1)
+                self.assertIn(b"UPDATE club.installation SET format=", block)
+                self.assertEqual([line for line in block.splitlines() if line.startswith(b"GRANT ")], [
+                    b"GRANT EXECUTE ON FUNCTION club.customer_history(int,int,text,text,timestamptz,bigint) TO club_runtime;"])
+                for token in (b"-- include", b"INSERT INTO", b"DELETE FROM", b"DROP ", b"CREATE ROLE",
+                              b"CREATE TABLE", b"ALTER TABLE", b"ALTER POLICY"):
+                    self.assertNotIn(token, block)
+        failed = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"Expected earlier customer directory private")
+        with patch.object(subprocess, "run", return_value=failed), self.assertRaises(copy.CustomerHistoryRefused) as err:
+            copy.migrate(self.db, self.state["CLUB_INSTALLATION"], {}, channels=False, customer_history_format=3)
+        self.assertNotIn("private", str(err.exception))
+
     def test_dispute_moves_copy_preserves_history_and_limits_access(self):
         from check_club_discrepancies import previous_dispute_evidence
 
