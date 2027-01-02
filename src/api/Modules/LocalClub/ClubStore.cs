@@ -51,6 +51,14 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
     private static Guid? ClientPartition(VenueAccess? admission) =>
         admission is { Staff: false } ? CalendarPartition.For(admission.Scope) : null;
 
+    // Never consult a shared demo administrator journal, even for an empty lookup.
+    private static Guid? QueueAdministrator(string actor, VenueAccess? admission)
+    {
+        if (actor != "admin") return null;
+        if (admission is not { Staff: true }) throw new ClubFailure("denied");
+        return CalendarPartition.For(admission.Scope);
+    }
+
     private static async Task<(ClubChoices, VenueAccess?)> BindCalendar(
         NpgsqlTransaction tx, string actor, CalendarMode mode, HttpContext http, CancellationToken ct)
     {

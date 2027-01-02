@@ -13,10 +13,12 @@ internal sealed record LineRequest(string Actor, Guid? Run, LineCommand? Command
 
     internal void ValidateLookup(Guid current)
     {
-        if (Lookup is null || Command is not null || !RequireClient || !Mode.ValidFor(Actor))
+        if (Lookup is null || Command is not null || !Mode.ValidFor(Actor) ||
+            (Actor == "admin" ? Lookup.Action != "invite" : !RequireClient))
             throw new ClubFailure("invalid");
         if (Run != current) throw new ClubFailure("reset");
         Lookup.Validate(Actor);
+        if (Lookup.Action == "invite" && Lookup.Nominee is not ("player" or "guest")) throw new ClubFailure("invalid");
     }
 }
 
@@ -87,9 +89,13 @@ internal sealed partial class ClubStore
                 input.ValidateLookup(run);
                 await using var tx = await c.BeginTransactionAsync(ct);
                 var (_, admission) = await BindCalendar(tx, actor, mode, http, ct);
+                var calendarPartition = QueueAdministrator(actor, admission);
                 // Reading the board can advance deadlines. A lookup can only consult the command journal.
                 var (confirmed, _) = await LineReceipt(c, actor, check, ct);
                 await CommitWeb(tx, admission, ct);
+                if (calendarPartition is not null)
+                    return Results.Json(new { run, key = check.Key, lookup = true, confirmed, calendarPartition,
+                        invitation = new { queue = "court", check.Nominee, check.Revision } });
                 return Results.Json(new { run, key = check.Key, lookup = true, confirmed,
                     clientPartition = ClientPartition(admission) });
             }
