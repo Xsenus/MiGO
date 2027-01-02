@@ -205,7 +205,7 @@ internal sealed class ServiceBookingProof
             await recovery.LookupPricedAsync(a, request, key, claim, ct) is not { Receipt: null, Price: null })
             throw new ProofFailure("West price did not survive its original lookup or crossed clubs.");
         await Offers.CheckWestDraftAsync(b, lookup, submitted, afternoonRates, history, receipt.Booking, ct);
-        Console.WriteLine("D5 lesson confirmation: Next.js West 30/45, verified 1950 - 150, one dispatch, discarded reply, exact receipt recovered by read, second device denied, fresh login read with original proof only.");
+        Console.WriteLine("D5 lesson confirmation: Next.js West 30/45, verified 1950 - 150, one dispatch, discarded reply, exact receipt recovered by read, second device denied, fresh login read with original proof only, host restarted, protected journal unchanged and original receipt matched.");
         return new(receipt, claim, recovered.Price);
     }
 
