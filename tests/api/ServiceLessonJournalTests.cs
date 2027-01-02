@@ -37,8 +37,10 @@ public sealed partial class PricedServiceStartsTests
             int writes = 0;
             Guid? partition;
             string document = "";
+            byte[] initial;
             using (var file = new ServiceLessonJournal(root, DataProtectionProvider.Create(keys), Context, Venue, false))
             {
+                initial = File.ReadAllBytes(Path.Combine(root.FullName, "lessons.bin"));
                 var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
                     (prepared, _, _, _) =>
                     {
@@ -58,6 +60,18 @@ public sealed partial class PricedServiceStartsTests
                 Assert.DoesNotContain(document, Encoding.UTF8.GetString(bytes));
             }
 
+            var active = Path.Combine(root.FullName, "lessons.bin");
+            var latest = File.ReadAllBytes(active);
+            File.WriteAllBytes(active, initial);
+            try
+            {
+                Assert.Throws<InvalidDataException>(() =>
+                {
+                    using var stale = new ServiceLessonJournal(root, DataProtectionProvider.Create(keys), Context, Venue, true);
+                });
+                Assert.Equal(initial, File.ReadAllBytes(active));
+            }
+            finally { File.WriteAllBytes(active, latest); }
             var replacement = Sessions();
             var fresh = await replacement.LoginAsync(code, default, default);
             var offline = new ServiceLessonRead(Book(terms), clock, _ => throw new InvalidOperationException());
