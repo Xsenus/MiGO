@@ -56,14 +56,42 @@ internal sealed class ConfirmationProfile
     internal static async Task<bool> EffectsReadyAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
         CancellationToken ct)
     {
-        await using var q = new NpgsqlCommand("""
+        await using var q = new NpgsqlCommand(WriteGuard, connection, tx);
+        return await q.ExecuteScalarAsync(ct) is true;
+    }
+
+    internal static async Task<bool> HistoryEffectsReadyAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        CancellationToken ct)
+    {
+        await using var q = HistoryEffectsCommand(connection, tx);
+        await q.PrepareAsync(ct);
+        return await q.ExecuteScalarAsync(ct) is true;
+    }
+
+    internal static NpgsqlCommand HistoryEffectsCommand(NpgsqlConnection connection, NpgsqlTransaction tx)
+    {
+        var q = new NpgsqlCommand(HistoryGuard, connection, tx);
+        // Server-owned, never taken from the caller. Resolve the name against today's
+        // catalogue on every execution instead of retaining a regclass constant in the plan.
+        q.Parameters.AddWithValue("receipt", NpgsqlTypes.NpgsqlDbType.Text, "migo_d4_confirm.receipt");
+        return q;
+    }
+
+    private static readonly string WriteGuard = EffectsSql(history: false);
+    private static readonly string HistoryGuard = "/* migo_d5_history_recorder */ " + EffectsSql(history: true);
+
+    private static string EffectsSql(bool history)
+    {
+        const string prepared = "pg_catalog.to_regclass(@receipt) AND r.relkind='r' AND r.relrowsecurity AND r.relforcerowsecurity";
+        const string direct = "'migo_d4_confirm.receipt'::regclass";
+        return $"""
             WITH targets AS (
                 SELECT r.oid AS receipt, a.oid AS audit, o.oid AS outbox, e.oid AS effects
                 FROM pg_catalog.pg_class r
                 JOIN pg_catalog.pg_namespace e ON e.nspname='migo_d4_effect'
                 JOIN pg_catalog.pg_class a ON a.relnamespace=e.oid AND a.relname='audit_transition'
                 JOIN pg_catalog.pg_class o ON o.relnamespace=e.oid AND o.relname='outbox_event'
-                WHERE r.oid='migo_d4_confirm.receipt'::regclass
+                WHERE r.oid={(history ? prepared : direct)}
                   AND a.relkind='r' AND o.relkind='r' AND a.relrowsecurity AND a.relforcerowsecurity
                   AND o.relrowsecurity AND o.relforcerowsecurity
             )
@@ -88,7 +116,6 @@ internal sealed class ConfirmationProfile
                                    JOIN pg_catalog.pg_attribute x ON x.attrelid=k.confrelid AND x.attnum=f.num
                                    ORDER BY f.ord)=ARRAY['tenant_id','venue_id','booking_id','snapshot_id']::name[])
             )
-            """, connection, tx);
-        return await q.ExecuteScalarAsync(ct) is true;
+            """;
     }
 }

@@ -16,15 +16,30 @@ internal static class ServiceHistoryMetrics
     private static readonly Histogram<double> Candidates = Meter.CreateHistogram<double>(
         "migo.booking.history.candidates.duration", "s", "Selecting and checking candidate price documents.");
 
-    internal static void Record(TimeSpan total, TimeSpan acquire, TimeSpan tenant, TimeSpan candidates)
+    private static readonly Histogram<double> Route = Meter.CreateHistogram<double>(
+        "migo.booking.history.route.duration", "s", "Resolving the registered club on the resolver pool.");
+    private static readonly Histogram<double> Permission = Meter.CreateHistogram<double>(
+        "migo.booking.history.permission.duration", "s", "Combined duration of both live permission checks.");
+    private static readonly Histogram<double> Recorder = Meter.CreateHistogram<double>(
+        "migo.booking.history.recorder.duration", "s", "Verifying the receipt, audit and outbox chain.");
+
+    internal struct Phases
+    {
+        internal TimeSpan Acquire, Tenant, Candidates, Route, Permission, Recorder;
+    }
+
+    internal static void Record(TimeSpan total, in Phases phases)
     {
         // Listeners run synchronously. A failed observer must never change an access decision.
         try
         {
             Total.Record(total.TotalSeconds);
-            Acquire.Record(acquire.TotalSeconds);
-            Tenant.Record(tenant.TotalSeconds);
-            Candidates.Record(candidates.TotalSeconds);
+            Acquire.Record(phases.Acquire.TotalSeconds);
+            Tenant.Record(phases.Tenant.TotalSeconds);
+            Candidates.Record(phases.Candidates.TotalSeconds);
+            Route.Record(phases.Route.TotalSeconds);
+            Permission.Record(phases.Permission.TotalSeconds);
+            Recorder.Record(phases.Recorder.TotalSeconds);
         }
         catch (Exception) { /* Observability is best effort. Never log the exception or retry the read. */ }
     }

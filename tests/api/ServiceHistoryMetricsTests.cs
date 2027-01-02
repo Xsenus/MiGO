@@ -26,9 +26,13 @@ public sealed class ServiceHistoryMetricsTests
     {
         var values = new List<(Instrument Instrument, double Seconds, int Tags)>();
         using var listener = Listen((instrument, value, tags, _) => values.Add((instrument, value, tags.Length)));
-        ServiceHistoryMetrics.Record(TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(1),
-            TimeSpan.FromMilliseconds(2), TimeSpan.FromMilliseconds(5));
-        Assert.Equal(4, values.Count);
+        ServiceHistoryMetrics.Record(TimeSpan.FromMilliseconds(30), new ServiceHistoryMetrics.Phases
+        {
+            Acquire = TimeSpan.FromMilliseconds(1), Tenant = TimeSpan.FromMilliseconds(2),
+            Candidates = TimeSpan.FromMilliseconds(5), Route = TimeSpan.FromMilliseconds(3),
+            Permission = TimeSpan.FromMilliseconds(4), Recorder = TimeSpan.FromMilliseconds(6)
+        });
+        Assert.Equal(7, values.Count);
         Assert.All(values, point =>
         {
             Assert.IsType<Histogram<double>>(point.Instrument);
@@ -38,10 +42,13 @@ public sealed class ServiceHistoryMetricsTests
             Assert.Equal(0, point.Tags);
         });
         var samples = values.ToDictionary(point => point.Instrument.Name, point => point.Seconds);
-        Assert.Equal(.020, samples["migo.booking.history.duration"]);
+        Assert.Equal(.030, samples["migo.booking.history.duration"]);
         Assert.Equal(.001, samples["migo.booking.history.connection.duration"]);
         Assert.Equal(.002, samples["migo.booking.history.tenant_entry.duration"]);
         Assert.Equal(.005, samples["migo.booking.history.candidates.duration"]);
+        Assert.Equal(.003, samples["migo.booking.history.route.duration"]);
+        Assert.Equal(.004, samples["migo.booking.history.permission.duration"]);
+        Assert.Equal(.006, samples["migo.booking.history.recorder.duration"]);
     }
 
     [Fact]
@@ -53,7 +60,7 @@ public sealed class ServiceHistoryMetricsTests
             calls++;
             throw new InvalidOperationException("observer failed");
         });
-        ServiceHistoryMetrics.Record(TimeSpan.FromSeconds(1), default, default, default);
+        ServiceHistoryMetrics.Record(TimeSpan.FromSeconds(1), default);
         Assert.Equal(1, calls);
     }
 
