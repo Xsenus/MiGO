@@ -180,7 +180,7 @@ internal sealed partial class ClubStore
         await using var c = await games.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
         await Bind(c, "admin", ct);
-        var page = await Board(c, "admin", from, null, ct);
+        var page = await Board(tx, "admin", from, null, () => Bind(c, "admin", ct), ct);
         await tx.CommitAsync(ct);
         return page.Next;
     }

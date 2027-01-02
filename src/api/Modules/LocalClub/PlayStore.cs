@@ -113,13 +113,34 @@ internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, Pla
 internal sealed class GameDeadlineBatch
 {
     private readonly List<Guid> required = [];
+    private readonly List<(Guid Id, DateTimeOffset At)> deferred = [];
+    private bool expanded;
     internal bool Pending { get; private set; }
     internal Guid[] Ids => required.ToArray();
+    internal bool HasDeferred => deferred.Count != 0;
 
     internal void Include(Guid id, PlayEvent game, bool changed)
     {
         Pending |= changed;
-        if (changed || game.HasPendingDeadline) required.Add(id);
+        if (changed || game.Queue.Offer is not null) required.Add(id);
+        else if (game.HasPendingDeadline)
+        {
+            var next = game.Phase == "open" && game.Cutoff < game.Starts ? game.Cutoff : game.Starts;
+            deferred.Add((id, next));
+        }
+    }
+
+    // At most two expansions even if other deadlines keep arriving. The last
+    // pass covers every remaining timer on this page. No mutation has run yet.
+    internal bool Expand(DateTimeOffset now)
+    {
+        if (!deferred.Any(timer => timer.At <= now)) return false;
+        foreach (var timer in deferred)
+            if (expanded || timer.At <= now) required.Add(timer.Id);
+        if (expanded) deferred.Clear();
+        else deferred.RemoveAll(timer => timer.At <= now);
+        expanded = true;
+        return true;
     }
 }
 
@@ -172,7 +193,12 @@ internal sealed partial class ClubStore
             await using var read = await c.BeginTransactionAsync(ct);
             var (policy,readAccess) = await BindCalendar(read, actor, mode, http, ct);
             var coachAvailable = (await Profiles(c, ct)).Contains("coach");
-            var page = await Board(c, actor, input.From, changed, ct);
+            async Task Rebind()
+            {
+                var (_, current) = await BindCalendar(read, actor, mode, http, ct);
+                if (current != readAccess) throw new ClubFailure("denied");
+            }
+            var page = await Board(read, actor, input.From, changed, Rebind, ct);
             await CommitWeb(read,readAccess,ct);
             return Results.Json(new { run, coachAvailable, providers = policy.Providers, changed, key = input.Command?.Key,
                 clientPartition = ClientPartition(readAccess), board = page.Items, page.Previous, page.Next, page.From });
@@ -281,9 +307,33 @@ internal sealed partial class ClubStore
         return new(rows, previous, next);
     }
 
-    private static async Task<(object[] Items, Guid? Previous, Guid? Next, Guid? From)> Board(
-        NpgsqlConnection c, string actor, Guid? from, Guid? changed, CancellationToken ct)
+    private static async Task<Dictionary<Guid, GameItem>> LockGameBatch(
+        NpgsqlConnection c, Guid[] ids, CancellationToken ct)
     {
+        await using (var gate = Query(c, """
+            SELECT id FROM club.game WHERE tenant=1 AND venue=1 AND id=ANY($1)
+            ORDER BY starts,id FOR UPDATE
+            """, ids))
+            await gate.ExecuteNonQueryAsync(ct);
+
+        // READ COMMITTED gives this statement a fresh snapshot after all waits.
+        // Keep the latest roster, assigned coach and refund evidence together.
+        var latest = new Dictionary<Guid, GameItem>();
+        await using var refresh = Query(c, GameFields + " FROM club.game g WHERE tenant=1 AND venue=1 AND id=ANY($1)", ids);
+        await using var reader = await refresh.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var item = ReadItem(reader);
+            latest.Add(item.Row.Id, item);
+        }
+        if (latest.Count != ids.Length) throw new ClubFailure("denied");
+        return latest;
+    }
+
+    private static async Task<(object[] Items, Guid? Previous, Guid? Next, Guid? From)> Board(
+        NpgsqlTransaction tx, string actor, Guid? from, Guid? changed, Func<Task> rebind, CancellationToken ct)
+    {
+        var c = tx.Connection!;
         var first = ClubRules.Midnight(await Now(c, ct)).UtcDateTime;
         var page = await GameSlice(c, first, from, ct);
         if (from is not null && page.Rows.Count == 0)
@@ -304,36 +354,24 @@ internal sealed partial class ClubStore
         {
             var game = item.Row.Game;
             bool due = Advance(game, now);
-            // While waiting on another game, registration can close, a game can
-            // start or an offer can expire. Include all ticking games in one
-            // ordered pass. An unchanged page still takes no row locks.
             batch.Include(item.Row.Id, game, due);
         }
         if (batch.Pending)
         {
-            var ids = batch.Ids;
-            // HTTP and the worker lock the same subset in calendar order. A competing command can
-            // have changed the roster, assigned coach or refund evidence since the first read.
-            await using (var gate = Query(c, """
-                SELECT id FROM club.game WHERE tenant=1 AND venue=1 AND id=ANY($1)
-                ORDER BY starts,id FOR UPDATE
-                """, ids))
-                await gate.ExecuteNonQueryAsync(ct);
-
-            // READ COMMITTED gives this statement a fresh snapshot after all waits. Discard every
-            // speculative row, including generated offer IDs. No command is retried.
-            var latest = new Dictionary<Guid, GameItem>();
-            await using (var refresh = Query(c, GameFields + " FROM club.game g WHERE tenant=1 AND venue=1 AND id=ANY($1)", ids))
-            await using (var reader = await refresh.ExecuteReaderAsync(ct))
+            // A newly due game may sort before one we already locked. Release
+            // this read's locks first, restore the same authorized scope, and
+            // acquire the enlarged set in calendar order. Never replay a command.
+            const string point = "game_deadlines";
+            if (batch.HasDeferred) await tx.SaveAsync(point, ct);
+            Dictionary<Guid, GameItem> latest;
+            while (true)
             {
-                while (await reader.ReadAsync(ct))
-                {
-                    var item = ReadItem(reader);
-                    latest.Add(item.Row.Id, item);
-                }
+                latest = await LockGameBatch(c, batch.Ids, ct);
+                now = await Now(c, ct);
+                if (!batch.Expand(now)) break;
+                await tx.RollbackAsync(point, ct);
+                await rebind();
             }
-            if (latest.Count != ids.Length) throw new ClubFailure("denied");
-            now = await Now(c, ct);
             var changes = new List<GameRow>();
             for (int i = 0; i < page.Rows.Count; i++)
             {

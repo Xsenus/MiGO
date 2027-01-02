@@ -143,6 +143,35 @@ public sealed class PlayRulesTests
         Assert.Equal(first, Assert.Single(batch.Ids));
     }
 
+    [Fact]
+    public void BatchExpandsOnTheDatabaseBoundaryAndStopsAfterTwoExpansions()
+    {
+        var ids = Enumerable.Range(0, 7).Select(_ => Guid.NewGuid()).ToArray();
+        var batch = new GameDeadlineBatch();
+        var cutoff = Start.AddMinutes(-2);
+        var later = new PlayEvent(Rules, Start.AddDays(1));
+        var withOffer = new PlayEvent(Rules, Start.AddDays(2));
+        withOffer.Queue.Offer = new(Guid.NewGuid(), "guest", Start.AddDays(1));
+        batch.Include(ids[0], new PlayEvent(Rules, Start) { RegistrationLimit = cutoff }, false);
+        batch.Include(ids[1], withOffer, false);
+        batch.Include(ids[2], new PlayEvent(Rules, Start) { Phase = "running", DecidedAt = cutoff }, false);
+        batch.Include(ids[3], later, false);
+        batch.Include(ids[4], new PlayEvent(Rules, Start) { Phase = "cancelled" }, false);
+        batch.Include(ids[5], new PlayEvent(Rules, Start.AddHours(1)) { RegistrationLimit = cutoff }, false);
+        Assert.False(batch.Pending);
+        batch.Include(ids[6], new PlayEvent(Rules, Start.AddHours(2)) { Phase = "decision" }, true);
+        Assert.True(batch.HasDeferred);
+        Assert.False(batch.Expand(cutoff.AddTicks(-1)));
+        Assert.Equal(new[] { ids[1], ids[6] }, batch.Ids);
+        Assert.True(batch.Expand(cutoff));
+        Assert.Equal(new[] { ids[1], ids[6], ids[0], ids[5] }, batch.Ids);
+        Assert.False(batch.Expand(Start.AddTicks(-1)));
+        Assert.True(batch.Expand(Start));
+        Assert.Equal(ids.Where((_, i) => i != 4).Order(), batch.Ids.Order());
+        Assert.False(batch.HasDeferred);
+        Assert.False(batch.Expand(later.Starts));
+    }
+
     [Theory]
     [InlineData("open", true)]
     [InlineData("running", true)]
