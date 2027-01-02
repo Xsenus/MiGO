@@ -2,6 +2,7 @@
 // No response substitution, resubmission or login data in the logs.
 import assert from "node:assert/strict";
 import { button, exercise, focused, press } from "./club.mjs";
+import { returnToDesk } from "./tab-visibility.mjs";
 
 await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day, court, hours }) => {
   const ready = "main#club [data-club-calendar]";
@@ -28,12 +29,54 @@ await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day
     });
   }
 
+  // A second tab shares the signed player's cookie, but has its own unsent draft.
+  step("open independent client draft");
+  const observer = await player.context().newPage();
+  observer.setDefaultTimeout(7500);
+  const reads = [], errors = [];
+  observer.on("pageerror", () => errors.push("browser exception"));
+  observer.on("request", r => {
+    if (r.url() === gateway) reads.push(r.postDataJSON());
+  });
+  const [initial] = await Promise.all([
+    observer.waitForResponse(r => r.url() === gateway), observer.goto(origin + "/club"),
+  ]);
+  const binding = (await initial.json()).calendar.clientPartition;
+  assert.ok(binding && observer.url() === origin + "/club");
+  await observer.locator(date).press("Space");
+  assert.deepEqual(reads, [{ actor: "player" }]);
+
+  async function checkReturn(tab, version, number, id, mine, start) {
+    const [response] = await Promise.all([
+      tab.waitForResponse(r => r.url() === gateway), returnToDesk(tab),
+    ]);
+    assert.equal(response.status(), 200);
+    assert.deepEqual(response.request().postDataJSON(), { actor: "player", requireClient: true });
+    const data = await response.json();
+    assert.ok(!data.key && !data.result && !data.lookup && !data.receiptPrice);
+    assert.equal(data.calendar.clientPartition, binding);
+    const match = row => row.date === day && row.start === start && row.court === court;
+    assert.equal(data.calendar.slots.find(match).available, false);
+    const rows = data.calendar.bookings.filter(match);
+    if (mine) {
+      assert.equal(rows.length, 1);
+      assert.ok(rows[0].number === number && rows[0].id === id && rows[0].version === version);
+    } else {
+      assert.equal(rows.length, 0);
+      assert.ok(!JSON.stringify(data).includes(id) && !JSON.stringify(data).includes(number));
+    }
+  }
+
   async function round(index, priority) {
     const { start, price } = hours[index];
     const repair = index === 2;
     const target = { date: day, start, court };
     const hour = 'input[name=slot][value="' + start + '-' + court + '"]';
     step("signed race " + index + " select the same court");
+    if (index < 2) {
+      await observer.locator(hour).press("Space");
+      assert.ok(await observer.locator(hour).isChecked());
+    }
     if (repair) await press(desk, "Ремонт");
     else await customer.selectOption("guest");
     await filter.selectOption("paid");
@@ -144,12 +187,33 @@ await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day
     await focused(desk.locator("#booking-" + id));
     assert.equal(await filter.inputValue(), "");
     assert.equal(desk.url(), origin + "/club#booking-" + id);
+    if (index < 2) {
+      step("recheck the independent draft on tab return " + index);
+      await checkReturn(observer, version, number, id, winner === 1, start);
+      await focused(observer.locator(status).filter({ hasText: "Это время уже заняли" }));
+      assert.equal(await observer.locator("input[name=slot]:checked").count(), 0);
+      assert.ok(await button(observer, "К проверке").isDisabled());
+      assert.equal((await observer.locator("main#club").innerText()).includes(number), winner === 1);
+      assert.equal(reads.length, index + 2);
+      if (winner === 1) {
+        step("recheck the matching personal receipt");
+        await checkReturn(player, version, number, id, true, start);
+        const same = player.locator(status).filter({ hasText: "Запись не изменилась." });
+        await focused(same);
+        assert.ok((await same.innerText()).includes(number));
+        assert.equal(await same.getByRole("link").getAttribute("href"), "#booking-" + id);
+      }
+    }
     assert.deepEqual(writes.map(calls => calls.length), [index + 1, index + 1]);
     return loser;
   }
 
   const loser = await round(0);
   await round(1, loser);
+  assert.deepEqual(errors, []);
+  assert.ok(await observer.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await observer.close();
+  console.log("D2 client return: two occupied drafts, one own receipt, private competitor details hidden. Three simulated tab returns, reads only.");
   await round(2);
   assert.equal(keys.size, 6);
   assert.equal(numbers.size, 3);
