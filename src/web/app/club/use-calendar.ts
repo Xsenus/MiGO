@@ -364,7 +364,9 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
       ? { run: observedRun, command: attempt.command } : undefined;
     let restarted = !!recovered;
     try {
-      let reply = await requestClub(role, recovered ?? attempt, lookup, partition);
+      // Another tab can sign in while the dialog is open, even without a BroadcastChannel event.
+      const profile = client && attempt ? partition ?? null : partition;
+      let reply = await requestClub(role, recovered ?? attempt, lookup, profile);
       if (!active()) return;
       if ((!attempt && currentProfile && reply.error === "denied") ||
           (client && attempt && !partition && reply.calendar?.clientPartition)) {
@@ -402,7 +404,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         if (problem) return storageIssue(problem);
         restarted = true;
         setChecking(true);
-        reply = await requestClub(role, { run: reply.run, command: attempt.command }, true, partition);
+        reply = await requestClub(role, { run: reply.run, command: attempt.command }, true, profile);
         if (!active()) return;
         if (reply.error === "reset") throw new Error("club restarted during receipt lookup");
       }
@@ -423,6 +425,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         session.current = undefined;
         const denied = partition
           ? "Для сверки откройте «Вход» и подтвердите тот же профиль по коду. Затем вернитесь к расписанию в этой вкладке."
+          : client ? "Доступ ограничен. Заявка создана без входа. Для сверки вернитесь к той же тестовой роли без входа по коду."
           : "Доступ ограничен. После восстановления доступа проверьте результат исходного запроса.";
         setNotice({ error: true, text: error === "denied" ? denied
           : "Статус запроса не подтверждён. Проверьте результат без повторной отправки." });

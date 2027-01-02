@@ -239,14 +239,16 @@ export function checkedReply(status: number, reply: Reply, pending?: Pending, lo
   return reply;
 }
 
-export async function requestClub(actor: Actor, pending?: Pending, lookup = false, clientPartition?: string): Promise<Reply> {
-  // Only request a stricter login check. The server resolves the binding from the active session.
+export async function requestClub(actor: Actor, pending?: Pending, lookup = false, clientPartition?: string | null): Promise<Reply> {
+  // undefined discovers the current mode, null pins an unsigned calendar operation.
+  // No account or partition leaves the browser. The server checks its own admission.
   const requireClient = clientPartition ? true : undefined;
+  const requirePublic = clientPartition === null ? true : undefined;
   const response = await clubFetch("/club/gateway", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(pending
-      ? { actor, requireClient, run: pending.run, [lookup ? "lookup" : "command"]: pending.command }
+      ? { actor, requireClient, requirePublic, run: pending.run, [lookup ? "lookup" : "command"]: pending.command }
       : { actor, requireClient }),
     cache: "no-store",
     redirect: "error",

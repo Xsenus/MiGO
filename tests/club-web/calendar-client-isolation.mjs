@@ -53,7 +53,7 @@ export async function inspectStates(page, capture) {
     assert.equal(page.url(), new URL("/club", page.url()).href);
     expected.push({ actor });
     if (lookup) {
-      expected.push({ actor, run, lookup: orders[i].command, ...(signed ? { requireClient: true } : {}) });
+      expected.push({ actor, run, lookup: orders[i].command, ...(signed ? { requireClient: true } : { requirePublic: true }) });
       await notice.filter({ hasText: "Бронь подтверждена" }).waitFor();
       await page.waitForFunction(n => document.activeElement === n, await notice.elementHandle());
       await paintedFocus(notice);

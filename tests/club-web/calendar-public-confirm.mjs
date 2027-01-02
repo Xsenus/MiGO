@@ -76,7 +76,7 @@ export async function inspectStates(page, capture) {
     assert.equal(await page.locator(ready).count() + await retry.count() + await page.getByRole("article").count(), 0);
     assert.equal(await saved(), raw);
     assert.equal(state.stored, null);
-    await capture(label, { ready: status });
+    await capture(label, { url: "/club", ready: status });
   }
   await blocked("refused", "Заявка создана без входа");
   assert.equal(await submit(check), 403);

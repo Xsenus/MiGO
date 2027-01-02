@@ -89,9 +89,10 @@ async function scenario(engine, width, index) {
     await player.reload();
     await ready(player);
     await expect(player.getByRole("status").filter({hasText:/Бронь подтверждена · № MG-\d+/})).toBeVisible();
-    assert.equal(calls.length, 4);
-    for (const lookup of calls.slice(1))
-      assert.deepEqual(lookup, { actor: "player", run: calls[0].run, lookup: calls[0].command });
+    assert.equal(calls[0].requirePublic, true);
+    const read = { actor: "player", requirePublic: true, run: calls[0].run, lookup: calls[0].command };
+    // On reload discover the current profile before opening either pending slot.
+    assert.deepEqual(calls.slice(1), [read, read, { actor: "player" }, read]);
     await expect(player.locator("article").filter({ hasText: "Подтверждена" })).toHaveCount(1);
     await expect(player.locator("article").filter({ hasText: "Подтверждена" })).toContainText(label);
     const ref = (await player.locator("article").filter({ hasText: "Подтверждена" }).textContent()).match(/MG-\d+/)[0];
@@ -135,7 +136,8 @@ async function scenario(engine, width, index) {
     await button(player, "Повторить запрос").click();
     await expect(row).toContainText("Оплачено");
     const [original, lookup, retry] = calls.slice(-3);
-    assert.deepEqual(lookup, { actor: "player", run: original.run, lookup: original.command });
+    assert.equal(original.requirePublic, true);
+    assert.deepEqual(lookup, { actor: "player", requirePublic: true, run: original.run, lookup: original.command });
     assert.deepEqual(retry, original);
     await button(row, "Отменить").click();
     await button(player, "Отменить бронь").click();

@@ -171,8 +171,8 @@ export async function inspectStates(page, capture) {
     expectedCourtPrice: 187654, price: 230864 });
   await page.reload();
   await focused(status("Бронь подтверждена · № MG-0071"));
-  assert.deepEqual(state.operations, [{ actor: "player", run: state.run, command: { key, ...sent } },
-    { actor: "player", run: state.run, lookup: { key, ...sent } }]);
+  assert.deepEqual(state.operations, [{ actor: "player", requirePublic: true, run: state.run, command: { key, ...sent } },
+    { actor: "player", requirePublic: true, run: state.run, lookup: { key, ...sent } }]);
   assert.equal(await changed.count(), 0);
   await capture("receipt");
 
