@@ -17,7 +17,8 @@ export async function prepare(page) {
     const body = route.request().postDataJSON();
     state.calls.push(body);
     if (body.command || body.lookup || body.actor !== "player") return route.abort();
-    if (state.error) return route.fulfill({ status: state.error, json: state.error === 403 ? { error: "denied" } : {} });
+    if (state.error) return route.fulfill({ status: state.error,
+      json: state.error === 403 ? { error: "denied" } : state.error === 400 ? { error: "invalid" } : {} });
     const slots = [1, 2].map(court => ({ date, start: "14:00", court, price: state.price,
       coachedPrice: state.price + 80000, available: !(state.taken && court === 1), withCoach: false, elapsed: false }));
     const bookings = state.binding === other ? [{ id: guid(4), number: "MG-0722", version: 1, date, start: "14:00",
@@ -82,6 +83,14 @@ export async function inspectStates(page, capture) {
   assert.ok(await hour(1).isChecked() && await confirm.isDisabled());
   await protectedReturn();
   await capture("failed");
+  state.error = 400;
+  expected.push(personal);
+  const [refusal] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/club/gateway")), refresh.press("Enter"),
+  ]);
+  assert.equal(refusal.status(), 400);
+  await message("Не удалось обновить расписание");
+  assert.ok(await hour(1).isChecked() && await confirm.isDisabled());
   state.error = null;
   state.taken = true;
   expected.push(personal);

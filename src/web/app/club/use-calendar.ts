@@ -364,6 +364,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         setNotice({ error: true, text: "Профиль изменился или сеанс завершён. Проверьте профиль в разделе «Вход» и обновите расписание." });
         return;
       }
+      if (!attempt && currentProfile && !reply.calendar) throw new Error("unverified client calendar");
       if (!attempt && client && reply.calendar && (!session.current || role !== actor ||
           reply.calendar.clientPartition !== calendar?.clientPartition)) {
         choice = restore(role, reply.calendar.clientPartition);
