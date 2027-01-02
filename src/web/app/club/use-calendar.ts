@@ -34,6 +34,7 @@ const problems = {
 export const initial: Draft = { coach: false, repair: false, customer: "player" };
 type Notice = {
   text: string;
+  readFailed?: boolean;
   storage?: StorageProblem;
   error?: boolean;
   id?: string;
@@ -144,8 +145,14 @@ export function usePendingNavigation(unsafe: boolean) {
   }, [unsafe]);
 }
 
-function restore(actor: Actor): Draft {
-  const d = read(actor);
+// Personal drafts are only opened after the API identifies the client. A public
+// role choice (including a draft from an older browser build) has no such proof.
+function draftKey(actor: Actor, partition?: string | null) {
+  return partition && (actor === "player" || actor === "guest") ? "client." + partition + "." + actor : actor;
+}
+
+function restore(actor: Actor, partition?: string | null): Draft {
+  const d = read(draftKey(actor, partition));
   if (!d) return initial;
   if (actor === "coach") {
     // Restore only the day of this staff view. Lessons come from a fresh read.
@@ -268,17 +275,18 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
     restoreFocus.current = null;
   }, [busy, notice, pending, actor]);
 
-  function saveDraft(next: Draft, role: Actor, priceAtChoice?: Draft["priceAtChoice"]) {
+  function saveDraft(next: Draft, role: Actor, partition: Calendar["clientPartition"], priceAtChoice?: Draft["priceAtChoice"]) {
     const saved = { ...next, priceAtChoice };
     setDraft(saved);
-    if (!save(role, role === "coach" ? { date: next.date } : saved)) setVolatile(true);
+    if (!save(draftKey(role, partition), role === "coach" ? { date: next.date } : saved)) setVolatile(true);
   }
 
   function change(next: Draft) {
     const slot = calendar && selected(calendar, next);
-    saveDraft(next, actor, draftPrice(actor, next, calendar?.run, slot));
+    saveDraft(next, actor, calendar?.clientPartition, draftPrice(actor, next, calendar?.run, slot));
     // Keep comparisons while navigating to the record, until the next concrete choice.
     setNotice(current => current?.shifted || current?.previousPrice != null ||
+      (calendar?.clientPartition && current?.receipt && !current.error && (next.start || next.move)) ||
       (current?.transfer && (next.move || next.start || next.repair)) ||
       (current?.slotConflict && (next.start || next.date !== draft.date || next.coach !== draft.coach ||
         next.coachId !== draft.coachId)) ? undefined : current);
@@ -312,11 +320,13 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
     if (writing.current) return;
     if (staff && staffView() !== staff.view) return;
     const attempt = operation?.request;
-    const receipt = (mode === "recheck" || mode === "return") && role === "admin" && !attempt
+    const client = role === "player" || role === "guest";
+    const currentProfile = client && role === actor && session.current ? calendar?.clientPartition : undefined;
+    const partition = attempt ? operation?.clientPartition : currentProfile ?? undefined;
+    const receipt = (mode === "recheck" || mode === "return") && (role === "admin" || currentProfile) && !attempt
       ? notice?.receipt : undefined;
     if (mode === "recheck" && (!receipt?.canRecheck || pending || busy)) return;
-    const partition = operation?.clientPartition;
-    const stored = partition && (role === "player" || role === "guest") ? clientPending(partition, role) : adminStore;
+    const stored = partition && client ? clientPending(partition, role) : adminStore;
     const lookup = mode === "check" || mode === "finish";
     const finishRun = mode === "finish" ? session.current : undefined;
     const generation = disconnects.current;
@@ -348,11 +358,23 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
     try {
       let reply = await requestClub(role, recovered ?? attempt, lookup, partition);
       if (!active()) return;
-      if (!attempt && reply.calendar?.clientPartition && (role === "player" || role === "guest")) {
+      if (!attempt && currentProfile && reply.error === "denied") {
+        invalidateCalendar();
+        setDraft(initial);
+        setNotice({ error: true, text: "Профиль изменился или сеанс завершён. Проверьте профиль в разделе «Вход» и обновите расписание." });
+        return;
+      }
+      if (!attempt && client && reply.calendar && (!session.current || role !== actor ||
+          reply.calendar.clientPartition !== calendar?.clientPartition)) {
+        choice = restore(role, reply.calendar.clientPartition);
+      }
+      if (!attempt && reply.calendar?.clientPartition && client) {
         const clientPartition = reply.calendar.clientPartition;
         const request = clientPending(clientPartition, role).load();
         if (typeof request === "string") return storageIssue(request);
         if (request) {
+          // A tab return never starts a receipt lookup or resubmits a stored command.
+          if (mode === "return") return storageIssue("changed");
           const saved = { request, clientPartition };
           setPending(saved);
           setCalendar(undefined);
@@ -380,8 +402,9 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         const problem = stored.verify(attempt, complete);
         if (problem) return storageIssue(problem);
       }
-      const previous = role === actor && current === session.current ? calendar : undefined;
-      const verified = role === "admin" && previous && updated && !attempt
+      const previous = role === actor && current === session.current &&
+        (!client || updated?.clientPartition === calendar?.clientPartition) ? calendar : undefined;
+      const verified = (role === "admin" || currentProfile) && previous && updated && !attempt
         ? checkedDeskRead(previous.bookings, updated.bookings, receipt) : undefined;
       if (unresolved) {
         setCalendar(undefined);
@@ -403,7 +426,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
       if (absent && updated) {
         if (restarted) {
           const date = command?.date ?? updated.bookings.find(b => b.id === command?.id)?.date;
-          saveDraft(reconcile(updated, { ...initial, date }).draft, role);
+          saveDraft(reconcile(updated, { ...initial, date }).draft, role, updated.clientPartition);
           if (finished) setPending(undefined);
           else setMissing("previous");
           setNotice({ error: true, text: finished
@@ -411,7 +434,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
             : "После перезапуска квитанция не найдена. Сверьте расписание. Завершение сверки уберёт заявку из вкладки без повторной отправки." });
         } else {
           setMissing("retry");
-          saveDraft(reconcile(updated, choice).draft, role);
+          saveDraft(reconcile(updated, choice).draft, role, updated.clientPartition);
         }
         return;
       }
@@ -431,7 +454,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         const prefix = restarted ? "После перезапуска найдена квитанция. " : "";
         setNotice({ text: prefix + outcome + " · № " + result.number, id: result.id,
           receipt: { id: result.id, number: result.number, version: result.version, price: receiptPrice,
-            canRecheck: role === "admin" && !!row && (command.action === "book" || command.action === "move") } });
+            canRecheck: (role === "admin" || !!partition) && !!row && (command.action === "book" || command.action === "move") } });
         if (command.date) next = { ...initial, date: command.date };
       } else if (receipt && !error) {
         setNotice(verified ? { text: "Сверка с квитанцией · №\u00a0" + receipt.number, id: verified.id, receipt, rechecked: true }
@@ -469,7 +492,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         const slot = selected(updated, checked);
         const baseline = !command && !warning
           ? comparisonPrice(role, checked, current, slot, previous && selected(previous, checked)) : undefined;
-        saveDraft(checked, role, baseline ?? draftPrice(role, checked, current, slot));
+        saveDraft(checked, role, updated.clientPartition, baseline ?? draftPrice(role, checked, current, slot));
         // The server can reject a price before checking occupancy. If the refreshed
         // calendar also lost this exact slot, the next action is to choose a new one.
         const lostSlot = error === "stale" && slotConflict && command && matchesChoice(command, next);
@@ -495,9 +518,11 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
         session.current = undefined;
         setNotice({ error: true, text: "Не удалось сверить квитанцию после перезапуска. Заявка сохранена. Проверьте результат ещё раз." });
       } else if (receipt) {
-        setNotice({ text: "Не удалось сверить запись. Сохранённое расписание не обновлено.", error: true, receipt });
+        setNotice({ text: "Не удалось сверить запись. Сохранённое расписание не обновлено.", error: true, receipt,
+          readFailed: !!currentProfile });
       } else if (!command) {
-        setNotice({ text: "Не удалось обновить расписание. Проверьте соединение и повторите запрос.", error: true });
+        setNotice({ text: "Не удалось обновить расписание. Проверьте соединение и повторите запрос.", error: true,
+          readFailed: !!currentProfile });
       }
     } finally {
       if (token === seq.current) finishRequest();
@@ -536,9 +561,10 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
     switchRole(typeof saved === "string" && Object.hasOwn(roles, saved) ? saved as Actor : "player");
   });
   const onReturn = useEffectEvent(() => {
-    // Only a signed desk can refresh this way. Do not replace an unresolved
-    // request, a review dialog, an offline warning or a decision about a price.
-    if (staff?.actor !== "admin" || actor !== "admin" || !calendar || !session.current ||
+    // The public role picker is not evidence of a signed client session.
+    const desk = staff?.actor === "admin" && actor === "admin";
+    const personal = !staff && (actor === "player" || actor === "guest") && calendar?.clientPartition;
+    if ((!desk && !personal) || !calendar || !session.current ||
         busy || pending || reviewing || returning.current || connection !== "online" || !navigator.onLine ||
         (notice && (notice.error || !notice.receipt?.canRecheck))) return;
     void run(actor, draft, undefined, "return");
@@ -576,7 +602,7 @@ export function useCalendar(closeReview: () => void, reviewing: boolean) {
 
   return {
     actor, calendar, draft, change, pending: pending?.request, checking, missing, busy, volatile, feedback, notice, switchRole,
-    offline: connection === "offline", needsRefresh: connection === "reconnected",
+    offline: connection === "offline", needsRefresh: connection === "reconnected" || !!notice?.readFailed,
     refresh: () => run(actor, draft),
     recheck: () => run(actor, draft, undefined, "recheck"),
     restorePending: () => switchRole(actor),

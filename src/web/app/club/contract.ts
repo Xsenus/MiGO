@@ -247,7 +247,7 @@ export async function requestClub(actor: Actor, pending?: Pending, lookup = fals
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(pending
       ? { actor, requireClient, run: pending.run, [lookup ? "lookup" : "command"]: pending.command }
-      : { actor }),
+      : { actor, requireClient }),
     cache: "no-store",
     redirect: "error",
     signal: AbortSignal.timeout(10000),

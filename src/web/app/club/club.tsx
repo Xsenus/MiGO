@@ -465,7 +465,7 @@ function CalendarPage() {
                   </div>
                 ) : <p>{notice?.text}</p>}
                 {target && <a tabIndex={0} href={"#booking-" + target.id} onClick={() => reveal(target)}>К записи&nbsp;↓</a>}
-                {admin && notice?.receipt?.canRecheck ? <button type="button" disabled={offline} onClick={club.recheck}>
+                {notice?.receipt?.canRecheck ? <button type="button" disabled={offline} onClick={club.recheck}>
                   {notice.error ? "Повторить сверку" : "Сверить запись"}
                 </button> : notice?.storage ? <button type="button" disabled={offline} onClick={club.restorePending}>
                   {notice.storage === "unavailable" ? "Проверить хранилище" : "Проверить сохранённую заявку"}
