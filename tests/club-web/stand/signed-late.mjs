@@ -24,8 +24,11 @@ await exercise(async ({ origin, step, signIn, signInOn, openPage, admin, peer, i
   }
   async function review(page, target) {
     await press(row(page), "Перенести");
+    await page.getByRole("group", { name: "Перенос № " + number, exact: true }).waitFor();
     if (!await day(page, target.date).isChecked()) await day(page, target.date).press("Space");
-    await page.locator('input[name=slot][value="' + target.start + '-' + target.court + '"]').press("Space");
+    const choice = page.locator('input[name=slot][value="' + target.start + '-' + target.court + '"]');
+    await choice.press("Space");
+    assert.ok(await choice.isChecked());
     await press(page, "К проверке");
     await page.getByRole("dialog").waitFor();
   }
@@ -59,8 +62,21 @@ await exercise(async ({ origin, step, signIn, signInOn, openPage, admin, peer, i
   try {
     assert.ok(await Promise.race([committed.promise, held.then(() => false)]));
     step("peer reads the new hour before the first browser receives it");
-    await press(other, "Обновить");
-    await row(other).filter({ hasText: delayed.start }).waitFor();
+    const [refresh] = await Promise.all([
+      other.waitForResponse(r => r.url() === gateway),
+      press(other, "Обновить"),
+    ]);
+    assert.equal(refresh.status(), 200);
+    assert.deepEqual(refresh.request().postDataJSON(), { actor: "admin" });
+    const refreshed = (await refresh.json()).calendar.bookings.filter(b => b.id === id);
+    assert.equal(refreshed.length, 1);
+    assert.equal(refreshed[0].version, 4);
+    for (const field of Object.keys(delayed)) assert.equal(refreshed[0][field], delayed[field]);
+    step("peer sees the fourth version and the new start");
+    // The old interval ends at 13:00, which is also the new starting time.
+    await row(other).getByRole("heading").filter({ hasText: delayed.start + "–" }).waitFor();
+    assert.ok((await row(other).innerText()).includes("Корт " + delayed.court));
+    step("peer reviews the target day and rate");
     await review(other, latest);
     step("peer commits the fifth version while the first is waiting");
     await send(other, latest, 4);
@@ -89,7 +105,7 @@ await exercise(async ({ origin, step, signIn, signInOn, openPage, admin, peer, i
   const result = notice(desk).filter({ hasText: "После этого запись изменили." });
   await focused(result);
   const text = (await result.innerText()).replace(/\s/g, "");
-  assert.ok(text.includes(number) && text.includes(latest.start) && text.includes("Корт" + latest.court));
+  assert.ok(text.includes(number) && text.includes(latest.start + "–") && text.includes("Корт" + latest.court));
   assert.ok(text.includes(delayed.price / 100 + "₽") && !text.includes(latest.price / 100 + "₽"));
   assert.equal(await row(desk).count(), 0);
   await result.getByRole("link").press("Enter");
