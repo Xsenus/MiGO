@@ -545,6 +545,51 @@ def check_signed_transfer(folder, clean, codes, original, bindings):
           flush=True)
 
 
+def check_signed_queues(folder, clean):
+    """Run after the calendar totals have been verified. A full game occupies one court."""
+    codes = credentials(folder.with_suffix(".txt"))
+    targets = {}
+
+    def prepare(api_port, key):
+        api = Club(api_port, key)
+        calendar = api.read("player")
+        post, login = staff_client(api, codes)
+        admin = login(2)
+        target = dict(date=calendar["days"][2], start="10:00", court=1, coach=False)
+        policy = dict(order="fifo", minutes=15, rejoin=True)
+        terms = dict(minimum=1, capacity=1, cutoffMinutes=60, fee=0, seats=policy)
+        for path, rules in (("/play", dict(terms=terms)), ("/lines", dict(policy=policy))):
+            cmd = command("create", **target, **rules)
+            targets[path] = post(path, dict(actor="admin", run=api.run, command=cmd), admin)["changed"]
+        customer_login(api, post, "guest")
+        join = command("join", id=targets["/play"], revision=1, fee=0)
+        post("/play", dict(actor="guest", run=api.run, command=join, requireClient=True))
+        web = port()
+        args = dict(web=web, game=targets["/play"], line=targets["/lines"])
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club"):
+            subprocess.run(["node", "tests/club-web/stand/signed-queues.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(args), text=True, encoding="utf-8", check=True)
+
+    def verify(api_port, key):
+        for actor in ("player", "guest"):
+            api = Club(api_port, key)
+            post, _ = staff_client(api, codes)
+            customer_login(api, post, actor)
+            partition = post("", dict(actor=actor, requireClient=True))["calendar"]["clientPartition"]
+            for path, target in targets.items():
+                board = post(path, dict(actor=actor, requireClient=True))
+                row, = board["board"]
+                require(board["clientPartition"] == partition and row["id"] == target
+                        and row["waitingCount"] == 1 and row["waiting"] == (actor == "player")
+                        and row["revision"] == (3 if path == "/play" else 2), "Wrong queue after restart")
+                if path == "/play":
+                    require(row["count"] == 1 and row["registered"] == (actor == "guest"), "Seat changed")
+
+    run(folder, clean, prepare)
+    run(folder, clean, verify)
+    print("D2 queues after restart: one player in each queue and one guest in the game.", flush=True)
+
+
 def check_client_restart(clean):
     """Keep the original Chrome tabs open while both the local API and web process restart."""
     web = port()
@@ -603,6 +648,7 @@ def check_client_restart(clean):
             run(folder, clean, recover)
             require(before == evidence(folder, clean, protected), "Client recovery changed protected tables")
             check_signed_race(folder, clean)
+            check_signed_queues(folder, clean)
         finally:
             if browser is not None and browser.poll() is None:
                 (Path(markers) / "stop").touch()
