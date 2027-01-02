@@ -355,6 +355,21 @@ def concurrent_history(lines):
     return reports
 
 
+def history_permissions(line):
+    number = r"([1-9][0-9]{0,7})"
+    triple = "/".join([number] * 3)
+    pattern = r"(0|[1-9][0-9]{0,2}) (0|[1-9][0-9]{0,2}) " + " ".join([triple] * 6)
+    match = re.fullmatch(pattern, line)
+    require(match, "D5 history invalid permission report.")
+    generic, custom, *values = map(int, match.groups())
+    groups = [values[i:i+3] for i in range(0, 18, 3)]
+    require(generic + custom == 300 and all(p50 <= p95 <= p99 <= 35_000_000 for p50, p95, p99 in groups),
+            "D5 history incomplete permission plans or invalid timings.")
+    return (f"D5 permission pairs generic={generic} custom={custom} A=1200/600 revoked=denied "
+            "B=3x100 plain prepared p50/p95/p99_us " +
+            " ".join("/".join(map(str, group)) for group in groups))
+
+
 def profile_history(db, dotnet, passwords):
     require(restored_read_enabled(), "D5 history requires the disposable Stand workflow.")
     got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--profile-d5-history", db.socket],
@@ -364,10 +379,10 @@ def profile_history(db, dotnet, passwords):
     require(got.returncode in (0, 18) and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
     lines = got.stdout.splitlines()
     header = " ".join([r"([0-9]{1,10})"] * 14)
-    require(len(lines) == (1 if got.returncode else 9) and re.fullmatch(header, lines[0]),
+    require(len(lines) == (1 if got.returncode else 10) and re.fullmatch(header, lines[0]),
             "D5 history invalid diagnostics.")
     stage, setup, elapsed, pairs, *counts = map(int, lines.pop(0).split())
-    require((10 <= stage <= 17 or stage == 20) and setup <= elapsed <= 41_000 and pairs <= 300,
+    require((10 <= stage <= 17 or stage in (20, 21)) and setup <= elapsed <= 41_000 and pairs <= 300,
             "D5 history invalid stage or counts.")
     summary = (f"D5 history stage={stage} setup_ms={setup} elapsed_ms={elapsed} pairs={pairs} "
                "first plan_us/exec_us/shared/max_loops/max_join_removed before=" +
@@ -379,7 +394,7 @@ def profile_history(db, dotnet, passwords):
     number = r"([1-9][0-9]{0,7})"
     group = "/".join([number] * 4)
     pattern = " ".join([number] * 3 + [group] * 3)
-    reports = [summary, *concurrent_history(lines[2:])]
+    reports = [summary, *concurrent_history(lines[2:8]), history_permissions(lines[8])]
     for label, line in zip(("7e1b8fe", "current"), lines[:2], strict=True):
         match = re.fullmatch(pattern, line)
         require(match, "D5 history invalid profile.")

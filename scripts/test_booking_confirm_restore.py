@@ -442,9 +442,10 @@ class PriceSelectionEvidenceTest(TestCase):
 
     parallel = "".join(f"{n} {busy} 100 {busy * 510} 110/120/130 0/1/2 4/5/7 8/9/12\n"
                        for n, busy in ((1, 0), (1, 1), (2, 1), (2, 0), (3, 0), (3, 1)))
+    permissions = "299 1 800/1000/1100 150/189/250 810/900/975 148/240/250 803/909/996 152/222/227\n"
     profiles = ("17 440 1180 300 18 1220 200 1024 0 34 101 32 2 0\n"
                 "1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
-                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel)
+                "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n" + parallel + permissions)
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
                   shared=(shared,), revisions=(revisions,), future=(future,), batch=(batch,), evidence=(SOURCE_EVIDENCE,),
@@ -576,6 +577,20 @@ class PriceSelectionEvidenceTest(TestCase):
         with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=20.*pairs=300"):
             self.check_run(self.selection, profile_code=18,
                            profile="20 440 35000 300 18 1220 200 1024 0 34 101 32 2 0\n")
+
+    def test_require_exactly_three_permission_pairs_and_all_executions(self):
+        for counts in ("299 1", "300 0", "0 300"):
+            proof = self.permissions.replace("299 1", counts)
+            lines = self.check_run(self.selection, profile=self.profiles.replace(self.permissions, proof))
+            self.assertTrue(lines[-3].startswith("D5 permission pairs generic="))
+            self.assertIn("A=1200/600 revoked=denied", lines[-3])
+        for bad in ("", self.permissions * 2, self.permissions.replace("299 1", "298 1"),
+                    self.permissions.replace("299 1", "300 1"), self.permissions.replace("150/189", "200/189"),
+                    self.permissions.replace("150/189", "0/189"), self.permissions.replace("222/227", "222/35000001"),
+                    self.permissions.replace("222/227", "222/227 secret")):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError) as error:
+                self.check_run(self.selection, profile=self.profiles.replace(self.permissions, bad))
+            self.assertNotIn("secret", str(error.exception))
 
     def test_profile_requires_stand_and_never_opens_a_connection_elsewhere(self):
         with patch.object(d5, "restored_read_enabled", return_value=False), \
