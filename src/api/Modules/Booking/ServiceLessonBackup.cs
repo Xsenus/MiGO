@@ -27,13 +27,17 @@ internal sealed class ServiceLessonBackup : IDisposable
     internal void RequireCurrent(ReadOnlySpan<byte> expected)
     {
         ObjectDisposedException.ThrowIf(!lease.CanWrite, this);
-        if (!expected.SequenceEqual(Checkpoint(expected[0], Read(latest, MaxBytes))))
+        if (expected.IsEmpty || !expected.SequenceEqual(Checkpoint(expected[0], Read(latest, MaxBytes))))
             throw new InvalidDataException("Lesson snapshot and independent backup differ.");
     }
 
     internal void Publish(byte[] payload, ReadOnlySpan<byte> accepted, ReadOnlySpan<byte> prior)
     {
         ObjectDisposedException.ThrowIf(!lease.CanWrite, this);
+        var revision = prior.IsEmpty ? 0 : prior[0] + 1;
+        if (revision > ServiceLessonOrder.Capacity || payload.Length is <= 0 or > MaxBytes ||
+            !accepted.SequenceEqual(Checkpoint(revision, payload)))
+            throw new InvalidDataException("Invalid lesson backup publication.");
         if (!prior.IsEmpty) RequireCurrent(prior);
         Replace(latest, payload, overwrite: !prior.IsEmpty);
         RequireCurrent(accepted);
