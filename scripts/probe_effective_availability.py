@@ -337,21 +337,32 @@ def profile_history(db, dotnet, passwords):
     got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--profile-d5-history", db.socket],
                          cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                          text=True, capture_output=True, timeout=41)
-    require(got.returncode == 0 and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
+    require(got.returncode in (0, 18) and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
+    lines = got.stdout.splitlines()
+    header = " ".join([r"([0-9]{1,10})"] * 14)
+    require(len(lines) == (1 if got.returncode else 3) and re.fullmatch(header, lines[0]),
+            "D5 history invalid diagnostics.")
+    stage, setup, elapsed, pairs, *counts = map(int, lines.pop(0).split())
+    require(10 <= stage <= 17 and setup <= elapsed <= 41_000 and pairs <= 300,
+            "D5 history invalid stage or counts.")
+    summary = (f"D5 history stage={stage} setup_ms={setup} elapsed_ms={elapsed} pairs={pairs} "
+               "first plan_us/exec_us/shared/max_loops/max_join_removed before=" +
+               "/".join(map(str, counts[:5])) + " after=" + "/".join(map(str, counts[5:])))
+    require(got.returncode == 0, "Deadline exceeded. " + summary)
+    require(stage == 17 and pairs == 300, "D5 history comparison incomplete.")
     # Do not forward arbitrary process output, even on failure. Two ordered rows of bounded aggregates.
     number = r"([1-9][0-9]{0,7})"
     group = "/".join([number] * 4)
     pattern = " ".join([number] * 3 + [group] * 3)
-    lines = got.stdout.splitlines()
-    require(len(lines) == 2, "D5 history requires two profiles.")
-    reports = []
+    reports = [summary]
     for label, line in zip(("7e1b8fe", "current"), lines, strict=True):
         match = re.fullmatch(pattern, line)
         require(match, "D5 history invalid profile.")
         values = tuple(map(int, match.groups()))
         first, estimate, blocks = values[:3]
         rounds = [values[i:i+4] for i in (3, 7, 11)]
-        require(first <= 35_000_000 and estimate <= 65 and
+        offset = 1 if label == "7e1b8fe" else 6
+        require([first, blocks] == counts[offset:offset+2] and first <= 35_000_000 and estimate <= 65 and
                 all(p50 <= p95 <= p99 <= 35_000_000 for p50, p95, p99, _ in rounds),
                 "D5 history invalid percentiles or estimate.")
         reports.append(f"D5 history profile {label} (1024, 3x100): first_us={first} estimated={estimate} "

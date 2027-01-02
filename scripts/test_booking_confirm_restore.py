@@ -440,7 +440,8 @@ class PriceSelectionEvidenceTest(TestCase):
     tab = 'D5 tab transfer: {"key":"saved"}\t{"booking":"match"}' + f"\t{left}\t{right}\t{left}"
     tab_result = "D5 tab recovery: D2 partition survived a new session, sessionStorage retained 1100, late result ignored, exact receipt cleared only A, B and revoked denied."
 
-    profiles = ("1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
+    profiles = ("17 440 1180 300 18 1220 200 1024 0 34 101 32 2 0\n"
+                "1220 4 200 11/100/125/201 20/150/200/202 30/160/190/203\n"
                 "101 1 32 10/20/21/32 12/24/25/36 10/16/18/39\n")
 
     def check_run(self, *selection, tariff=(tariff,), history=(history,), priced=(priced,), stored=(stored,),
@@ -540,10 +541,16 @@ class PriceSelectionEvidenceTest(TestCase):
             with self.subTest(data=data), self.assertRaises(RuntimeError) as error:
                 self.check_run(self.selection, profile=data)
             self.assertNotIn("sensitive", str(error.exception))
-        for failure in ({"profile_error": "sensitive"}, {"profile_code": 17}):
+        for failure in ({"profile_error": "sensitive"}, {"profile_code": 17},
+                        {"profile": self.profiles.replace("300 ", "299 ")},
+                        {"profile": self.profiles.replace("200 1024", "201 1024")},
+                        {"profile_code": 18, "profile": "sensitive"}):
             with self.assertRaises(RuntimeError) as error:
                 self.check_run(self.selection, **failure)
             self.assertNotIn("sensitive", str(error.exception))
+        with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=15.*pairs=90"):
+            self.check_run(self.selection, profile_code=18,
+                           profile="15 440 35000 90 18 1220 200 1024 0 34 101 32 2 0\n")
 
     def test_profile_requires_stand_and_never_opens_a_connection_elsewhere(self):
         with patch.object(d5, "restored_read_enabled", return_value=False), \

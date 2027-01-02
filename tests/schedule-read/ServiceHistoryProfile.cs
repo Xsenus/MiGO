@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
@@ -32,6 +33,7 @@ internal static partial class ServiceHistoryProfile
             await Console.In.ReadLineAsync() is not null)
             return 2;
         var stage = 10;
+        var stats = new Diagnostics();
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
@@ -66,7 +68,8 @@ internal static partial class ServiceHistoryProfile
                 await using (var guard = new NpgsqlCommand("SET CONSTRAINTS ALL IMMEDIATE; SET TRANSACTION READ ONLY", c, tx))
                     await guard.ExecuteNonQueryAsync(ct);
                 stage = 15;
-                result = await CompareAsync(c, tx, scope, rows, ct);
+                stats.SetupMs = stats.Elapsed.ElapsedMilliseconds;
+                result = await CompareAsync(c, tx, scope, rows, stats, ct);
                 stage = 16;
                 if (await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
                     return stage;
@@ -79,17 +82,45 @@ internal static partial class ServiceHistoryProfile
                 await history.FindAsync(other, ServiceBookingHistoryProof.Time, ct) != a ||
                 await history.FindAsync(Actor, ServiceBookingHistoryProof.WestTime, ct) != b)
                 return stage;
+            Console.WriteLine(stats.Report(stage));
             Console.WriteLine(result);
             return 0;
         }
-        catch (OperationCanceledException) { return 18; }
+        catch (OperationCanceledException)
+        {
+            Console.WriteLine(stats.Report(stage));
+            return 18;
+        }
         catch (Exception) { return stage; } // No generated documents, commands, plans or login data in the logs.
     }
 
-    private readonly record struct Sample(int Micros, int Estimate, long Blocks);
+    // Keep a bounded, numeric explanation even if the run hits the shared deadline.
+    private sealed class Diagnostics
+    {
+        internal readonly Stopwatch Elapsed = Stopwatch.StartNew();
+        internal long SetupMs;
+        internal int Pairs;
+        internal Sample Baseline, Current;
+        internal string Report(int stage) =>
+            $"{stage} {SetupMs} {Elapsed.ElapsedMilliseconds} {Pairs} {Baseline.Details} {Current.Details}";
+    }
+
+    private readonly record struct Sample(int Micros, int Estimate, long Blocks, int Planning, long Loops, long Removed)
+    {
+        internal string Details => $"{Planning} {Micros} {Blocks} {Loops} {Removed}";
+    }
+
+    private static IEnumerable<JsonElement> Nodes(JsonElement node)
+    {
+        yield return node;
+        if (node.TryGetProperty("Plans", out var plans))
+            foreach (var child in plans.EnumerateArray())
+                foreach (var nested in Nodes(child))
+                    yield return nested;
+    }
 
     private static async Task<string> CompareAsync(NpgsqlConnection c, NpgsqlTransaction tx, BookingSelection scope,
-        Item[] rows, CancellationToken ct)
+        Item[] rows, Diagnostics stats, CancellationToken ct)
     {
         NpgsqlCommand Command(ServiceHistoryQuery query, bool previous)
         {
@@ -108,9 +139,14 @@ internal static partial class ServiceHistoryProfile
             if (plan.GetProperty("Node Type").GetString() != "Limit" || plan.GetProperty("Actual Rows").GetDouble() != 1 ||
                 plan.GetProperty("Temp Written Blocks").GetInt64() != 0 || plan.GetProperty("Temp Read Blocks").GetInt64() != 0)
                 throw new ProofFailure("shape");
+            var nodes = Nodes(plan).ToArray();
             return new((int)Math.Ceiling(report.GetProperty("Execution Time").GetDecimal() * 1000),
                 plan.GetProperty("Plan Rows").GetInt32(),
-                plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64());
+                plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64(),
+                (int)Math.Ceiling(report.GetProperty("Planning Time").GetDecimal() * 1000),
+                nodes.Max(n => (long)n.GetProperty("Actual Loops").GetDouble()),
+                nodes.Max(n => n.TryGetProperty("Rows Removed by Join Filter", out var removed)
+                    ? (long)(removed.GetDouble() * n.GetProperty("Actual Loops").GetDouble()) : 0));
         }
 
         async Task<ServiceHistoryEntry?> FindAsync(ServiceHistoryQuery query, bool previous)
@@ -124,8 +160,8 @@ internal static partial class ServiceHistoryProfile
             return match.Result;
         }
 
-        var current = await MeasureAsync(rows[^1].Time, false);
-        var baseline = await MeasureAsync(rows[^1].Time, true);
+        var current = stats.Current = await MeasureAsync(rows[^1].Time, false);
+        var baseline = stats.Baseline = await MeasureAsync(rows[^1].Time, true);
         foreach (var item in new[] { rows[0], rows[Size / 2], rows[^1] })
         {
             var exact = await FindAsync(item.Number, false);
@@ -153,6 +189,7 @@ internal static partial class ServiceHistoryProfile
                 var previous = (i + round) % 2 == 0;
                 (previous ? old : next)[i] = await MeasureAsync(time, previous);
                 (previous ? next : old)[i] = await MeasureAsync(time, !previous);
+                stats.Pairs++;
             }
             before.Add(Summarize(old));
             after.Add(Summarize(next));
