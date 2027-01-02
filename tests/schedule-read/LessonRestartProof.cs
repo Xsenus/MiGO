@@ -48,9 +48,15 @@ internal static class LessonRestartProof
             DirectoryInfo Volume(string name) => previous is null
                 ? root.CreateSubdirectory(name) : new DirectoryInfo(Path.Combine(root.FullName, name));
             var keys = Volume("keys");
-            var working = Volume("working");
-            var register = Volume("register");
+            var restored = new DirectoryInfo(Path.Combine(root.FullName, "restored"));
+            if (previous is not null && (!restored.Exists || restored.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+                throw new ProofFailure("Missing restored lesson directory.");
+            var newWorking = new DirectoryInfo(Path.Combine(restored.FullName, "working"));
+            var newRegister = new DirectoryInfo(Path.Combine(restored.FullName, "register"));
+            var working = previous is null ? Volume("working") : newWorking;
+            var register = previous is null ? Volume("register") : newRegister;
             var vault = Volume("vault");
+            string? expected = null;
             if (!keys.Exists || keys.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new ProofFailure("Missing private lesson key ring.");
             var tab = previous?.Entries ?? [];
@@ -94,6 +100,7 @@ internal static class LessonRestartProof
                     var api = StandReceiptHost.ReceiptProofAddress(app).Port;
                     var input = JsonSerializer.Serialize(new { api, key = secret, code, multiple, restart = resume ? tab : null });
                     await ServiceHistoryWebProof.RunWebAsync(input, ct, order: true);
+                    if (!resume) expected = journal.BackupId();
                 }
                 finally { await app.StopAsync(CancellationToken.None); }
             }
@@ -111,14 +118,16 @@ internal static class LessonRestartProof
             var marker = Path.Combine(register.FullName, "accepted.bin");
             var active = multiple ? even : odd;
             var prior = multiple ? odd : even;
-            var before = new[] { even, odd, marker }.ToDictionary(path => path, File.ReadAllBytes);
-            if (before[marker][0] != tab.Count) throw new ProofFailure("Unexpected lesson checkpoint.");
+            var latest = Path.Combine(vault.FullName, "latest.bin");
+            var before = new[] { even, odd, marker, latest }.ToDictionary(path => path, File.ReadAllBytes);
+            if (before[marker][0] != tab.Count || expected is null || expected != Convert.ToHexString(before[marker]) ||
+                !before[latest].AsSpan().SequenceEqual(before[active])) throw new ProofFailure("Unexpected lesson checkpoint.");
+            var reader = DataProtectionProvider.Create(keys, policy => policy.DisableAutomaticKeyGeneration());
             // Return the previous valid protected payload without changing the trusted register.
             File.WriteAllBytes(active, before[prior]);
             try
             {
-                var provider = DataProtectionProvider.Create(keys, policy => policy.DisableAutomaticKeyGeneration());
-                using var stale = new ServiceLessonJournal(working, register, vault, provider, staff.Actor, staff.Venue, true);
+                using var stale = new ServiceLessonJournal(working, register, vault, reader, staff.Actor, staff.Venue, true);
                 throw new ProofFailure("Reopened a stale lesson publication.");
             }
             catch (InvalidDataException)
@@ -127,6 +136,27 @@ internal static class LessonRestartProof
                     throw new ProofFailure("Stale lesson was silently overwritten.");
             }
             finally { File.WriteAllBytes(active, before[active]); }
+            // Return a complete earlier pair. The sealed backup must detect it
+            // even though the earlier slot still matches this prior register.
+            var earlier = ServiceLessonStorage.Checkpoint(tab.Count - 1, before[prior]);
+            File.WriteAllBytes(marker, earlier);
+            try
+            {
+                try
+                {
+                    using var stale = new ServiceLessonJournal(working, register, vault, reader, staff.Actor, staff.Venue, true);
+                    throw new ProofFailure("Reopened a jointly rolled back lesson journal.");
+                }
+                catch (InvalidDataException) { }
+                ServiceLessonJournal.Restore(vault, expected, restored, reader, staff.Actor, staff.Venue);
+                if (!File.ReadAllBytes(marker).AsSpan().SequenceEqual(earlier))
+                    throw new ProofFailure("Restore rewrote the original register.");
+            }
+            finally { File.WriteAllBytes(marker, before[marker]); }
+            working = newWorking;
+            register = newRegister;
+            before.Add(Path.Combine(working.FullName, Path.GetFileName(active)), before[active]);
+            before.Add(Path.Combine(register.FullName, "accepted.bin"), before[marker]);
             if (restartChild is null) await StartAsync(true);
             else await restartChild(new(root.Name, tab));
             if (before.Any(pair => !File.ReadAllBytes(pair.Key).AsSpan().SequenceEqual(pair.Value)))

@@ -145,7 +145,7 @@ internal sealed partial class ServicePriceOfferProof
         }
         if (calls != 2 || memory.Receipts.Values.Select(item => item.Choice.Key).Distinct().Count() != 2)
             throw new ProofFailure("Expected two independent local dispatches.");
-        Console.WriteLine("D5 local lesson: interruptions before and after acceptance passed, rollback rejected, both receipts recovered in new processes.");
+        Console.WriteLine("D5 local lesson: interruptions before and after acceptance passed, joint rollback rejected, independent backup restored into fresh directories, both receipts recovered in new processes.");
         return 0;
     }
 }
