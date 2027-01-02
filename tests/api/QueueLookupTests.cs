@@ -6,6 +6,52 @@ namespace MiGO.Api.Tests;
 
 public sealed class QueueLookupTests
 {
+    private static PlayCommand Seat(string action, string? provider, long fee = 100050) =>
+        new(Guid.NewGuid(), action, Guid.NewGuid(), 2, null, null, null, null, null,
+            action == "accept" ? Guid.NewGuid() : null, null, fee, null, provider);
+
+    [Theory]
+    [InlineData("accept", "tbank")]
+    [InlineData("accept", "yookassa")]
+    [InlineData("join", "local")]
+    [InlineData("join", null)]
+    public void TheOriginalSeatChargeIsBoundToTheCommandWithoutRequiringCurrentPaymentOptions(
+        string action, string? provider)
+    {
+        var cmd = Seat(action, provider);
+        cmd.Validate("player");
+        var seat = Guid.NewGuid();
+        var method = provider ?? "local";
+        var charge = SeatCharge.Read(cmd, action, 3, seat, 100050, method);
+        Assert.Equal(new SeatCharge("RUB", 100050, method), charge);
+        var json = JsonSerializer.SerializeToElement(charge, JsonSerializerOptions.Web);
+        Assert.Equal(3, json.EnumerateObject().Count());
+        Assert.Equal(method, json.GetProperty("provider").GetString());
+        Assert.Equal(100050, json.GetProperty("amount").GetInt64());
+        Assert.Equal("RUB", json.GetProperty("currency").GetString());
+        foreach (var bad in new (string Action, int Version, Guid? Seat, long? Amount, string? Method)[] {
+            ("leave", 3, seat, 100050, method), (action, 2, seat, 100050, method),
+            (action, 3, null, 100050, method), (action, 3, Guid.Empty, 100050, method),
+            (action, 3, seat, null, method), (action, 3, seat, 100000, method),
+            (action, 3, seat, 100050, null), (action, 3, seat, 100050, method == "local" ? "tbank" : "local")
+        })
+            Assert.Equal("inconsistent", Assert.Throws<ClubFailure>(() =>
+                SeatCharge.Read(cmd, bad.Action, bad.Version, bad.Seat, bad.Amount, bad.Method)).Code);
+    }
+
+    [Fact]
+    public void FreeSeatsAndOtherCommandsHaveNoCharge()
+    {
+        var free = Seat("accept", null, 0);
+        var waiting = free with { Action = "wait", Fee = null, Offer = null };
+        var id = Guid.NewGuid();
+        Assert.Null(SeatCharge.Read(free, "accept", 3, id, 0, null));
+        Assert.Null(SeatCharge.Read(waiting, "wait", 3, null, null, null));
+        Assert.Throws<ClubFailure>(() => SeatCharge.Read(free, "accept", 3, id, 0, "local"));
+        Assert.Throws<ClubFailure>(() => SeatCharge.Read(waiting, "wait", 3, id, 0, null));
+        Assert.Throws<ClubFailure>(() => SeatCharge.Read(Seat("join", "unknown"), "join", 3, id, 100050, "unknown"));
+    }
+
     [Theory]
     [InlineData("guest")]
     [InlineData("player")]

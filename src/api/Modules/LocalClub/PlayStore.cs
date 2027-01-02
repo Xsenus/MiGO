@@ -54,6 +54,33 @@ internal sealed record PlayCommand(Guid Key, string Action, Guid? Id, int? Revis
     }
 }
 
+// Original training terms only. The live roster and any later refund are separate facts.
+internal sealed record SeatCharge(string Currency, long Amount, string Provider)
+{
+    internal static SeatCharge? Read(PlayCommand cmd, string action, int revision, Guid? seat,
+        long? amount, string? provider)
+    {
+        if (action != cmd.Action || revision != (long)(cmd.Revision ?? 0) + 1)
+            throw new ClubFailure("inconsistent");
+        if (action is not ("join" or "accept"))
+        {
+            if (seat is not null || amount is not null || provider is not null) throw new ClubFailure("inconsistent");
+            return null;
+        }
+        if (seat is null || seat == Guid.Empty || amount is null or < 0 or > 100_000_000 || amount != cmd.Fee)
+            throw new ClubFailure("inconsistent");
+        if (amount == 0)
+        {
+            if (provider is not null || cmd.Provider is not null) throw new ClubFailure("inconsistent");
+            return null;
+        }
+        // A replay must not consult today's enabled providers. Old clients used only the local simulator.
+        if (provider is not ("local" or "yookassa" or "tbank") || provider != (cmd.Provider ?? "local"))
+            throw new ClubFailure("inconsistent");
+        return new("RUB", amount.Value, provider);
+    }
+}
+
 internal sealed record GameRow(Guid Id, int Revision, int Court, bool Coach, PlayEvent Game)
 {
     internal object Show(string actor, HashSet<Guid> settled, int? assignedCoach, DateTimeOffset now)
@@ -101,8 +128,11 @@ internal sealed partial class ClubStore
                 await using var tx = await c.BeginTransactionAsync(ct);
                 var (_, admission) = await BindCalendar(tx, actor, mode, http, ct);
                 // Reading the board can advance deadlines. A lookup can only consult the command journal.
-                var (confirmed, _) = await PlayReceipt(c, actor, check, ct);
+                var (confirmed, _, seatCharge) = await PlayReceipt(c, actor, check, ct);
                 await CommitWeb(tx, admission, ct);
+                if (seatCharge is not null)
+                    return Results.Json(new { run, key = check.Key, lookup = true, confirmed, seatCharge,
+                        clientPartition = ClientPartition(admission) });
                 return Results.Json(new { run, key = check.Key, lookup = true, confirmed,
                     clientPartition = ClientPartition(admission) });
             }
@@ -128,6 +158,8 @@ internal sealed partial class ClubStore
         catch (Exception ex) when (committed && (ex is ClubFailure or JsonException or NpgsqlException))
         { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
         catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
+        catch (ClubFailure error) when (error.Code == "inconsistent")
+        { return Results.Json(new { error = "unavailable" }, statusCode: 503); }
         catch (ClubFailure error)
         {
             int code = error.Code switch { "denied" => 403, "invalid" => 400, "limit" => 413, _ => 409 };
@@ -323,14 +355,15 @@ internal sealed partial class ClubStore
         return row with { Revision = row.Revision + 1 };
     }
 
-    private static async Task<(Guid? Confirmed, byte[] Fingerprint)> PlayReceipt(NpgsqlConnection c, string actor, PlayCommand cmd, CancellationToken ct)
+    private static async Task<(Guid? Confirmed, byte[] Fingerprint, SeatCharge? Charge)> PlayReceipt(
+        NpgsqlConnection c, string actor, PlayCommand cmd, CancellationToken ct)
     {
         await using (var gate = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
             "play:" + actor + cmd.Key))
             await gate.ExecuteNonQueryAsync(ct);
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
         await using (var replay = Query(c, """
-            SELECT fingerprint,game_id FROM club.play_log
+            SELECT fingerprint,game_id,action,revision,seat_id,amount,provider FROM club.play_log
             WHERE tenant=1 AND venue=1 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$1
             """, cmd.Key))
         await using (var r = await replay.ExecuteReaderAsync(ct))
@@ -340,16 +373,19 @@ internal sealed partial class ClubStore
                 if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
                 var id = r.GetGuid(1);
                 if (cmd.Id is { } expected && id != expected) throw new ClubFailure("invalid");
-                return (id, fingerprint);
+                var charge = SeatCharge.Read(cmd, r.GetString(2), r.GetInt32(3),
+                    r.IsDBNull(4) ? null : r.GetGuid(4), r.IsDBNull(5) ? null : r.GetInt64(5),
+                    r.IsDBNull(6) ? null : r.GetString(6));
+                return (id, fingerprint, charge);
             }
         }
-        return (null, fingerprint);
+        return (null, fingerprint, null);
     }
 
     private static async Task<Guid> ChangeGame(NpgsqlConnection c, string actor, PlayCommand cmd,
         ClubChoices options, CancellationToken ct)
     {
-        var (previous, fingerprint) = await PlayReceipt(c, actor, cmd, ct);
+        var (previous, fingerprint, _) = await PlayReceipt(c, actor, cmd, ct);
         if (previous is { } confirmed) return confirmed;
         var provider = cmd.Fee is > 0 ? options.Payment(cmd.Provider) : null;
         var released = new List<Guid>();
