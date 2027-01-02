@@ -84,12 +84,13 @@ export async function inspectStates(page, capture) {
   assert.doesNotMatch(await notice.innerText(), /подтверждена|14:00|₽/);
   await capture("unavailable");
   await read("Запись не изменилась.", true);
-  assert.match(await notice.innerText(), /29 февраля · 14:00–15:00 · Корт 1/);
+  // The hour and court can wrap together. Match the complete visible line in its own element.
+  assert.ok(await notice.getByText("29 февраля · 14:00–15:00 · Корт 1", { exact: true }).isVisible());
   await capture("same");
   await read("После этого запись изменили.");
   const text = (await notice.innerText()).replace(/\s+/g, " ");
   assert.match(text, /Стоимость по исходной квитанции.*1 200 ₽/);
-  assert.match(text, /1 марта · 15:00–16:00 · Корт 2/);
+  assert.ok(await notice.getByText("1 марта · 15:00–16:00 · Корт 2", { exact: true }).isVisible());
   assert.doesNotMatch(text, /14:00|1 600 ₽/);
   assert.equal(await row.count(), 0);
   assert.equal(await link.getAttribute("href"), "#booking-" + id);
