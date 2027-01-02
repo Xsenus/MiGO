@@ -117,12 +117,50 @@ public sealed class QueueLookupTests
             read with { RequireClient = true }, read with { RequirePublic = true },
             read with { Actor = "guest" }, read with { Actor = "coach" },
             read with { Lookup = decision with { Action = "create" } },
-            read with { Lookup = decision with { Action = "invite", Nominee = "guest" } },
+            read with { Lookup = decision with { Action = "invite" } },
             read with { Lookup = decision with { Action = "wait" } },
             read with { Lookup = decision with { Key = Guid.Empty } },
             read with { Lookup = decision with { Id = null } },
             read with { Lookup = decision with { Revision = 0 } },
             read with { Lookup = decision with { Fee = 1 } } })
+            Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => invalid.ValidateLookup(run)).Code);
+    }
+
+    [Theory]
+    [InlineData("guest")]
+    [InlineData("player")]
+    public void ManualInvitationLookupBindsTheOriginalTargetAndNomineeInEitherQueue(string nominee)
+    {
+        var run = Guid.NewGuid();
+        var invite = new { key = Guid.NewGuid(), id = Guid.NewGuid(), action = "invite", revision = 3, nominee };
+        var body = JsonSerializer.SerializeToElement(new { actor = "admin", run, lookup = invite });
+        var play = body.Deserialize<PlayRequest>(JsonSerializerOptions.Web)!;
+        var line = body.Deserialize<LineRequest>(JsonSerializerOptions.Web)!;
+        play.ValidateLookup(run);
+        line.ValidateLookup(run);
+        Assert.Null(play.Command);
+        Assert.Null(line.Command);
+        Assert.Equal(nominee, play.Lookup!.Nominee);
+        Assert.Equal(nominee, line.Lookup!.Nominee);
+        Assert.Equal("reset", Assert.Throws<ClubFailure>(() => play.ValidateLookup(Guid.NewGuid())).Code);
+        Assert.Equal("reset", Assert.Throws<ClubFailure>(() => line.ValidateLookup(Guid.NewGuid())).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() =>
+            (line with { Actor = nominee, RequireClient = true }).ValidateLookup(run)).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() =>
+            (play with { Actor = nominee, RequireClient = true }).ValidateLookup(run)).Code);
+        foreach (var bad in new string?[] { null, "", "owner", "admin", "Player", "guest " })
+        {
+            Assert.Throws<ClubFailure>(() => (line with { Lookup = line.Lookup with { Nominee = bad } }).ValidateLookup(run));
+            Assert.Throws<ClubFailure>(() => (play with { Lookup = play.Lookup with { Nominee = bad } }).ValidateLookup(run));
+        }
+        foreach (var invalid in new[] {
+            line with { Command = line.Lookup }, line with { Actor = "coach" },
+            line with { RequireClient = true }, line with { RequirePublic = true },
+            line with { Lookup = line.Lookup with { Key = Guid.Empty } },
+            line with { Lookup = line.Lookup with { Revision = 0 } },
+            line with { Lookup = line.Lookup with { Offer = Guid.NewGuid() } },
+            line with { Lookup = new LineCommand(invite.key, "create", null, null, "2044-01-16",
+                "14:00", 1, false, new OfferPolicy("manual", 15, false), null, null) } })
             Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => invalid.ValidateLookup(run)).Code);
     }
 
