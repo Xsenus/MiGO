@@ -713,7 +713,9 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     <main className={c.main} data-club-play={courts ? undefined : ""} data-club-wait={courts ? "" : undefined}>
       <div className={s.intro}>
         <div><h1>{title}</h1><p>Пиклбол · 60 минут · Время Новосибирска</p>
-          {courts && <p>Обновите список, чтобы проверить приглашения. Корт закрепится за вами после подтверждения брони.</p>}
+          {courts && <p>{actor === "admin"
+            ? "Обновите список, чтобы проверить приглашения. Игрок сам подтверждает бронь корта."
+            : "Обновите список, чтобы проверить приглашения. Корт закрепится за вами после подтверждения брони."}</p>}
         </div>
         <div className={s.actions}>
           {!courts && actor === "admin" && !!data?.board.length && calendar && !busy && !pending &&

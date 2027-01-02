@@ -65,6 +65,11 @@ export async function inspectStates(page, capture) {
   const ready = root + " [data-" + section + "-ready]";
   const status = root + " > div[role=status]";
   const message = page.locator(status);
+  if (court) {
+    const text = await page.locator(root).innerText();
+    assert.match(text, /Игрок сам подтверждает бронь корта/);
+    assert.doesNotMatch(text, /Корт закрепится за вами/);
+  }
   const button = name => page.getByRole("button", { name, exact: true });
   const enter = name => button(name).and(page.locator("button:enabled")).press("Enter");
   const check = "Проверить заявку", finish = "Завершить сверку", access = "Проверить вход";
