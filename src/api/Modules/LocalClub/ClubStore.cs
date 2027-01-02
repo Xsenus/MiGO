@@ -47,12 +47,20 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
         new DateTimeOffset(r.GetDateTime(3)), r.GetInt32(4), r.GetBoolean(5), r.GetInt64(6),
         r.GetString(7), r.GetString(8), r.GetInt32(9), r.IsDBNull(10) ? null : r.GetInt32(10));
 
-    internal async Task<object> Calendar(HttpContext http, string actor, CancellationToken ct, bool requireClient = false)
+    private static async Task<(ClubChoices, VenueAccess?)> BindCalendar(
+        NpgsqlTransaction tx, ClubRequest input, HttpContext http, CancellationToken ct)
     {
+        var (options, admission) = await BindProfile(tx, input.Actor, http, ct);
+        input.CheckClient(admission is { Staff: false } ? admission.Scope : null);
+        return (options, admission);
+    }
+
+    internal async Task<object> Calendar(HttpContext http, ClubRequest input, CancellationToken ct)
+    {
+        var actor = input.Actor;
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var (options,admission) = await BindProfile(tx, actor, http, ct);
-        if (requireClient && admission is not { Staff: false }) throw new ClubFailure("denied");
+        var (options,admission) = await BindCalendar(tx, input, http, ct);
         var now = await Now(c, ct);
         var first = ClubRules.Midnight(now);
         var last = first.AddDays(7);
@@ -205,17 +213,17 @@ internal sealed partial class ClubStore(NpgsqlDataSource data)
             throw new ClubFailure(invitation is null ? "busy" : "stale");
     }
 
-    internal async Task<ClubResult?> Execute(HttpContext http, string actor, ClubCommand cmd, bool lookupOnly,
-        CancellationToken ct, bool requireClient = false)
+    internal async Task<ClubResult?> Execute(HttpContext http, ClubRequest input, ClubCommand cmd, bool lookupOnly,
+        CancellationToken ct)
     {
+        var actor = input.Actor;
         if (actor == "coach" || actor != "admin" && (cmd.Action is "repair" or "attend" || cmd.Customer != null)
             || actor == "admin" && cmd.Action == "pay") throw new ClubFailure("denied");
         if (!cmd.ValidFor(actor)) throw new ClubFailure("invalid");
         await using var c = await data.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
-        var (options,admission) = await BindProfile(tx, actor, http, ct);
-        // A signed calendar operation must not fall back to a public demo after logout or expiry.
-        if (requireClient && admission is not { Staff: false }) throw new ClubFailure("denied");
+        // Check the mode before request replay, lookup or any change, even if a tab missed a login event.
+        var (options,admission) = await BindCalendar(tx, input, http, ct);
         // Same intent cannot run concurrently. A lock hash collision only serializes unrelated requests.
         await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", c))
         {

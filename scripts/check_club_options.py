@@ -36,6 +36,11 @@ def check_options(port, secret):
     initial = state["choices"]
     require(not api.read("player").get("clientPartition"), "Unsigned calendar received a personal slot")
     send("", actor="admin", requireClient=True, expected=400)
+    send("", actor="admin", requirePublic=True, expected=400)
+    send("", actor="coach", requirePublic=True, expected=400)
+    send("", actor="guest", requirePublic=True, requireClient=True, expected=400)
+    require(not send("", actor="player", requirePublic=True)["calendar"].get("clientPartition"),
+            "Public read received a personal calendar")
     send("", actor="player", clientPartition=str(uuid4()), expected=400)
     send("", actor="player", requireClient=True, expected=403)
     sample = dict(run=api.run, number="MG-0042")
@@ -61,6 +66,7 @@ def check_options(port, secret):
     send(**dict(bad, choices=dict(routes, sms=False)), expected=400)
     send(**dict(bad, choices=dict(routes, bank="unknown")), expected=400)
     save(routes)
+    send("", actor="player", requirePublic=True, expected=403)
     for path in ("", "/lines", "/play"):
         send(path, actor="player", expected=403)
     send("/channels", actor="player", action="read", expected=403)
@@ -90,13 +96,23 @@ def check_options(port, secret):
     target = next((s for s in free[3:] if s["coachedPrice"] == free[0]["coachedPrice"]), None)
     require(target is not None, "Need two equal-priced slots besides the two games")
     book = command("book", **choice(calendar, day, free[1]["start"], free[1]["court"]))
+    send("", actor="player", requirePublic=True, command=book, expected=403)
+    require(send("", actor="player", requireClient=True, lookup=book)["result"] is None,
+            "A public command was written before checking the personal login")
     booked = send("", actor="player", command=book, requireClient=True)["result"]
+    send("", actor="player", requirePublic=True, command=book, expected=403)
+    send("", actor="player", requirePublic=True, lookup=book, expected=403)
+    send("", actor="player", requirePublic=True, lookup=book, run=str(uuid4()), expected=403)
     require(send("", actor="player", lookup=book, requireClient=True)["result"] == booked,
             "Personal client lookup did not recover the booking")
     before = command("move", booked, expectedCourtPrice=target["price"],
                      **choice(calendar, day, target["start"], target["court"], True))
     moved = api.post("player", before)["result"]
     pay = command("pay", moved, provider="yookassa")
+    send("", actor="player", requirePublic=True, command=pay, expected=403)
+    require(send("", actor="player", requireClient=True, lookup=pay)["result"] is None,
+            "A public payment was applied after login")
+    print("D2 profile: refused public book, replay, lookup, stale run and simulated payment under a personal login.")
     for route in (None, "local", "unknown"):
         api.post("player", dict(pay, provider=route), statuses=(409,))
     paid = api.post("player", pay)

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
+using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Pricing;
 using MiGO.Api.Modules.Schedule;
 
@@ -7,7 +8,19 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ClubRequest(string Actor, ClubCommand? Command, ClubCommand? Lookup, Guid? Run,
-    bool RequireClient = false);
+    bool RequireClient = false, bool RequirePublic = false)
+{
+    // Narrow the server's admission, never pick a profile or alter the command fingerprint.
+    internal bool ValidMode => !(RequireClient && RequirePublic) &&
+        (!(RequireClient || RequirePublic) || Actor is "player" or "guest");
+
+    internal void CheckClient(BookingSelection? client)
+    {
+        if (!ValidMode) throw new ClubFailure("invalid");
+        if (RequireClient && client is not { Valid: true } || RequirePublic && client is not null)
+            throw new ClubFailure("denied");
+    }
+}
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ClubCommand(Guid Key, string Action, Guid? Id, int? Version, string? Date, string? Start,

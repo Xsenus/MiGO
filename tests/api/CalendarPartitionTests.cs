@@ -1,10 +1,38 @@
 using MiGO.Api.Modules.Access;
+using MiGO.Api.Modules.LocalClub;
 using Xunit;
 
 namespace MiGO.Api.Tests;
 
 public sealed class CalendarPartitionTests
 {
+    [Theory]
+    [InlineData("player")]
+    [InlineData("guest")]
+    public void PublicCalendarCannotFollowALoginInEitherClub(string actor)
+    {
+        var first = new BookingSelection(new(Guid.NewGuid(), RoleScopeKind.Venue, Guid.NewGuid()), Guid.NewGuid());
+        var branch = first with { Scope = first.Scope with { VenueId = Guid.NewGuid() } };
+        var second = first with { Scope = first.Scope with { TenantId = Guid.NewGuid() } };
+        var read = new ClubRequest(actor, null, null, null);
+        var signed = read with { RequireClient = true };
+        var demo = read with { RequirePublic = true };
+        foreach (var binding in new[] { first, branch, second })
+        {
+            read.CheckClient(binding);
+            signed.CheckClient(binding);
+            Assert.Equal("denied", Assert.Throws<ClubFailure>(() => demo.CheckClient(binding)).Code);
+        }
+        read.CheckClient(null);
+        demo.CheckClient(null);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => signed.CheckClient(null)).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => signed.CheckClient(default(BookingSelection))).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => demo.CheckClient(default(BookingSelection))).Code);
+        foreach (var malformed in new[] { signed with { RequirePublic = true },
+                     demo with { Actor = "admin" }, demo with { Actor = "coach" } })
+            Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => malformed.CheckClient(null)).Code);
+    }
+
     [Fact]
     public void TheSameAssignmentRetainsItsSlotAcrossSessionsWithoutSharingItWithOtherClubsOrStaff()
     {
