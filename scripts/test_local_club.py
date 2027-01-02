@@ -53,7 +53,7 @@ class NoticeOutageTests(unittest.TestCase):
             child.assert_not_called()
 
     def test_restart_once_after_acknowledged_shutdown_even_if_worker_fails(self):
-        for outcome in ("complete", "not-ready", "stopped", "failed", "timeout"):
+        for outcome in ("complete", "not-ready", "stopped", "failed", "timeout", "missing-independence"):
             with self.subTest(outcome=outcome), patch.object(runner.subprocess, "Popen") as proc, \
                     patch.object(runner, "stop_database") as stop, patch.object(runner.subprocess, "run") as start, \
                     patch.object(runner.selectors, "DefaultSelector") as selector, \
@@ -63,14 +63,16 @@ class NoticeOutageTests(unittest.TestCase):
                 child.poll.return_value = None if outcome in ("not-ready", "stopped", "timeout") else 0
                 child.stdout.read.return_value = b""
                 selector.return_value.__enter__.return_value.select.side_effect = [
-                    True, True, outcome != "timeout", True]
+                    True, True, outcome != "timeout", True, True]
                 read.side_effect = [b"private" if outcome == "not-ready" else b"inbox ", b"ready\n",
-                                    b"private" if outcome == "stopped" else b"inbox offline\n", b"inbox recovered\n"]
+                                    b"private" if outcome == "stopped" else b"inbox offline\n", b"inbox recovered\n",
+                                    b"" if outcome == "missing-independence" else b"inbox independent\n"]
                 def check():
                     runner.verify_inbox_restart(["fixture"], {}, {}, ["control"], ["start"], Path("data"))
                 if outcome == "complete":
                     check()
-                    report.assert_called_once()
+                    self.assertEqual(report.call_count, 2)
+                    self.assertIn("Inbox independence", report.call_args.args[0])
                 else:
                     with self.assertRaises((RuntimeError, TimeoutError)) as error:
                         check()

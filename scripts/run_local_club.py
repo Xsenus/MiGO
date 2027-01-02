@@ -225,6 +225,7 @@ def verify_inbox_restart(setup, private, base, control, start, db):
                 # Restore the original port and data directory even if the worker failed.
                 subprocess.run(start, env=base, check=True)
             expect(b"inbox recovered\n", 16)
+            expect(b"inbox independent\n", 14)
             if child.wait(timeout=5) or child.stdout.read(1):
                 raise RuntimeError("Incomplete inbox recovery check")
         finally:
@@ -232,6 +233,8 @@ def verify_inbox_restart(setup, private, base, control, start, db):
                 child.kill()
     print("Inbox restart: worker survived PG18 downtime beyond the 20s lease, 5 outages and recoveries, "
           "1 committed, 1 repeated, 1 exhausted, 3 untouched in B.", flush=True)
+    print("Inbox independence: underfilled game paused while dispatch waited, one decision delivered, "
+          "inbox progressed while play waited, B unchanged.", flush=True)
 
 
 def run(args, base, directory, *, directory_checks=False, report_limit=False, tariffs=False, tariff_sites=False,
