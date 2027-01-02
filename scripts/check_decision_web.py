@@ -111,6 +111,16 @@ def upgrade_directory(source, clean, version):
     require(snapshot(source) == frozen and evidence(target, clean, tables) == original,
             "Customer history copy changed the source, bookings, cards or audit")
     refuse(target, flags, failure=CustomerHistoryRefused)
+    if version == 5:
+        # A second supported source already has pagination, but no personal lookup.
+        offline(target, clean, b"DROP FUNCTION club.card_outcome(int,int,uuid);")
+        previous = target
+        target = source.with_name("paged")
+        paged = snapshot(previous)
+        require(upgrade(previous, target, **flags) == version and snapshot(previous) == paged
+                and reopen(target) == reopen(source) and evidence(target, clean, tables) == original,
+                "Paged directory upgrade changed its source or customer data")
+        refuse(target, flags, failure=CustomerHistoryRefused)
     result = offline(target, clean, b"""BEGIN READ ONLY;
         SET LOCAL ROLE club_runtime;
         SET LOCAL club.tenant='1'; SET LOCAL club.venue='1'; SET LOCAL club.actor='admin';
@@ -139,6 +149,7 @@ def check_directory(version=5, *, previous=False):
         clean.pop(name, None)
     with TemporaryDirectory(prefix="migo-directory-web-") as temp:
         folder = Path(temp).resolve() / "club"
+        changes = []
         def prepare(api_port, key):
             api = Club(api_port, key)
             calendar = api.read("player")
@@ -150,6 +161,7 @@ def check_directory(version=5, *, previous=False):
             for revision in range(1,8):
                 action, reason = ("archive","request") if revision % 2 else ("restore","restore")
                 change = command(action, subject="player", revision=revision, reason=reason)
+                changes.append((api.run, change["key"]))
                 reply = post("/people", dict(actor="admin", run=api.run, **change), admin)
                 require(reply["result"] == "applied", "Failed to prepare customer history")
 
@@ -170,12 +182,33 @@ def check_directory(version=5, *, previous=False):
             card, = [c for c in data["cards"] if c["subject"] == "player"]
             require(not card["archived"] and card["revision"] == 9 and card["events"][0]["reason"] == "restore"
                     and card["events"][0]["actor"] == "owner", "Customer changed beyond the single restore")
+            author, peer = login(2), login(3)
+            read = dict(actor="admin", action="read", track=True)
+            first = post("/people", read, author)
+            other = post("/people", read, peer)
+            require(first["cardPartition"] and first["cardPartition"] != other["cardPartition"],
+                    "Staff directory partition shared")
+            old_run, request_id = changes[0]
+            lookup = dict(actor="admin", action="lookup", key=request_id, run=first["run"],
+                          cardPartition=first["cardPartition"])
+            post("/people", dict(lookup, run=old_run), author, 409)
+            post("/people", dict(lookup, subject="guest"), author, 400)
+            post("/people", lookup, peer, 403)
+            post("/people", lookup, login(6), 403)
+            hidden = post("/people", dict(lookup, cardPartition=other["cardPartition"]), peer)
+            require(hidden["result"] == "missing" and hidden["outcome"] is None, "Peer recovered an archive")
+            found = post("/people", lookup, author)
+            require(found == post("/people", lookup, author) and found["result"] == "recorded"
+                    and found["outcome"] == dict(subject="player", revision=2, archived=True)
+                    and found["cards"] == first["cards"] and found["key"] == request_id,
+                    "Original archive missing or changed after a later restore")
         run(target, clean, browser)
         if previous:
             require(snapshot(folder) == frozen, "Use of the updated club changed the original")
             print(f"D2 customer history copy {version}: source intact, rows identical, cross-club access denied.",
                   flush=True)
         print("D2 customer history: 7 same-hour visits, archive log after restart, stale admin page denied.", flush=True)
+        print("D2 card recovery: one owner restore after lost reply, original archive found, peer denied.", flush=True)
 
 
 if __name__ == "__main__":
