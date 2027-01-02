@@ -28,6 +28,7 @@ public sealed partial class ServiceHistoryReloadTests
         internal readonly TaskCompletionSource Block = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Calls;
         internal bool Pause;
+        internal Guid? FailingClub;
 
         public async ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext actor,
             HistoryVenue[] candidates, CancellationToken ct)
@@ -37,15 +38,33 @@ public sealed partial class ServiceHistoryReloadTests
             return [Venue];
         }
 
-        public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext actor,
+        public async ValueTask<ServiceHistoryLookup> LookupAsync(VerifiedVenueCalendarContext actor,
             ServiceHistoryQuery query, CancellationToken ct)
         {
             Assert.Equal(actor.Session.Scope.TenantId, query.Site!.Tenant);
             Calls++;
             if (Pause) await Block.Task.WaitAsync(ct);
-            return new(Venue, Number, Court, null, Start, Start.AddMinutes(45), Berlin.Zone, "XXX",
-                actor == Staff ? 1100 : 1800);
+            return new(new(Venue, Number, Court, null, Start, Start.AddMinutes(45), Berlin.Zone, "XXX",
+                actor == Staff ? 1100 : 1800), actor.Session.Scope.TenantId == FailingClub);
         }
+    }
+
+    [Fact]
+    public async Task FailedLookupDiscardsPartialDataAndRetryKeepsClubsSeparate()
+    {
+        var reader = new Reader { FailingClub = A };
+        var directory = new ServiceHistoryDirectory(reader, [Berlin, West]);
+        var a = await SiteAsync(directory, Staff);
+        var b = await SiteAsync(directory, Colleague);
+        var failed = await directory.FindAsync(Staff, a.Key, When(1), default);
+        Assert.True(failed is { Unavailable: true, Receipt: null });
+        Assert.Equal(new ServiceHistoryRead.Reply(null), await directory.FindAsync(Colleague, a.Key, When(1), default));
+        Assert.Equal(1, reader.Calls);
+        Assert.Equal("1800", (await directory.FindAsync(Colleague, b.Key, When(1), default))!.Receipt!.MinorUnits);
+        reader.FailingClub = null;
+        var retry = await directory.FindAsync(Staff, a.Key, When(1), default);
+        Assert.True(retry is { Unavailable: false, Receipt.MinorUnits: "1100" });
+        Assert.Equal(3, reader.Calls);
     }
 
     private static MemoryStream FileFor(params HistoryVenue[] venues) =>

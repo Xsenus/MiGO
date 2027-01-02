@@ -145,6 +145,7 @@ internal static class HistoryStaffHost
             var result = await directory.FindAsync(actor, selection, body.RootElement, token);
             await sessions.RequireOpenAsync(ticket, token);
             if (result is null) return Results.BadRequest();
+            if (result.Unavailable) return Results.StatusCode(503);
             // The final D2 verification is asynchronous. A live reorder can also finish
             // during that wait, even if the original receipt was read successfully.
             return Results.Json(revision > 0 && directory.Revision(tenant) == revision ? result : new ServiceHistoryRead.Reply(null));

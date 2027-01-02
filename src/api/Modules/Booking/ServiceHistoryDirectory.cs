@@ -20,9 +20,18 @@ internal sealed record HistoryVenue(Guid Tenant, Guid Venue, string Name, string
         Courts is { Length: > 0 and <= MaxCourts } && !Courts.Contains(Guid.Empty) && Courts.Distinct().Count() == Courts.Length;
 }
 
+internal readonly record struct ServiceHistoryLookup(ServiceHistoryEntry? Entry, bool Unavailable = false);
+
 internal interface IServiceHistoryAccess : IServiceBookingHistory
 {
     ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext actor, HistoryVenue[] candidates, CancellationToken ct);
+    ValueTask<ServiceHistoryLookup> LookupAsync(VerifiedVenueCalendarContext actor, ServiceHistoryQuery query,
+        CancellationToken ct);
+
+    // Existing booking recovery only uses a positively verified match.
+    async ValueTask<ServiceHistoryEntry?> IServiceBookingHistory.FindAsync(VerifiedVenueCalendarContext actor,
+        ServiceHistoryQuery query, CancellationToken ct) =>
+        await LookupAsync(actor, query, ct) is { Unavailable: false } result ? result.Entry : null;
 }
 
 internal sealed class ServiceHistoryDirectory

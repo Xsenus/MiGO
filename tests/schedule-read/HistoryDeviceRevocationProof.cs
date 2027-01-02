@@ -14,18 +14,25 @@ internal sealed class HistoryDeviceRevocationProof(PostgresServiceBookingHistory
 {
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int lookups;
 
     public ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext context, HistoryVenue[] candidates,
         CancellationToken ct) => history.AllowedAsync(context, candidates, ct);
 
-    public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
+    public async ValueTask<ServiceHistoryLookup> LookupAsync(VerifiedVenueCalendarContext context,
         ServiceHistoryQuery query, CancellationToken ct)
     {
-        var entry = await history.FindAsync(context, query, ct);
-        if (context != actor || entry is not { MinorUnits: 1100 } || entry.Booking != booking || !ready.TrySetResult())
+        var result = await history.LookupAsync(context, query, ct);
+        var entry = result.Entry;
+        if (context != actor || result.Unavailable || entry is not { MinorUnits: 1100 } || entry.Booking != booking)
             throw new ProofFailure("No scoped receipt to hold.");
+        // Simulate failure after reading the row. Retry and revocation each need a fresh SQL lookup.
+        var sequence = Interlocked.Increment(ref lookups);
+        if (sequence == 1) return result with { Unavailable = true };
+        if (sequence == 2) return result;
+        if (sequence != 3 || !ready.TrySetResult()) throw new ProofFailure("Unexpected receipt lookup.");
         await release.Task.WaitAsync(ct);
-        return entry;
+        return result;
     }
 
     internal async Task CheckAsync(Guid venue, VerifiedVenueCalendarContext other, Func<Task> revoke,
@@ -67,6 +74,22 @@ internal sealed class HistoryDeviceRevocationProof(PostgresServiceBookingHistory
                 request.Content.Headers.ContentType = new("application/json");
                 return await client.SendAsync(request, ct);
             }
+
+            using var interrupted = await ReadAsync(a, berlin.Key);
+            if (interrupted.StatusCode != HttpStatusCode.ServiceUnavailable ||
+                (await interrupted.Content.ReadAsByteArrayAsync(ct)).Length != 0)
+                throw new ProofFailure("Failed lookup returned a receipt or a false miss.");
+            using var foreign = await ReadAsync(b, berlin.Key);
+            if (foreign.StatusCode != HttpStatusCode.OK ||
+                await foreign.Content.ReadAsStringAsync(ct) != """{"receipt":null}""" || lookups != 1)
+                throw new ProofFailure("Another club observed the failed lookup.");
+            using var retry = await ReadAsync(a, berlin.Key);
+            using var repeated = JsonDocument.Parse(await retry.Content.ReadAsByteArrayAsync(ct));
+            if (retry.StatusCode != HttpStatusCode.OK || lookups != 2 ||
+                !repeated.RootElement.TryGetProperty("receipt", out var receipt) ||
+                receipt.GetProperty("booking").GetGuid() != booking ||
+                receipt.GetProperty("minorUnits").GetString() != "1100")
+                throw new ProofFailure("Could not repeat the lookup on the original device.");
 
             var pending = ReadAsync(a, berlin.Key);
             if (await Task.WhenAny(ready.Task, pending) != ready.Task || pending.IsCompleted)

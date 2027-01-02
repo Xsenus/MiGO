@@ -28,12 +28,12 @@ public sealed class ServiceHistoryReadTests
             Assert.All(candidates, v => Assert.Equal(actor.Session.Scope.TenantId, v.Tenant));
             return ValueTask.FromResult(Allowed);
         }
-        public ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext actor, ServiceHistoryQuery query,
+        public ValueTask<ServiceHistoryLookup> LookupAsync(VerifiedVenueCalendarContext actor, ServiceHistoryQuery query,
             CancellationToken ct)
         {
             Assert.Equal(Actor, actor);
             Calls.Add(query);
-            return ValueTask.FromResult(entry);
+            return ValueTask.FromResult(new ServiceHistoryLookup(entry));
         }
     }
 
@@ -83,7 +83,9 @@ public sealed class ServiceHistoryReadTests
         var failure = await read.FindAsync(Actor, ByNumber, default);
         Assert.NotNull(failure);
         Assert.Null(failure.Receipt);
+        Assert.True(failure.Unavailable);
         Assert.NotEqual(new ServiceHistoryRead.Reply(null), failure);
+        Assert.Equal("""{"receipt":null}""", JsonSerializer.Serialize(failure, JsonSerializerOptions.Web));
     }
 
     [Fact]

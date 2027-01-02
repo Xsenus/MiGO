@@ -5,7 +5,7 @@ using MiGO.Api.Modules.Access;
 namespace MiGO.Api.Modules.Booking;
 
 // A server-selected synthetic venue. Court numbers refer to this immutable stand directory only.
-internal sealed class ServiceHistoryRead(IServiceBookingHistory history, HistoryVenue site)
+internal sealed class ServiceHistoryRead(IServiceHistoryAccess history, HistoryVenue site)
 {
     private const string Format = "yyyy-MM-dd'T'HH:mm:ss.ffffffzzz";
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
@@ -13,7 +13,10 @@ internal sealed class ServiceHistoryRead(IServiceBookingHistory history, History
 
     internal sealed record Summary(Guid Booking, int Court, bool WithCoach, string Start, string End,
         string Zone, string Currency, string MinorUnits);
-    internal sealed record Reply(Summary? Receipt);
+    internal sealed record Reply(Summary? Receipt)
+    {
+        internal bool Unavailable { get; init; }
+    }
 
     // Exactly [booking] or [courtNumber, localStart]. No optional identity or authority fields.
     private ServiceHistoryQuery? Parse(JsonElement body)
@@ -39,8 +42,9 @@ internal sealed class ServiceHistoryRead(IServiceBookingHistory history, History
         ct.ThrowIfCancellationRequested();
         if (!site.Valid || actor.Session.Scope.TenantId != site.Tenant) return new(null);
         if (Parse(body) is not { Valid: true } query) return null;
-        var entry = await history.FindAsync(actor, query, ct);
+        var (entry, unavailable) = await history.LookupAsync(actor, query, ct);
         ct.ThrowIfCancellationRequested();
+        if (unavailable) return new(null) { Unavailable = true };
         if (entry is not { Currency: "XXX", MinorUnits: >= 0 } || !query.Matches(entry) ||
             entry.Zone != site.Zone || entry.End <= entry.Start || entry.Start.Ticks % 10 != 0 ||
             entry.End.Ticks % 10 != 0 || entry.Court == Guid.Empty || entry.Coach == Guid.Empty)

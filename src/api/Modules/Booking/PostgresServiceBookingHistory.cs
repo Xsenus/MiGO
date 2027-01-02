@@ -11,7 +11,14 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
 {
     public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
         ServiceHistoryQuery query, CancellationToken cancellation) =>
-        (await FindMatchAsync(context, query, cancellation))?.Result;
+        (await FindMatchAsync(context, query, cancellation)).Match?.Result;
+
+    public async ValueTask<ServiceHistoryLookup> LookupAsync(VerifiedVenueCalendarContext context,
+        ServiceHistoryQuery query, CancellationToken cancellation)
+    {
+        var result = await FindMatchAsync(context, query, cancellation);
+        return new(result.Match?.Result, result.Unavailable);
+    }
 
     // A separate internal path for the author of a pending draft. Neither the general
     // history interface nor its HTTP summary exposes the underlying price document.
@@ -23,7 +30,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
         if (!query.Valid ||
             ServiceTariffPreview.Pending.Begin(context, query.Venue, editor, staff, draft) is not { } pending)
             return null;
-        var match = await FindMatchAsync(context, query, ct);
+        var (match, _) = await FindMatchAsync(context, query, ct);
         ct.ThrowIfCancellationRequested();
         return match?.Preview(pending, ct);
     }
@@ -35,17 +42,17 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
         if (!query.Valid ||
             ServiceTariffComparison.Inspection.Begin(context, query.Venue, editor, staff) is not { } inspection)
             return null;
-        var match = await FindMatchAsync(context, query, ct);
+        var (match, _) = await FindMatchAsync(context, query, ct);
         ct.ThrowIfCancellationRequested();
         return match?.Compare(inspection, ct);
     }
 
-    private async ValueTask<ServiceHistoryMatch?> FindMatchAsync(VerifiedVenueCalendarContext context,
+    private async ValueTask<(ServiceHistoryMatch? Match, bool Unavailable)> FindMatchAsync(VerifiedVenueCalendarContext context,
         ServiceHistoryQuery query, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!query.Valid || ReferenceEquals(resolver, reader) || !PostgresVenueAuthority.ValidContext(context))
-            return null;
+            return default;
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         budget.CancelAfter(TimeSpan.FromSeconds(6));
@@ -56,7 +63,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
         try
         {
             if (!await PostgresVenueAuthority.MatchesRouteAsync(resolver, context, ct))
-                return null;
+                return default;
             times.Route = Stopwatch.GetElapsedTime(started);
             var session = context.Session;
             var scope = new BookingSelection(new(session.Scope.TenantId, RoleScopeKind.Venue, query.Venue),
@@ -70,16 +77,16 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
                 await mode.ExecuteNonQueryAsync(ct);
             phase = Stopwatch.GetTimestamp();
             if (!await ConfirmationAccess.EnterTenantAsync(c, attempt, session.Scope, ct))
-                return null;
+                return default;
             times.Tenant = Stopwatch.GetElapsedTime(phase);
             phase = Stopwatch.GetTimestamp();
             var authority = await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session.SessionId, ct);
             times.Permission = Stopwatch.GetElapsedTime(phase);
             if (authority is null || !await ConfirmationAccess.BindVenueAsync(c, tx, query.Venue, ct))
-                return null;
+                return default;
             if (query.Site is { } site && (site.Tenant != session.Scope.TenantId || site.Venue != query.Venue ||
                 !site.Valid || !await MatchesSiteAsync(c, tx, site, authority, session.SessionId, ct)))
-                return null;
+                return default;
 
             phase = Stopwatch.GetTimestamp();
             var match = new ServiceHistoryMatch(context, query);
@@ -89,29 +96,30 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
                 while (await rows.ReadAsync(ct))
                     if (!match.Inspect(rows.GetGuid(0), rows.GetString(1), rows.GetFieldValue<byte[]>(2),
                             rows.GetString(3), rows.GetString(4)))
-                        return null;
+                        return default;
             }
             times.Candidates = Stopwatch.GetElapsedTime(phase);
             // Check the installed recorder while holding the receipt relation lock, and check access
             // again after any waits. The operation key and raw document stay in this reader.
             phase = Stopwatch.GetTimestamp();
             if (!await ConfirmationProfile.HistoryEffectsReadyAsync(c, tx, ct))
-                return null;
+                return default;
             times.Recorder = Stopwatch.GetElapsedTime(phase);
             phase = Stopwatch.GetTimestamp();
             if (await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session.SessionId, ct) != authority)
-                return null;
+                return default;
             times.Permission += Stopwatch.GetElapsedTime(phase);
             await tx.RollbackAsync(ct);
             ct.ThrowIfCancellationRequested();
             completed = true;
-            return match;
+            return (match, false);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
         {
             completed = false;
             cancellation.ThrowIfCancellationRequested();
-            return null;
+            // The caller can retry an interrupted read. Never forward provider details or a partial match.
+            return (null, true);
         }
         finally
         {

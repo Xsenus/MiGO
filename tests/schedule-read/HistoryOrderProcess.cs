@@ -17,7 +17,7 @@ internal static class HistoryOrderProcess
     {
         public ValueTask<Guid[]?> AllowedAsync(VerifiedVenueCalendarContext actor,
             HistoryVenue[] candidates, CancellationToken ct) => throw new InvalidOperationException();
-        public ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext actor,
+        public ValueTask<ServiceHistoryLookup> LookupAsync(VerifiedVenueCalendarContext actor,
             ServiceHistoryQuery query, CancellationToken ct) => throw new InvalidOperationException();
     }
 
