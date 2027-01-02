@@ -59,7 +59,7 @@ public sealed class ClubWorkerTests
         queue.Send = item => item == queue.Items[0] || item == queue.Items[4]
             ? throw new NpgsqlException("private") : 1;
         queue.Reschedule = item => item == queue.Items[0] ? throw new NpgsqlException("private") : 1;
-        await ClubWorker.DispatchOnceAsync(queue, warnings, default);
+        await ClubWorker.DispatchOnceAsync(queue, new(warnings), default);
         Assert.Equal(1, queue.Claims);
         Assert.Equal(queue.Items, queue.Sent);
         Assert.Equal(new[] { queue.Items[0], queue.Items[4] }, queue.Deferred);
@@ -77,7 +77,7 @@ public sealed class ClubWorkerTests
             Reschedule = _ => unableToReschedule ? throw new TimeoutException("private") : 0
         };
         var warnings = new Warnings();
-        await ClubWorker.DispatchOnceAsync(queue, warnings, default);
+        await ClubWorker.DispatchOnceAsync(queue, new(warnings), default);
         Assert.Equal(1, queue.Claims);
         Assert.Equal(queue.Items, queue.Sent);
         Assert.Equal(queue.Items, queue.Deferred);
@@ -92,11 +92,11 @@ public sealed class ClubWorkerTests
         using var stop = new CancellationTokenSource();
         var warnings = new Warnings();
         var queue = new Batch { Send = _ => { stop.Cancel(); throw new NpgsqlException("private"); } };
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ClubWorker.DispatchOnceAsync(queue, warnings, stop.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ClubWorker.DispatchOnceAsync(queue, new(warnings), stop.Token));
         Assert.Single(queue.Sent);
         Assert.Empty(queue.Deferred);
         Assert.Empty(warnings.Lines);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ClubWorker.DispatchOnceAsync(queue, warnings, stop.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ClubWorker.DispatchOnceAsync(queue, new(warnings), stop.Token));
         Assert.Equal(1, queue.Claims);
     }
 
@@ -105,12 +105,35 @@ public sealed class ClubWorkerTests
     {
         var queue = new Batch { Send = _ => 0 };
         var warnings = new Warnings();
-        await ClubWorker.DispatchOnceAsync(queue, warnings, default);
+        await ClubWorker.DispatchOnceAsync(queue, new(warnings), default);
         Assert.Equal(queue.Items, queue.Sent);
         queue.Send = _ => throw new InvalidOperationException();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => ClubWorker.DispatchOnceAsync(queue, warnings, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ClubWorker.DispatchOnceAsync(queue, new(warnings), default));
         Assert.Empty(queue.Deferred);
         Assert.Empty(warnings.Lines);
+    }
+
+    [Fact]
+    public void SuccessfulStepsDoNotClearOtherFailures()
+    {
+        var warnings = new Warnings();
+        var signals = new ClubWorkerSignals(warnings);
+        var steps = Enum.GetValues<ClubWork>();
+        foreach (var step in steps)
+        {
+            signals.Resumed(step);
+            signals.Failed(step);
+        }
+        Assert.Equal(5, warnings.Lines.Distinct().Count());
+        signals.Resumed(ClubWork.Channels);
+        signals.Resumed(ClubWork.Channels);
+        foreach (var step in steps) signals.Failed(step);
+        Assert.Equal(7, warnings.Lines.Count);
+        Assert.Equal("Local club worker resumed Channels.", warnings.Lines[5]);
+        Assert.Equal(warnings.Lines[4], warnings.Lines[6]);
+        foreach (var step in steps.Reverse()) signals.Resumed(step);
+        Assert.Equal(12, warnings.Lines.Count);
+        Assert.Equal(steps.Reverse().Select(step => $"Local club worker resumed {step}."), warnings.Lines.Skip(7));
     }
 
     [Fact]
@@ -120,24 +143,25 @@ public sealed class ClubWorkerTests
         var b = new Batch();
         var left = new Warnings();
         var right = new Warnings();
+        var outage = new ClubWorkerSignals(left);
         for (int i = 0; i < 120; i++)
-            await ClubWorker.DispatchOnceAsync(a, left, default);
+            await ClubWorker.DispatchOnceAsync(a, outage, default);
         Assert.Single(left.Lines);
-        await ClubWorker.DispatchOnceAsync(b, right, default);
+        await ClubWorker.DispatchOnceAsync(b, new(right), default);
         Assert.Empty(right.Lines);
         Assert.Equal(b.Items, b.Sent);
         a.ClaimError = new NpgsqlException("private");
-        await ClubWorker.DispatchOnceAsync(a, left, default);
+        await ClubWorker.DispatchOnceAsync(a, outage, default);
         Assert.Single(left.Lines);
         Assert.Empty(a.Sent);
         Assert.Empty(a.Deferred);
         a.ClaimError = null;
-        await ClubWorker.DispatchOnceAsync(a, left, default);
+        await ClubWorker.DispatchOnceAsync(a, outage, default);
         Assert.Equal(a.Items, a.Sent);
         a.Items.Clear();
-        await ClubWorker.DispatchOnceAsync(a, left, default);
+        await ClubWorker.DispatchOnceAsync(a, outage, default);
         a.ClaimError = new TimeoutException("private");
-        await ClubWorker.DispatchOnceAsync(a, left, default);
+        await ClubWorker.DispatchOnceAsync(a, outage, default);
         Assert.Equal(124, a.Claims);
         Assert.Equal(new[]
         {
@@ -153,13 +177,13 @@ public sealed class ClubWorkerTests
         var a = new Batch { ClaimError = new TimeoutException("private") };
         var b = new Batch();
         var warnings = new Warnings();
-        await ClubWorker.DispatchOnceAsync(a, warnings, default);
+        await ClubWorker.DispatchOnceAsync(a, new(warnings), default);
         Assert.Empty(a.Sent);
         Assert.Empty(a.Deferred);
         Assert.Single(warnings.Lines);
-        await ClubWorker.DispatchOnceAsync(b, warnings, default);
+        await ClubWorker.DispatchOnceAsync(b, new(warnings), default);
         a.ClaimError = null;
-        await ClubWorker.DispatchOnceAsync(a, warnings, default);
+        await ClubWorker.DispatchOnceAsync(a, new(warnings), default);
         Assert.Equal(a.Items, a.Sent);
         Assert.Equal(b.Items, b.Sent);
         Assert.Empty(b.Deferred);

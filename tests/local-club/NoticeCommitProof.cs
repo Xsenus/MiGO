@@ -279,9 +279,10 @@ internal static class NoticeCommitProof
             """);
         var blockedBatch = new LockedFirst(queue, init);
         var workerLog = new WarningLog<ClubWorker>();
+        var signals = new ClubWorkerSignals(workerLog);
         await using (var block = await init.BeginTransactionAsync(ct))
         {
-            await ClubWorker.DispatchOnceAsync(blockedBatch, workerLog, ct);
+            await ClubWorker.DispatchOnceAsync(blockedBatch, signals, ct);
             Require(blockedBatch is { Claims: 1, DeliveryWaits: 1, RetryWaits: 1 } &&
                     workerLog.Lines is ["Local inbox retry status unknown. Unacknowledged leases will expire."],
                 "expected delivery and retry timeouts and one warning");
@@ -295,7 +296,7 @@ internal static class NoticeCommitProof
             await block.RollbackAsync(ct);
         }
         await Sql(expire);
-        await ClubWorker.DispatchOnceAsync(queue, workerLog, ct);
+        await ClubWorker.DispatchOnceAsync(queue, signals, ct);
         Require(workerLog.Lines.Count == 1 && blockedBatch.First is { } firstLease &&
             await queue.Deliver(firstLease,ct) == 0 && await queue.Fail(firstLease,ct) == 0,
             "stale lease changed retry");
