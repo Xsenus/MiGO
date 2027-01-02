@@ -28,6 +28,19 @@ async function fetchPage(request: PageRequest, signal: AbortSignal) {
   return checkedPage(request, data);
 }
 
+function HistoryControls({ earlier, path, retry, disabled, visits, load }: {
+  earlier: string | null; path: string[]; retry?: string[]; disabled: boolean; visits: boolean;
+  load: (next: string[]) => Promise<void>;
+}) {
+  return <div className={s.pages}>
+    {retry && <button type="button" disabled={disabled} onClick={() => void load(retry)}>Повторить загрузку</button>}
+    {path.length > 0 && <button type="button" disabled={disabled} onClick={() => void load(path.slice(0,-1))}>
+      {visits ? "Более новые записи" : "Более новые изменения"}</button>}
+    {earlier && <button type="button" disabled={disabled} onClick={() => void load([...path,earlier])}>
+      {visits ? "Более ранние записи" : "Более ранние изменения"}</button>}
+  </div>;
+}
+
 export function HistorySection({ run, actor, card, part, locked, onLost, render }: Inputs) {
   const first = { entries: card[part], earlier: card.earlier?.[part] ?? null };
   const [page, setPage] = useState<HistoryPage>(first);
@@ -39,6 +52,7 @@ export function HistorySection({ run, actor, card, part, locked, onLost, render 
   const warning = useRef<HTMLParagraphElement>(null);
   const focus = useRef(false);
   const visits = part === "visits";
+  const paged = page.earlier !== null || path.length > 0;
   const title = visits ? "Записи на корт" : "История доступа";
 
   useLayoutEffect(() => () => controller.current?.abort(), []);
@@ -80,19 +94,14 @@ export function HistorySection({ run, actor, card, part, locked, onLost, render 
 
   return <section className={s.section} aria-labelledby={part+"-title"} aria-busy={busy}>
     <h3 id={part+"-title"} ref={heading} tabIndex={-1}>{title}
-      {(page.earlier || path.length > 0) && <span className={s.pageNumber}>Страница {path.length+1}</span>}
+      {paged && <span className={s.pageNumber}>Страница {path.length+1}</span>}
     </h3>
     {page.entries.length ? <ol>{page.entries.map(render)}</ol> :
       <p>{visits ? "Пока нет записей на корт." : "Доступ ещё не меняли."}</p>}
     {busy && <p role="status">Загружаем историю…</p>}
     {retry && <p ref={warning} className={c.warning} role="alert" tabIndex={-1}>
       Не удалось проверить историю. На экране осталась прежняя страница.</p>}
-    {(page.earlier || path.length > 0) && <div className={s.pages}>
-      {retry && <button type="button" disabled={locked || busy} onClick={() => void load(retry)}>Повторить загрузку</button>}
-      {path.length > 0 && <button type="button" disabled={locked || busy} onClick={() => void load(path.slice(0,-1))}>
-        {visits ? "Более новые записи" : "Более новые изменения"}</button>}
-      {page.earlier && <button type="button" disabled={locked || busy} onClick={() => void load([...path,page.earlier!])}>
-        {visits ? "Более ранние записи" : "Более ранние изменения"}</button>}
-    </div>}
+    {paged && <HistoryControls earlier={page.earlier} path={path} retry={retry} disabled={locked || busy}
+      visits={visits} load={load}/>}
   </section>;
 }
