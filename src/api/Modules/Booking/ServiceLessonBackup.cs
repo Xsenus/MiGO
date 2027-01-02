@@ -77,9 +77,13 @@ internal sealed class ServiceLessonBackup : IDisposable
                 // Keep both leases until the last D2 check. No incomplete or
                 // mismatched pair is ever published at the requested path.
                 if (!await reconcile(snapshot)) return null;
+                if (Link(parent.FullName) || Link(stage.FullName) || Link(working.FullName) ||
+                    Link(register.FullName) || Link(vault.FullName))
+                    throw new InvalidDataException("Lesson storage changed during recovery.");
                 check.RequireCurrent();
             }
             RequireCurrent(mark);
+            if (Path.Exists(destination.FullName)) throw new IOException("Lesson destination became occupied.");
             ct.ThrowIfCancellationRequested();
             Directory.Move(stage.FullName, destination.FullName);
             installed = true;
@@ -87,7 +91,7 @@ internal sealed class ServiceLessonBackup : IDisposable
         }
         finally
         {
-            if (!installed && Directory.Exists(stage.FullName) && !Link(stage.FullName))
+            if (!installed && Directory.Exists(stage.FullName) && !Link(parent.FullName) && !Link(stage.FullName))
             {
                 // Only files owned by this attempt, never the caller's destination.
                 Clean(stage, "working", "lessons.bin.lock", revision % 2 == 0 ? "lessons.bin" : "lessons.alt.bin");

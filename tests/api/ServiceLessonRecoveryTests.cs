@@ -62,6 +62,7 @@ public sealed partial class PricedServiceStartsTests
     [InlineData("display", true)]
     [InlineData("receipt", true)]
     [InlineData("occupied", true)]
+    [InlineData("empty", true)]
     [InlineData("staged", true)]
     [InlineData("revision", true)]
     public async Task RestoredJournalNeedsTheExactReceiptAndBothHistoryQueriesUnderCurrentAccess(
@@ -135,10 +136,10 @@ public sealed partial class PricedServiceStartsTests
                     Assert.Throws<IOException>(() => new ServiceLessonBackup(vault, true));
                     if (change == "staged")
                         File.WriteAllBytes(Path.Combine(stage.FullName, "register", "accepted.bin"), [1]);
-                    if (change == "occupied")
+                    if (change is "occupied" or "empty")
                     {
                         destination.Create();
-                        File.WriteAllText(Occupant(), "preserve");
+                        if (change == "occupied") File.WriteAllText(Occupant(), "preserve");
                     }
                     if (change == "revision") stamp = stamp with { GrantRevision = 2 };
                 }
@@ -155,6 +156,10 @@ public sealed partial class PricedServiceStartsTests
             {
                 case "foreign" when install: await Assert.ThrowsAnyAsync<CryptographicException>(Check); break;
                 case "foreign": await Assert.ThrowsAsync<InvalidOperationException>(Check); break;
+                case "empty":
+                    await Assert.ThrowsAnyAsync<IOException>(Check);
+                    Assert.Empty(destination.EnumerateFileSystemInfos());
+                    break;
                 case "occupied":
                     await Assert.ThrowsAnyAsync<IOException>(Check);
                     Assert.Equal("preserve", File.ReadAllText(Occupant()));
@@ -170,7 +175,7 @@ public sealed partial class PricedServiceStartsTests
             }
             if (install)
             {
-                Assert.Equal(change is "match" or "occupied", Path.Exists(destination.FullName));
+                Assert.Equal(change is "match" or "occupied" or "empty", Path.Exists(destination.FullName));
                 Assert.Empty(root.EnumerateDirectories(".migo-lessons-*"));
                 Assert.Equal(marker, Convert.ToHexString(File.ReadAllBytes(Path.Combine(register.FullName, "accepted.bin"))));
             }
