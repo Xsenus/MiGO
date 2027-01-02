@@ -7,9 +7,17 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PlayRequest(string Actor, Guid? Run, PlayCommand? Command, Guid? From = null,
-    bool RequireClient = false, bool RequirePublic = false)
+    bool RequireClient = false, bool RequirePublic = false, PlayCommand? Lookup = null)
 {
     internal CalendarMode Mode => new(RequireClient, RequirePublic);
+
+    internal void ValidateLookup(Guid current)
+    {
+        if (Lookup is null || Command is not null || From is not null || !RequireClient || !Mode.ValidFor(Actor))
+            throw new ClubFailure("invalid");
+        if (Run != current) throw new ClubFailure("reset");
+        Lookup.Validate(Actor);
+    }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -87,6 +95,17 @@ internal sealed partial class ClubStore
             if (input.From is not null && input.Run != run) throw new ClubFailure("reset");
             var actor = input.Actor;
             await using var c = await service.OpenConnectionAsync(ct);
+            if (input.Lookup is { } check)
+            {
+                input.ValidateLookup(run);
+                await using var tx = await c.BeginTransactionAsync(ct);
+                var (_, admission) = await BindCalendar(tx, actor, mode, http, ct);
+                // Reading the board can advance deadlines. A lookup can only consult the command journal.
+                var (confirmed, _) = await PlayReceipt(c, actor, check, ct);
+                await CommitWeb(tx, admission, ct);
+                return Results.Json(new { run, key = check.Key, lookup = true, confirmed,
+                    clientPartition = ClientPartition(admission) });
+            }
             Guid? changed = null;
             if (input.Command is { } cmd)
             {
@@ -304,8 +323,7 @@ internal sealed partial class ClubStore
         return row with { Revision = row.Revision + 1 };
     }
 
-    private static async Task<Guid> ChangeGame(NpgsqlConnection c, string actor, PlayCommand cmd,
-        ClubChoices options, CancellationToken ct)
+    private static async Task<(Guid? Confirmed, byte[] Fingerprint)> PlayReceipt(NpgsqlConnection c, string actor, PlayCommand cmd, CancellationToken ct)
     {
         await using (var gate = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
             "play:" + actor + cmd.Key))
@@ -320,9 +338,19 @@ internal sealed partial class ClubStore
             if (await r.ReadAsync(ct))
             {
                 if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
-                return r.GetGuid(1);
+                var id = r.GetGuid(1);
+                if (cmd.Id is { } expected && id != expected) throw new ClubFailure("invalid");
+                return (id, fingerprint);
             }
         }
+        return (null, fingerprint);
+    }
+
+    private static async Task<Guid> ChangeGame(NpgsqlConnection c, string actor, PlayCommand cmd,
+        ClubChoices options, CancellationToken ct)
+    {
+        var (previous, fingerprint) = await PlayReceipt(c, actor, cmd, ct);
+        if (previous is { } confirmed) return confirmed;
         var provider = cmd.Fee is > 0 ? options.Payment(cmd.Provider) : null;
         var released = new List<Guid>();
         var result = cmd.Action == "create" ? await CreateGame(c, cmd, ct) : await UpdateGame(c, actor, cmd, released, ct);

@@ -7,9 +7,17 @@ namespace MiGO.Api.Modules.LocalClub;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record LineRequest(string Actor, Guid? Run, LineCommand? Command,
-    bool RequireClient = false, bool RequirePublic = false)
+    bool RequireClient = false, bool RequirePublic = false, LineCommand? Lookup = null)
 {
     internal CalendarMode Mode => new(RequireClient, RequirePublic);
+
+    internal void ValidateLookup(Guid current)
+    {
+        if (Lookup is null || Command is not null || !RequireClient || !Mode.ValidFor(Actor))
+            throw new ClubFailure("invalid");
+        if (Run != current) throw new ClubFailure("reset");
+        Lookup.Validate(Actor);
+    }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -74,6 +82,17 @@ internal sealed partial class ClubStore
             if (!mode.ValidFor(input.Actor)) throw new ClubFailure("invalid");
             var actor = input.Actor;
             await using var c = await service.OpenConnectionAsync(ct);
+            if (input.Lookup is { } check)
+            {
+                input.ValidateLookup(run);
+                await using var tx = await c.BeginTransactionAsync(ct);
+                var (_, admission) = await BindCalendar(tx, actor, mode, http, ct);
+                // Reading the board can advance deadlines. A lookup can only consult the command journal.
+                var (confirmed, _) = await LineReceipt(c, actor, check, ct);
+                await CommitWeb(tx, admission, ct);
+                return Results.Json(new { run, key = check.Key, lookup = true, confirmed,
+                    clientPartition = ClientPartition(admission) });
+            }
             Guid? changed = null;
             if (input.Command is { } cmd)
             {
@@ -217,7 +236,7 @@ internal sealed partial class ClubStore
         return row with { Revision = row.Revision + 1 };
     }
 
-    private static async Task<Guid> ChangeLine(NpgsqlConnection c, string actor, LineCommand cmd, CancellationToken ct)
+    private static async Task<(Guid? Confirmed, byte[] Fingerprint)> LineReceipt(NpgsqlConnection c, string actor, LineCommand cmd, CancellationToken ct)
     {
         await using (var gate = Query(c, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
             "line:" + actor + cmd.Key))
@@ -232,9 +251,18 @@ internal sealed partial class ClubStore
             if (await r.ReadAsync(ct))
             {
                 if (!fingerprint.AsSpan().SequenceEqual(r.GetFieldValue<byte[]>(0))) throw new ClubFailure("invalid");
-                return r.GetGuid(1);
+                var id = r.GetGuid(1);
+                if (cmd.Id is { } expected && id != expected) throw new ClubFailure("invalid");
+                return (id, fingerprint);
             }
         }
+        return (null, fingerprint);
+    }
+
+    private static async Task<Guid> ChangeLine(NpgsqlConnection c, string actor, LineCommand cmd, CancellationToken ct)
+    {
+        var (previous, fingerprint) = await LineReceipt(c, actor, cmd, ct);
+        if (previous is { } confirmed) return confirmed;
 
         CourtLine target;
         if (cmd.Action == "create")
