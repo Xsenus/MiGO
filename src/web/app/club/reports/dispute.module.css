@@ -66,7 +66,7 @@
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .actions button { flex: 1 1 auto; }
 .dialog .target { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
-.result { color: var(--ring); font-weight: 700; }
+.result { color: var(--ring); font-weight: 700; overflow-wrap: anywhere; }
 .event { border-top: 1px solid var(--line); padding-block: 14px; }
 .event p { margin-block: 4px; }
 @media (max-width: 32rem) {

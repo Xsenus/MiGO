@@ -9,6 +9,8 @@ import { caseFilters, checkedAccess, checkedCases, checkedDecisions, checkedInsp
   type CaseFilter, type CasePage,
   validTarget, type Access, type Decision, type DisputeTarget, type Inspection, type LogPage, type Resolution } from "./consistency";
 import type { Role } from "./contract";
+import { checkedTracking, decisionJournal, partitionOf, type MissingDecision, type PendingDecision,
+  type ReviewAccess, type Tracking } from "./decision-recovery";
 import c from "../club.module.css";
 import r from "./report.module.css";
 import s from "./dispute.module.css";
@@ -16,7 +18,7 @@ import s from "./dispute.module.css";
 type User = { actor: Role; view: string };
 type Inputs = { row?: DisputeTarget; dates?: string[]; date?: string | null; refreshSummary?: () => void };
 type Read = "inspect" | "history";
-type Task = "options" | "save" | "close" | Read;
+type Task = "options" | "save" | "close" | "lookup" | Read;
 type Browse = { filter: CaseFilter; path: string[] };
 const when = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "Asia/Novosibirsk", dateStyle: "short", timeStyle: "short",
@@ -169,7 +171,11 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
   const notice = useRef<HTMLParagraphElement>(null);
   const task = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState<Task | null>("options");
-  const [access, setAccess] = useState<Access>();
+  const [access, setAccess] = useState<ReviewAccess>();
+  const [tracking, setTracking] = useState<Tracking>();
+  const [pending, setPending] = useState<PendingDecision>();
+  const [missing, setMissing] = useState<MissingDecision>();
+  const [storageFailed, setStorageFailed] = useState(false);
   const [allow, setAllow] = useState(false);
   const [target, setTarget] = useState<DisputeTarget>({
     number: row?.number ?? "", date: row?.date ?? date ?? "", start: row?.start ?? "",
@@ -187,6 +193,7 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
 
   function resetEvidence() {
     setHistory(undefined);
+    setTracking(undefined);
     setFacts(undefined);
     setDecision("");
   }
@@ -211,7 +218,7 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
     setBrowsing(true);
   }
 
-  async function run(action: Task, before?: number, selected = target) {
+  async function run(action: Task, before?: number, selected = target, finish?: MissingDecision) {
     if (task.current) return;
     const controller = new AbortController();
     task.current = controller;
@@ -220,21 +227,35 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
     setMessage("");
     setError(false);
     setRetry(undefined);
+    setMissing(undefined);
     let step = action;
+    let sent: PendingDecision | undefined;
     try {
       let policy = access;
       if (!policy || action === "options" || action === "save") {
         const edit = action === "save" && policy ? { run: policy.run, revision: policy.revision, finance: allow } : null;
-        const reply = await request(user, edit ? "save" : "options", edit ?? {}, signal);
+        const reply = await request(user, edit ? "save" : "options", { ...edit, track:true }, signal);
         if (signal.aborted) return;
-        policy = checkedAccess(reply, user.actor, edit ? policy : undefined);
+        const {disputePartition,...rights} = reply;
+        policy = {...checkedAccess(rights, user.actor, edit ? policy : undefined),disputePartition};
+        partitionOf(policy,access);
         setAccess(policy);
         setAllow(policy.finance);
         resetEvidence();
+        setPending(undefined);
+        setStorageFailed(false);
         if (!policy.permitted) {
           setMessage("В этом клубе только владелец может закрывать расхождения и читать решения.");
           return;
         }
+        try {
+          const previous = decisionJournal(policy).load();
+          setPending(previous);
+          if (previous && action === "options") {
+            setMessage("В этой вкладке осталось решение без подтверждения. Сверьте его с журналом.");
+            return;
+          }
+        } catch { setStorageFailed(true); }
         if (action === "save") {
           setMessage(allow ? "Финансисты теперь могут закрывать расхождения." : "Доступ оставлен только владельцу.");
           return;
@@ -242,13 +263,40 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
         if (action === "options" && !row) return;
         if (action === "options") step = "inspect";
       }
+      if (step === "lookup" && pending) {
+        const journal = decisionJournal(policy);
+        journal.ensure(pending);
+        const reply = await request(user,"lookup",{run:policy.run,revision:policy.revision,...pending},signal);
+        if (signal.aborted) return;
+        const result = journal.resolve(pending,reply,finish);
+        setMessage(result.text);
+        setMissing(result.missing);
+        if (!result.missing) {
+          setPending(undefined);
+          submitted.current = true;
+        }
+        return;
+      }
+      if (step === "lookup") throw new Error("changed");
       if (!validTarget(selected, dates ?? [selected.date])) throw new Error("invalid");
       const write = step === "close" && facts && decision ? { stamp: facts.stamp, decision } : undefined;
       if (step === "close" && !write) throw new Error("changed");
       // A lost response can still mean the decision was recorded.
-      if (write) submitted.current = true;
+      if (write) {
+        if (!tracking || pending || storageFailed) throw new Error("changed");
+        try {
+          sent = decisionJournal(policy).stage(selected.number,tracking,write.decision);
+        } catch {
+          setStorageFailed(true);
+          setMessage("Решение не отправлено. Проверьте доступ к хранилищу вкладки и откройте разбор заново.");
+          setError(true);
+          return;
+        }
+        submitted.current = true;
+      }
       const reply = await request(user, step, {
-        run: policy.run, revision: policy.revision, ...selected, ...write, before,
+        run: policy.run, revision: policy.revision, ...selected, ...write, before, ...sent,
+        track: step === "inspect" ? true : undefined,
       }, signal);
       if (signal.aborted) return;
       if (step === "history") {
@@ -257,7 +305,13 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
         setFacts(undefined);
         setMessage(page.entries.length ? "История решений по записи " + selected.number : "Решений по этой записи пока нет.");
       } else {
-        const current = checkedInspection(reply, policy, user.actor, selected, write);
+        const {tracking:details,...inspection} = reply;
+        const current = checkedInspection(inspection as Inspection, policy, user.actor, selected, write);
+        if (sent) {
+          if (current.resolution?.sequence !== sent.sequence || details !== undefined) throw new Error("inconsistent");
+          decisionJournal(policy).clear(sent);
+          setTracking(undefined);
+        } else setTracking(checkedTracking(details,policy,current.closed));
         setFacts(current);
         setHistory(undefined);
         setMessage(current.closed ? "Расхождение закрыто" : "Расхождение открыто");
@@ -267,6 +321,13 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
       if (signal.aborted) return;
       const code = reason instanceof Error ? reason.message : "";
       resetEvidence();
+      if (sent && code !== "denied") {
+        setPending(sent);
+        setMessage("Не удалось подтвердить сохранение. Сначала проверьте своё решение в журнале.");
+        setError(true);
+        return;
+      }
+      if (step === "lookup" || code === "denied") setPending(undefined);
       if (code === "denied" && list) {
         setList(undefined);
         setTarget({number:"", date:date ?? "", start:""});
@@ -280,7 +341,7 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
       if (code === "invalid" || (code === "changed" && step === "inspect")) return;
       setAccess(undefined);
       if (code !== "upgrade_required")
-        setRetry(step === "save" ? "options" : step === "close" ? "inspect" : step);
+        setRetry(step === "save" || step === "lookup" || step === "close" ? "options" : step);
     } finally {
       if (task.current === controller) {
         task.current = null;
@@ -307,7 +368,7 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
     notice.current.scrollIntoView({ block: "center", behavior: "instant" });
   }, [busy, message]);
 
-  const canLook = access?.permitted && !busy;
+  const canLook = access?.permitted && !busy && !pending;
   const ready = target.number && target.start && target.date;
   const showTarget = row || list || facts || history || retry === "inspect" || retry === "history";
   return <dialog ref={modal} className={c.review + " " + s.dialog} aria-labelledby="review-title"
@@ -342,10 +403,10 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
         {allow ? "Разрешить доступ" : "Отозвать доступ"}
       </button>}
     </div>}
-    {access?.permitted && !row && !list && user.actor === "owner" && dates?.length === 7 &&
+    {access?.permitted && !pending && !row && !list && user.actor === "owner" && dates?.length === 7 &&
       <button type="button" className={s.browse} disabled={!!busy}
         onClick={() => showCases({filter:"waiting",path:[]})}>Выбрать из списка</button>}
-    {access?.permitted && !row && !list && <form onSubmit={event => { event.preventDefault(); void run("inspect"); }}>
+    {access?.permitted && !pending && !row && !list && <form onSubmit={event => { event.preventDefault(); void run("inspect"); }}>
       <p className={s.meta}>Введите данные из сверки платежей или чеков. Время указано по клубу.</p>
       <div className={s.fields}>
         <label>Номер записи
@@ -373,13 +434,18 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
         <button type="button" disabled={!ready || !!busy} onClick={() => void run("history")}>История решений</button>
       </div>
     </form>}
-    {showTarget && <p className={s.target}><strong translate="no">№ {target.number}</strong>{" · "}
+    {showTarget && !pending && <p className={s.target}><strong translate="no">№ {target.number}</strong>{" · "}
       {day(target.date)} · {target.start}</p>}
     <div role="status" aria-atomic="true">
       {busy ? <p className={c.progress}>{saving ? "Сохраняем…" : "Проверяем данные…"}</p> :
         message && <p tabIndex={-1} ref={notice} className={error ? c.warning : s.result}>{message}</p>}
     </div>
     {retry && <button type="button" onClick={() => void run(retry)}>Проверить ещё раз</button>}
+    {pending && access?.permitted && !busy && <div className={s.actions}>
+      <button type="button" onClick={() => void run("lookup")}>Проверить моё решение</button>
+      {missing && <button type="button" onClick={() => void run("lookup",undefined,target,missing)}>Завершить сверку</button>}
+    </div>}
+    {storageFailed && !busy && <p className={c.warning}>Хранилище вкладки недоступно. Можно читать историю, но закрытие временно недоступно.</p>}
     {facts && !busy && <div>
       <Finding item={facts}/>
       {facts.resolution ? <Event entry={facts.resolution}/> : <>
@@ -390,7 +456,7 @@ function Desk({ row, dates, date, user, dismiss }: Inputs & { user: User; dismis
           </select>
         </label>
         <p className={s.meta}>Решение останется в истории. Платежи, чеки, возвраты и итоги сверки сохранятся без изменений.</p>
-        <button className={c.primary} type="button" disabled={!decision} onClick={() => void run("close")}>Закрыть расхождение</button>
+        <button className={c.primary} type="button" disabled={!decision || storageFailed || !tracking} onClick={() => void run("close")}>Закрыть расхождение</button>
       </>}
     </div>}
     {history && !busy && <>

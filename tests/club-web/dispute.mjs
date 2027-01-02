@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 export const requiredStates = ["summary","invalid","recovered","empty","legacy","permission","open",
   "uncertain","closed","history","updated","denied","finance","case-error","cases","none","selected","case-legacy",
-  "last-seat","seat-history","seat-return"];
+  "last-seat","seat-history","seat-return","resume","other-owner","lookup-error","missing","verified"];
 const cases = new WeakMap();
 const days = ["2028-02-27","2028-02-28","2028-02-29","2028-03-01","2028-03-02","2028-03-03","2028-03-04"];
 const booking = { number: "MG-0011", date: days[2], start: "11:00" };
@@ -73,9 +73,22 @@ export async function prepare(page) {
     }
     const version = { run,revision:state.revision };
     const permitted = actor === "owner" || state.finance;
+    const disputePartition = !permitted ? null : state.other ? "701aefdf-b41e-49b0-bd17-abe3dd864fc3" :
+      actor === "owner" ? "f88ed866-770d-4c7a-abb8-1969c47b5139" : "a402454c-6362-4cce-9745-d7e2bb8fd681";
+    const tracking = {disputePartition,sequence:1,reconciled:"a".repeat(64),duplicate:"b".repeat(64),corrected:"c".repeat(64)};
     if (["save","options"].includes(action))
-      return route.fulfill({json:{...version,finance:state.finance,permitted}});
+      return route.fulfill({json:{...version,finance:state.finance,permitted,disputePartition}});
     assert.ok(permitted);
+    if (action === "lookup") {
+      assert.equal(state.other,false);
+      assert.equal(state.entries.has(booking.number),true);
+      const ref = {number:booking.number,sequence:1,proof:tracking.reconciled};
+      assert.deepEqual(body,{...version,...ref,actor:"owner",action:"lookup"});
+      state.reads = (state.reads ?? 0)+1;
+      const result = {...version,...ref,disputePartition,saved:state.reads!==2};
+      if (state.reads===1) result.sequence++;
+      return route.fulfill({json:result});
+    }
     if (action === "cases") {
       assert.equal(actor,"owner");
       assert.equal(body.date,null);
@@ -94,7 +107,7 @@ export async function prepare(page) {
       for (const field of ["date","start"]) assert.equal(body[field],seat[field]);
       const finding = { reason:"payment_evidence",flagged:0 };
       if (action === "inspect")
-        return route.fulfill({json:{...version,...seat,...finding,stamp:"f".repeat(64),closed:false,resolution:null}});
+        return route.fulfill({json:{...version,...seat,...finding,stamp:"f".repeat(64),closed:false,resolution:null,tracking}});
       assert.equal(action,"history");
       const entries = Array.from({length:10},(_,i) => ({
         ...finding, decision:"reconciled", rule:0, actor, own:true, sequence:10-i,
@@ -108,6 +121,8 @@ export async function prepare(page) {
     const stamp = (actor === "owner" ? "d" : "e").repeat(64);
     if (action === "close") {
       assert.equal(body.stamp,stamp);
+      assert.equal(body.sequence,tracking.sequence);
+      assert.equal(body.proof,tracking[body.decision]);
       assert.equal(state.entries.has(target.number),false);
       state.writes++;
       state.entries.set(target.number,{ ...finding, decision:body.decision, rule:state.revision,
@@ -121,7 +136,8 @@ export async function prepare(page) {
     const resolution = state.entries.get(target.number) ?? null;
     if (action === "history")
       return route.fulfill({json:{...version,entries:resolution?[resolution]:[],hasEarlier:false}});
-    return route.fulfill({json:{...version,...target,...finding,stamp,closed:!!resolution,resolution}});
+    return route.fulfill({json:{...version,...target,...finding,stamp,closed:!!resolution,resolution,
+      tracking:action==="inspect" ? (resolution ? null : tracking) : undefined}});
   });
 }
 
@@ -315,7 +331,36 @@ export async function inspectStates(page,capture) {
   assert.equal(state.writes,1);
   assert.equal(await button("Закрыть расхождение").count(),0);
   await snapshot("uncertain");
-  await button("Проверить ещё раз").click();
+  async function reopen(other) {
+    state.other=other;
+    await page.reload();
+    await button("Сводка расхождений").press("Enter");
+    await trigger.press("Enter");
+  }
+  await reopen(true);
+  await button("Выбрать из списка").waitFor();
+  assert.equal(await button("Проверить моё решение").count(),0);
+  assert.doesNotMatch(await dialog.innerText(),/MG-|OP-/);
+  await snapshot("other-owner");
+  await reopen(false);
+  await focus(dialog.getByText(/В этой вкладке осталось/));
+  await snapshot("resume");
+  await button("Проверить моё решение").press("Enter");
+  await focus(dialog.getByText(/Не удалось получить данные/));
+  await snapshot("lookup-error");
+  await button("Проверить ещё раз").press("Enter");
+  await focus(dialog.getByText(/В этой вкладке осталось/));
+  await button("Проверить моё решение").press("Enter");
+  await focus(dialog.getByText(/Решение пока не найдено/));
+  await snapshot("missing");
+  await button("Завершить сверку").press("Enter");
+  await focus(dialog.getByText(/Ваше решение по MG-0011 сохранено в журнале под № 1/));
+  assert.equal(state.reads,3);
+  await snapshot("verified");
+  await dialog.locator("[name=bookingNumber]").fill(booking.number);
+  await dialog.locator("[name=gameDate]").selectOption(booking.date);
+  await dialog.locator("[name=gameStart]").selectOption(booking.start);
+  await button("Проверить запись").press("Enter");
   await focus(dialog.getByText("Расхождение закрыто"));
   await dialog.getByText("Данные сверены").waitFor();
   assert.equal(state.writes,1);
