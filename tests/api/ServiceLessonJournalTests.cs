@@ -79,6 +79,44 @@ public sealed partial class PricedServiceStartsTests
         finally { root.Delete(true); }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(32)]
+    public async Task ChangedVolumeBeforeDispatchCannotBeOverwrittenByAnEarlierSnapshot(int length)
+    {
+        var root = Directory.CreateTempSubdirectory("migo-stage-");
+        try
+        {
+            var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
+            var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
+            var sessions = new HistoryStaffSessions(clock, _ => staff, (_, _) =>
+                ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)));
+            var device = await sessions.LoginAsync(Convert.ToHexString(RandomNumberGenerator.GetBytes(12)), default, default);
+            var terms = Terms();
+            var plan = new ServiceLessonRead.Plan("Берлин", "Europe/Berlin", 1, new(First, 3, 30, []), terms);
+            var reader = new ServiceLessonRead(Book(terms), clock, _ => plan);
+            var list = await reader.ReadAsync(Context, Venue, JsonSerializer.SerializeToElement(Array.Empty<int>()),
+                default, device.View);
+            Assert.NotNull(list);
+            var input = Displayed(list.Options[0]);
+            var checkedPage = await reader.ReadAsync(Context, Venue, input, default, device.View);
+            using var journal = new ServiceLessonJournal(root, new EphemeralDataProtectionProvider(), Context, Venue, false);
+            var lookup = new MissingReceipt();
+            var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
+                (_, _, _, _) => throw new InvalidOperationException("Unexpected dispatch."), journal);
+            order.Reviewed(device, Assert.IsType<ServiceLessonRead.Reply>(checkedPage));
+            var path = Path.Combine(root.FullName, "lessons.bin");
+            var other = RandomNumberGenerator.GetBytes(length);
+            File.WriteAllBytes(path, other);
+            var error = await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(device, input, true, default));
+            Assert.Equal("unavailable", error.Code);
+            Assert.Null((await order.RunAsync(device, input, false, default)).Receipt);
+            Assert.Equal(0, lookup.Calls);
+            Assert.Equal(other, File.ReadAllBytes(path));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public void WrongClubKeyOrDamagedJournalCannotStartAReplacementWriter()
     {
@@ -87,10 +125,12 @@ public sealed partial class PricedServiceStartsTests
         {
             var keys = new EphemeralDataProtectionProvider();
             var other = new VerifiedVenueCalendarContext("fixture-b", new(Guid.NewGuid(), new(Guid.NewGuid(), Account)));
+            var colleague = new VerifiedVenueCalendarContext("fixture-a", new(Guid.NewGuid(), new(Tenant, Guid.NewGuid())));
             Assert.Throws<FileNotFoundException>(() => new ServiceLessonJournal(root, keys, Context, Venue, true));
             using (new ServiceLessonJournal(root, keys, Context, Venue, false)) { }
             Assert.Throws<IOException>(() => new ServiceLessonJournal(root, keys, Context, Venue, false));
             Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(root, keys, other, Venue, true));
+            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(root, keys, colleague, Venue, true));
             Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(root, keys, Context, Guid.NewGuid(), true));
             Assert.ThrowsAny<CryptographicException>(() =>
                 new ServiceLessonJournal(root, new EphemeralDataProtectionProvider(), Context, Venue, true));

@@ -75,7 +75,8 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
                     original = new(partition, SHA256.HashData(ticket.Recovery.ToByteArray()), latest, key,
                         pending.LookupDocument) { View = ticket.View };
                     try { journal?.Remember(original); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+                    catch (Exception error) when (error is IOException or InvalidDataException or
+                        UnauthorizedAccessException or CryptographicException)
                     {
                         throw new ClubFailure("unavailable");
                     }

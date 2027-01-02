@@ -74,12 +74,21 @@ internal sealed class ServiceLessonJournal : IDisposable
         var bytes = protector.Protect(JsonSerializer.SerializeToUtf8Bytes(snapshot));
         if (bytes.Length > MaxBytes) throw new InvalidDataException("Lesson snapshot too large.");
         var staging = path + "." + Guid.NewGuid().ToString("N");
-        using (var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
         {
-            file.Write(bytes);
-            file.Flush(flushToDisk: true);
+            using (file)
+            {
+                file.Write(bytes);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(staging, path, overwrite: replace);
         }
-        File.Move(staging, path, overwrite: replace);
+        catch
+        {
+            File.Delete(staging);
+            throw;
+        }
         if (!Read().AsSpan().SequenceEqual(bytes)) throw new IOException("Lesson snapshot not published.");
         return bytes;
     }
