@@ -231,8 +231,7 @@ internal static class BookingAvailabilityReadProof
             return 2;
         var routeSecret = await Console.In.ReadLineAsync();
         var readSecret = await Console.In.ReadLineAsync();
-        if (!StandSocket.IsPassword(routeSecret) || !StandSocket.IsPassword(readSecret) ||
-            await Console.In.ReadLineAsync() is not null)
+        if (!StandSocket.IsPassword(routeSecret) || !StandSocket.IsPassword(readSecret))
             return 2;
         try
         {
@@ -244,8 +243,10 @@ internal static class BookingAvailabilityReadProof
             await VerifyAsync(reader, "migo_d4_writer");
             await CompareAsync(resolver, reader, socket.Run, ct);
             var pid = await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct);
-            await ReadOriginalPriceAsync(new PostgresBookingConfirm(resolver, reader),
-                new PostgresServiceBookingHistory(resolver, reader), ct);
+            var lookup = new PostgresBookingConfirm(resolver, reader);
+            var history = new PostgresServiceBookingHistory(resolver, reader);
+            await ReadOriginalPriceAsync(lookup, history, ct);
+            await LessonJointRecovery.ReadAsync(new(B, Venue, "Администратор запада"), lookup, history, ct);
             if (await EffectiveAvailabilityD5Proof.CleanAsync(reader, socket.Run, ct) != pid)
                 throw new ProofFailure("D5 reader backend changed after price lookup.");
             await VerifyAsync(resolver, "migo_probe_resolver");

@@ -12,10 +12,20 @@ internal sealed partial class ServicePriceOfferProof
 {
     // Local transport check. The real handlers and D2 device checks use synthetic
     // assignments, two disjoint starts and memory-only receipts. No database or credentials required.
-    private sealed class LocalLesson : IServiceStartReader, IBookingAvailability, IServiceSelectionLookup
+    private sealed class LocalLesson : IServiceStartReader, IBookingAvailability, IServiceSelectionLookup, IServiceBookingHistory
     {
         internal sealed record Row(SubmittedServiceChoice Choice, HistoricalServicePrice Price, Guid Booking, Guid Snapshot);
         internal readonly ConcurrentDictionary<DateTimeOffset, Row> Receipts = new();
+
+        public ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext actor,
+            ServiceHistoryQuery query, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(Receipts.Values.Select(row =>
+                new ServiceHistoryEntry(row.Choice.Selection.Venue, row.Booking, row.Choice.Selection.Court,
+                    row.Choice.Selection.Coach, row.Price.Start, row.Price.End, row.Price.Zone,
+                    row.Price.Currency, row.Price.MinorUnits)).SingleOrDefault(query.Matches));
+        }
 
         public ValueTask<ServiceSlot[]?> ReadStartsAsync(VerifiedVenueCalendarContext actor,
             ServiceStarts page, CancellationToken ct) =>
@@ -145,7 +155,7 @@ internal sealed partial class ServicePriceOfferProof
         }
         if (calls != 2 || memory.Receipts.Values.Select(item => item.Choice.Key).Distinct().Count() != 2)
             throw new ProofFailure("Expected two independent local dispatches.");
-        Console.WriteLine("D5 local lesson: interruptions before and after acceptance passed, incomplete backup rejected, joint rollback rejected, independent backup restored into fresh directories, both receipts recovered in new processes.");
+        Console.WriteLine("D5 local lesson: interruptions before and after acceptance passed, incomplete backup rejected, joint rollback rejected, independent backup restored into fresh directories, both receipts recovered in new processes, both matched by court time and ID.");
         return 0;
     }
 }

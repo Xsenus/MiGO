@@ -47,7 +47,11 @@ internal static class LessonRestartProof
         {
             DirectoryInfo Volume(string name) => previous is null
                 ? root.CreateSubdirectory(name) : new DirectoryInfo(Path.Combine(root.FullName, name));
-            var keys = Volume("keys");
+            var backup = multiple ? root :
+                LessonJointRecovery.Folder(Environment.GetEnvironmentVariable("MIGO_D5_LESSON_VAULT"));
+            if (!multiple && backup.EnumerateFileSystemInfos().Any())
+                throw new ProofFailure("Expected unused temporary lesson storage.");
+            var keys = multiple ? Volume("keys") : backup.CreateSubdirectory("keys");
             var restored = new DirectoryInfo(Path.Combine(root.FullName, "restored"));
             if (previous is not null && (!restored.Exists || restored.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                 throw new ProofFailure("Missing restored lesson directory.");
@@ -55,7 +59,7 @@ internal static class LessonRestartProof
             var newRegister = new DirectoryInfo(Path.Combine(restored.FullName, "register"));
             var working = previous is null ? Volume("working") : newWorking;
             var register = previous is null ? Volume("register") : newRegister;
-            var vault = Volume("vault");
+            var vault = multiple ? Volume("vault") : backup.CreateSubdirectory("vault");
             string? expected = null;
             if (!keys.Exists || keys.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new ProofFailure("Missing private lesson key ring.");
@@ -161,6 +165,12 @@ internal static class LessonRestartProof
             else await restartChild(new(root.Name, tab));
             if (before.Any(pair => !File.ReadAllBytes(pair.Key).AsSpan().SequenceEqual(pair.Value)))
                 throw new ProofFailure("Recovery changed the lesson journal.");
+            if (multiple)
+            {
+                if (lookup is not IServiceBookingHistory history) throw new ProofFailure("Missing local lesson history.");
+                await LessonJointRecovery.CheckAsync(keys, vault, expected, staff, check, lookup, history, tab.Count, ct);
+            }
+            else Console.WriteLine("D5 lesson backup: " + expected);
         }
         finally { if (previous is null) root.Delete(true); }
     }
