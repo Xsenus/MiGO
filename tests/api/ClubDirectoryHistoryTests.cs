@@ -7,6 +7,23 @@ namespace MiGO.Api.Tests;
 public sealed class ClubDirectoryHistoryTests
 {
     [Fact]
+    public void CardLookupRequiresTheOriginalAssignmentAndOnlyAnOpaqueKey()
+    {
+        var run = Guid.NewGuid();
+        var partition = Guid.NewGuid();
+        var key = Guid.NewGuid();
+        var request = new DirectoryRequest("admin", "lookup", run, null, null, null, key, CardPartition: partition);
+        Assert.Equal(key, ClubStore.DirectoryLookup(request, run, partition));
+        Assert.Throws<ClubFailure>(() => ClubStore.DirectoryLookup(request, run, null));
+        Assert.Throws<ClubFailure>(() => ClubStore.DirectoryLookup(request, run, Guid.NewGuid()));
+        Assert.Throws<ClubFailure>(() => ClubStore.DirectoryLookup(request, Guid.NewGuid(), partition));
+        foreach (var invalid in new[] { request with { Subject = "guest" }, request with { Key = Guid.Empty },
+            request with { Reason = "request" }, request with { Revision = 1 }, request with { Before = "old" },
+            request with { Actor = "coach" }, request with { Action = "archive" }, request with { Track = true } })
+            Assert.Throws<ClubFailure>(() => ClubStore.DirectoryLookup(invalid, run, partition));
+    }
+
+    [Fact]
     public void EarlierVisitsAcceptAStablePositionWithoutAnArchiveCommand()
     {
         var request = new { actor = "admin", action = "visits", run = Guid.NewGuid(), subject = "guest",

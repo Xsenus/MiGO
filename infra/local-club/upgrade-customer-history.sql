@@ -1,6 +1,10 @@
 -- Stopped, trusted LocalClub 3/5 copies only. No changes to cards, bookings or audit rows.
 DO $source$
+DECLARE
+    helpers int;
 BEGIN
+    SELECT count(*) INTO helpers FROM pg_proc WHERE pronamespace='club'::regnamespace
+        AND proname IN ('card_events','card_visits','customer_history');
     IF to_regclass('club.d2_account') IS NULL
        OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname='club_directory' AND NOT rolcanlogin
                       AND NOT rolsuper AND NOT rolbypassrls)
@@ -22,8 +26,9 @@ BEGIN
                   WHERE NOT has_column_privilege('club_directory','club.game',col,'SELECT'))
        OR NOT has_function_privilege('club_directory','club.actor()','EXECUTE')
        OR NOT has_function_privilege('club_directory','club.allowed(int,int)','EXECUTE')
-       OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace
-                  AND proname IN ('card_events','card_visits','customer_history'))
+       OR NOT has_function_privilege('club_directory','club.staff_id()','EXECUTE')
+       OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='club'::regnamespace AND proname='card_outcome')
+       OR helpers NOT IN (0,3)
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='club'::regnamespace AND proname='directory_items')<>1
        OR NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('club.directory_items(int,int)')
            AND p.proowner='club_directory'::regrole AND p.prosecdef AND p.provolatile='s' AND p.proretset
@@ -33,8 +38,17 @@ BEGIN
            AND has_function_privilege('club_runtime',p.oid,'EXECUTE')
            AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
                            WHERE a.grantee NOT IN (p.proowner,'club_runtime'::regrole) OR a.is_grantable)
-           AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
-               ='e67ea7419bfdcf7cd9caa601b77489fc67f0cc1eada41a3d8ede045f4d74be3d')
+           AND (helpers=3 OR encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+               ='e67ea7419bfdcf7cd9caa601b77489fc67f0cc1eada41a3d8ede045f4d74be3d'))
+       OR helpers=3 AND (SELECT count(*) FROM pg_proc p JOIN (VALUES
+            @prior_readers@
+           ) known(fn,body) ON p.oid=known.fn
+           WHERE p.proowner='club_directory'::regrole AND p.provolatile='s' AND NOT p.proleakproof
+             AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='sql')
+             AND p.proconfig=ARRAY['search_path=pg_catalog, club']
+             AND p.prosecdef=(p.proname IN ('customer_history','directory_items'))
+             AND has_function_privilege('club_runtime',p.oid,'EXECUTE')=p.prosecdef
+             AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')=known.body)<>4
     THEN RAISE EXCEPTION 'Expected earlier customer directory'; END IF;
 
     -- A new card starts active at revision one. Each subsequent revision changes its state.
@@ -55,12 +69,12 @@ END $source$;
 DO $finish_directory$
 BEGIN
     IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='club'::regnamespace
-          AND p.proname IN ('card_events','card_visits','customer_history','directory_items')
+          AND p.proname IN ('card_events','card_visits','customer_history','directory_items','card_outcome')
           AND p.proowner='club_directory'::regrole AND p.proconfig=ARRAY['search_path=pg_catalog, club']
-          AND p.prosecdef=(p.proname IN ('customer_history','directory_items'))
+          AND p.prosecdef=(p.proname IN ('customer_history','directory_items','card_outcome'))
           AND has_function_privilege('club_runtime',p.oid,'EXECUTE')=p.prosecdef
           AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
                           WHERE a.is_grantable OR a.grantee<>p.proowner AND
-                                (a.grantee<>'club_runtime'::regrole OR NOT p.prosecdef)))<>4
+                                (a.grantee<>'club_runtime'::regrole OR NOT p.prosecdef)))<>5
     THEN RAISE EXCEPTION 'Unexpected customer history privileges'; END IF;
 END $finish_directory$;

@@ -116,6 +116,18 @@ $$;
 ALTER FUNCTION club.customer_history(int,int,text,text,timestamptz,bigint) OWNER TO club_directory;
 GRANT EXECUTE ON FUNCTION club.customer_history(int,int,text,text,timestamptz,bigint) TO club_runtime;
 
+-- Only the original personal assignment can recover its own committed change.
+CREATE FUNCTION club.card_outcome(t int,v int,p_key uuid)
+RETURNS TABLE(subject text,revision int,archived boolean)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, club AS $$
+    SELECT e.subject,e.revision,e.archived FROM club.profile_event e
+    WHERE e.tenant=t AND e.venue=v AND e.actor=club.actor() AND e.staff_id=club.staff_id() AND e.request_id=p_key
+      AND e.subject IN ('player','guest') AND club.allowed(t,v)
+      AND club.actor() IN ('owner','admin') AND club.staff_id()>0
+$$;
+ALTER FUNCTION club.card_outcome(int,int,uuid) OWNER TO club_directory;
+GRANT EXECUTE ON FUNCTION club.card_outcome(int,int,uuid) TO club_runtime;
+
 CREATE FUNCTION club.directory_items(t int,v int)
 RETURNS TABLE(subject text,archived boolean,revision int,can_manage boolean,blocker text,events jsonb,visits jsonb)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, club AS $$

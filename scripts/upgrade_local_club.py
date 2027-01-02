@@ -480,24 +480,33 @@ PRIOR_DISPUTE_EVIDENCE = "5867be2878b2c26817dadf80aecb5f42ac280b3362c7e8b32d5fed
 
 
 def customer_history_upgrade():
-    """Share the four readers with a fresh installation. Preserve the existing card ACL."""
+    """Upgrade a short or paged directory. Preserve the existing card ACL."""
     template = (SQL / "upgrade-customer-history.sql").read_text(encoding="utf-8")
-    if template.count("-- include directory-readers.sql") != 1:
+    if template.count("-- include directory-readers.sql") != 1 or template.count("@prior_readers@") != 1:
         raise ValueError("Missing customer history checks")
     source = (SQL / "directory.sql").read_text(encoding="utf-8")
     definitions = []
+    known = []
     for name, args in (("card_events", "int,int,text,bigint"),
                        ("card_visits", "int,int,text,timestamptz,bigint"),
-                       ("customer_history", "int,int,text,text,timestamptz,bigint")):
+                       ("customer_history", "int,int,text,text,timestamptz,bigint"),
+                       ("directory_items", "int,int"), ("card_outcome", "int,int,uuid")):
         signature = f"FUNCTION club.{name}({args})"
-        definitions.extend([f"CREATE FUNCTION club.{name}(" + report_definition(source, name, paged=True),
-                            f"ALTER {signature} OWNER TO club_directory;",
+        definition = report_definition(source, name, paged=True)
+        change = "CREATE"
+        if name != "card_outcome":
+            digest = sha256(definition.split("$$")[1].encode()).hexdigest()
+            known.append(f"(to_regprocedure('club.{name}({args})'),'{digest}')")
+            change += " OR REPLACE"
+        definitions.append(f"{change} FUNCTION club.{name}(" + definition)
+        if name == "directory_items":
+            continue
+        definitions.extend([f"ALTER {signature} OWNER TO club_directory;",
                             f"REVOKE ALL ON {signature} FROM PUBLIC;"])
-        if name == "customer_history":
+        if name in ("customer_history", "card_outcome"):
             definitions.append(f"GRANT EXECUTE ON {signature} TO club_runtime;")
-    definitions.append("CREATE OR REPLACE FUNCTION club.directory_items("
-                       + report_definition(source, "directory_items", paged=True))
-    return template.replace("-- include directory-readers.sql", "\n".join(definitions))
+    return template.replace("@prior_readers@", ",\n".join(known)).replace(
+        "-- include directory-readers.sql", "\n".join(definitions))
 
 
 def dispute_moves_upgrade():
