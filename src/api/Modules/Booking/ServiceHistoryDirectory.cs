@@ -189,13 +189,25 @@ internal sealed class ServiceHistoryDirectory
         Guid key, JsonElement body, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!PostgresVenueAuthority.ValidContext(actor) || key == Guid.Empty ||
-            Current(actor.Session.Scope.TenantId) is not { } edition ||
-            edition.Sites.SingleOrDefault(v => Key(actor, v) == key) is not { } site)
-            return new(null);
+        if (!PostgresVenueAuthority.ValidContext(actor) || key == Guid.Empty) return new(null);
+        var tenant = actor.Session.Scope.TenantId;
+        if (!clubs.ContainsKey(tenant)) return new(null);
+        if (Current(tenant) is not { } edition) return new(null) { Unavailable = true };
+        if (edition.Sites.SingleOrDefault(v => Key(actor, v) == key) is not { } site) return new(null);
         // A public key selects a candidate only. No cached authorization from the list.
         var result = await new ServiceHistoryRead(history, site).FindAsync(actor, body, ct);
         ct.ThrowIfCancellationRequested();
-        return result is null || Revision(site.Tenant) == edition.Revision ? result : new(null);
+        return result is null ? null : Revalidate(tenant, edition.Revision, result);
+    }
+
+    // Called after the lookup and again after the host's final asynchronous device check.
+    // An unreadable order cannot prove a miss. A valid new order invalidates the old selection.
+    internal ServiceHistoryRead.Reply Revalidate(Guid tenant, long revision, ServiceHistoryRead.Reply result)
+    {
+        if (!clubs.ContainsKey(tenant)) return new(null);
+        if (result.Unavailable || revision <= 0) return new(null) { Unavailable = true };
+        var current = Revision(tenant);
+        if (current == 0) return new(null) { Unavailable = true };
+        return current == revision ? result : new(null);
     }
 }

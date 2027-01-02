@@ -384,6 +384,29 @@ public sealed partial class ServiceHistoryReloadTests
     }
 
     [Fact]
+    public async Task OrderFailureDuringFinalSessionCheckSuppressesTheLoadedReceipt()
+    {
+        using var files = new ClubFiles();
+        var editor = files.Provision();
+        var desk = files.Open(new Reader());
+        var site = await SiteAsync(desk, Staff);
+        var revision = desk.Revision(A);
+        var receipt = await desk.FindAsync(Staff, site.Key, ByNumber, default);
+        Assert.NotNull(receipt);
+        Assert.Equal("1100", receipt.Receipt!.MinorUnits);
+        var marker = files.PathFor(A) + ".current";
+        var saved = File.ReadAllBytes(marker);
+        File.WriteAllBytes(marker, []);
+        Assert.True(desk.Revalidate(A, revision, receipt) is { Unavailable: true, Receipt: null });
+        File.WriteAllBytes(marker, saved);
+        Assert.True(desk.Revalidate(A, 0, receipt) is { Unavailable: true, Receipt: null });
+        Assert.Equal(receipt, desk.Revalidate(A, revision, receipt));
+        Assert.True(Publish(editor, revision, Swapped));
+        Assert.Equal(new ServiceHistoryRead.Reply(null), desk.Revalidate(A, revision, receipt));
+        Assert.Equal(new ServiceHistoryRead.Reply(null), desk.Revalidate(Guid.NewGuid(), revision, receipt));
+    }
+
+    [Fact]
     public async Task FailedOrderReadBeforeOrDuringLookupAllowsRetry()
     {
         using var files = new ClubFiles();
