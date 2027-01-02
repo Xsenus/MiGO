@@ -10,6 +10,24 @@ public sealed class ClubTariffTests
     private static readonly RateBand Work = new(Monday,Monday.AddDays(6),[1,2,3,4,5],9,17,1,123456,20000);
     private static readonly TariffPlan Initial = new(new(1,[]),new(false,false));
 
+    [Theory]
+    [InlineData("owner","policy")]
+    [InlineData("admin","add")]
+    [InlineData("owner","reprice")]
+    [InlineData("admin","stop")]
+    public void ReadReceiptAcceptsOnlyAnEditorAndReference(string actor,string action)
+    {
+        var key=Guid.NewGuid();
+        var check=new TariffRequest(actor,"lookup",Guid.NewGuid(),1,key,null,null,null) { Lookup=action };
+        Assert.Equal(key,check.ReceiptKey());
+        foreach (var bad in new[] { check with { Key=null },check with { Key=Guid.Empty },check with { Actor="player" },
+            check with { Run=Guid.Empty },check with { Revision=0 },check with { Revision=int.MaxValue },
+            check with { Lookup="read" },check with { Lookup="policy",Actor="admin" },check with { Band=Work },
+            check with { Original=Work },check with { StopFrom=Monday },check with { Policy=new(true,true) },
+            check with { Compare=false },check with { HistoryThrough=1 },check with { Id=key },check with { Bands=[] } })
+            Assert.Equal("invalid",Assert.Throws<ClubFailure>(()=>bad.ReceiptKey()).Code);
+    }
+
     [Fact]
     public void LookupNeverBecomesAPublicationOrChangesOldFingerprintBytes()
     {

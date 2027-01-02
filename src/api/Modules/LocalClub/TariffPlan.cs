@@ -106,6 +106,20 @@ internal sealed record TariffRequest(string Actor, string Action, Guid? Run, int
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public DateOnly? StopFrom { get; init; }
 
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? Lookup { get; init; }
+
+    // Match a journal entry, never re-create an old edit from browser storage.
+    internal Guid ReceiptKey()
+    {
+        if (this is not { Action:"lookup", Actor:"owner" or "admin", Lookup:"policy" or "add" or "reprice" or "stop",
+                Revision: >0 and <int.MaxValue, Key:Guid key, Run:Guid run, Policy:null, Id:null, Band:null,
+                Bands:null, Compare:null, HistoryThrough:null, Original:null, StopFrom:null } ||
+            key==Guid.Empty || run==Guid.Empty || Actor=="admin" && Lookup=="policy")
+            throw new ClubFailure("invalid");
+        return key;
+    }
+
     // Revision pins the visible plan. HistoryThrough selects an inclusive upper
     // bound inside that plan's immutable log. Revision 1 is the initial seed.
     internal int HistoryEnd(int current)
@@ -263,7 +277,7 @@ internal sealed record TariffPlan(TariffSheet Sheet, TariffPolicy Policy)
     internal TariffPlan Change(TariffRequest cmd, DateOnly today)
     {
         if (!CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
-        if (cmd.Compare.HasValue || cmd.HistoryThrough.HasValue ||
+        if (cmd.Lookup is not null || cmd.Compare.HasValue || cmd.HistoryThrough.HasValue ||
             (cmd.StopFrom.HasValue ? cmd.Action!="stop" : cmd.Original is not null && cmd.Action!="reprice"))
             throw new ClubFailure("invalid");
         if (cmd.Revision!=Sheet.Revision) throw new ClubFailure("stale");

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using MiGO.Api.Modules.Access;
 using Npgsql;
 
 namespace MiGO.Api.Modules.LocalClub;
@@ -37,22 +38,29 @@ internal sealed partial class ClubStore
             new(r.GetBoolean(2),r.GetBoolean(3)));
     }
 
+    private static async Task<(int Revision,string Action,byte[] Fingerprint)?> RateReceipt(
+        NpgsqlConnection c, ClubSite site, Guid key, CancellationToken ct)
+    {
+        await using var q = Query(c,"""
+            SELECT revision,action,fingerprint FROM club.tariff_log
+            WHERE tenant=$1 AND venue=$2 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$3
+            """,site.Tenant,site.Venue,key);
+        await using var r = await q.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        return (r.GetInt32(0),r.GetString(1),r.GetFieldValue<byte[]>(2));
+    }
+
     private static async Task<int> WriteRate(NpgsqlConnection c, ClubSite site, TariffRequest cmd, TariffPlan current,
         DateOnly today, CancellationToken ct)
     {
         if (!current.CanEdit(cmd.Actor) || cmd.Action=="policy" && cmd.Actor!="owner") throw new ClubFailure("denied");
         if (cmd.Key is not Guid key || key==Guid.Empty || cmd.Revision is not > 0) throw new ClubFailure("invalid");
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd));
-        await using (var lookup = Query(c,"""
-            SELECT revision,fingerprint FROM club.tariff_log
-            WHERE tenant=$1 AND venue=$2 AND actor=club.actor() AND staff_id=club.staff_id() AND request_id=$3
-            """,site.Tenant,site.Venue,key))
-        await using (var r = await lookup.ExecuteReaderAsync(ct))
-            if (await r.ReadAsync(ct))
-            {
-                if (!r.GetFieldValue<byte[]>(1).SequenceEqual(fingerprint)) throw new ClubFailure("invalid");
-                return r.GetInt32(0);
-            }
+        if (await RateReceipt(c,site,key,ct) is { } receipt)
+        {
+            if (!receipt.Fingerprint.SequenceEqual(fingerprint)) throw new ClubFailure("invalid");
+            return receipt.Revision;
+        }
 
         var next = current.Change(cmd,today);
         var target = cmd.Action=="add" ? next.Sheet.Rules[^(cmd.Bands?.Length ?? 1)].Id : cmd.Id;
@@ -96,7 +104,9 @@ internal sealed partial class ClubStore
             bool preview = cmd.Action=="preview";
             bool paging = cmd.Action=="history";
             bool editor = cmd.Action!="read" && !paging;
-            bool write = editor && !preview;
+            bool checking = cmd.Action=="lookup";
+            if (checking!=(cmd.Lookup is not null)) throw new ClubFailure("invalid");
+            bool write = editor && !preview && !checking;
             if (!preview && cmd.Compare.HasValue) throw new ClubFailure("invalid");
             if (!preview && (cmd.StopFrom.HasValue ? cmd.Action!="stop" || cmd.Original is null :
                     cmd.Action!="reprice" && cmd.Original is not null)) throw new ClubFailure("invalid");
@@ -118,6 +128,18 @@ internal sealed partial class ClubStore
             }
             await RequireStaff(c,editor,ct);
             var plan = await PlanAtVenue(c,site,ct);
+            Guid? tariffPartition = admission is { Staff:true } ? CalendarPartition.For(admission.Scope) : null;
+            if (checking)
+            {
+                if (tariffPartition is null || !plan.CanEdit(cmd.Actor)) throw new ClubFailure("denied");
+                var key = cmd.ReceiptKey();
+                var receipt = await RateReceipt(c,site,key,ct);
+                if (receipt is { } entry && (entry.Action!=cmd.Lookup || entry.Revision!=cmd.Revision+1 ||
+                    entry.Revision>plan.Sheet.Revision)) throw new ClubFailure("invalid");
+                await CommitWeb(tx,admission,ct,true);
+                return Results.Json(new { run, actor=cmd.Actor, tariffPartition, key, cmd.Lookup,
+                    saved=receipt?.Revision, plan.Sheet.Revision });
+            }
             var day = ClubRules.Midnight(await Now(c,ct));
             var today = DateOnly.FromDateTime(day.Date);
             if (preview)
@@ -196,7 +218,7 @@ internal sealed partial class ClubStore
             }
             if (admission is null) await RequireStaff(c,write,ct);
             await CommitWeb(tx,admission,ct,write);
-            return Results.Json(new { run, actor=cmd.Actor, saved, plan.Sheet.Revision, plan.Policy, today,
+            return Results.Json(new { run, actor=cmd.Actor, tariffPartition, saved, plan.Sheet.Revision, plan.Policy, today,
                 last=today.AddDays(365), canEdit=mayEdit, history,
                 defaults=new { day=ClubRules.Price(day.AddHours(9)),evening=ClubRules.Price(day.AddHours(17)),
                     coach=ClubRules.Coaching }, rules=plan.Sheet.Rules.Where(r=>r.Band.AppliesBetween(today,r.Band.Through)) });
