@@ -7,6 +7,7 @@ import { Wordmark } from "../club-art";
 import { BookingCost, day, period, price } from "../club-schedule";
 import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider, type ReceiptPrice } from "../contract";
 import { requestInvitation, type InvitationCheck } from "./invitation";
+import { readQueueResult } from "./journal";
 import { useAccessChange } from "../access-change";
 import { Payment } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
@@ -275,6 +276,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const { focus, refresh, restore } = usePlayFocus(busy, notice, error);
   const writing = useRef(false);
   const [missing, setMissing] = useState<false | "retry" | { run: string }>(false);
+  const [journalRun, setJournalRun] = useState<string>();
   const [recoveredPrice, setRecoveredPrice] = useState<ReceiptPrice>();
   const [failedMove, setFailedMove] = useState<string>();
   const keepPage = volatile && !!pending;
@@ -321,6 +323,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   }
 
   function clearPending(completed: Pending) {
+    setJournalRun(undefined);
     setPending(undefined);
     setBlocked(false);
     try {
@@ -358,7 +361,25 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     }
     let booked = "";
     try {
-      if (courts && attempt?.command.action === "book") {
+      if (attempt && attempt.command.action !== "book" && lookup) {
+        if (typeof lookup !== "object" || !expected || lookup.run === attempt.run) throw new Error();
+        const result = await readQueueResult(courts, role, lookup.run, expected, attempt.command);
+        if (seq.current !== serial) return;
+        if (result === "denied" || result === "reset") {
+          checkAccess(attempt);
+          if (result === "reset") setError("Клуб снова перезапущен. Проверьте вход для новой сверки.");
+          return;
+        }
+        if (result === "absent" && !lookup.finish) {
+          setMissing({ run: lookup.run });
+          setError("В журнале клуба нет этой заявки. При завершении сверки проверим ещё раз и уберём заявку из вкладки без повторной отправки.");
+          return;
+        }
+        clearPending(attempt);
+        booked = result === "confirmed" ? "Клуб выполнил заявку. Проверьте текущее состояние в списке." :
+          "Сверка завершена. В журнале нет этой заявки. Запрос не повторялся.";
+        setNotice(booked);
+      } else if (courts && attempt?.command.action === "book") {
         const checked = await requestInvitation(role, { run: attempt.run, command: attempt.command },
           lookup, expected, () => seq.current === serial);
         if (!checked || seq.current !== serial) return;
@@ -414,6 +435,11 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         if (!Object.hasOwn(messages, next?.error)) throw new Error();
         if (checking) return checkAccess(checking);
         if (request && role !== "admin" && next.error === "denied") return checkAccess(request);
+        if (request?.clientPartition && response.status === 409 && next.error === "reset") {
+          checkAccess(request);
+          setError("Клуб перезапущен. Проверьте вход для сверки заявки.");
+          return;
+        }
         const gameConflict = next.error === "busy" && request?.command.action === "create" &&
           request.command.coachId != null;
         setError(gameConflict ? "Корт или тренер уже заняты. Обновите список и выберите свободное время." :
@@ -491,6 +517,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         setFailedMove(move);
         setError("Не удалось открыть страницу игр. Текущий список сохранён.");
       } else if (seq.current === serial) setError(booked ? booked + " Список очередей не обновился." :
+        lookup && attempt?.command.action !== "book" ? "Не удалось проверить заявку. Повторите сверку." :
         attempt?.command.action === "book" ? "Ответ не получен. Проверьте статус брони перед повтором." :
         attempt ? "Ответ не получен. Повтор выполнит действие, если оно ещё не прошло." :
         "Не удалось получить список. Проверьте соединение и повторите запрос.");
@@ -500,6 +527,9 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   }
 
   function resume(saved: Pending, observedRun?: string) {
+    const journal = saved.clientPartition && saved.command.action !== "book" && observedRun !== saved.run
+      ? observedRun : undefined;
+    setJournalRun(journal);
     setBlocked(false);
     setActor(saved.actor);
     setPending(saved);
@@ -510,6 +540,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setMissing(false);
     if (courts && saved.command.action === "book")
       void load(saved.actor, saved, observedRun ? { run: observedRun } : true);
+    else if (journal) void load(saved.actor, saved, { run: journal });
     else {
       setBusy(false);
       setError("Остался запрос без ответа. Повтор выполнит действие, если оно ещё не прошло.");
@@ -601,8 +632,9 @@ export default function Play({ courts = false }: { courts?: boolean }) {
             <BookingCost {...recoveredPrice}/>
           </div> : <p>{error || notice}</p>}
           {error && (blocked ? <button onClick={() => void load(actor)}>Проверить вход</button> :
-          <button onClick={() => void load(actor, pending, previous ?? verify, failedMove)}>
-            {failedMove ? "Повторить переход" : verify ? "Проверить бронь" : pending ? "Повторить запрос" : "Обновить список"}
+          <button onClick={() => void load(actor, pending, previous ?? (journalRun ? { run: journalRun } : verify), failedMove)}>
+            {failedMove ? "Повторить переход" : verify ? "Проверить бронь" : journalRun ? "Проверить заявку" :
+              pending ? "Повторить запрос" : "Обновить список"}
           </button>)}
           {previous && pending && !blocked &&
             <button onClick={() => void load(actor, pending, { ...previous, finish: true })}>Завершить сверку</button>}
