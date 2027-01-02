@@ -1,0 +1,157 @@
+// Real D2 gateway and two Chrome processes. Only hold requests before dispatch.
+// No response substitution, resubmission or login data in the logs.
+import assert from "node:assert/strict";
+import { button, exercise, focused, press } from "./club.mjs";
+
+await exercise(async ({ origin, step, signIn, signInClient, openPage, admin, day, court, hours }) => {
+  const ready = "main#club [data-club-calendar]";
+  const desk = await signIn(admin, 768, "Расписание", "/club", ready);
+  const player = await openPage(390, { separateBrowser: true });
+  await signInClient(player, "player");
+  await player.locator(ready).waitFor();
+  assert.notEqual(player.context().browser(), desk.context().browser());
+  const pages = [desk, player];
+  const gateway = origin + "/club/gateway";
+  const date = 'input[name=date][value="' + day + '"]';
+  const filter = desk.locator("#records [name=record-payment]");
+  const customer = desk.locator("select[name=customer]");
+  const status = "main#club > div[role=status]";
+  const keys = new Set(), numbers = new Set();
+  const writes = [[], []];
+  for (const [i, page] of pages.entries()) {
+    assert.equal(page.url(), origin + "/club");
+    await page.locator(date).press("Space");
+    page.on("request", r => {
+      if (r.url() !== gateway) return;
+      const body = r.postDataJSON();
+      if (body.command || body.lookup) writes[i].push(body);
+    });
+  }
+
+  async function round(index, priority) {
+    const { start, price } = hours[index];
+    const repair = index === 2;
+    const target = { date: day, start, court };
+    const hour = 'input[name=slot][value="' + start + '-' + court + '"]';
+    step("signed race " + index + " select the same court");
+    if (repair) await press(desk, "Ремонт");
+    else await customer.selectOption("guest");
+    await filter.selectOption("paid");
+    for (const page of pages) {
+      await page.locator(hour).press("Space");
+      assert.ok(await page.locator(hour).isChecked());
+      await press(page, "К проверке");
+      const review = page.getByRole("dialog");
+      await review.waitFor();
+      assert.ok((await review.innerText()).includes(start));
+      if (page === desk && !repair) assert.match(await review.innerText(), /Женя/);
+    }
+
+    // Both dialogs are open before either write. In the middle round the former
+    // loser takes the new hour first so both users exercise conflict recovery.
+    const gate = Promise.withResolvers();
+    const arrived = new Set();
+    async function hold(route) {
+      const body = route.request().postDataJSON();
+      if (!body.command || body.lookup || arrived.has(body.actor)) return route.abort();
+      arrived.add(body.actor);
+      if (arrived.size === 2 || priority != null) gate.resolve(true);
+      if (await gate.promise) return route.continue();
+      return route.abort();
+    }
+    async function submit(page) {
+      const label = page === desk && repair ? "Закрыть на ремонт" : "Забронировать корт";
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url() === gateway && r.request().postDataJSON().command),
+        press(page.getByRole("dialog"), label),
+      ]);
+      return { status: response.status(), data: await response.json() };
+    }
+    step("signed race " + index + " dispatch");
+    const replies = [];
+    for (const page of pages) await page.route(gateway, hold);
+    try {
+      if (priority == null) replies.push(...await Promise.all(pages.map(submit)));
+      else {
+        replies[priority] = await submit(pages[priority]);
+        replies[1 - priority] = await submit(pages[1 - priority]);
+      }
+    } finally {
+      gate.resolve(false);
+      for (const page of pages) await page.unroute(gateway, hold);
+    }
+
+    step("signed race " + index + " check actors and binding");
+    assert.deepEqual(arrived, new Set(["admin", "player"]));
+    for (const [i, calls] of writes.entries()) {
+      assert.equal(calls.length, index + 1);
+      const { actor, command, run, requireClient } = calls[index];
+      const { data } = replies[i];
+      assert.equal(actor, i === 0 ? "admin" : "player");
+      assert.equal(requireClient, i === 0 ? undefined : true);
+      assert.equal(!!data.calendar.clientPartition, i === 1);
+      assert.ok(run && run === data.run && run === replies[0].data.run);
+      const { key, ...fields } = command;
+      assert.ok(key && key === data.key && !keys.has(key));
+      keys.add(key);
+      assert.deepEqual(fields, i === 0 && repair ? { action: "repair", ...target } :
+        { action: "book", ...target, price, coach: false, ...(i === 0 && { customer: "guest" }) });
+    }
+    step("signed race " + index + " one receipt and one private conflict");
+    assert.deepEqual(replies.map(r => r.status).sort(), [200, 409]);
+    const winner = replies.findIndex(r => r.status === 200), loser = 1 - winner;
+    if (priority != null) assert.equal(winner, priority);
+    const success = replies[winner].data, failure = replies[loser].data;
+    const { id, number, version } = success.result;
+    assert.ok(id && number && !numbers.has(number));
+    numbers.add(number);
+    assert.equal(version, 1);
+    const maintenance = winner === 0 && repair;
+    assert.deepEqual(success.receiptPrice, maintenance ? undefined : { currency: "RUB", court: price, coach: null, total: price });
+    assert.ok(failure.error === "busy" && !failure.result && !failure.receiptPrice);
+    for (const [i, { data }] of replies.entries()) {
+      const match = row => row.date === day && row.start === start && row.court === court;
+      const [slot] = data.calendar.slots.filter(match);
+      assert.equal(slot.available, false);
+      const rows = data.calendar.bookings.filter(match);
+      if (i === 1 && winner === 0) {
+        assert.equal(rows.length, 0);
+        assert.ok(!JSON.stringify(data).includes(id) && !JSON.stringify(data).includes(number));
+      } else {
+        assert.equal(rows.length, 1);
+        assert.ok(rows[0].id === id && rows[0].number === number && rows[0].repair === maintenance);
+      }
+    }
+
+    step("signed race " + index + " keyboard recovery");
+    const accepted = pages[winner].locator(status).filter({ hasText: number });
+    const refused = pages[loser].locator(status).filter({ hasText: "заня" });
+    await focused(accepted);
+    await focused(refused);
+    assert.equal(await pages[loser].locator("input[name=slot]:checked").count(), 0);
+    assert.ok(await button(pages[loser], "К проверке").isDisabled());
+    if (loser === 1) {
+      assert.equal(await refused.getByRole("link").count(), 0);
+      assert.ok(!(await player.locator("main#club").innerText()).includes(number));
+    } else {
+      assert.match(await refused.innerText(), repair ? /Ремонт не назначен/ : /Бронь не создана/);
+      if (!repair) assert.equal(await customer.inputValue(), "guest");
+    }
+    const link = (winner === 0 ? accepted : refused).getByRole("link");
+    assert.equal(await link.getAttribute("href"), "#booking-" + id);
+    assert.equal(await filter.inputValue(), "paid");
+    await link.press("Enter");
+    await focused(desk.locator("#booking-" + id));
+    assert.equal(await filter.inputValue(), "");
+    assert.equal(desk.url(), origin + "/club#booking-" + id);
+    assert.deepEqual(writes.map(calls => calls.length), [index + 1, index + 1]);
+    return loser;
+  }
+
+  const loser = await round(0);
+  await round(1, loser);
+  await round(2);
+  assert.equal(keys.size, 6);
+  assert.equal(numbers.size, 3);
+  console.log("D2 signed competition: two Chrome processes, six distinct submissions, three occupied hours, both roles recovered from a conflict.");
+});

@@ -7,7 +7,7 @@ import time
 from uuid import uuid4
 
 from check_club_finance_copy import evidence
-from check_club_staff import staff_client
+from check_club_staff import customer_login, staff_client
 from check_club_upgrade import credentials
 from check_coach_statement import offline
 from check_coach_upgrade import run
@@ -376,6 +376,82 @@ def check_scheduled_stop(folder, clean, codes, days):
           "two bookings intact, only tariff_log changed in 13 tables.", flush=True)
 
 
+def check_signed_race(folder, clean):
+    """Reuse the two active clients only after the restart proof has finished."""
+    codes = credentials(folder.with_suffix(".txt"))
+    hours = ("14:00", "15:00", "16:00")
+    court = 3
+    saved = {}
+
+    def inspect(api_port, key, day):
+        post, login = staff_client(Club(api_port, key), codes)
+        desk = post("", dict(actor="admin"), login(2))["calendar"]
+        rows = [r for r in desk["bookings"] if r["date"] == day]
+        require(len(rows) == 3 and {r["start"] for r in rows} == set(hours)
+                and len({r["number"] for r in rows}) == 3, "Duplicate or missing competing record")
+        for r in rows:
+            require(r["court"] == court and r["version"] == 1 and r["payment"] == "unpaid"
+                    and r["status"] == ("maintenance" if r["repair"] else "confirmed")
+                    and r["price"] == (0 if r["repair"] else slot(desk, day, r["start"], court)["price"])
+                    and (not r["repair"] or r["start"] == hours[-1]), "Unexpected current occupation")
+        clients, bindings = {}, {}
+        for role in ("player", "guest"):
+            client = Club(api_port, key)
+            read, _ = staff_client(client, codes)
+            customer_login(client, read, role)
+            calendar = read("", dict(actor=role, requireClient=True))["calendar"]
+            bindings[role] = calendar["clientPartition"]
+            require(all(not slot(calendar, day, hour, court)["available"] for hour in hours),
+                    "A client calendar offers an occupied hour")
+            clients[role] = [r for r in calendar["bookings"] if r["date"] == day]
+        require(all(bindings.values()) and bindings["player"] != bindings["guest"], "Shared browser identity")
+        player, guest = ({r["id"] for r in clients[role]} for role in ("player", "guest"))
+        require(player and guest and player.isdisjoint(guest)
+                and player | guest == {r["id"] for r in rows if not r["repair"]},
+                "Wrong client scope for signed bookings")
+        return {"admin": rows, "bindings": bindings, **clients}
+
+    def race(api_port, key):
+        api = Club(api_port, key)
+        calendar = api.read("player")
+        day = calendar["days"][3]
+        offers = [choice(calendar, day, hour, court) for hour in hours]
+        web = port()
+        with web_server(clean, "staff", True, key, api_port, web, f"http://{HOST}:{web}/club"):
+            subprocess.run(["node", "tests/club-web/stand/signed-race.mjs"], cwd=ROOT, env=clean,
+                           input=json.dumps(dict(web=web, admin=codes[2], day=day, court=court, hours=offers)),
+                           text=True, encoding="utf-8", check=True)
+        snapshots = inspect(api_port, key, day)
+        for role in ("player", "guest"):
+            await_player_notices(api, day, {("book", r["start"], court) for r in snapshots[role]}, role)
+        saved.update(day=day, rows=snapshots)
+
+    def verify(api_port, key):
+        require(inspect(api_port, key, saved["day"]) == saved["rows"],
+                "Signed calendar changed across restart")
+
+    run(folder, clean, race)
+    protected = ("inbox", "outbox")
+    before = evidence(folder, clean, protected)
+    run(folder, clean, verify)
+    require(before == evidence(folder, clean, protected), "Reopening the calendars changed protected tables")
+    # Two prior bookings and one test payment belong to the client restart exercise.
+    totals = offline(folder, clean, b"""BEGIN READ ONLY;
+        SELECT count(*) AS entries FROM club.entry;
+        SELECT count(*) AS receipts FROM club.receipt;
+        SELECT count(*) AS matched FROM club.entry e JOIN club.receipt r
+            ON (e.tenant,e.venue,e.id,e.version)=(r.tenant,r.venue,r.entry_id,r.version)
+            WHERE (e.tenant,e.venue)=(1,1) AND e.court=3 AND NOT e.coach AND e.version=1 AND
+              ((r.actor='player' AND r.action='book' AND e.customer='player') OR
+               (r.actor='admin' AND r.staff_id>0 AND
+                 ((r.action='book' AND e.customer='guest') OR (r.action='repair' AND e.customer='admin'))));
+        COMMIT;""")
+    require(all(row in totals for row in (b'entries = "5"', b'receipts = "6"', b'matched = "3"')),
+            "Unexpected extra entry, receipt or author for concurrent bookings")
+    print("D2 signed competition: three new entries and receipts, three calendars and 13 tables stable after restart.",
+          flush=True)
+
+
 def check_client_restart(clean):
     """Keep the original Chrome tabs open while both the local API and web process restart."""
     web = port()
@@ -433,6 +509,7 @@ def check_client_restart(clean):
             before = evidence(folder, clean, protected)
             run(folder, clean, recover)
             require(before == evidence(folder, clean, protected), "Client recovery changed protected tables")
+            check_signed_race(folder, clean)
         finally:
             if browser is not None and browser.poll() is None:
                 (Path(markers) / "stop").touch()

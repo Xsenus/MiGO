@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { button, exercise, focused, press } from "./club.mjs";
 
-await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber, day, start, court, price,
+await exercise(async ({ origin, openPage, closePage, signInClient, markers, step, guestNumber, day, start, court, price,
   courtPrice, coachId, coachName, guestPrice }) => {
   const tabs = [];
   const target = "main#club [data-club-calendar]";
@@ -16,20 +16,6 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     .map(value => value.replace(/[\s₽]/g, ""));
   const money = units => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(units / 100).replace(/\s/g, "");
   const lesson = [courtPrice, price - courtPrice, price].map(money);
-
-  async function signIn(page, actor) {
-    step(actor + " test login");
-    await page.goto(origin + "/club/login");
-    await page.getByLabel("Тестовый игрок").selectOption(actor);
-    await press(page, "Получить код");
-    step(actor + " test confirmation");
-    const code = await page.locator("[data-demo-code]").innerText();
-    await page.locator("input[name=code]").fill(code);
-    await press(page, "Войти");
-    step(actor + " return to the calendar");
-    await page.getByRole("link", { name: "К расписанию", exact: true }).press("Enter");
-    await page.waitForURL(origin + "/club");
-  }
 
   for (const actor of ["player", "guest"]) {
     const page = await openPage(actor === "guest" ? 1440 : 390);
@@ -47,7 +33,7 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
       }
       return route.abort();
     });
-    await signIn(page, actor);
+    await signInClient(page, actor);
     step(actor + " signed command and lost reply");
     await page.locator(target).waitFor();
     if (actor === "player") {
@@ -113,7 +99,7 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     assert.equal(await button(page, "Проверить результат").count(), 0);
     assert.equal(calls.length, 1);
     assert.deepEqual(JSON.parse(await saved()), { command, run });
-    await signIn(page, actor);
+    await signInClient(page, actor);
     step(actor + " original receipt in same tab");
     const restored = status(page, "После перезапуска найдена квитанция");
     await focused(restored);
@@ -157,7 +143,7 @@ await exercise(async ({ origin, openPage, closePage, markers, step, guestNumber,
     const panel = page.locator("main#club [data-receipt-finder]");
     assert.equal(await panel.count(), 0);
     assert.ok(await page.evaluate(() => !Object.keys(sessionStorage).some(k => k.endsWith(".pending"))));
-    await signIn(page, actor);
+    await signInClient(page, actor);
     step(actor + " search for a different customer's number");
     await panel.locator("summary").press("Enter");
     const field = panel.locator("#receipt-ref");

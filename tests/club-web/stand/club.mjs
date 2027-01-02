@@ -38,9 +38,11 @@ export async function exercise(scenario) {
     assert.ok(Number.isInteger(web) && web > 0 && web <= 65535);
     const origin = "http://127.0.0.1:" + web;
     const browser = await chromium.launch({ channel: "chrome" });
-    const pages = [], errors = [];
-    async function openPage(width) {
-      const context = await browser.newContext({
+    const browsers = [browser], pages = [], errors = [];
+    async function openPage(width, { separateBrowser = false } = {}) {
+      const instance = separateBrowser ? await chromium.launch({ channel: "chrome" }) : browser;
+      if (separateBrowser) browsers.push(instance);
+      const context = await instance.newContext({
         viewport: { width, height: 900 }, reducedMotion: width < 400 ? "reduce" : "no-preference",
         serviceWorkers: "block",
       });
@@ -82,14 +84,28 @@ export async function exercise(scenario) {
       return signInOn(await openPage(width), code, label, path, target);
     }
 
+    async function signInClient(page, actor) {
+      step(actor + " test login");
+      await page.goto(origin + "/club/login");
+      await page.getByLabel("Тестовый игрок").selectOption(actor);
+      await press(page, "Получить код");
+      step(actor + " test confirmation");
+      const code = await page.locator("[data-demo-code]").innerText();
+      await page.locator("input[name=code]").fill(code);
+      await press(page, "Войти");
+      step(actor + " return to the calendar");
+      await page.getByRole("link", { name: "К расписанию", exact: true }).press("Enter");
+      await page.waitForURL(origin + "/club");
+    }
+
     try {
-      await scenario({ ...fixture, origin, step, signIn, signInOn, openPage, closePage });
+      await scenario({ ...fixture, origin, step, signIn, signInOn, signInClient, openPage, closePage });
       step("browser checks");
       for (const page of pages)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert.deepEqual(errors, []);
     } finally {
-      await browser.close();
+      await Promise.all(browsers.map(instance => instance.close()));
     }
   } catch {
     // Playwright diagnostics may include the value passed to fill(). Only log a fixed stage.
