@@ -169,6 +169,70 @@ def check_reciprocal_moves(api, day):
                 "A failed reciprocal move changed the original")
 
 
+def check_desk_race(api, day, start, *, repair):
+    """Use separate connections and each side's own offer for the same court."""
+    court = 3
+    target = dict(date=day, start=start, court=court)
+    desk = choice(api.read("admin"), day, start, court)
+    online = choice(api.read("player"), day, start, court)
+    first = command("repair", **target) if repair else command("book", customer="guest", **desk)
+    clients = [("admin", first), ("player", command("book", **online))]
+    gate = Barrier(2)
+
+    def send(client):
+        return api.post(*client, gate=gate, statuses=(200, 409))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(send, clients))
+    winners = [i for i, reply in enumerate(replies) if reply.get("result")]
+    require(len(winners) == 1, "Desk and player need exactly one confirmation")
+    winner, loser = winners[0], 1 - winners[0]
+    accepted, refused = replies[winner], replies[loser]
+    require(refused["error"] == "busy" and not slot(refused["calendar"], day, start, court)["available"],
+            "The other actor needs the occupied hour in the conflict response")
+    missing = api.post(*clients[loser], lookup=True)
+    require(missing["result"] is None and "receiptPrice" not in missing, "Conflict left a receipt")
+    if loser == 1:
+        require(not visible(refused["calendar"], accepted["result"]), "Desk details leaked on conflict")
+    else:
+        find(refused["calendar"], accepted["result"])
+
+    def current(client, reply):
+        actor, cmd = client
+        calendar = api.read("admin")
+        row = find(calendar, reply["result"])
+        active = [b for b in calendar["bookings"] if b["status"] != "cancelled"
+                  and all(b[k] == v for k, v in target.items())]
+        require(active == [row] and not slot(calendar, day, start, court)["available"], "Wrong court occupancy")
+        maintenance = cmd["action"] == "repair"
+        require(row["repair"] == maintenance and row["status"] == ("maintenance" if maintenance else "confirmed")
+                and row["payment"] == "unpaid" and row["price"] == cmd.get("price", 0), "Wrong desk entry")
+        expected = None if maintenance else dict(currency="RUB", court=cmd["price"], coach=None, total=cmd["price"])
+        require(reply.get("receiptPrice") == expected, "Wrong price on the winning receipt")
+        for role in ("player", "guest"):
+            own = not maintenance and role == cmd.get("customer", actor)
+            require(visible(api.read(role), row) == own, "Booking was shown to the wrong customer")
+        return row
+
+    original = current(clients[winner], accepted)
+    cancelled = api.write("admin", command("cancel", original))
+    require(cancelled["id"] == original["id"] and cancelled["version"] == original["version"] + 1
+            and cancelled["status"] == "cancelled" and cancelled["repair"] == original["repair"],
+            "Cancellation lost the entry kind")
+    # Use a new intent after reading the released hour. Never retry a failed write implicitly.
+    actor, attempt = clients[loser]
+    require(slot(api.read(actor), day, start, court)["available"], "Cancelled hour stayed unavailable")
+    replacement = (actor, dict(attempt, key=str(uuid4())))
+    booked = api.post(*replacement)
+    require(booked["result"]["id"] != original["id"] and booked["result"]["number"] != original["number"],
+            "Reused the cancelled entry")
+    replay = api.post(*clients[winner])
+    require(replay["result"] == accepted["result"] and replay.get("receiptPrice") == accepted.get("receiptPrice"),
+            "A late retry lost the original receipt")
+    require(find(replay["calendar"], cancelled)["status"] == "cancelled", "A late retry reopened the cancelled entry")
+    current(replacement, booked)
+
+
 def check_race(port: int, secret: str) -> None:
     """Run independent gates on untouched hours, before or after check()."""
     api = Club(port, secret)
@@ -180,6 +244,9 @@ def check_race(port: int, secret: str) -> None:
     print("LocalClub HTTP: 100 independent requests, 1 confirmation and 99 conflicts.")
     check_reciprocal_moves(api, day)
     print("LocalClub HTTP: reciprocal moves return two conflicts and preserve both bookings.")
+    check_desk_race(api, day, "17:00", repair=False)
+    check_desk_race(api, day, "18:00", repair=True)
+    print("LocalClub HTTP: desk booking and repair vs player, two conflicts, replacements and late retries OK.")
 
 
 def check(port: int, secret: str) -> None:
