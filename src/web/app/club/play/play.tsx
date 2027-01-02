@@ -7,8 +7,8 @@ import { Wordmark } from "../club-art";
 import { BookingCost, day, period, price } from "../club-schedule";
 import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider, type ReceiptPrice } from "../contract";
 import { requestInvitation, type InvitationCheck } from "./invitation";
-import { readQueueResult } from "./journal";
-import { decisionStore, DecisionStorageError } from "./decision";
+import { readCreatedGame, readQueueResult } from "./journal";
+import { decisionStore, DecisionStorageError, isCreation, sameCreation } from "./decision";
 import { useAccessChange } from "../access-change";
 import { Payment, providers } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
@@ -70,6 +70,10 @@ function RequestSummary({ pending, courts }: { pending: Pending; courts: boolean
       typeof start === "string" && /^(09|1\d|20):00$/.test(start) && court != null && [1,2,3].includes(court) &&
       <div>{day(date)} · {period(start)} · Корт {court}</div>}
     <RequestPrice command={command}/>
+    {command.action === "create" && command.terms && <div>
+      {command.coach ? command.coachId ? "С выбранным тренером" : "Любой свободный тренер" : "Без тренера"}
+      {" · "}{command.terms.fee ? price(command.terms.fee) + " за место" : "Бесплатно"}
+    </div>}
   </>;
 }
 
@@ -293,7 +297,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
-    setError(request.decision ? "Проверьте вход. Для сверки решения нужен прежний профиль администратора." : request.clientPartition
+    setError(request.decision ? "Проверьте вход. Для сверки нужен прежний профиль администратора." : request.clientPartition
       ? "Запрос сделан после входа по коду. Войдите в прежний профиль и проверьте вход."
       : "Запрос сделан без входа по коду. Выйдите из личного профиля и проверьте вход.");
   }
@@ -393,6 +397,23 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         if (result === "absent" && !lookup.finish) {
           setMissing({ run: lookup.run });
           setError("В журнале клуба нет этой заявки. При завершении сверки проверим ещё раз и уберём заявку из вкладки без повторной отправки.");
+          return;
+        }
+        if (typeof result === "object" && "created" in result) {
+          if (!attempt.decision || !isCreation(attempt.command)) throw new Error();
+          setData(undefined);
+          setCalendar(undefined);
+          const found = await readCreatedGame(lookup.run, result.created, attempt.command, () => seq.current === serial);
+          if (!found || seq.current !== serial) return;
+          if (found === "reset" || found === "denied") return checkAccess(attempt);
+          clearPending(attempt);
+          setData(found.list);
+          setCalendar(found.calendar);
+          setCalendarStale(false);
+          const { date, start, court } = attempt.command;
+          const when = day(date) + ", " + start + " · Корт " + court + ". ";
+          setNotice("Клуб создал игру. " + when + (found.past
+            ? "День игры уже прошёл. В текущем списке её нет." : "Проверьте текущее состояние в первой карточке."));
           return;
         }
         clearPending(attempt);
@@ -503,9 +524,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
             (from && next.run !== data?.run) ||
             ((next.previous || next.next) && !next.board.length) ||
             (request && (next.run !== request.run || !next.changed)) ||
-            (request?.decision && ("id" in request.command ? next.changed !== request.command.id : true))) throw new Error();
+            (request?.decision && request.command.action !== "create" &&
+              (!("id" in request.command) || next.changed !== request.command.id))) throw new Error();
         const cmd = request?.command;
-        if (cmd?.action === "create" && cmd.coachId != null) {
+        if (cmd?.action === "create" && request?.decision) {
+          const created = next.board.filter((g: Game) => g.id === next.changed);
+          if (!validClientPartition(next.changed) || !isCreation(cmd) || created.length !== 1 || !sameCreation(created[0], cmd))
+            throw new Error("Unconfirmed game");
+        } else if (cmd?.action === "create" && cmd.coachId != null) {
           const created = next.board.filter((g: Game) => g.id === next.changed);
           if (created.length !== 1 || created[0].coachId !== cmd.coachId || created[0].coach !== true ||
               created[0].date !== cmd.date || created[0].start !== cmd.start || created[0].court !== cmd.court)
@@ -562,7 +588,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         setError("Не удалось открыть страницу игр. Текущий список сохранён.");
       } else if (seq.current === serial) setError(booked ? refreshFailure() :
         lookup && attempt?.command.action !== "book" ? "Не удалось проверить заявку. Повторите сверку." :
-        attempt?.decision ? "Ответ не получен. Проверьте решение в журнале клуба." :
+        attempt?.decision ? "Ответ не получен. Проверьте заявку в журнале клуба." :
         attempt?.command.action === "book" ? "Ответ не получен. Проверьте статус брони перед повтором." :
         attempt ? "Ответ не получен. Повтор выполнит действие, если оно ещё не прошло." :
         "Не удалось получить список. Проверьте соединение и повторите запрос.");
@@ -625,7 +651,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     const row = "id" in choice && choice.id ? data.board.find(item => item.id === choice.id) : undefined;
     const slot = row ? { date: row.date, start: row.start, court: row.court } : undefined;
     void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() }, slot,
-      decision: decisions && (choice.action === "hold" || choice.action === "cancel") ? true : undefined,
+      decision: decisions && (choice.action === "create" || choice.action === "hold" || choice.action === "cancel") ? true : undefined,
       clientPartition: data.clientPartition });
   }
   const movePage = (from: string) => void load(actor, undefined, false, from);

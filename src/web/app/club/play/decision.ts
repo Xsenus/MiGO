@@ -1,10 +1,18 @@
-// A replacement D2 view can recover only an unacknowledged hold/cancel from the same assignment.
+import type { Policy } from "./queue";
+
+type Slot = { date: string; start: string; court: number };
+type Terms = { minimum: number; capacity: number; fee: number; cutoffMinutes: number; seats: Policy };
+export type Creation = Slot & { action: "create"; key: string; coach: boolean; coachId?: number;
+  terms: Terms; shortWindow: boolean };
+type GameIdentity = Slot & { id: string; coach: boolean; coachId?: number | null; terms: Terms };
+
+// A replacement D2 view can recover only an unacknowledged creation or decision from the same assignment.
 // The namespace is local to this tab. The API derives staff identity from the current admission.
 export type Decision = {
   actor: "admin";
   run: string;
-  command: { action: "hold" | "cancel"; key: string; id: string; revision: number };
-  slot: { date: string; start: string; court: number };
+  command: { action: "hold" | "cancel"; key: string; id: string; revision: number } | Creation;
+  slot?: Slot;
 };
 type StorageApi = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export class DecisionStorageError extends Error {}
@@ -14,16 +22,47 @@ function uuid(value: unknown) {
     value !== "00000000-0000-0000-0000-000000000000";
 }
 
+function validSlot(slot: Slot) {
+  return typeof slot?.date === "string" && /^\d{4}-\d\d-\d\d$/.test(slot.date) &&
+    Number.isFinite(Date.parse(slot.date)) && new Date(slot.date).toISOString().slice(0, 10) === slot.date &&
+    typeof slot.start === "string" && /^(09|1\d|20):00$/.test(slot.start) && [1, 2, 3].includes(slot.court);
+}
+
+// Check the exact shape produced by the form. Eligibility and resource allocation stay on the server.
+export function isCreation(value: unknown): value is Creation {
+  const c = value as Creation;
+  if (c?.action !== "create" || !uuid(c.key) || !validSlot(c) || typeof c.coach !== "boolean" ||
+      typeof c.shortWindow !== "boolean" || Object.keys(c).length !== (Object.hasOwn(c, "coachId") ? 9 : 8) ||
+      (c.coachId !== undefined && (!c.coach || !Number.isSafeInteger(c.coachId) || c.coachId <= 0))) return false;
+  const t = c.terms, q = t?.seats;
+  return !!t && !!q && Object.keys(t).length === 5 && Object.keys(q).length === 3 &&
+    [t.minimum, t.capacity, t.fee, t.cutoffMinutes, q.minutes].every(Number.isSafeInteger) &&
+    typeof q.rejoin === "boolean" && (q.order === "fifo" || q.order === "manual");
+}
+
+export function sameCreation(game: GameIdentity, cmd: Creation) {
+  const a = game.terms, b = cmd.terms;
+  return game.date === cmd.date && game.start === cmd.start && game.court === cmd.court &&
+    game.coach === cmd.coach && (cmd.coach
+      ? Number.isSafeInteger(game.coachId) && game.coachId! > 0 && (cmd.coachId == null || game.coachId === cmd.coachId)
+      : game.coachId == null) &&
+    a?.minimum === b.minimum && a.capacity === b.capacity && a.fee === b.fee && a.cutoffMinutes === b.cutoffMinutes &&
+    a.seats?.order === b.seats.order && a.seats.minutes === b.seats.minutes && a.seats.rejoin === b.seats.rejoin;
+}
+
 function decode(raw: string): Decision {
   if (!raw || raw.length > 1024) throw new DecisionStorageError();
   const value = JSON.parse(raw);
   const c = value?.command, s = value?.slot;
-  if (value?.actor !== "admin" || !uuid(value.run) || Object.keys(value).length !== 4 ||
-      !uuid(c?.key) || !uuid(c.id) || !Number.isSafeInteger(c.revision) || c.revision <= 0 ||
+  if (value?.actor !== "admin" || !uuid(value.run) || !uuid(c?.key) || JSON.stringify(value) !== raw)
+    throw new DecisionStorageError();
+  if (c.action === "create") {
+    if (Object.keys(value).length !== 3 || !isCreation(c)) throw new DecisionStorageError();
+    return value;
+  }
+  if (Object.keys(value).length !== 4 || !uuid(c.id) || !Number.isSafeInteger(c.revision) || c.revision <= 0 ||
       (c.action !== "hold" && c.action !== "cancel") || Object.keys(c).length !== 4 ||
-      typeof s?.date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(s.date) ||
-      typeof s.start !== "string" || !/^(09|1\d|20):00$/.test(s.start) || ![1, 2, 3].includes(s.court) ||
-      Object.keys(s).length !== 3 || JSON.stringify(value) !== raw) throw new DecisionStorageError();
+      !validSlot(s) || Object.keys(s).length !== 3) throw new DecisionStorageError();
   return value;
 }
 

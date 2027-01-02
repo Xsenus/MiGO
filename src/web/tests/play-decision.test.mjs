@@ -1,11 +1,43 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decisionStore, DecisionStorageError } from "../app/club/play/decision.ts";
+import { decisionStore, DecisionStorageError, isCreation, sameCreation } from "../app/club/play/decision.ts";
 
 const id = n => "76000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const original = { actor: "admin", run: id(1), command: { key: id(2), id: id(3), action: "cancel", revision: 3 },
   slot: { date: "2044-01-16", start: "14:00", court: 1 } };
 const held = { ...original, command: { ...original.command, action: "hold" } };
+const terms = { minimum: 2, capacity: 4, cutoffMinutes: 60, fee: 75000, seats: { order: "fifo", minutes: 15, rejoin: true } };
+const create = { key: id(2), action: "create", ...original.slot, coach: true, coachId: 6, terms, shortWindow: false };
+
+test("a game creation has one tab record with its exact terms, shared with the underfill slot", () => {
+  const { values, first, forView } = context();
+  const pending = { actor: "admin", run: original.run, command: create };
+  first.add(pending);
+  assert.deepEqual(forView(4, "b").load(), pending);
+  assert.equal(forView(5, "a").load(), undefined);
+  assert.throws(() => first.add(held), DecisionStorageError);
+  first.remove(pending);
+  for (const diff of [{ id: id(8) }, { date: "2044-02-31" }, { coach: false }, { coachId: 0 }, { terms: null },
+    { terms: { ...terms, seats: { ...terms.seats, code: "x" } } }, { terms: { ...terms, fee: "0" } },
+    { terms: { ...terms, seats: { ...terms.seats, rejoin: null } } }, { shortWindow: undefined }]) {
+    assert.throws(() => first.add({ ...pending, command: { ...create, ...diff } }), DecisionStorageError);
+    assert.equal(values.size, 0);
+  }
+});
+
+test("a current game can change state but cannot change the confirmed time, price, queue or trainer", () => {
+  const row = { ...create, id: id(9), revision: 3, phase: "cancelled" };
+  assert.equal(sameCreation(row, create), true);
+  for (const diff of [{ date: "2044-03-16" }, { start: "13:00" }, { court: 3 }, { coach: false }, { coachId: 5 },
+    { terms: { ...terms, capacity: 3 } }, { terms: { ...terms, minimum: 1 } }, { terms: { ...terms, fee: 60000 } },
+    { terms: { ...terms, cutoffMinutes: 1 } }, { terms: { ...terms, seats: { ...terms.seats, minutes: 10 } } }])
+    assert.equal(sameCreation({ ...row, ...diff }, create), false);
+  const auto = { ...create, coachId: undefined };
+  assert.ok(isCreation(auto) && isCreation(JSON.parse(JSON.stringify(auto))));
+  assert.ok(sameCreation({ ...row, coachId: 5 }, auto));
+  assert.equal(sameCreation({ ...row, coachId: null }, auto), false);
+  assert.ok(sameCreation({ ...row, coach: false, coachId: null }, { ...auto, coach: false }));
+});
 
 function context() {
   const values = new Map();
