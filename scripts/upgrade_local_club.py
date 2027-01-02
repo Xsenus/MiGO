@@ -51,6 +51,10 @@ class DisputeCopyRefused(ValueError):
     """A previous D2 club with history and a supported receipt ledger is required."""
 
 
+class CustomerHistoryRefused(ValueError):
+    pass
+
+
 class DisputeMovesRefused(ValueError):
     """Only update a recognized pre-transfer dispute evidence function."""
 
@@ -164,13 +168,13 @@ def route(accounts, channels, login_settings=False, device_format=None, reissue_
           complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
           owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None,
           refund_report_format=None, owner_decisions_format=None, notice_filter_format=None, owner_cases_format=None,
-          inbox_match_format=None, dispute_moves_format=None):
+          inbox_match_format=None, dispute_moves_format=None, customer_history_format=None):
     additions = [v for v in (device_format, reissue_format, staff_format, pay_format, statement_format, history_format,
                              finance_format, summary_format, legacy_format, journal_format, page_format,
                              complete_format, seat_format, issue_format, cash_format, review_format, owner_cash_format,
                              owner_orders_format, dispute_format, notice_format, refund_format, refund_report_format,
                              owner_decisions_format, notice_filter_format, owner_cases_format, inbox_match_format,
-                             dispute_moves_format,
+                             dispute_moves_format, customer_history_format,
                              5 if recovery else None,
                              5 if login_settings else None) if v is not None]
     if additions:
@@ -475,6 +479,27 @@ def notice_upgrade(*, filters_only=False):
 PRIOR_DISPUTE_EVIDENCE = "5867be2878b2c26817dadf80aecb5f42ac280b3362c7e8b32d5fedca3acb593f"
 
 
+def customer_history_upgrade():
+    """Share the four readers with a fresh installation. Preserve the existing card ACL."""
+    template = (SQL / "upgrade-customer-history.sql").read_text(encoding="utf-8")
+    if template.count("-- include directory-readers.sql") != 1:
+        raise ValueError("Missing customer history checks")
+    source = (SQL / "directory.sql").read_text(encoding="utf-8")
+    definitions = []
+    for name, args in (("card_events", "int,int,text,bigint"),
+                       ("card_visits", "int,int,text,timestamptz,bigint"),
+                       ("customer_history", "int,int,text,text,timestamptz,bigint")):
+        signature = f"FUNCTION club.{name}({args})"
+        definitions.extend([f"CREATE FUNCTION club.{name}(" + report_definition(source, name, paged=True),
+                            f"ALTER {signature} OWNER TO club_directory;",
+                            f"REVOKE ALL ON {signature} FROM PUBLIC;"])
+        if name == "customer_history":
+            definitions.append(f"GRANT EXECUTE ON {signature} TO club_runtime;")
+    definitions.append("CREATE OR REPLACE FUNCTION club.directory_items("
+                       + report_definition(source, "directory_items", paged=True))
+    return template.replace("-- include directory-readers.sql", "\n".join(definitions))
+
+
 def dispute_moves_upgrade():
     template = checked_report_template("upgrade-dispute-moves.sql", check_versions=False)
     if template.count("-- include move-evidence.sql") != 1 or template.count("@prior_evidence@") != 1:
@@ -686,13 +711,13 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
             complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
             owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None,
             refund_report_format=None, owner_decisions_format=None, notice_filter_format=None, owner_cases_format=None,
-            inbox_match_format=None, dispute_moves_format=None):
+            inbox_match_format=None, dispute_moves_format=None, customer_history_format=None):
     start, target = route(accounts, channels, login_settings, device_format, reissue_format, recovery,
                           staff_format, pay_format, statement_format, history_format, finance_format, summary_format,
                           legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format,
                           owner_cash_format, owner_orders_format, dispute_format, notice_format, refund_format,
                           refund_report_format, owner_decisions_format, notice_filter_format, owner_cases_format,
-                          inbox_match_format, dispute_moves_format)
+                          inbox_match_format, dispute_moves_format, customer_history_format)
 
     def resource(name):
         return (SQL / name).read_text(encoding="utf-8")
@@ -702,7 +727,9 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
     if accounts:
         for name in ("identity.sql", "staff-roles.sql"):
             sql = sql.replace("-- include " + name, resource(name))
-    if dispute_moves_format:
+    if customer_history_format:
+        sql = sql.replace("-- include channels.sql", customer_history_upgrade())
+    elif dispute_moves_format:
         sql = sql.replace("-- include channels.sql", dispute_moves_upgrade())
     elif inbox_match_format:
         template = resource("upgrade-inbox-match.sql")
@@ -802,6 +829,10 @@ def migrate(db, identity, clean, *, channels, accounts=False, login_settings=Fal
          "-c", "log_min_error_statement=panic", "postgres"],
         input=block.encode("utf-8"), cwd=db.parent, env=clean, capture_output=True, timeout=30, check=True)
     if result.stdout.count(b'migo_upgrade_complete = "ok"') != 1:
+        if customer_history_format and any(message in (result.stderr or b"") for message in
+                                           (b"Expected earlier customer directory", b"Inconsistent customer history",
+                                            b"Unexpected customer history privileges")):
+            raise CustomerHistoryRefused("Expected the earlier D2 directory and intact customer history. No copy created.")
         if dispute_moves_format and any(message in (result.stderr or b"") for message in
                                         (b"Expected pre-journal LocalClub reports", b"Expected earlier dispute evidence")):
             raise DisputeMovesRefused("Expected the earlier D2 dispute evidence and report grants. No copy created.")
@@ -884,7 +915,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
             complete_format=None, seat_format=None, issue_format=None, cash_format=None, review_format=None,
             owner_cash_format=None, owner_orders_format=None, dispute_format=None, notice_format=None, refund_format=None,
             refund_report_format=None, owner_decisions_format=None, notice_filter_format=None, owner_cases_format=None,
-            inbox_match_format=None, dispute_moves_format=None):
+            inbox_match_format=None, dispute_moves_format=None, customer_history_format=None):
     check_paths(source, destination)
     for name in ("state.json", "launcher.lock", "staff-links.key"):
         if os.path.lexists(source / name):
@@ -895,7 +926,7 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                               legacy_format, journal_format, page_format, complete_format, seat_format, issue_format, cash_format, review_format,
                               owner_cash_format, owner_orders_format, dispute_format, notice_format, refund_format,
                               refund_report_format, owner_decisions_format, notice_filter_format, owner_cases_format,
-                              inbox_match_format, dispute_moves_format)
+                              inbox_match_format, dispute_moves_format, customer_history_format)
         if (state["format"] != f"local-club/{start}" or (FORMAT, CHANNEL_FORMAT) != ("local-club/3", "local-club/5")
                 or any(not isinstance(value, str) for name, value in state.items() if name.startswith("CLUB_"))):
             raise ValueError("Choose the upgrade flags for this installation format")
@@ -921,7 +952,8 @@ def upgrade(source, destination, *, channels=False, accounts=False, login_settin
                             notice_format=notice_format, refund_format=refund_format,
                             refund_report_format=refund_report_format, owner_decisions_format=owner_decisions_format,
                             notice_filter_format=notice_filter_format, owner_cases_format=owner_cases_format,
-                            inbox_match_format=inbox_match_format, dispute_moves_format=dispute_moves_format)
+                            inbox_match_format=inbox_match_format, dispute_moves_format=dispute_moves_format,
+                            customer_history_format=customer_history_format)
             updated = dict(state, format=f"local-club/{target}", **extra)
             if "staff_links" in state:
                 groups = state["staff_links"]["groups"]
@@ -999,6 +1031,8 @@ if __name__ == "__main__":
                         help="Add owner counts on a stopped copy with receipt pages for finance. Use alone.")
     parser.add_argument("--dispute-decisions", type=int, choices=(3, 5),
                         help="Add owner-only dispute decisions on a stopped D2 copy with receipts and staff history. Use alone.")
+    parser.add_argument("--customer-history", type=int, choices=(3, 5),
+                        help="Enable earlier customer visits and card events on a stopped D2 copy. Use alone.")
     parser.add_argument("--dispute-moves", type=int, choices=(3, 5),
                         help="Include booking transfers in existing D2 dispute reviews on a stopped copy. Use alone.")
     parser.add_argument("--notice-review", type=int, choices=(3, 5),
@@ -1030,7 +1064,7 @@ if __name__ == "__main__":
                  refund_format=options.refund_balance, refund_report_format=options.refund_report,
                  owner_decisions_format=options.owner_decisions, notice_filter_format=options.notice_filters,
                  owner_cases_format=options.owner_cases, inbox_match_format=options.inbox_match,
-                 dispute_moves_format=options.dispute_moves)
+                 dispute_moves_format=options.dispute_moves, customer_history_format=options.customer_history)
     try:
         version, _ = route(**flags)
     except ValueError as error:
@@ -1039,7 +1073,8 @@ if __name__ == "__main__":
         result = upgrade(options.source, options.destination, **flags)
     except (CoachCopyRefused, FinanceCopyRefused, OwnerSummaryRefused, JournalCopyRefused, PageCopyRefused,
             SeatCopyRefused, SeatRowsChanged, IssuePageRefused, IssueHistoryChanged,
-            CashCopyRefused, CashRowsChanged, DisputeCopyRefused, DisputeMovesRefused, NoticeCopyRefused, RefundCopyRefused,
+            CashCopyRefused, CashRowsChanged, DisputeCopyRefused, DisputeMovesRefused, CustomerHistoryRefused,
+            NoticeCopyRefused, RefundCopyRefused,
             RefundReportCopyRefused, OwnerDecisionsCopyRefused, NoticeFilterCopyRefused, InboxMatchCopyRefused) as error:
         raise SystemExit(str(error)) from None
     except StaffAlreadyCurrent:
