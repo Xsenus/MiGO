@@ -24,12 +24,13 @@ internal static class LessonJointRecovery
     internal static async Task CheckAsync(DirectoryInfo keys, DirectoryInfo vault, string expected,
         HistoryStaffSessions.Assignment staff,
         Func<HistoryStaffSessions.Assignment, CancellationToken, ValueTask<HistoryStaffSessions.Access>> check,
-        IServiceSelectionLookup lookup, IServiceBookingHistory history, int count, CancellationToken ct)
+        IServiceSelectionLookup lookup, IServiceBookingHistory history, int count, CancellationToken ct,
+        DirectoryInfo? destination = null)
     {
         if (!keys.Exists || keys.Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new ProofFailure("Missing original lesson protection.");
         var provider = DataProtectionProvider.Create(keys, policy => policy.DisableAutomaticKeyGeneration());
-        var root = Directory.CreateTempSubdirectory("migo-recovered-lessons-");
+        var root = destination is null ? Directory.CreateTempSubdirectory("migo-recovered-lessons-") : null;
         try
         {
             var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
@@ -38,8 +39,10 @@ internal static class LessonJointRecovery
             var ticket = await sessions.LoginAsync(code, default, ct);
             try
             {
-                var target = new DirectoryInfo(Path.Combine(root.FullName, "recovered"));
-                ServiceLessonJournal.Restore(vault, expected, target, provider, staff.Actor, staff.Venue);
+                var target = destination ?? new DirectoryInfo(Path.Combine(root!.FullName, "recovered"));
+                if (await ServiceLessonRecovery.RestoreAsync(vault, expected, target, provider, sessions, ticket,
+                    lookup, history, ct) != count)
+                    throw new ProofFailure("No consistent lesson snapshot for this schedule.");
                 using var journal = new ServiceLessonJournal(new(Path.Combine(target.FullName, "working")),
                     new(Path.Combine(target.FullName, "register")), vault, provider, staff.Actor, staff.Venue, true);
                 if (await ServiceLessonRecovery.VerifyAsync(journal, sessions, ticket, lookup, history, ct) != count ||
@@ -48,7 +51,7 @@ internal static class LessonJointRecovery
             }
             finally { sessions.Logout(ticket.Handle, ticket.View); }
         }
-        finally { root.Delete(true); }
+        finally { root?.Delete(true); }
     }
 
     internal static async Task ReadAsync(HistoryStaffSessions.Assignment staff, PostgresBookingConfirm lookup,

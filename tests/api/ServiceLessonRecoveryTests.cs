@@ -92,14 +92,8 @@ public sealed partial class PricedServiceStartsTests
             if (change == "retry")
             {
                 var target = new DirectoryInfo(Path.Combine(root.FullName, "recovered"));
-                async Task<int?> Recover(TabReader source)
-                {
-                    ServiceLessonJournal.Restore(vault, marker, target, keys, Context, Venue);
-                    using var copy = new ServiceLessonJournal(new(Path.Combine(target.FullName, "working")),
-                        new(Path.Combine(target.FullName, "register")), vault, keys, Context, Venue, true);
-                    return await ServiceLessonRecovery.VerifyAsync(copy, sessions, fresh, source,
-                        new RecoveredHistory(row, "match", () => { }), default);
-                }
+                Task<int?> Recover(TabReader source) => ServiceLessonRecovery.RestoreAsync(vault, marker,
+                    target, keys, sessions, fresh, source, new RecoveredHistory(row, "match", () => { }), default).AsTask();
                 // The first schedule snapshot predates the confirmation. The
                 // corrected snapshot must be usable without removing anything.
                 var earlier = new TabReader(request, default);

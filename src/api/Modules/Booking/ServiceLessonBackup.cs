@@ -45,20 +45,25 @@ internal sealed class ServiceLessonBackup : IDisposable
 
     // Only the operator supplies the independently retained checkpoint. The
     // browser never selects a file, destination, fingerprint or key ring.
-    internal void Restore(string expected, DirectoryInfo destination, Func<byte[], int> validate)
+    internal async ValueTask<int?> RestoreAsync(string expected, DirectoryInfo destination,
+        Func<byte[], ServiceLessonJournal.Snapshot> decode,
+        Func<ServiceLessonJournal.Snapshot, ValueTask<bool>> reconcile, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(!lease.CanWrite, this);
         Separate(vault, destination);
         if (destination.Parent is not { Exists: true } parent || Link(parent.FullName) ||
             Path.Exists(destination.FullName)) throw new IOException("Expected a fresh lesson destination.");
         var payload = Read(latest, MaxBytes);
-        var revision = validate(payload);
+        var snapshot = decode(payload);
+        var revision = snapshot.Attempts.Length;
         var mark = Checkpoint(revision, payload);
         if (Convert.ToHexString(mark) != expected) throw new InvalidDataException("Unexpected lesson backup.");
 
         var stage = new DirectoryInfo(Path.Combine(parent.FullName, $".migo-lessons-{Guid.NewGuid():N}"));
         if (Path.Exists(stage.FullName)) throw new IOException("Unexpected lesson staging directory.");
         stage.Create();
+        bool installed = false;
         try
         {
             var working = stage.CreateSubdirectory("working");
@@ -69,18 +74,26 @@ internal sealed class ServiceLessonBackup : IDisposable
             {
                 check.Open();
                 if (!check.Accepted.SequenceEqual(mark)) throw new IOException("Lesson installation changed.");
+                // Keep both leases until the last D2 check. No incomplete or
+                // mismatched pair is ever published at the requested path.
+                if (!await reconcile(snapshot)) return null;
+                check.RequireCurrent();
             }
             RequireCurrent(mark);
+            ct.ThrowIfCancellationRequested();
             Directory.Move(stage.FullName, destination.FullName);
+            installed = true;
+            return revision;
         }
-        catch
+        finally
         {
-            // Remove only files owned by this attempt. Never follow links or
-            // recursively delete an unexpected entry.
-            Clean(stage, "working", "lessons.bin.lock", revision % 2 == 0 ? "lessons.bin" : "lessons.alt.bin");
-            Clean(stage, "register", "accepted.bin.lock", "accepted.bin");
-            stage.Delete();
-            throw;
+            if (!installed && Directory.Exists(stage.FullName) && !Link(stage.FullName))
+            {
+                // Only files owned by this attempt, never the caller's destination.
+                Clean(stage, "working", "lessons.bin.lock", revision % 2 == 0 ? "lessons.bin" : "lessons.alt.bin");
+                Clean(stage, "register", "accepted.bin.lock", "accepted.bin");
+                stage.Delete();
+            }
         }
     }
 

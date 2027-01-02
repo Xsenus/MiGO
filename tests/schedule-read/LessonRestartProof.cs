@@ -37,7 +37,7 @@ internal static class LessonRestartProof
     internal static async Task RunAsync(
         HistoryStaffSessions.Assignment staff,
         Func<HistoryStaffSessions.Assignment, CancellationToken, ValueTask<HistoryStaffSessions.Access>> check,
-        Func<ServiceLessonRead> openReader, Func<Guid, string> keyFor, IServiceSelectionLookup lookup,
+        Func<ServiceLessonRead> openReader, Func<Guid, string> keyFor, IServiceSelectionLookup lookup, IServiceBookingHistory history,
         Func<HistoryStaffSessions, ServiceLessonRead, ServiceLessonConfirmation, HistoryStaffSessions.Ticket, ServiceLessonRead.Option, CancellationToken, Task> write,
         CancellationToken ct, Func<Handover, Task>? restartChild = null, Handover? previous = null)
     {
@@ -152,7 +152,7 @@ internal static class LessonRestartProof
                     throw new ProofFailure("Reopened a jointly rolled back lesson journal.");
                 }
                 catch (InvalidDataException) { }
-                ServiceLessonJournal.Restore(vault, expected, restored, reader, staff.Actor, staff.Venue);
+                await LessonJointRecovery.CheckAsync(keys, vault, expected, staff, check, lookup, history, tab.Count, ct, restored);
                 if (!File.ReadAllBytes(marker).AsSpan().SequenceEqual(earlier))
                     throw new ProofFailure("Restore rewrote the original register.");
             }
@@ -167,7 +167,6 @@ internal static class LessonRestartProof
                 throw new ProofFailure("Recovery changed the lesson journal.");
             if (multiple)
             {
-                if (lookup is not IServiceBookingHistory history) throw new ProofFailure("Missing local lesson history.");
                 await LessonJointRecovery.CheckAsync(keys, vault, expected, staff, check, lookup, history, tab.Count, ct);
             }
             else Console.WriteLine("D5 lesson backup: " + expected);

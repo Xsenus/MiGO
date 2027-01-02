@@ -131,7 +131,7 @@ internal sealed partial class ServicePriceOfferProof
         int calls = 0;
         await LessonRestartProof.RunAsync(staff,
             (_, _) => ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)),
-            NewReader, Operation, memory, (_, _, pending, ticket, view, _) =>
+            NewReader, Operation, memory, memory, (_, _, pending, ticket, view, _) =>
         {
             var n = Interlocked.Increment(ref calls);
             var selected = n == 1 ? request : request with { Start = start.AddMinutes(90), Minutes = 30 };

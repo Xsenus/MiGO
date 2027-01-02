@@ -192,7 +192,7 @@ internal sealed class ServiceBookingProof
         }
 
         await LessonRestartProof.RunAsync(staff, access.CheckStaffAsync,
-            () => laggingOffers.WestLesson(booking, afternoonRates, b), _ => key, lookup, DispatchAsync, ct);
+            () => laggingOffers.WestLesson(booking, afternoonRates, b), _ => key, lookup, access, DispatchAsync, ct);
         if (dispatches != 1 || committed is not { } result)
             throw new ProofFailure("The staff order did not commit exactly once.");
         var (submitted, receipt) = result;

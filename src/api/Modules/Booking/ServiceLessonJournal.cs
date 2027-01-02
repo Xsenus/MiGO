@@ -9,7 +9,7 @@ namespace MiGO.Api.Modules.Booking;
 // journal and reopening a required one are deliberately different operations.
 internal sealed class ServiceLessonJournal : IDisposable
 {
-    private sealed record Snapshot(Guid Seed, ServiceLessonOrder.Attempt[] Attempts);
+    internal sealed record Snapshot(Guid Seed, ServiceLessonOrder.Attempt[] Attempts);
     private readonly ServiceLessonStorage storage;
     private readonly ServiceLessonBackup backup;
     private readonly IDataProtector protector;
@@ -39,13 +39,8 @@ internal sealed class ServiceLessonJournal : IDisposable
         return snapshot;
     }
 
-    internal static void Restore(DirectoryInfo vault, string expected, DirectoryInfo destination,
-        IDataProtectionProvider keys, VerifiedVenueCalendarContext actor, Guid venue)
-    {
-        var reader = Protector(keys, actor, venue);
-        using var source = new ServiceLessonBackup(vault, true);
-        source.Restore(expected, destination, bytes => Decode(reader, bytes).Attempts.Length);
-    }
+    internal static Snapshot ReadBackup(byte[] payload, IDataProtectionProvider keys,
+        VerifiedVenueCalendarContext actor, Guid venue) => Decode(Protector(keys, actor, venue), payload);
 
     internal ServiceLessonJournal(DirectoryInfo root, DirectoryInfo register, DirectoryInfo vault,
         IDataProtectionProvider keys, VerifiedVenueCalendarContext actor, Guid venue, bool resume)

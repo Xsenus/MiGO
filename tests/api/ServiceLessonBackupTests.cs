@@ -8,13 +8,23 @@ namespace MiGO.Api.Tests;
 
 public sealed partial class PricedServiceStartsTests
 {
+    // Exercise the file installer in isolation. Real cabinet restores must
+    // reconcile with the schedule through ServiceLessonRecovery.
+    private static async Task RestoreFixture(DirectoryInfo vault, string marker, DirectoryInfo destination,
+        IDataProtectionProvider keys, VerifiedVenueCalendarContext actor, Guid venue)
+    {
+        using var backup = new ServiceLessonBackup(vault, true);
+        await backup.RestoreAsync(marker, destination, bytes => ServiceLessonJournal.ReadBackup(bytes, keys, actor, venue),
+            _ => ValueTask.FromResult(true), default);
+    }
+
     private static ServiceLessonOrder.Attempt BackupAttempt(Guid quote) =>
         new(Guid.NewGuid(), RandomNumberGenerator.GetBytes(32),
             new("Берлин", "Europe/Berlin", 1, true, "EUR", [new(quote, "14:05", "14:50", 45, "1800")]),
             quote.ToString("N"), "private-lookup") { View = Guid.NewGuid() };
 
     [Fact]
-    public void RestoreRequiresOriginalAuthorityASealedCopyAndAnUnusedDestination()
+    public async Task RestoreRequiresOriginalAuthorityASealedCopyAndAnUnusedDestination()
     {
         var root = Directory.CreateTempSubdirectory("migo-lesson-vault-");
         try
@@ -28,36 +38,36 @@ public sealed partial class PricedServiceStartsTests
             var target = new DirectoryInfo(Path.Combine(root.FullName, "recovered"));
             var path = Path.Combine(vault.FullName, "latest.bin");
             string id;
-            void Restore(string accepted) => ServiceLessonJournal.Restore(vault, accepted, target, keys, Context, Venue);
+            Task Restore(string accepted) => RestoreFixture(vault, accepted, target, keys, Context, Venue);
             Assert.Throws<ArgumentException>(() => new ServiceLessonJournal(working, register, register, keys, Context, Venue, false));
             using (var journal = new ServiceLessonJournal(working, register, vault, keys, Context, Venue, false))
             {
                 journal.Attach(Context, Venue);
                 id = journal.BackupId();
-                Assert.Throws<IOException>(() => Restore(id));
+                await Assert.ThrowsAsync<IOException>(() => Restore(id));
             }
-            Assert.ThrowsAny<CryptographicException>(() => ServiceLessonJournal.Restore(vault, id, target, keys, other, Venue));
-            Assert.ThrowsAny<CryptographicException>(() => ServiceLessonJournal.Restore(vault, id, target, keys, colleague, Venue));
-            Assert.ThrowsAny<CryptographicException>(() => ServiceLessonJournal.Restore(vault, id, target, keys, Context, Guid.NewGuid()));
-            Assert.ThrowsAny<CryptographicException>(() =>
-                ServiceLessonJournal.Restore(vault, id, target, new EphemeralDataProtectionProvider(), Context, Venue));
-            Assert.Throws<InvalidDataException>(() => Restore(""));
-            Assert.Throws<ArgumentException>(() => ServiceLessonJournal.Restore(vault, id,
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => RestoreFixture(vault, id, target, keys, other, Venue));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => RestoreFixture(vault, id, target, keys, colleague, Venue));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => RestoreFixture(vault, id, target, keys, Context, Guid.NewGuid()));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+                RestoreFixture(vault, id, target, new EphemeralDataProtectionProvider(), Context, Venue));
+            await Assert.ThrowsAsync<InvalidDataException>(() => Restore(""));
+            await Assert.ThrowsAsync<ArgumentException>(() => RestoreFixture(vault, id,
                 new DirectoryInfo(Path.Combine(vault.FullName, "inside")), keys, Context, Venue));
-            Assert.Throws<IOException>(() => ServiceLessonJournal.Restore(vault, id, working, keys, Context, Venue));
+            await Assert.ThrowsAsync<IOException>(() => RestoreFixture(vault, id, working, keys, Context, Venue));
 
             var original = File.ReadAllBytes(path);
             File.WriteAllBytes(path, [.. original, 0]);
-            Assert.ThrowsAny<CryptographicException>(() => Restore(id));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => Restore(id));
             File.WriteAllBytes(path, new byte[ServiceLessonStorage.MaxBytes + 1]);
-            Assert.Throws<InvalidDataException>(() => Restore(id));
+            await Assert.ThrowsAsync<InvalidDataException>(() => Restore(id));
             File.Delete(path);
-            Assert.Throws<FileNotFoundException>(() => Restore(id));
+            await Assert.ThrowsAsync<FileNotFoundException>(() => Restore(id));
             Assert.Throws<FileNotFoundException>(() => new ServiceLessonJournal(working, register, vault, keys, Context, Venue, true));
             Assert.False(Path.Exists(target.FullName));
             File.WriteAllBytes(path, original);
-            Restore(id);
-            Assert.Throws<IOException>(() => Restore(id));
+            await Restore(id);
+            await Assert.ThrowsAsync<IOException>(() => Restore(id));
             Assert.Equal(original, File.ReadAllBytes(Path.Combine(target.FullName, "working", "lessons.bin")));
             Assert.Equal(original, File.ReadAllBytes(path));
             Assert.Empty(root.EnumerateDirectories(".migo-lessons-*"));
@@ -66,7 +76,7 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
-    public void FullJournalSurvivesLossOfBothSourceDirectoriesWithoutResettingCapacity()
+    public async Task FullJournalSurvivesLossOfBothSourceDirectoriesWithoutResettingCapacity()
     {
         var root = Directory.CreateTempSubdirectory("migo-lesson-full-");
         try
@@ -86,7 +96,7 @@ public sealed partial class PricedServiceStartsTests
             }
             // Only the synthetic working pair is lost. No restore input comes from it.
             source.Delete(true);
-            ServiceLessonJournal.Restore(vault, id, target, keys, Context, Venue);
+            await RestoreFixture(vault, id, target, keys, Context, Venue);
             using var restored = new ServiceLessonJournal(new DirectoryInfo(Path.Combine(target.FullName, "working")),
                 new DirectoryInfo(Path.Combine(target.FullName, "register")), vault, keys, Context, Venue, true);
             var attempts = restored.Attach(Context, Venue);
@@ -99,7 +109,7 @@ public sealed partial class PricedServiceStartsTests
     }
 
     [Fact]
-    public void RestoredWriterCanAdvanceButItsPredecessorAndAnEarlierBackupStayClosed()
+    public async Task RestoredWriterCanAdvanceButItsPredecessorAndAnEarlierBackupStayClosed()
     {
         var root = Directory.CreateTempSubdirectory("migo-lesson-advance-");
         try
@@ -126,10 +136,10 @@ public sealed partial class PricedServiceStartsTests
             var accepted = File.ReadAllBytes(path);
             Assert.Equal(accepted, File.ReadAllBytes(Path.Combine(working.FullName, "lessons.alt.bin")));
             File.WriteAllBytes(path, initial);
-            Assert.Throws<InvalidDataException>(() => ServiceLessonJournal.Restore(vault, before, target, keys, Context, Venue));
+            await Assert.ThrowsAsync<InvalidDataException>(() => RestoreFixture(vault, before, target, keys, Context, Venue));
             Assert.False(Path.Exists(target.FullName));
             File.WriteAllBytes(path, accepted);
-            ServiceLessonJournal.Restore(vault, before, target, keys, Context, Venue);
+            await RestoreFixture(vault, before, target, keys, Context, Venue);
             using (var writer = new ServiceLessonJournal(nextWorking, nextRegister, vault, keys, Context, Venue, true))
             {
                 var restored = writer.Attach(Context, Venue);
