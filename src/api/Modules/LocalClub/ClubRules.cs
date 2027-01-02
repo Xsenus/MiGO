@@ -10,13 +10,18 @@ namespace MiGO.Api.Modules.LocalClub;
 internal sealed record ClubRequest(string Actor, ClubCommand? Command, ClubCommand? Lookup, Guid? Run,
     bool RequireClient = false, bool RequirePublic = false)
 {
-    // Narrow the server's admission, never pick a profile or alter the command fingerprint.
-    internal bool ValidMode => !(RequireClient && RequirePublic) &&
-        (!(RequireClient || RequirePublic) || Actor is "player" or "guest");
+    internal CalendarMode Mode => new(RequireClient, RequirePublic);
+}
 
-    internal void CheckClient(BookingSelection? client)
+// Narrow the server's admission, never pick a profile or alter the command fingerprint.
+internal readonly record struct CalendarMode(bool RequireClient, bool RequirePublic)
+{
+    internal bool ValidFor(string actor) => !(RequireClient && RequirePublic) &&
+        (!(RequireClient || RequirePublic) || actor is "player" or "guest");
+
+    internal void Check(string actor, BookingSelection? client)
     {
-        if (!ValidMode) throw new ClubFailure("invalid");
+        if (!ValidFor(actor)) throw new ClubFailure("invalid");
         if (RequireClient && client is not { Valid: true } || RequirePublic && client is not null)
             throw new ClubFailure("denied");
     }

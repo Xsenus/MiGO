@@ -195,7 +195,7 @@ internal static class ClubEndpoints
             catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
             if (input?.Actor is not ("player" or "guest" or "admin" or "coach"))
                 return Results.Json(new { error = "denied" }, statusCode: 403);
-            if (input.Command is not null && input.Lookup is not null || !input.ValidMode)
+            if (input.Command is not null && input.Lookup is not null || !input.Mode.ValidFor(input.Actor))
                 return Results.Json(new { error = "invalid" }, statusCode: 400);
             var cmd = input.Command ?? input.Lookup;
             bool lookup = input.Lookup is not null;
@@ -208,7 +208,7 @@ internal static class ClubEndpoints
                     if (cmd is not null)
                     {
                         if (input.Run != run) error = "reset";
-                        else result = await store.Execute(http, input, cmd, lookup, ct);
+                        else result = await store.Execute(http, input.Actor, cmd, lookup, ct, input.Mode);
                     }
                 }
                 catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ExclusionViolation)
@@ -216,7 +216,7 @@ internal static class ClubEndpoints
                     error = "busy";
                 }
                 catch (ClubFailure ex) when (ex.Code is "stale" or "busy") { error = ex.Code; }
-                var calendar = await store.Calendar(http, input, ct);
+                var calendar = await store.Calendar(http, input.Actor, ct, input.Mode);
                 if (error is null && result?.ReceiptPrice is { } receiptPrice)
                     return Results.Json(new { run, key = cmd?.Key, lookup, result, receiptPrice, calendar });
                 return error is null

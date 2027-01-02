@@ -19,18 +19,18 @@ public sealed class CalendarPartitionTests
         var demo = read with { RequirePublic = true };
         foreach (var binding in new[] { first, branch, second })
         {
-            read.CheckClient(binding);
-            signed.CheckClient(binding);
-            Assert.Equal("denied", Assert.Throws<ClubFailure>(() => demo.CheckClient(binding)).Code);
+            read.Mode.Check(actor, binding);
+            signed.Mode.Check(actor, binding);
+            Assert.Equal("denied", Assert.Throws<ClubFailure>(() => demo.Mode.Check(actor, binding)).Code);
         }
-        read.CheckClient(null);
-        demo.CheckClient(null);
-        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => signed.CheckClient(null)).Code);
-        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => signed.CheckClient(default(BookingSelection))).Code);
-        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => demo.CheckClient(default(BookingSelection))).Code);
+        read.Mode.Check(actor, null);
+        demo.Mode.Check(actor, null);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => signed.Mode.Check(actor, null)).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => signed.Mode.Check(actor, default(BookingSelection))).Code);
+        Assert.Equal("denied", Assert.Throws<ClubFailure>(() => demo.Mode.Check(actor, default(BookingSelection))).Code);
         foreach (var malformed in new[] { signed with { RequirePublic = true },
                      demo with { Actor = "admin" }, demo with { Actor = "coach" } })
-            Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => malformed.CheckClient(null)).Code);
+            Assert.Equal("invalid", Assert.Throws<ClubFailure>(() => malformed.Mode.Check(malformed.Actor, null)).Code);
     }
 
     [Fact]
