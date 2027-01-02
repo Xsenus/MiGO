@@ -7,8 +7,8 @@ import { Wordmark } from "../club-art";
 import { BookingCost, day, period, price } from "../club-schedule";
 import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider, type ReceiptPrice } from "../contract";
 import { requestInvitation, type InvitationCheck } from "./invitation";
-import { readCreatedGame, readQueueResult } from "./journal";
-import { decisionStore, DecisionStorageError, isCreation, sameCreation } from "./decision";
+import { readCreation, readQueueResult } from "./journal";
+import { decisionStore, DecisionStorageError, isCreation, isLineCreation, sameCreation, sameLine } from "./decision";
 import { useAccessChange } from "../access-change";
 import { Payment, providers } from "../payment";
 import { publicCalendarRole, rememberCalendarRole, roles, usePendingNavigation } from "../use-calendar";
@@ -51,6 +51,13 @@ function RequestPrice({ command }: { command: Pending["command"] }) {
 }
 
 function CreationSummary({ command }: { command: Pending["command"] }) {
+  if (isLineCreation(command)) {
+    const { order, minutes, rejoin } = command.policy;
+    return <div>{command.coach ? "С тренером" : "Без тренера"} · На ответ {minutes} мин
+      <div>{order === "manual" ? "Приглашает администратор" : "По порядку заявки"} · {rejoin
+        ? "Можно вернуться" : "Без повторной заявки"}</div>
+    </div>;
+  }
   if (!isCreation(command)) return null;
   const trainer = !command.coach ? "Без тренера" : command.coachId ? "С выбранным тренером" : "Любой свободный тренер";
   const { fee, minimum, capacity } = command.terms;
@@ -427,10 +434,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           return;
         }
         if (typeof result === "object" && "created" in result) {
-          if (!attempt.decision || !isCreation(attempt.command)) throw new Error();
+          if (!attempt.decision || !isCreation(attempt.command) && !isLineCreation(attempt.command)) throw new Error();
           setData(undefined);
           setCalendar(undefined);
-          const found = await readCreatedGame(lookup.run, result.created, attempt.command, () => seq.current === serial);
+          const found = await readCreation(lookup.run, result.created, attempt.command, () => seq.current === serial);
           if (!found || seq.current !== serial) return;
           if (found === "reset" || found === "denied") return checkAccess(attempt);
           clearPending(attempt);
@@ -439,7 +446,12 @@ export default function Play({ courts = false }: { courts?: boolean }) {
           setCalendarStale(false);
           const { date, start, court } = attempt.command;
           const when = day(date) + ", " + start + " · Корт " + court + ". ";
-          setNotice("Клуб создал игру. " + when + (found.past
+          if (courts) {
+            const bundle = attempt.command.coach ? "с тренером" : "без тренера";
+            setNotice("Клуб открыл очередь на корт " + bundle + ". " + when + (found.past
+              ? "Время уже наступило. Очередь больше не отображается." : found.hidden
+              ? "Тренер недоступен. Очередь временно скрыта." : "Проверьте текущее состояние в списке."));
+          } else setNotice("Клуб создал игру. " + when + (found.past
             ? "День игры уже прошёл. В текущем списке её нет." : "Проверьте текущее состояние в первой карточке."));
           return;
         }
@@ -555,8 +567,9 @@ export default function Play({ courts = false }: { courts?: boolean }) {
         const cmd = request?.command;
         if (cmd?.action === "create" && request?.decision) {
           const created = next.board.filter((g: Game) => g.id === next.changed);
-          if (!validClientPartition(next.changed) || !isCreation(cmd) || created.length !== 1 || !sameCreation(created[0], cmd))
-            throw new Error("Unconfirmed game");
+          if (!validClientPartition(next.changed) || created.length !== 1 || !(courts
+            ? isLineCreation(cmd) && sameLine(created[0], cmd)
+            : isCreation(cmd) && sameCreation(created[0], cmd))) throw new Error("Unconfirmed creation");
         } else if (cmd?.action === "create" && cmd.coachId != null) {
           const created = next.board.filter((g: Game) => g.id === next.changed);
           if (created.length !== 1 || created[0].coachId !== cmd.coachId || created[0].coach !== true ||
@@ -679,8 +692,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     const row = "id" in choice && choice.id ? data.board.find(item => item.id === choice.id) : undefined;
     const slot = row ? { date: row.date, start: row.start, court: row.court } : undefined;
     void load(actor, { actor, run: data.run, command: { ...choice, key: crypto.randomUUID() }, slot,
-      decision: decisions && (choice.action === "invite" ||
-        !courts && (choice.action === "create" || choice.action === "hold" || choice.action === "cancel")) ? true : undefined,
+      decision: decisions && (choice.action === "invite" || choice.action === "create" ||
+        !courts && (choice.action === "hold" || choice.action === "cancel")) ? true : undefined,
       clientPartition: data.clientPartition });
   }
   const movePage = (from: string) => void load(actor, undefined, false, from);

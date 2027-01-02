@@ -5,6 +5,8 @@ type Terms = { minimum: number; capacity: number; fee: number; cutoffMinutes: nu
 export type Creation = Slot & { action: "create"; key: string; coach: boolean; coachId?: number;
   terms: Terms; shortWindow: boolean };
 type GameIdentity = Slot & { id: string; coach: boolean; coachId?: number | null; terms: Terms };
+type LineIdentity = Slot & { coach: boolean; policy: Policy };
+export type LineCreation = LineIdentity & { action: "create"; key: string };
 
 // A replacement D2 view can recover only an unacknowledged creation or decision from the same assignment.
 // The namespace is local to this tab. The API derives staff identity from the current admission.
@@ -12,7 +14,7 @@ type Queue = "court" | "seat";
 export type Decision = {
   actor: "admin";
   run: string;
-  command: { action: "hold" | "cancel"; key: string; id: string; revision: number } | Creation |
+  command: { action: "hold" | "cancel"; key: string; id: string; revision: number } | Creation | LineCreation |
     { action: "invite"; key: string; id: string; revision: number; nominee: Player };
   queue?: Queue;
   slot?: Slot;
@@ -53,14 +55,30 @@ export function sameCreation(game: GameIdentity, cmd: Creation) {
     a.seats?.order === b.seats.order && a.seats.minutes === b.seats.minutes && a.seats.rejoin === b.seats.rejoin;
 }
 
+export function isLineCreation(value: unknown): value is LineCreation {
+  const c = value as LineCreation;
+  const policy = c?.policy;
+  return c?.action === "create" && uuid(c.key) && validSlot(c) && typeof c.coach === "boolean" &&
+    Object.keys(c).length === 7 && !!policy && Object.keys(policy).length === 3 &&
+    (policy.order === "manual" || policy.order === "fifo") && typeof policy.rejoin === "boolean" &&
+    Number.isSafeInteger(policy.minutes) && policy.minutes >= 1 && policy.minutes <= 1440;
+}
+
+export function sameLine(line: LineIdentity, cmd: LineCreation) {
+  return line.date === cmd.date && line.start === cmd.start && line.court === cmd.court && line.coach === cmd.coach &&
+    line.policy?.order === cmd.policy.order && line.policy.minutes === cmd.policy.minutes &&
+    line.policy.rejoin === cmd.policy.rejoin;
+}
+
 function decode(raw: string, queue: Queue): Decision {
   if (!raw || raw.length > 1024) throw new DecisionStorageError();
   const value = JSON.parse(raw);
   const c = value?.command, s = value?.slot;
   if (value?.actor !== "admin" || !uuid(value.run) || !uuid(c?.key) || JSON.stringify(value) !== raw)
     throw new DecisionStorageError();
-  if (queue === "seat" && c.action === "create") {
-    if (Object.keys(value).length !== 3 || !isCreation(c)) throw new DecisionStorageError();
+  if (c.action === "create") {
+    if (Object.keys(value).length !== 3 || !(queue === "court" ? isLineCreation(c) : isCreation(c)))
+      throw new DecisionStorageError();
     return value;
   }
   if (!uuid(c.id) || !Number.isSafeInteger(c.revision) || c.revision <= 0 ||

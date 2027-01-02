@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decisionStore, DecisionStorageError, isCreation, sameCreation } from "../app/club/play/decision.ts";
+import { decisionStore, DecisionStorageError, isCreation, sameCreation, isLineCreation, sameLine } from "../app/club/play/decision.ts";
 
 const id = n => "76000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const original = { actor: "admin", run: id(1), command: { key: id(2), id: id(3), action: "cancel", revision: 3 },
@@ -46,6 +46,28 @@ function context() {
   const forView = (n, v, queue) => decisionStore(id(n), v.repeat(32), storage, queue);
   return { values, forView, first: forView(4, "a") };
 }
+
+test("court creation binds the bundle and policy without borrowing a game slot or a live price", () => {
+  const { values, first, forView } = context();
+  const court = forView(4, "a", "court");
+  const command = { action: "create", key: id(2), ...original.slot, coach: true, policy: terms.seats };
+  const pending = { actor: "admin", run: original.run, command };
+  assert.ok(isLineCreation(command));
+  assert.ok(sameLine({ ...command, revision: 3, price: 180000, reserved: true }, command));
+  assert.throws(() => first.add(pending), DecisionStorageError);
+  for (const diff of [{ coach: false }, { start: "09:00" }, { court: 1 }, { date: "2044-01-17" },
+    ...[{ minutes: 25 }, { order: "manual" }, { rejoin: false }].map(p => ({ policy: { ...terms.seats, ...p } }))])
+    assert.equal(sameLine({ ...command, ...diff }, command), false);
+  for (const diff of [{ coach: null }, { coachId: 5 }, { id: id(3) }, { terms }, { price: 1 }, { policy: null },
+    ...[{ minutes: 0 }, { minutes: 1441 }, { order: "x" }, { key: "x" }].map(p => ({ policy: { ...terms.seats, ...p } }))])
+    assert.throws(() => court.add({ ...pending, command: { ...command, ...diff } }), DecisionStorageError);
+  court.add(pending);
+  first.add(held);
+  assert.deepEqual(forView(4, "b", "court").load(), pending);
+  assert.equal(forView(5, "a", "court").load(), undefined);
+  court.remove(pending);
+  assert.equal(values.size, 1);
+});
 
 test("court and game invitations stay separate even with the same key, target and signed view", () => {
   const { values, first, forView } = context();
