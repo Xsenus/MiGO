@@ -54,6 +54,13 @@ export async function inspectStates(page, capture) {
   const dialog = page.getByRole("dialog");
   const save = dialog.getByRole("button", { name: "Забронировать корт" });
   const atRecord = { url: "/club#booking-" + occupied.id, ready: "#records [name=record-payment]" };
+  async function checkNotice(text) {
+    const feedback = notice.filter({ hasText: text });
+    await feedback.waitFor();
+    // The effect that moves focus runs after the reply has been rendered.
+    await page.waitForFunction(n => document.activeElement === n, await feedback.elementHandle());
+    await paintedFocus(feedback);
+  }
   async function review(court) {
     await page.locator('input[name=slot][value="' + start + '-' + court + '"]').press("Space");
     await next.press("Enter");
@@ -64,8 +71,7 @@ export async function inspectStates(page, capture) {
   await customer.selectOption("guest");
   await review(2);
   await save.press("Enter");
-  await notice.filter({ hasText: "заня" }).waitFor();
-  await paintedFocus(notice);
+  await checkNotice("заня");
   assert.ok(await next.isDisabled());
   assert.equal(await customer.inputValue(), "guest");
   assert.equal(await payment.inputValue(), "paid");
@@ -89,8 +95,7 @@ export async function inspectStates(page, capture) {
   assert.equal(await notice.count(), 0);
   await capture("retry", atRecord);
   await save.press("Enter");
-  await notice.filter({ hasText: "Бронь подтверждена · № " + replacement.number }).waitFor();
-  await paintedFocus(notice);
+  await checkNotice("Бронь подтверждена · № " + replacement.number);
   await capture("confirmed", atRecord);
   await page.getByRole("button", { name: "Обновить", exact: true }).press("Enter");
   await page.locator('fieldset[data-club-calendar][aria-busy=false]').waitFor();
