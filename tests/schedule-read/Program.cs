@@ -2,14 +2,15 @@ using MiGO.Schedule.ReadProbe;
 using MiGO.Stand;
 using Npgsql;
 
-if (args is ["--lesson-order-local"])
+if (args is ["--lesson-order-local" or "--resume-lesson-local"])
 {
-    try { return await ServicePriceOfferProof.CheckLocalOrderAsync(); }
+    try { return await ServicePriceOfferProof.CheckLocalOrderAsync(args[0] == "--resume-lesson-local"); }
     catch (ProofFailure error)
     {
         Console.Error.WriteLine(error.Message);
         return 1;
     }
+    catch (Exception) when (args[0] == "--resume-lesson-local") { return 1; }
 }
 
 if (args is ["--publish-history-order"])

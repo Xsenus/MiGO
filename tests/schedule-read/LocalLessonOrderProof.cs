@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.Json;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.Booking;
 using MiGO.Api.Modules.Pricing;
@@ -37,15 +39,59 @@ internal sealed partial class ServicePriceOfferProof
         }
     }
 
-    internal static async Task<int> CheckLocalOrderAsync()
+    // The local harness supplies only the tab and a synthetic read model. No offer,
+    // service configuration, login, writer or data protection key travels over stdin.
+    private sealed record RestartInput(LessonRestartProof.Handover Tab, Guid Tenant, Guid Venue, Guid Account,
+        PostgresVenueAuthority.VenueStamp Stamp, LocalLesson.Row[] Receipts);
+
+    private static async Task RestartAsync(RestartInput input, CancellationToken ct)
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, CreateNoWindow = true
+        };
+        start.ArgumentList.Add(typeof(ServicePriceOfferProof).Assembly.Location);
+        start.ArgumentList.Add("--resume-lesson-local");
+        start.Environment.Clear();
+        foreach (var key in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR" })
+            if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+        using var child = Process.Start(start) ?? throw new ProofFailure("Could not start the replacement lesson host.");
+        try
+        {
+            var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
+            var output = child.StandardOutput.ReadToEndAsync(ct);
+            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(input).AsMemory(), ct);
+            child.StandardInput.Close();
+            await child.WaitForExitAsync(ct);
+            await errors;
+            if (child.ExitCode != 0 || (await output).Split('\n').Count(s => s.Trim() == "D5_RESTART_OK") != 1)
+                throw new ProofFailure("The replacement lesson process did not verify both receipts.");
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync();
+            }
+        }
+    }
+
+    internal static async Task<int> CheckLocalOrderAsync(bool resume = false)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = limit.Token;
-        var tenant = Guid.NewGuid();
-        var venue = Guid.NewGuid();
+        var prior = resume
+            ? JsonSerializer.Deserialize<RestartInput>(await Console.In.ReadLineAsync(ct) ?? "")
+                ?? throw new ProofFailure("Missing synthetic lesson input.")
+            : null;
+        var tenant = prior?.Tenant ?? Guid.NewGuid();
+        var venue = prior?.Venue ?? Guid.NewGuid();
+        var account = prior?.Account ?? Guid.NewGuid();
         var service = Guid.NewGuid();
         var version = Guid.NewGuid();
-        var actor = new VerifiedVenueCalendarContext("fixture-b", new(Guid.NewGuid(), new(tenant, Guid.NewGuid())));
+        var actor = new VerifiedVenueCalendarContext("fixture-b", new(Guid.NewGuid(), new(tenant, account)));
         var start = new DateTimeOffset(2044, 1, 15, 14, 5, 0, TimeSpan.Zero);
         var request = new BookingSelectionRequest(venue, new(service, version), Guid.NewGuid(), Guid.NewGuid(), start, 45);
         var calendar = BookingServiceTimes.Parse($$$"""
@@ -54,6 +100,12 @@ internal sealed partial class ServicePriceOfferProof
               "court":{"beforeSeconds":300,"afterSeconds":600},"coach":{"beforeSeconds":120,"afterSeconds":180}}]
             """) ?? throw new ProofFailure("No test schedule.");
         var memory = new LocalLesson();
+        if (prior is not null)
+        {
+            if (prior.Receipts.Length != 2) throw new ProofFailure("Missing synthetic receipts.");
+            foreach (var row in prior.Receipts)
+                memory.Receipts.TryAdd(row.Choice.Selection.Start, row);
+        }
         var clock = new Clock(start.AddHours(-2));
         var fixture = new ServicePriceOfferProof(calendar, memory, request, Afternoon);
         var terms = fixture.Terms(actor, false);
@@ -64,7 +116,7 @@ internal sealed partial class ServicePriceOfferProof
         ServiceLessonRead NewReader() => new(new ServiceOfferBook(calendar, memory, memory, clock, [terms.Version]),
             clock, context => context == actor ? plan : null);
         var staff = new HistoryStaffSessions.Assignment(actor, venue, "Администратор запада");
-        var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
+        var stamp = prior?.Stamp ?? new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
         static string Operation(Guid quote) => "local-west-" + quote.ToString("N");
         int calls = 0;
         await LessonRestartProof.RunAsync(staff,
@@ -84,10 +136,16 @@ internal sealed partial class ServicePriceOfferProof
                 !memory.Receipts.TryAdd(selected.Start, new(expected, price, Guid.NewGuid(), Guid.NewGuid())))
                 throw new ProofFailure("Invalid local selection.");
             return Task.CompletedTask;
-        }, ct, multiple: true);
+        }, ct, tab => RestartAsync(new(tab, tenant, venue, account, stamp, [.. memory.Receipts.Values]), ct), prior?.Tab);
+        if (resume)
+        {
+            if (calls != 0) throw new ProofFailure("Unexpected write during recovery.");
+            Console.WriteLine("D5_RESTART_OK");
+            return 0;
+        }
         if (calls != 2 || memory.Receipts.Values.Select(item => item.Choice.Key).Distinct().Count() != 2)
             throw new ProofFailure("Expected two independent local dispatches.");
-        Console.WriteLine("D5 local lesson: Next.js and .NET recovered both discounted receipts after host restart.");
+        Console.WriteLine("D5 local lesson: new .NET and Next.js processes recovered both receipts with a fresh book and login.");
         return 0;
     }
 }
