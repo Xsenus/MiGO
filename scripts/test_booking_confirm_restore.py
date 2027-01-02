@@ -605,6 +605,7 @@ class PriceSelectionEvidenceTest(TestCase):
     def test_require_separate_recorder_measurement_and_reject_swapped_or_incomplete_rows(self):
         lines = self.check_run(self.selection)
         self.assertIn("D5 recorder pairs generic=295 custom=5 A=600/600 other=denied absent=denied", lines[-4])
+        self.assertIn("authorized=unavailable foreign=hidden retry=matched", lines[-4])
         for bad in ("", self.recorder * 2, self.permissions, self.recorder.replace("295 5", "294 5"),
                     self.recorder.replace("110/125", "131/125"), self.recorder.replace("162", "35000001"),
                     self.recorder.replace("162", "162 sensitive")):

@@ -90,6 +90,7 @@ public sealed partial class PricedServiceStartsTests
             if (found) Assert.True(chosen.Add(retry));
             var ok = retry.Finish(issued, issued with { }, recorderReady: true);
             Assert.False(ok.Unavailable);
+            Assert.NotNull(ok.Match);
             Assert.Same(retry, ok.Match);
             Assert.Equal(candidate.Result, ok.Match.Result);
         }

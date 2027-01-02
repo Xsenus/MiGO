@@ -403,7 +403,8 @@ def history_guard(line, label):
     groups = [values[i:i+3] for i in range(0, 18, 3)]
     require(generic + custom == 300 and all(p50 <= p95 <= p99 <= 35_000_000 for p50, p95, p99 in groups),
             "D5 history incomplete guard plans or invalid timings.")
-    check = {"permission": "A=1200/600 revoked=denied", "recorder": "A=600/600 other=denied absent=denied",
+    check = {"permission": "A=1200/600 revoked=denied",
+             "recorder": "A=600/600 other=denied absent=denied authorized=unavailable foreign=hidden retry=matched",
              "candidate": "documents=matched boundaries=denied"}[label]
     return (f"D5 {label} pairs generic={generic} custom={custom} {check} "
             "B=3x100 plain prepared p50/p95/p99_us " +
