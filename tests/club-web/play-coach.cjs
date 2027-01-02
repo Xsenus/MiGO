@@ -104,9 +104,10 @@ async function scenario(engine,width,hour) {
     await coach(admin).selectOption("6");
     await start(admin).selectOption(later);
 
-    // Loss after commit must replay the original, exact named assignment.
-    let saved;
+    // Loss after commit must only read the original creation and the exact named assignment.
+    let saved, original;
     await admin.route(data,async route=>{
+      original = route.request().postDataJSON().command;
       const response = await route.fetch();
       assert.equal(response.status(),200);
       saved = (await response.json()).changed;
@@ -115,11 +116,16 @@ async function scenario(engine,width,hour) {
     await send(admin);
     await expect(status(admin)).toContainText("Ответ не получен");
     await expect(status(admin)).toBeFocused();
-    const response = admin.waitForResponse(data);
-    await button(admin,"Повторить запрос").press("Enter");
-    await expect(status(admin)).toContainText("Изменения сохранены");
+    const calls = [];
+    const watch = r => { if (r.url()===data) calls.push(r.postDataJSON()); };
+    admin.on("request",watch);
+    const response = admin.waitForResponse(r=>r.url()===data && r.request().postDataJSON().from===saved);
+    await button(admin,"Проверить заявку").press("Enter");
+    await expect(status(admin)).toContainText("Клуб создал игру");
     const result = await (await response).json();
-    assert(saved && saved===result.changed);
+    admin.off("request",watch);
+    assert(saved && result.changed===null && result.key===null);
+    assert.deepEqual(calls,[{actor:"admin",run:result.run,lookup:original},{actor:"admin",run:result.run,from:saved}]);
     const rows = result.board.filter(g=>g.id===saved);
     assert.equal(rows.length,1);
     assert.deepEqual([rows[0].coachId,rows[0].start,rows[0].terms.fee],[6,later,75000]);
@@ -158,7 +164,7 @@ async function scenario(engine,width,hour) {
       }
     }
     assert.deepEqual(errors,[]);
-    console.log(engine.name(),width,"named and automatic coach, collision, 503, lost reply, replay, personal shift, keyboard and axe OK");
+    console.log(engine.name(),width,"named and automatic coach, collision, 503, lost reply, readback, personal shift, keyboard and axe OK");
   } finally {await browser.close();}
 }
 

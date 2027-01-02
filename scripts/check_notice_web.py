@@ -837,17 +837,34 @@ def check_client_restart(clean):
 
 
 def check_admin_decision_restart(clean):
-    """Keep the original administrator tab, including its real pending decision, until the author returns."""
+    """Keep separate administrator tabs for an unacknowledged cancellation and creation across restart."""
     browser = None
     web = port()
     url = f"http://{HOST}:{web}/club"
     saved = {}
 
+    def check_creation(api, post, login, target):
+        games = post("/play", dict(actor="admin"), login(2))["board"]
+        require(len(games) == 2, "Expected the original game and one new game")
+        created, = [g for g in games if g["date"] == target]
+        require(created["phase"] == "open" and created["revision"] == 1 and created["count"] == 0
+                and (created["start"], created["court"], created["coachId"]) == ("13:00", 1, 6)
+                and created["terms"] == dict(minimum=2, capacity=4, fee=75000, cutoffMinutes=60,
+                                             seats=dict(order="manual", minutes=15, rejoin=False)),
+                "Wrong game settings after loss of reply")
+        trainer, = post("", dict(actor="coach"), login(5))["calendar"]["bookings"]
+        require(trainer["id"] == created["id"] and trainer["status"] == "confirmed"
+                and not post("", dict(actor="coach"), login(4))["calendar"]["bookings"]
+                and not slot(api.read("player"), target, "13:00", 1)["available"]
+                and 6 not in slot(api.read("player"), target, "13:00", 2)["availableCoaches"],
+                "Named game missing from its trainer schedule or resources reused")
+        return games, trainer
+
     def prepare(api_port, key):
         nonlocal browser
         codes = credentials(folder.with_suffix(".txt"))
         api = Club(api_port, key)
-        day = api.read("player")["days"][3]
+        day, target = api.read("player")["days"][3:5]
         post, login = staff_client(api, codes)
         admin, finance = login(2), login(6)
         partition = post("/staff", dict(action="current"), admin)["calendarPartition"]
@@ -859,7 +876,7 @@ def check_admin_decision_restart(clean):
         post("/play", dict(actor="player", run=api.run, command=join))
 
         def board():
-            row, = post("/play", dict(actor="admin"), admin)["board"]
+            row, = [g for g in post("/play", dict(actor="admin"), admin)["board"] if g["id"] == game]
             return row
 
         # Use the same one-minute club deadline as check_play_queues, without editing the database clock.
@@ -872,7 +889,7 @@ def check_admin_decision_restart(clean):
         with web_server(clean, "staff", True, key, api_port, web, url):
             browser = start_restart_browser(clean, "play-decision", dict(
                 web=web, markers=markers, admin=codes[2], peer=codes[3], partition=partition,
-                game=game, revision=row["revision"], run=api.run))
+                game=game, revision=row["revision"], run=api.run, target=target))
             deadline = time.monotonic() + 32
             while not (closed := board())["refunded"]:
                 require(time.monotonic() < deadline, "Training refund not acknowledged")
@@ -884,7 +901,9 @@ def check_admin_decision_restart(clean):
             ticket, = post("/report", dict(actor="finance", date=day), finance)["rows"]
             require(ticket["seat"] and ticket["price"] == 47000 and ticket["matched"]
                     and ticket["payment"] == "refunded", "Expected one reconciled seat refund")
-            saved.update(day=day, ticket=ticket, board=closed)
+            games, trainer = check_creation(api, post, login, target)
+            require(games[0] == closed, "Lost cancellation after creation")
+            saved.update(day=day, ticket=ticket, board=games, trainer=trainer, target=target)
 
     def verify(api_port, key):
         with web_server(clean, "staff", True, key, api_port, web, url):
@@ -892,7 +911,8 @@ def check_admin_decision_restart(clean):
             require(browser.wait(timeout=60) == 0, "Administrator decision recovery failed")
         api = Club(api_port, key)
         post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
-        require(post("/play", dict(actor="admin"), login(2))["board"] == [saved["board"]]
+        games, trainer = check_creation(api, post, login, saved["target"])
+        require(games == saved["board"] and trainer == saved["trainer"]
                 and post("/report", dict(actor="finance", date=saved["day"]), login(6))["rows"] == [saved["ticket"]]
                 and slot(api.read("player"), saved["day"], "14:00", 2)["available"],
                 "Decision recovery changed the game, court availability or refund")
@@ -908,6 +928,7 @@ def check_admin_decision_restart(clean):
         finally:
             stop_restart_browser(browser, markers)
     print("D2 decision restart: one reconciled refund, court released and 18 tables unchanged.", flush=True)
+    print("D2 creation restart: one game on the selected court and trainer schedule, no duplicate reservation.", flush=True)
 
 
 def check():

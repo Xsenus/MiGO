@@ -4,8 +4,9 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { exercise, focused, press } from "./club.mjs";
+import { loseCreation } from "./play-create.mjs";
 
-await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, game, revision, run, partition }) => {
+await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, game, revision, run, partition, target }) => {
   const page = await openPage(390);
   const path = "/club/play", url = origin + path, endpoint = url + "/data";
   const ready = "main[data-club-play] fieldset[data-play-ready]:enabled";
@@ -40,6 +41,7 @@ await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, 
   assert.deepEqual(JSON.parse(raw), { actor: "admin", run, command,
     slot: { date: row.date, court: row.court, start: row.start } });
   assert.equal(calls.length, 1);
+  const checkCreation = await loseCreation({ origin, openPage, signInOn, step, admin, run, partition, target });
   step("wait for the refund, restart and sign-in");
   writeFileSync(join(markers, "submitted"), "", { flag: "wx" });
   const deadline = Date.now() + 90000;
@@ -68,4 +70,5 @@ await exercise(async ({ origin, openPage, signInOn, markers, step, admin, peer, 
   assert.ok(calls[1].run && calls[1].run !== run);
   assert.deepEqual(calls[1], { actor: "admin", run: calls[1].run, lookup: command });
   console.log("D2 administrator in Chrome: one cancellation, lost reply, peer isolated, author read once and saw the refund.");
+  await checkCreation(calls[1].run);
 });
