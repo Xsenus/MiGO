@@ -125,6 +125,7 @@ def check_wait(api):
     closed = api.write("admin", command("repair", **other))
     manual = command("create", **other, coach=False, policy=dict(order="manual", minutes=1, rejoin=True))
     row = send("admin", manual)[1]
+    send("admin", status=403, lookup=manual)
     row = send("guest", action("wait", row))[1]
     row = send("player", action("wait", row))[1]
     invite = action("invite", row, nominee="player")
