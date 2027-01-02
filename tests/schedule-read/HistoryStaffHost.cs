@@ -61,6 +61,10 @@ internal static class HistoryStaffHost
                 return Results.Json(new { signedIn = false });
             }
             else throw new ClubFailure("invalid");
+            if (order?.Partition(ticket) is { } partition)
+                return Results.Json(new { signedIn = true, actor = "admin", name = ticket.Staff.Name,
+                    view = ticket.View.ToString("N"), lessonPartition = partition.ToString("N"),
+                    lessonRecovery = ticket.Recovery.ToString("N") });
             return Results.Json(new { signedIn = true, actor = "admin", name = ticket.Staff.Name,
                 view = ticket.View.ToString("N") });
         });
@@ -99,7 +103,14 @@ internal static class HistoryStaffHost
                     var ticket = await sessions.CurrentAsync(ClubStaff.Token(http, ClubStaff.Header),
                         ClubStaff.Token(http, ClubStaff.Page), token);
                     using var body = await JsonDocument.ParseAsync(http.Request.Body, new JsonDocumentOptions { MaxDepth = 1 }, token);
-                    var result = await order.RunAsync(ticket, body.RootElement, confirm, token);
+                    Guid? recovery = null;
+                    if (http.Request.Headers.TryGetValue("X-MiGO-Recovery", out var proof))
+                    {
+                        if (confirm || !Guid.TryParseExact(proof.ToString(), "N", out var id) ||
+                            id == Guid.Empty || id.ToString("N") != proof.ToString()) return Results.BadRequest();
+                        recovery = id;
+                    }
+                    var result = await order.RunAsync(ticket, body.RootElement, confirm, token, recovery);
                     await sessions.RequireOpenAsync(ticket, token);
                     return result.Receipt is { } receipt ? Results.Json(receipt)
                         : Results.StatusCode(result.Changed ? 409 : 202);

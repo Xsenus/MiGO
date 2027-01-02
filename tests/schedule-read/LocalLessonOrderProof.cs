@@ -71,7 +71,7 @@ internal sealed partial class ServicePriceOfferProof
             (_, _) => ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp)));
         const string operation = "local-west";
         int calls = 0;
-        var order = new ServiceLessonOrder(reader, sessions, actor, venue, operation, memory, (pending, ticket, view, _) =>
+        var order = new ServiceLessonOrder(reader, sessions, actor, venue, _ => operation, memory, (pending, ticket, view, _) =>
         {
             var end = start.AddMinutes(45);
             var expected = new SubmittedServiceChoice(request, operation, new(view.Quote, new(start, end), "XXX", 1800));

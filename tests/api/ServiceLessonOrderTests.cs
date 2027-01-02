@@ -47,7 +47,7 @@ public sealed partial class PricedServiceStartsTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int writes = 0;
-        var order = new ServiceLessonOrder(reader, sessions, Context, Venue, "lesson-order", lookup,
+        var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
             async (_, view, choice, _) =>
             {
                 Interlocked.Increment(ref writes);
@@ -76,7 +76,8 @@ public sealed partial class PricedServiceStartsTests
             await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Equal(new ServiceLessonOrder.Result(false, null), await order.RunAsync(device, input, true, default));
             await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(other, input, false, default));
-            await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(device, alternative, true, default));
+            Assert.True((await order.RunAsync(device, alternative, true, default)).Changed);
+            await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(other, input, false, default, device.Recovery));
         }
         finally { release.SetResult(); }
         if (interrupted) await Assert.ThrowsAsync<IOException>(() => first);
@@ -86,5 +87,31 @@ public sealed partial class PricedServiceStartsTests
         Assert.Null((await order.RunAsync(device, input, true, default)).Receipt);
         Assert.Equal(1, writes);
         Assert.Equal(interrupted ? 3 : 4, lookup.Calls);
+        var partition = order.Partition(device);
+        Assert.NotNull(partition);
+        Assert.True(sessions.Logout(device.Handle, device.View));
+        var fresh = await sessions.LoginAsync(code, default, default);
+        Assert.Equal(partition, order.Partition(fresh));
+        Assert.NotEqual(device.Recovery, fresh.Recovery);
+        await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(fresh, input, true, default, device.Recovery));
+        await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(fresh, input, true, default));
+        await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(fresh, input, false, default, fresh.Recovery));
+        foreach (var stranger in new[] {
+            staff with { Venue = Guid.NewGuid() },
+            staff with { Actor = new("fixture-b", new(Guid.NewGuid(), new(Guid.NewGuid(), Account))) },
+            staff with { Actor = new("fixture-a", new(Guid.NewGuid(), new(Tenant, Guid.NewGuid()))) }
+        })
+        {
+            var unrelated = fresh with { Staff = stranger };
+            Assert.Null(order.Partition(unrelated));
+            await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(unrelated, input, false, default, device.Recovery));
+        }
+        var reissued = fresh with { IssuedUnder = stamp with { GrantRevision = 2 } };
+        Assert.NotEqual(partition, order.Partition(reissued));
+        await Assert.ThrowsAsync<ClubFailure>(() => order.RunAsync(reissued, input, false, default, device.Recovery));
+        Assert.Equal(interrupted ? 3 : 4, lookup.Calls);
+        Assert.Null((await order.RunAsync(fresh, input, false, default, device.Recovery)).Receipt);
+        Assert.Equal(interrupted ? 4 : 5, lookup.Calls);
+        Assert.Equal(1, writes);
     }
 }

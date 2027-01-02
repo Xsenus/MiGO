@@ -197,7 +197,7 @@ internal sealed class ServiceBookingProof
             committed = (expected, saved);
         }
 
-        var order = new ServiceLessonOrder(lessons, sessions, b, afternoon.Venue, key, lookup, DispatchAsync);
+        var order = new ServiceLessonOrder(lessons, sessions, b, afternoon.Venue, _ => key, lookup, DispatchAsync);
         var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         await using var app = StandReceiptHost.CreateReceiptProofHost();
         HistoryStaffHost.Map(app, secret, sessions, null, ct, lessons, order);

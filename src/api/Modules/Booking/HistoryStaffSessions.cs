@@ -3,7 +3,7 @@ using MiGO.Api.Modules.LocalClub;
 
 namespace MiGO.Api.Modules.Booking;
 
-// Private read-only cabinet. The issuer provides a verified D2 assignment on the SAME database.
+// Private cabinet. The issuer provides a verified D2 assignment on the SAME database.
 // Neither the browser ticket nor the page identifier is a database session or a D4 permission.
 internal sealed class HistoryStaffSessions(TimeProvider clock,
     Func<string, HistoryStaffSessions.Assignment?> resolve,
@@ -12,7 +12,11 @@ internal sealed class HistoryStaffSessions(TimeProvider clock,
     internal sealed record Assignment(VerifiedVenueCalendarContext Actor, Guid Venue, string Name);
     internal readonly record struct Access(SessionVerification Status, PostgresVenueAuthority.VenueStamp? Stamp = null);
     internal sealed record Ticket(Guid Handle, Guid View, Assignment Staff, DateTimeOffset Until,
-        PostgresVenueAuthority.VenueStamp IssuedUnder);
+        PostgresVenueAuthority.VenueStamp IssuedUnder)
+    {
+        // Independent of the cookie and view. Only the private order host exposes this value.
+        internal Guid Recovery { get; } = Guid.NewGuid();
+    }
     private readonly StaffCodeVerifier codes = new();
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, Ticket> active = [];
@@ -86,6 +90,12 @@ internal sealed class HistoryStaffSessions(TimeProvider clock,
             throw;
         }
         RequireDevice(ticket);
+    }
+
+    internal bool IsOpen(Guid view)
+    {
+        lock (gate)
+            return active.Values.Any(item => item.View == view && item.Until > clock.GetUtcNow());
     }
 
     private void RequireDevice(Ticket ticket)
