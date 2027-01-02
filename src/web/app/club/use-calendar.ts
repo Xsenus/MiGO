@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAccessChange } from "./access-change";
 import { available } from "./coach-options";
+import { occupiedRecord } from "./occupied-record";
 import { useStaff } from "./staff/access";
 import { staffView, requestClub } from "./contract";
 import { adminPending, clientPending, type StorageProblem } from "./admin-pending";
@@ -406,10 +407,11 @@ export function useCalendar(closeReview: () => void) {
           command?.action === "cancel" ? "Отмена не выполнена." :
           command?.action === "attend" ? "Посещение не отмечено." : undefined
         );
+        const occupied = error === "busy" ? occupiedRecord(role, updated, command) : undefined;
         const text = error === "busy" && updated && command && matchesChoice(command, choice)
           ? slotProblem(updated, choice) : problems[error];
         setNotice(row && conflict ? { text: "Данные изменились. " + conflict, error: true, id: row.id }
-          : { text, error: true, slotConflict: error === "busy",
+          : { text, ...occupied, error: true, slotConflict: error === "busy",
             lostLesson: error === "busy" ? lostLesson(choice) : undefined });
         if (error === "busy") next = { ...choice, start: undefined };
         if (error === "reset") next = initial;
