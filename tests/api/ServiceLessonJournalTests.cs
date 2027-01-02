@@ -117,7 +117,12 @@ public sealed partial class PricedServiceStartsTests
     [InlineData(32, false)]
     [InlineData(0, true)]
     [InlineData(32, true)]
-    public async Task ChangedVolumeBeforeDispatchCannotBeOverwrittenByAnEarlierSnapshot(int length, bool duringRecheck)
+    [InlineData(0, false, true)]
+    [InlineData(32, false, true)]
+    [InlineData(0, true, true)]
+    [InlineData(32, true, true)]
+    public async Task ChangedVolumeBeforeDispatchCannotBeOverwrittenByAnEarlierSnapshot(
+        int length, bool duringRecheck, bool changeBackup = false)
     {
         var root = Directory.CreateTempSubdirectory("migo-stage-");
         try
@@ -127,11 +132,13 @@ public sealed partial class PricedServiceStartsTests
             var vault = root.CreateSubdirectory("vault");
             var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
             var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
-            var path = Path.Combine(working.FullName, duringRecheck ? "lessons.alt.bin" : "lessons.bin");
+            var path = changeBackup ? Path.Combine(vault.FullName, "latest.bin")
+                : Path.Combine(working.FullName, duringRecheck ? "lessons.alt.bin" : "lessons.bin");
             var other = RandomNumberGenerator.GetBytes(length);
             var sessions = new HistoryStaffSessions(clock, _ => staff, (_, _) =>
             {
-                if (duringRecheck && File.Exists(path)) File.WriteAllBytes(path, other);
+                if (duringRecheck && File.Exists(Path.Combine(working.FullName, "lessons.alt.bin")))
+                    File.WriteAllBytes(path, other);
                 return ValueTask.FromResult(new HistoryStaffSessions.Access(SessionVerification.Current, stamp));
             });
             var device = await sessions.LoginAsync(Convert.ToHexString(RandomNumberGenerator.GetBytes(12)), default, default);
