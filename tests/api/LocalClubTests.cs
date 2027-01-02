@@ -14,6 +14,24 @@ public sealed class LocalClubTests
         new(Guid.NewGuid(), action, Visit.Id, Visit.Version, null, null, null, null, null, null);
 
     [Fact]
+    public void CalendarDistinguishesReleasedRepairsFromUnpaidBookings()
+    {
+        var now = Noon.AddHours(-2);
+        var repair = Visit with { Customer = "admin", Status = "maintenance", Coach = false, Price = 0, Payment = "unpaid" };
+        var released = ClubRules.Apply(Existing("cancel"), "admin", repair, now);
+        var free = released with { Customer = "guest" };
+        var game = released with { Customer = "openplay" };
+        bool IsRepair(ClubEntry entry) => JsonSerializer.SerializeToElement(entry.Show("admin", now),
+            JsonSerializerOptions.Web).GetProperty("repair").GetBoolean();
+
+        Assert.Equal("cancelled", released.Status);
+        Assert.True(IsRepair(repair));
+        Assert.True(IsRepair(released));
+        Assert.False(IsRepair(free));
+        Assert.False(IsRepair(game));
+    }
+
+    [Fact]
     public void CompetingBookingsShareOnlyTheirCommonResources()
     {
         var book = new ClubCommand(Guid.NewGuid(), "book", null, null, "2026-12-22", "12:00", 1, true, 200000, null);
