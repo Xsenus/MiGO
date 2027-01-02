@@ -293,8 +293,9 @@ internal sealed partial class ClubStore
             var game = item.Row.Game;
             bool due = Advance(game, now);
             pending |= due;
-            // Another active invitation could expire while waiting for a due game. Include these
-            // in the same ordered lock pass, but take no locks at all on an unchanged page.
+            // While waiting on another game, registration can close, a game can
+            // start or an offer can expire. Include all ticking games in one
+            // ordered pass. An unchanged page still takes no row locks.
             if (due || game.HasPendingDeadline) refreshIds.Add(item.Row.Id);
         }
         if (pending)
