@@ -225,16 +225,29 @@ internal static class PostgresVenueAuthority
         return result.ToArray();
     }
 
-    internal static async Task<ConfirmStamp?> ObserveConfirmAsync(NpgsqlConnection c, NpgsqlTransaction tx,
-        BookingSelection scope, Guid session, CancellationToken ct)
+    internal static Task<ConfirmStamp?> ObserveConfirmAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection scope, Guid session, CancellationToken ct) =>
+        ReadConfirmStampAsync(c, tx, scope, session, prepareHistory: false, ct);
+
+    internal static Task<ConfirmStamp?> ObserveHistoryPermissionAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection scope, Guid session, CancellationToken ct) =>
+        ReadConfirmStampAsync(c, tx, scope, session, prepareHistory: true, ct);
+
+    private static async Task<ConfirmStamp?> ReadConfirmStampAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        BookingSelection scope, Guid session, bool prepareHistory, CancellationToken ct)
     {
         // Та же D2 сессия/площадка, но отдельный token разрешения действия; move_allowed не участвует.
-        await using var q = new NpgsqlCommand(CurrentSessionCte +
+        const string sql = CurrentSessionCte +
             "SELECT t.revision,g.revision,s.admission_id,p.permission_id " + ConfirmFacts +
-            " AND a.venue_id=@venue", c, tx);
+            " AND a.venue_id=@venue";
+        // Give the pooled history statement its own text identity. No access decision is
+        // reused. Every execution binds all four UUIDs and evaluates the live D2 clock.
+        const string history = "/* migo_d5_history_permission */ " + sql;
+        await using var q = new NpgsqlCommand(prepareHistory ? history : sql, c, tx);
         AddScope(q, scope);
         q.Parameters.AddWithValue("session", session);
         q.Parameters.AddWithValue("subject", scope.SubjectId);
+        if (prepareHistory) await q.PrepareAsync(ct);
         await using var rows = await q.ExecuteReaderAsync(ct);
         if (!await rows.ReadAsync(ct))
             return null;

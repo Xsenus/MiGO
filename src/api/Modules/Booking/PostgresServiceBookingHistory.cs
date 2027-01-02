@@ -71,7 +71,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
             if (!await ConfirmationAccess.EnterTenantAsync(c, attempt, session.Scope, ct))
                 return null;
             tenant = Stopwatch.GetElapsedTime(phase);
-            var authority = await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct);
+            var authority = await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session.SessionId, ct);
             if (authority is null || !await ConfirmationAccess.BindVenueAsync(c, tx, query.Venue, ct))
                 return null;
             if (query.Site is { } site && (site.Tenant != session.Scope.TenantId || site.Venue != query.Venue ||
@@ -92,7 +92,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
             // Check the installed recorder while holding the receipt relation lock, and check access
             // again after any waits. The operation key and raw document stay in this reader.
             if (!await ConfirmationProfile.EffectsReadyAsync(c, tx, ct) ||
-                await PostgresVenueAuthority.ObserveConfirmAsync(c, tx, scope, session.SessionId, ct) != authority)
+                await PostgresVenueAuthority.ObserveHistoryPermissionAsync(c, tx, scope, session.SessionId, ct) != authority)
                 return null;
             await tx.RollbackAsync(ct);
             ct.ThrowIfCancellationRequested();
