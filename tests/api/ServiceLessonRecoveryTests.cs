@@ -48,7 +48,24 @@ public sealed partial class PricedServiceStartsTests
     [InlineData("display")]
     [InlineData("foreign")]
     [InlineData("retry")]
-    public async Task RestoredJournalNeedsTheExactReceiptAndBothHistoryQueriesUnderCurrentAccess(string change)
+    [InlineData("match", true)]
+    [InlineData("foreign", true)]
+    [InlineData("grant", true)]
+    [InlineData("logout", true)]
+    [InlineData("cancel", true)]
+    [InlineData("backup", true)]
+    [InlineData("time", true)]
+    [InlineData("booking", true)]
+    [InlineData("price", true)]
+    [InlineData("coach", true)]
+    [InlineData("missing", true)]
+    [InlineData("display", true)]
+    [InlineData("receipt", true)]
+    [InlineData("occupied", true)]
+    [InlineData("staged", true)]
+    [InlineData("revision", true)]
+    public async Task RestoredJournalNeedsTheExactReceiptAndBothHistoryQueriesUnderCurrentAccess(
+        string change, bool install = false)
     {
         var (_, claim, price) = await StoredAsync();
         var request = new SubmittedServiceChoice(First with { Start = claim.Window.Start }, PriceKey, claim);
@@ -107,23 +124,55 @@ public sealed partial class PricedServiceStartsTests
                 return;
             }
             using var cancel = new CancellationTokenSource();
+            var destination = new DirectoryInfo(Path.Combine(root.FullName, "destination"));
+            string Occupant() => Path.Combine(destination.FullName, "existing.txt");
             var history = new RecoveredHistory(row, change, () =>
             {
+                if (install)
+                {
+                    Assert.False(Path.Exists(destination.FullName));
+                    var stage = Assert.Single(root.EnumerateDirectories(".migo-lessons-*"));
+                    Assert.Throws<IOException>(() => new ServiceLessonBackup(vault, true));
+                    if (change == "staged")
+                        File.WriteAllBytes(Path.Combine(stage.FullName, "register", "accepted.bin"), [1]);
+                    if (change == "occupied")
+                    {
+                        destination.Create();
+                        File.WriteAllText(Occupant(), "preserve");
+                    }
+                    if (change == "revision") stamp = stamp with { GrantRevision = 2 };
+                }
                 if (change == "logout") sessions.Logout(fresh.Handle, fresh.View);
                 if (change == "cancel") cancel.Cancel();
                 if (change == "backup") File.WriteAllBytes(Path.Combine(vault.FullName, "latest.bin"), [1]);
             });
-            using var reopened = new ServiceLessonJournal(working, register, vault, keys, Context, Venue, true);
-            Task<int?> Check() => ServiceLessonRecovery.VerifyAsync(reopened, sessions, fresh, lookup, history,
-                cancel.Token).AsTask();
+            using var reopened = install ? null : new ServiceLessonJournal(working, register, vault, keys, Context, Venue, true);
+            Task<int?> Check() => install
+                ? ServiceLessonRecovery.RestoreAsync(vault, marker, destination, keys, sessions, fresh, lookup, history,
+                    cancel.Token).AsTask()
+                : ServiceLessonRecovery.VerifyAsync(reopened!, sessions, fresh, lookup, history, cancel.Token).AsTask();
             switch (change)
             {
+                case "foreign" when install: await Assert.ThrowsAnyAsync<CryptographicException>(Check); break;
                 case "foreign": await Assert.ThrowsAsync<InvalidOperationException>(Check); break;
+                case "occupied":
+                    await Assert.ThrowsAnyAsync<IOException>(Check);
+                    Assert.Equal("preserve", File.ReadAllText(Occupant()));
+                    Assert.Single(destination.EnumerateFileSystemInfos());
+                    break;
+                case "staged": await Assert.ThrowsAsync<IOException>(Check); break;
+                case "revision":
                 case "logout": await Assert.ThrowsAsync<ClubFailure>(Check); break;
                 case "cancel": await Assert.ThrowsAnyAsync<OperationCanceledException>(Check); break;
                 case "backup": await Assert.ThrowsAsync<InvalidDataException>(Check); break;
                 case "match": Assert.Equal(1, await Check()); break;
                 default: Assert.Null(await Check()); break;
+            }
+            if (install)
+            {
+                Assert.Equal(change is "match" or "occupied", Path.Exists(destination.FullName));
+                Assert.Empty(root.EnumerateDirectories(".migo-lessons-*"));
+                Assert.Equal(marker, Convert.ToHexString(File.ReadAllBytes(Path.Combine(register.FullName, "accepted.bin"))));
             }
             Assert.Equal(change is "grant" or "display" or "foreign" ? 0 : 1, lookup.Calls);
             Assert.Equal(change switch
