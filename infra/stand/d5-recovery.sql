@@ -44,6 +44,29 @@ WITH ids AS (
     ) r(kind,resource,occupied,pre,post)
 )
 SELECT jsonb_build_object(
+    -- Compare the original and the restored table to the same independent PG18 contract.
+    -- A valid FK name and target alone say nothing about the columns in that key.
+    'priceConstraints', (
+        SELECT jsonb_agg(jsonb_build_array(c.conname,c.contype,
+                   CASE WHEN c.contype='c' THEN pg_get_expr(c.conbin,c.conrelid,true)
+                        ELSE pg_get_constraintdef(c.oid,false) END,
+                   c.conenforced,c.convalidated,c.condeferrable,c.condeferred,
+                   CASE WHEN c.contype IN ('p','f') THEN
+                       i.indisvalid AND i.indisready AND i.indislive AND i.indisunique AND i.indimmediate
+                       AND i.indnkeyatts=4 AND i.indpred IS NULL AND i.indexprs IS NULL
+                       AND CASE WHEN c.contype='p' THEN i.indrelid=c.conrelid AND i.indisprimary
+                                ELSE i.indrelid=c.confrelid END END)
+                   ORDER BY c.conname COLLATE "C")
+        FROM pg_constraint c LEFT JOIN pg_index i ON i.indexrelid=c.conindid
+        WHERE c.conrelid='migo_d5_availability.service_price'::regclass AND c.contype<>'n'
+    ),
+    'priceColumns', (
+        SELECT jsonb_agg(jsonb_build_array(a.attname,a.atttypid::regtype::text,a.attnotnull,a.atthasdef,
+                          CASE WHEN a.attcollation<>0 THEN a.attcollation='pg_catalog."C"'::regcollation END)
+                          ORDER BY a.attnum)
+        FROM pg_attribute a WHERE a.attrelid='migo_d5_availability.service_price'::regclass
+          AND a.attnum>0 AND NOT a.attisdropped
+    ),
     'pricePolicies', (
         SELECT jsonb_agg(jsonb_build_array(p.polname,p.polcmd,p.polpermissive,
                  ARRAY(SELECT pg_get_userbyid(r) FROM unnest(p.polroles) r ORDER BY 1),

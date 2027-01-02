@@ -1273,6 +1273,7 @@ class AvailabilityRecoveryTest(TestCase):
     def test_both_original_prices_are_insufficient_if_the_guard_body_drifted(self):
         contents = {**self.data, **d4.confirmation_metadata(availability=True)}
         contents["pricePolicies"] = d5.PRICE_POLICIES
+        contents.update(priceConstraints=d5.PRICE_CONSTRAINTS, priceColumns=d5.PRICE_ATTRIBUTES)
         with patch.object(d5, "bootstrap", return_value=json.dumps(contents)):
             d5.verify_recovery(d5.recovery_snapshot(object()))
         binding = next(t for t in contents["triggers"] if t["name"] == "d5_price_immutable")
@@ -1304,6 +1305,7 @@ class AvailabilityRecoveryTest(TestCase):
     def test_exact_snapshot_and_closed_observer(self):
         contents = {**self.data, **d4.confirmation_metadata(availability=True)}
         contents["pricePolicies"] = d5.PRICE_POLICIES
+        contents.update(priceConstraints=d5.PRICE_CONSTRAINTS, priceColumns=d5.PRICE_ATTRIBUTES)
         with patch.object(d5, "bootstrap", return_value=json.dumps(contents)) as sql:
             snapshot = d5.recovery_snapshot(object())
         d5.verify_recovery(snapshot, deepcopy(self.data))
@@ -1313,9 +1315,49 @@ class AvailabilityRecoveryTest(TestCase):
         self.assertIn("FROM pg_trigger", query)
         self.assertIn("pg_get_expr(p.polqual,p.polrelid,true)", query)
         self.assertIn("pg_get_expr(p.polwithcheck,p.polrelid,true)", query)
+        for field in ("pg_get_constraintdef(c.oid,false)", "pg_get_expr(c.conbin,c.conrelid,true)",
+                      "c.conenforced", "i.indisvalid", "i.indisready", "i.indisprimary", "a.attnotnull"):
+            self.assertIn(field, query)
         self.assertNotIn("SET ROLE", query)
         for name in self.data.keys() - {"guards"}:
             self.assertIn("FROM " + name, query)
+
+    def test_price_keys_need_the_whole_snapshot_and_live_unique_indexes(self):
+        contents = {**self.data, **d4.confirmation_metadata(availability=True),
+                    "pricePolicies": d5.PRICE_POLICIES, "priceColumns": d5.PRICE_ATTRIBUTES}
+        keys = d5.PRICE_CONSTRAINTS
+        variants = [[], keys[:-1], keys[1:], keys * 2]
+        for index, field, value in (
+            (0, 2, keys[0][2].replace("snapshot_id", "principal_id", 1)),
+            (0, 2, keys[0][2].replace("venue_id", "principal_id")),
+            (3, 2, keys[3][2].replace("tenant_id, ", "")),
+            (0, 3, False), (0, 4, False), (0, 5, True), (0, 6, True),
+            (0, 7, None), (3, 7, False), (3, 7, 1),
+            (1, 2, "private-fixture-sentinel"), (2, 2, keys[2][2].replace("65536", "65537")),
+        ):
+            changed = deepcopy(keys)
+            changed[index][field] = value
+            variants.append(changed)
+        for index, variant in enumerate(variants):
+            with self.subTest(case=index), patch.object(d5, "bootstrap", return_value=json.dumps(
+                    dict(contents, priceConstraints=variant))):
+                with self.assertRaisesRegex(RuntimeError, "^D5: price constraints differ from the PG18 contract[.]$"):
+                    d5.recovery_snapshot(object())
+
+    def test_price_columns_require_typed_non_null_values_without_defaults(self):
+        contents = {**self.data, **d4.confirmation_metadata(availability=True),
+                    "pricePolicies": d5.PRICE_POLICIES, "priceConstraints": d5.PRICE_CONSTRAINTS}
+        columns = d5.PRICE_ATTRIBUTES
+        variants = [None, columns[1:], columns + [columns[-1]]]
+        for index, field, value in ((0, 1, "text"), (2, 2, False), (5, 3, True), (6, 4, False)):
+            changed = deepcopy(columns)
+            changed[index][field] = value
+            variants.append(changed)
+        for index, variant in enumerate(variants):
+            with self.subTest(case=index), patch.object(d5, "bootstrap", return_value=json.dumps(
+                    dict(contents, priceColumns=variant))):
+                with self.assertRaisesRegex(RuntimeError, "^D5: price columns differ from the PG18 contract[.]$"):
+                    d5.recovery_snapshot(object())
 
     def test_price_policies_check_the_subject_venue_and_exact_new_receipt(self):
         contents = {**self.data, **d4.confirmation_metadata(availability=True)}

@@ -447,6 +447,22 @@ PRICE_POLICIES = [
     ["d5_price_read", "r", True, ["migo_d4_writer"], PRICE_SCOPE, None],
 ]
 
+# pg_get_constraintdef for keys, pg_get_expr for checks. Compare to the expected
+# D5 shape before the first dump and on each inspection of the restored copy.
+PRICE_KEY = "(tenant_id, venue_id, booking_id, snapshot_id)"
+PRICE_CONSTRAINTS = [
+    ["d5_price_receipt", "f", f"FOREIGN KEY {PRICE_KEY} REFERENCES migo_d4_confirm.receipt{PRICE_KEY}",
+     True, True, False, False, True],
+    ["service_price_checksum_check", "c", "checksum ~ '^[0-9A-F]{64}$'::text", True, True, False, False, None],
+    ["service_price_payload_check", "c", "octet_length(payload) >= 1 AND octet_length(payload) <= 65536",
+     True, True, False, False, None],
+    ["service_price_pkey", "p", f"PRIMARY KEY {PRICE_KEY}", True, True, False, False, True],
+]
+PRICE_ATTRIBUTES = [
+    [name, "uuid", True, False, None] if name.endswith("_id") else [name, "text", True, False, True]
+    for name in PRICE_COLUMNS.split()
+]
+
 
 def recovery_snapshot(db):
     graph = (ROOT / "infra/stand/d5-recovery.sql").read_text(encoding="utf-8")
@@ -454,6 +470,10 @@ def recovery_snapshot(db):
     snapshot = confirmation.checked_snapshot(raw, availability=True)
     policies = snapshot.pop("pricePolicies", None)
     require(json.dumps(policies) == json.dumps(PRICE_POLICIES), "D5: price policies differ from the PG18 contract.")
+    require(json.dumps(snapshot.pop("priceConstraints", None)) == json.dumps(PRICE_CONSTRAINTS),
+            "D5: price constraints differ from the PG18 contract.")
+    require(json.dumps(snapshot.pop("priceColumns", None)) == json.dumps(PRICE_ATTRIBUTES),
+            "D5: price columns differ from the PG18 contract.")
     return snapshot
 
 
