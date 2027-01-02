@@ -1,5 +1,7 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MiGO.Api.Modules.Access;
 using MiGO.Api.Modules.LocalClub;
 
@@ -9,32 +11,28 @@ namespace MiGO.Api.Modules.Booking;
 // The private host can opt into this capability independently of the lesson reader.
 internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaffSessions sessions,
     VerifiedVenueCalendarContext actor, Guid venue, Func<Guid, string> keyFor, IServiceSelectionLookup lookup,
-    Func<ServiceLessonConfirmation, HistoryStaffSessions.Ticket, ServiceLessonRead.Option, CancellationToken, Task> dispatch)
+    Func<ServiceLessonConfirmation, HistoryStaffSessions.Ticket, ServiceLessonRead.Option, CancellationToken, Task> dispatch,
+    ServiceLessonJournal? journal = null)
 {
+    internal const int Capacity = 128;
     internal sealed record Receipt(Guid Booking, ServiceLessonRead.Option Choice, string Venue, string Zone,
         int Court, bool WithCoach);
     internal sealed record Result(bool Changed, Receipt? Receipt);
-    private sealed record Attempt(Guid View, Guid Recovery, PostgresVenueAuthority.VenueStamp Stamp,
-        ServiceLessonRead.Reply Checked, string Key, string Document);
+    internal sealed record Attempt(Guid Partition, byte[] Proof, ServiceLessonRead.Reply Checked, string Key, string Document)
+    {
+        [JsonIgnore] public Guid? View { get; init; }
+    }
     private readonly ConditionalWeakTable<HistoryStaffSessions.Ticket, ServiceLessonRead.Reply> reviewed = new();
     private readonly Lock gate = new();
-    private readonly Dictionary<Guid, Attempt> sent = [];
-    private PostgresVenueAuthority.VenueStamp? grant;
-    private Guid partition;
+    private readonly Dictionary<Guid, Attempt> sent = journal?.Attach(actor, venue) ?? [];
+    private readonly Guid seed = journal?.Seed ?? Guid.NewGuid();
 
     // This value only selects a storage slot in the tab. It is never accepted as authorization.
     internal Guid? Partition(HistoryStaffSessions.Ticket ticket)
     {
         if (ticket.Staff.Actor != actor || ticket.Staff.Venue != venue) return null;
-        lock (gate)
-        {
-            if (grant != ticket.IssuedUnder)
-            {
-                grant = ticket.IssuedUnder;
-                partition = Guid.NewGuid();
-            }
-            return partition;
-        }
+        var data = JsonSerializer.SerializeToUtf8Bytes(new { Seed = seed, ticket.IssuedUnder });
+        return new Guid(SHA256.HashData(data).AsSpan(0, 16), bigEndian: true);
     }
 
     // Only the result of a successful price check in this same login is eligible.
@@ -49,7 +47,7 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
         CancellationToken ct, Guid? recovery = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (ticket.Staff.Actor != actor || ticket.Staff.Venue != venue || recovery == Guid.Empty ||
+        if (Partition(ticket) is not { } partition || recovery == Guid.Empty ||
             (confirm && recovery.HasValue)) throw new ClubFailure("denied");
         var choice = ServiceLessonRead.Parse(displayed) ?? throw new JsonException();
         Attempt? original;
@@ -70,25 +68,37 @@ internal sealed class ServiceLessonOrder(ServiceLessonRead lessons, HistoryStaff
             {
                 if (!sent.TryGetValue(choice.Quote, out original))
                 {
-                    if (pending is null || sent.Count >= 128 || sent.Values.Any(item => item.Key == key) ||
+                    if (pending is null || sent.Count >= Capacity || sent.Values.Any(item => item.Key == key) ||
                         !reviewed.TryGetValue(ticket, out var latest) || latest.Options[0] != choice)
                         return new(true, null);
                     // Publish the exact recovery document before the first I/O with the writer.
-                    original = new(ticket.View, ticket.Recovery, ticket.IssuedUnder, latest, key, pending.LookupDocument);
+                    original = new(partition, SHA256.HashData(ticket.Recovery.ToByteArray()), latest, key,
+                        pending.LookupDocument) { View = ticket.View };
+                    try { journal?.Remember(original); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+                    {
+                        throw new ClubFailure("unavailable");
+                    }
                     sent.Add(choice.Quote, original);
                     send = true;
                 }
             }
-            if (send) await dispatch(pending!, ticket, choice, ct);
+            if (send)
+            {
+                if (journal is not null) await sessions.RequireOpenAsync(ticket, ct);
+                await dispatch(pending!, ticket, choice, ct);
+            }
         }
 
         // A missing receipt is inconclusive, including while another request is still in flight.
         // Never initiate or repeat a write from this path.
         if (original is null) return new(false, null);
         var page = original.Checked;
-        if (page.Options[0] != choice || original.Stamp != ticket.IssuedUnder ||
-            (recovery.HasValue && recovery != original.Recovery) ||
-            (ticket.View != original.View && (!recovery.HasValue || sessions.IsOpen(original.View))))
+        if (page.Options[0] != choice || original.Partition != partition ||
+            (recovery is { } proof && !CryptographicOperations.FixedTimeEquals(
+                SHA256.HashData(proof.ToByteArray()), original.Proof)) ||
+            (ticket.View != original.View && (!recovery.HasValue ||
+                original.View is { } view && sessions.IsOpen(view))))
             throw new ClubFailure("denied");
         var booking = await ServiceChoiceDocument.FindBookingAsync(lookup, actor, original.Document, ct);
         return new(false, booking is { } id ? new(id, choice, page.Venue, page.Zone, page.Court, page.WithCoach) : null);
