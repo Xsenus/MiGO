@@ -2,7 +2,7 @@
 
 import { StaffHeader, useStaff } from "../staff/access";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Wordmark } from "../club-art";
 import { day, period, price } from "../club-schedule";
 import { clientMode, clubFetch, requestClub, validClientPartition, type Calendar, type Provider } from "../contract";
@@ -270,12 +270,14 @@ export default function Play({ courts = false }: { courts?: boolean }) {
   const keepPage = volatile && !!pending;
   usePendingNavigation(keepPage);
 
-  function checkAccess() {
+  function checkAccess(request: Pending) {
     setBlocked(true);
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
-    setError("Вход изменился. Вернитесь в прежний профиль и проверьте вход. Запрос сохранён.");
+    setError(request.clientPartition
+      ? "Запрос сделан после входа по коду. Войдите в прежний профиль и проверьте вход."
+      : "Запрос сделан без входа по коду. Выйдите из личного профиля и проверьте вход.");
   }
 
   useAccessChange(kind => {
@@ -285,7 +287,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     setBusy(false);
     setMissing(false);
     setFailedMove(undefined);
-    if (pending && actor !== "admin") return checkAccess();
+    if (pending && actor !== "admin") return checkAccess(pending);
     setData(undefined);
     setCalendar(undefined);
     setNotice("");
@@ -345,7 +347,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       if (courts && attempt?.command.action === "book") {
         const reply = await requestClub(role, { run: attempt.run, command: attempt.command }, lookup, expected);
         if (seq.current !== serial) return;
-        if (reply.error === "denied") return checkAccess();
+        if (reply.error === "denied") return checkAccess(attempt);
         if (reply.unresolved) {
           setData(undefined);
           setCalendar(undefined);
@@ -384,7 +386,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       if (seq.current !== serial) return;
       if (!response.ok) {
         if (!Object.hasOwn(messages, next?.error)) throw new Error();
-        if (checking || (request && role !== "admin" && next.error === "denied")) return checkAccess();
+        if (checking) return checkAccess(checking);
+        if (request && role !== "admin" && next.error === "denied") return checkAccess(request);
         const gameConflict = next.error === "busy" && request?.command.action === "create" &&
           request.command.coachId != null;
         setError(gameConflict ? "Корт или тренер уже заняты. Обновите список и выберите свободное время." :
@@ -400,7 +403,8 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       } else {
         if ((next.clientPartition != null && (!validClientPartition(next.clientPartition) || role === "admin")) ||
             (expected !== undefined && (next.clientPartition ?? null) !== expected)) {
-          if (checking || request && role !== "admin") return checkAccess();
+          if (checking) return checkAccess(checking);
+          if (request && role !== "admin") return checkAccess(request);
           setData(undefined);
           setCalendar(undefined);
           setError(booked || messages.denied);
@@ -486,7 +490,7 @@ export default function Play({ courts = false }: { courts?: boolean }) {
     else void load(recipient);
   }
 
-  useEffect(() => {
+  const restoreProfile = useEffectEvent(() => {
     let recipient: Actor = "player";
     if (staff === null) recipient = publicCalendarRole();
     else if (staff?.actor === "admin") recipient = "admin";
@@ -500,6 +504,10 @@ export default function Play({ courts = false }: { courts?: boolean }) {
       } catch { setVolatile(true); }
     }
     openProfile(recipient);
+  });
+
+  useEffect(() => {
+    restoreProfile();
     return () => { seq.current++; };
   }, []);
 

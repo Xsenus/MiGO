@@ -137,8 +137,7 @@ export function checkedOriginal(reply: { run: string; receipt: OriginalReceipt |
 export function checkedClientOriginal(reply: { run: string; clientPartition: string; receipt: OriginalReceipt | null },
   run: string, query: ReceiptQuery, partition: string) {
   const { clientPartition, ...data } = reply;
-  if (typeof partition !== "string" || clientPartition !== partition || !uuid.test(partition) ||
-      partition === "00000000-0000-0000-0000-000000000000") throw new Error("wrong profile");
+  if (!validClientPartition(partition) || clientPartition !== partition) throw new Error("wrong profile");
   const row = checkedOriginal(data, run, query);
   if (row && row.kind !== "book") throw new Error("wrong receipt kind");
   return row;

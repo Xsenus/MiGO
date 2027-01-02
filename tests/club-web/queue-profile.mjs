@@ -17,6 +17,7 @@ export async function prepare(page) {
     const body = route.request().postDataJSON();
     const url = route.request().url();
     state.calls.push(body);
+    if (state.offline) return route.fulfill({ status: 503, json: { error: "unavailable" } });
     if ((state.signed && body.requirePublic) || (!state.signed && body.requireClient))
       return route.fulfill({ status: 403, json: { error: "denied" } });
     if (body.command) {
@@ -72,6 +73,7 @@ export async function inspectStates(page, capture) {
   const original = state.calls.at(-1);
   assert.deepEqual(original, { actor: "player", command: original.command, run, requirePublic: true });
   await stopped("refused");
+  assert.match(await message.innerText(), /без входа по коду/);
   assert.equal(await submit(check), 403);
   await button(check).waitFor();
   assert.deepEqual(state.calls.at(-1), { actor: "player", requirePublic: true });
@@ -122,17 +124,38 @@ export async function inspectStates(page, capture) {
   await capture("recovered", { url, ready });
 
   const court = section === "wait";
+  // The pending invitation must also survive entirely in memory if this tab cannot save it.
+  const volatile = await page.evaluate(() => {
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+    Storage.prototype.setItem = () => { throw new DOMException("Test quota", "QuotaExceededError"); };
+    return true;
+  });
   if (court) await button("Принять приглашение").press("Enter");
   state.signed = false;
   assert.equal(await submit(court ? "Подтвердить бронь" : "Отказаться"), 403);
   const invite = state.calls.at(-1);
   assert.deepEqual(invite, { actor: "player", command: invite.command, run, requireClient: true });
   await stopped("invited");
+  assert.match(await message.innerText(), /после входа по коду/);
+  assert.equal(await page.getByRole("link", { name: "Вход в новой вкладке" }).count(), Number(volatile));
   state.signed = true;
+  state.offline = true;
+  assert.equal(await submit(check), 503);
+  await button(check).waitFor();
+  assert.doesNotMatch(await message.innerText(), /14:00|Корт 2/);
+  assert.equal(await button(retry).count(), 0);
+  state.offline = false;
   assert.equal(await submit(check), 200);
   await button(retry).waitFor();
   if (court) assert.deepEqual(state.calls.at(-1), { actor: "player", run, lookup: invite.command, requireClient: true });
   assert.equal(state.stored.length, 4);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await button(check).waitFor();
+  assert.equal(await button(retry).count(), 0);
+  assert.equal(await submit(check), 200);
+  await button(retry).waitFor();
+  assert.equal(state.stored.length, 4);
+  assert.match(await message.innerText(), /14:00/);
   await paintedFocus(message);
   await capture("checked", { url, ready: status });
 }
