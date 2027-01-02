@@ -62,30 +62,14 @@ internal static class ServiceChoiceDocument
     internal static async ValueTask<ServiceLessonOrder.Receipt?> FindLessonAsync(IServiceSelectionLookup reader,
         VerifiedVenueCalendarContext actor, Guid venue, ServiceLessonOrder.Attempt attempt, CancellationToken ct)
     {
+        if (await VerifiedLessonAsync(reader, actor, venue, attempt, ct) is not { } found) return null;
         var page = attempt.Checked;
-        if (page.Options is not [var row] || Parse(attempt.Document)?.Venue != venue ||
-            await FindAsync(reader, actor, attempt.Document, ct) is not { } found ||
-            !MatchesDisplay(found, attempt, row)) return null;
-        var calculation = ServiceLessonRead.Breakdown.From(found.Price);
-        if (page.Calculation is not null && !calculation.Matches(page.Calculation)) return null;
-        return new(found.Match.Booking, row, page.Venue, page.Zone, page.Court, page.WithCoach, calculation);
+        return new(found.Match.Booking, page.Options[0], page.Venue, page.Zone, page.Court, page.WithCoach, found.Calculation);
     }
 
-    private static bool MatchesDisplay(Verified found, ServiceLessonOrder.Attempt attempt, ServiceLessonRead.Option row)
-    {
-        var choice = found.Match.Choice;
-        var page = attempt.Checked;
-        return choice.Key == attempt.Key && choice.Quote == row.Quote && choice.Minutes == row.Minutes &&
-            choice.MinorUnits == row.MinorUnits && choice.Currency == page.Currency && found.Price.Zone == page.Zone &&
-            choice.Coach.HasValue == page.WithCoach && ServiceLessonRead.Local(found.Price.Start) == row.Start &&
-            ServiceLessonRead.Local(found.Price.End) == row.End;
-    }
-
-    // Cold restore compares the sealed display with both the exact D4 receipt
-    // and the independent history indexes. Never return the receipt to a tab here.
-    internal static async ValueTask<bool> MatchesLessonAsync(IServiceSelectionLookup reader,
-        IServiceBookingHistory history, VerifiedVenueCalendarContext actor, Guid venue,
-        ServiceLessonOrder.Attempt attempt, CancellationToken ct)
+    private static async ValueTask<(Confirmation Match, HistoricalServicePrice Price, ServiceLessonRead.Breakdown Calculation)?>
+        VerifiedLessonAsync(IServiceSelectionLookup reader,
+        VerifiedVenueCalendarContext actor, Guid venue, ServiceLessonOrder.Attempt attempt, CancellationToken ct)
     {
         if (attempt.Checked is not { Options: [var shown] } page ||
             Parse(attempt.Document) is not { } choice || choice.Venue != venue ||
@@ -96,10 +80,27 @@ internal static class ServiceChoiceDocument
             !DateTimeOffset.TryParseExact(choice.End, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end) ||
             ServiceLessonRead.Local(start) != shown.Start || ServiceLessonRead.Local(end) != shown.End ||
             await FindAsync(reader, actor, attempt.Document, ct) is not { } confirmed ||
-            confirmed.Match.Booking == Guid.Empty || !MatchesDisplay(confirmed, attempt, shown)) return false;
+            confirmed.Match.Booking == Guid.Empty || confirmed.Price.Zone != page.Zone) return null;
+        // A live review must agree with the database down to each ordered slice.
+        // On cold recovery only the receipt-bound, validated PostgreSQL document survives.
+        var calculation = ServiceLessonRead.Breakdown.From(confirmed.Price);
+        if (page.Calculation is not null && !calculation.Matches(page.Calculation)) return null;
+        return (confirmed.Match, confirmed.Price, calculation);
+    }
 
+    // Cold restore compares the sealed display with both the exact D4 receipt
+    // and the independent history indexes. Never return the receipt to a tab here.
+    internal static async ValueTask<bool> MatchesLessonAsync(IServiceSelectionLookup reader,
+        IServiceBookingHistory history, VerifiedVenueCalendarContext actor, Guid venue,
+        ServiceLessonOrder.Attempt attempt, CancellationToken ct)
+    {
+        if (await VerifiedLessonAsync(reader, actor, venue, attempt, ct) is not { } confirmed) return false;
+        var choice = confirmed.Match.Choice;
+        var price = confirmed.Price;
+        var start = price.Start;
+        var end = price.End;
         var expected = new ServiceHistoryEntry(venue, confirmed.Match.Booking, choice.Court, choice.Coach, start, end,
-            page.Zone, choice.Currency, long.Parse(choice.MinorUnits, CultureInfo.InvariantCulture));
+            price.Zone, price.Currency, price.MinorUnits);
         // DateTimeOffset record equality alone ignores a change of UTC offset.
         bool Exact(ServiceHistoryEntry? item) => item is not null && item == expected &&
             start.EqualsExact(item.Start) && end.EqualsExact(item.End);

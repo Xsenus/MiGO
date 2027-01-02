@@ -202,6 +202,8 @@ internal static class BookingAvailabilityReadProof
         var westDocument = ServiceChoiceDocument.Encode(new(submitted.Selection with { Start = west.Start },
             west.Key, westClaim)) ?? throw new ProofFailure("The restored West lesson did not encode.");
         await ServiceBookingProof.CheckWestLookupAsync(service, B, A, westDocument, westReceipt.Booking, ct);
+        await CheckRestoredCalculationsAsync(service, revoked, document, westDocument, receipt.Booking,
+            westReceipt.Booking, claim.QuoteId, westClaim.QuoteId, ct);
         var reply = await ServiceChoiceDocument.CheckAsync(service, A, document, ct);
         if (reply != "{\"booking\":\"" + receipt.Booking + "\",\"choice\":" + document + "}" ||
             await ServiceChoiceDocument.CheckAsync(service, B, document, ct) is not null ||
@@ -222,6 +224,34 @@ internal static class BookingAvailabilityReadProof
         Console.WriteLine("D5 restored history: original booking found by court time before reading the known key, exact ID and price matched before and after the same court reorder, B at 1800 with one exact UTC window, distinct B v2 receipt without price, B/A/B exact, swapped quotes denied, read only.");
         Console.WriteLine("D5 restored orders: separate archive reopened A4 B1 after publisher exit, both receipts by time and ID, previous key and revoked session denied.");
         Console.WriteLine(await ServiceHistoryCatalogProof.MeasureAsync(directory, A, catalog, ct));
+    }
+
+    // Test the receipt projection with the same D2 reader as the private cabinet.
+    // Reconstruct just the displayed selection, with no live rates or in-memory review.
+    private static async Task CheckRestoredCalculationsAsync(IServiceSelectionLookup lookup,
+        VerifiedVenueCalendarContext revoked, string document, string westDocument,
+        Guid booking, Guid westBooking, Guid quote, Guid westQuote, CancellationToken ct)
+    {
+        ServiceLessonOrder.Attempt Attempt(string key, string text, string name, string zone, Guid id,
+            string start, string end, string amount) => new(Guid.NewGuid(), new byte[32],
+            new(name, zone, 1, true, "XXX", [new(id, start, end, 45, amount)]), key, text);
+        var berlin = Attempt("fixture-d5-confirmed", document, "Берлин", "Europe/Berlin", quote,
+            "2044-01-15T09:05:00.000000+01:00", "2044-01-15T09:50:00.000000+01:00", "1100");
+        var west = Attempt("fixture-d5-west", westDocument, "Запад", "UTC", westQuote,
+            "2044-01-15T14:05:00.000000+00:00", "2044-01-15T14:50:00.000000+00:00", "1800");
+        var first = await ServiceChoiceDocument.FindLessonAsync(lookup, A, Venue, berlin, ct);
+        var second = await ServiceChoiceDocument.FindLessonAsync(lookup, B, Venue, west, ct);
+        if (first?.Booking != booking || second?.Booking != westBooking ||
+            first.Calculation is not { BasePrice: "1100", Discount: "0", Parts: [
+                { DurationTicks: "15000000000", HourlyRate: "1200" },
+                { DurationTicks: "12000000000", HourlyRate: "1800" }] } ||
+            second.Calculation is not { BasePrice: "1950", Discount: "150", Parts: [
+                { DurationTicks: "27000000000", HourlyRate: "2600" }] } ||
+            await ServiceChoiceDocument.FindLessonAsync(lookup, revoked, Venue, berlin, ct) is not null ||
+            await ServiceChoiceDocument.FindLessonAsync(lookup, A, Venue, west, ct) is not null ||
+            await ServiceChoiceDocument.FindLessonAsync(lookup, B, Venue, berlin, ct) is not null ||
+            await ServiceChoiceDocument.FindLessonAsync(lookup, A, OtherVenue, berlin, ct) is not null)
+            throw new ProofFailure("Restored lesson breakdown mismatch or unauthorized disclosure.");
     }
 
     internal static async Task<int> RestoredAsync(string path)
