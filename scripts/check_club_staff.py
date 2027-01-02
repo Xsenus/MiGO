@@ -217,6 +217,16 @@ def check_staff(port, key, codes, roster, change_access):
     post("/tariffs", add, bob, 409)
     other = dict(add, revision=4, band=dict(rule, court=2))
     changes = post("/tariffs", other, bob)["history"]
+    # Even identical keys and actions belong to the editor selected by the current D2 session.
+    scopes = set()
+    for who, change in ((first, policy), (second, dict(policy, revision=2)), (alice, add), (bob, other)):
+        lookup = dict(actor=change["actor"], action="lookup", lookup=change["action"], run=api.run,
+                      revision=change["revision"], key=shared)
+        hit = post("/tariffs", lookup, who)
+        scopes.add(hit["tariffPartition"])
+        require(hit["saved"] == change["revision"] + 1 and hit["revision"] == 5, "Mixed editor receipts")
+        post("/tariffs", dict(lookup, revision=change["revision"] + 1), who, 400)
+    require(len(scopes) == 4, "Shared editor partition")
     require([(r["revision"], r["author"]) for r in changes] ==
             [(n+2, roster[n][2]) for n in reversed(range(4))], "Lost authorship")
     book = dict(action="book", key=shared, customer="player", **choice(calendar, days[1], "11:00", 1))

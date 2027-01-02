@@ -1081,6 +1081,94 @@ def check_manual_restart(clean):
     print("D2 court queue restart: one coached line, exact policy, peer and second club isolated.", flush=True)
 
 
+def check_tariff_restart(clean):
+    """Keep the original reprice outside the latest twelve decisions and restart the D2 stand."""
+    browser = None
+    web = port()
+    url = f"http://{HOST}:{web}/club"
+    saved = {}
+
+    def policy(post, owner, run_id, revision, enabled):
+        body = dict(actor="owner", action="policy", run=run_id, revision=revision, key=str(uuid4()),
+                    policy=dict(adminEdit=enabled, sameDay=False))
+        require(post("/tariffs", body, owner)["saved"] == revision + 1, "Missing owner decision")
+
+    def check_request(run_id):
+        ref = saved["ref"]
+        return dict(actor="admin", action="lookup", lookup=ref["action"], revision=ref["revision"],
+                    key=ref["key"], run=run_id)
+
+    def prepare(api_port, key):
+        nonlocal browser
+        codes = credentials(folder.with_suffix(".txt"))
+        api = Club(api_port, key)
+        day = api.read("player")["days"][3]
+        post, login = staff_client(api, codes)
+        owner, admin = login(0), login(2)
+        policy(post, owner, api.run, 1, True)
+        band = {"from": day, "through": day, "days": list(range(1, 8)), "start": 10, "end": 11,
+                "court": 1, "price": 160000, "coach": 50000}
+        post("/tariffs", dict(actor="owner", action="add", revision=2, key=str(uuid4()), run=api.run,
+                              band=band), owner)
+        partition = post("/tariffs", dict(actor="admin", action="read"), admin)["tariffPartition"]
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            browser = start_restart_browser(clean, "tariff-recovery", dict(web=web, markers=markers,
+                admin=codes[2], peer=codes[3], run=api.run, partition=partition))
+            ref = json.loads((Path(markers) / "commands.json").read_text(encoding="utf-8"))
+            saved.update(partition=partition, ref=ref, admin=admin, run=api.run)
+            for revision in range(4, 18):
+                policy(post, owner, api.run, revision, revision % 2 == 1)
+                if revision == 4:
+                    post("/tariffs", check_request(api.run), admin, 403)
+
+    def inspect(post, run_id, who, version, *, author=False):
+        view = post("/tariffs", dict(actor="admin", action="read"), who)
+        scope = view["tariffPartition"]
+        require((scope == saved["partition"]) == author and view["canEdit"], "Unexpected tariff editor")
+        body = check_request(run_id)
+        expected = dict(actor="admin", tariffPartition=scope, run=run_id, key=body["key"], lookup="reprice",
+                        saved=4 if author else None, revision=version)
+        require(post("/tariffs", body, who) == expected, "Wrong personal tariff receipt")
+        if author:
+            require(view["rules"][0]["band"]["price"] == 187654 and
+                    [row["revision"] for row in view["history"]] == list(range(18, 6, -1)), "Changed tariff")
+            post("/tariffs", body, expected=403)
+            post("/tariffs", body, saved["admin"], 403)
+            post("/tariffs", dict(body, run=saved["run"]), who, 409)
+            post("/tariffs", dict(body, lookup="add"), who, 400)
+            post("/tariffs", dict(body, band=view["rules"][0]["band"]), who, 400)
+
+    def verify(api_port, key):
+        with web_server(clean, "staff", True, key, api_port, web, url):
+            (Path(markers) / "ready").touch(exist_ok=False)
+            require(browser.wait(timeout=60) == 0, "Tariff recovery failed")
+        api = Club(api_port, key)
+        api.read("player")
+        post, login = staff_client(api, credentials(folder.with_suffix(".txt")))
+        inspect(post, api.run, login(2), 18, author=True)
+        inspect(post, api.run, login(3), 18)
+        post("/tariffs", check_request(api.run), login(5), 403)
+
+    def foreign(api_port, key):
+        api = Club(api_port, key)
+        api.read("player")
+        post, login = staff_client(api, credentials(other.with_suffix(".txt")))
+        policy(post, login(0), api.run, 1, True)
+        inspect(post, api.run, login(2), 2)
+
+    with TemporaryDirectory(prefix="migo-tariff-recovery-") as markers:
+        folder, other = (Path(markers).resolve() / name for name in ("club", "other"))
+        try:
+            run(folder, clean, prepare, version=5)
+            before = evidence(folder, clean)
+            run(folder, clean, verify)
+            require(before == evidence(folder, clean), "Tariff recovery changed protected data")
+            run(other, clean, foreign, version=5)
+        finally:
+            stop_restart_browser(browser, markers)
+    print("D2 tariff restart: revocation, author, peer and second club checked, 11 tables stable.", flush=True)
+
+
 def check():
     clean = clean_environment()
     for name in ("NODE_PATH", "NODE_OPTIONS", "DEBUG", "PWDEBUG"):
@@ -1180,6 +1268,7 @@ def check():
     check_client_restart(clean)
     check_admin_decision_restart(clean)
     check_manual_restart(clean)
+    check_tariff_restart(clean)
 
 
 if __name__ == "__main__":
