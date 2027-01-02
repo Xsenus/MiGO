@@ -6,23 +6,25 @@ namespace MiGO.Api.Modules.Booking;
 // being restored. An unreferenced slot is NEVER evidence that dispatch was allowed.
 internal sealed class ServiceLessonStorage : IDisposable
 {
-    private const int MaxBytes = 512 * 1024;
+    internal const int MaxBytes = 512 * 1024;
     private const int MarkerSize = 1 + SHA256.HashSizeInBytes;
     private readonly FileStream writer, control;
     private readonly string working, marker;
     private byte[]? accepted, pending;
     private readonly bool resume;
 
-    private static bool Outside(DirectoryInfo parent, DirectoryInfo child)
+    internal ReadOnlySpan<byte> Accepted => accepted ?? throw new InvalidOperationException();
+
+    internal static bool Outside(DirectoryInfo parent, DirectoryInfo child)
     {
         var relative = Path.GetRelativePath(parent.FullName, child.FullName);
         return Path.IsPathRooted(relative) || relative == ".." ||
             relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private static bool Link(string path) => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+    internal static bool Link(string path) => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
 
-    private static FileStream LockFile(string path, bool resume)
+    internal static FileStream LockFile(string path, bool resume)
     {
         if (resume && File.Exists(path) && Link(path)) throw new InvalidDataException("Unexpected lease link.");
         return new FileStream(path, resume ? FileMode.Open : FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
@@ -43,7 +45,7 @@ internal sealed class ServiceLessonStorage : IDisposable
 
     private string Slot(int revision) => Path.Combine(working, revision % 2 == 0 ? "lessons.bin" : "lessons.alt.bin");
 
-    private static byte[] Read(string path, int max)
+    internal static byte[] Read(string path, int max)
     {
         if (Link(path)) throw new InvalidDataException("Unexpected lesson file link.");
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -53,7 +55,7 @@ internal sealed class ServiceLessonStorage : IDisposable
         return bytes;
     }
 
-    private static byte[] Checkpoint(int revision, byte[] bytes)
+    internal static byte[] Checkpoint(int revision, byte[] bytes)
     {
         var mark = new byte[MarkerSize];
         mark[0] = checked((byte)revision);
@@ -75,7 +77,7 @@ internal sealed class ServiceLessonStorage : IDisposable
         return (mark[0], bytes);
     }
 
-    private static void Replace(string path, byte[] bytes, bool overwrite)
+    internal static void Replace(string path, byte[] bytes, bool overwrite)
     {
         var staging = path + "." + Guid.NewGuid().ToString("N");
         var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -95,6 +97,20 @@ internal sealed class ServiceLessonStorage : IDisposable
         }
         if (!Read(path, bytes.Length).AsSpan().SequenceEqual(bytes))
             throw new IOException("Lesson publication did not match.");
+    }
+
+    // Install only in a freshly provisioned, unpublished pair of directories.
+    internal void Install(int revision, byte[] bytes)
+    {
+        ObjectDisposedException.ThrowIf(!writer.CanWrite, this);
+        if (resume || pending is not null || accepted is not null) throw new InvalidOperationException();
+        if (revision is < 0 or > ServiceLessonOrder.Capacity || bytes.Length is <= 0 or > MaxBytes)
+            throw new InvalidDataException("Invalid lesson backup.");
+        var mark = Checkpoint(revision, bytes);
+        Replace(Slot(revision), bytes, overwrite: false);
+        Replace(marker, mark, overwrite: false);
+        accepted = mark;
+        RequireCurrent();
     }
 
     internal void RequireCurrent()

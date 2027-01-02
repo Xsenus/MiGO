@@ -50,6 +50,7 @@ internal static class LessonRestartProof
             var keys = Volume("keys");
             var working = Volume("working");
             var register = Volume("register");
+            var vault = Volume("vault");
             if (!keys.Exists || keys.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new ProofFailure("Missing private lesson key ring.");
             var tab = previous?.Entries ?? [];
@@ -58,7 +59,7 @@ internal static class LessonRestartProof
             {
                 var provider = resume ? DataProtectionProvider.Create(keys, policy => policy.DisableAutomaticKeyGeneration())
                     : DataProtectionProvider.Create(keys);
-                using var journal = new ServiceLessonJournal(working, register, provider,
+                using var journal = new ServiceLessonJournal(working, register, vault, provider,
                     staff.Actor, staff.Venue, resume);
                 var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
                 var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
@@ -117,7 +118,7 @@ internal static class LessonRestartProof
             try
             {
                 var provider = DataProtectionProvider.Create(keys, policy => policy.DisableAutomaticKeyGeneration());
-                using var stale = new ServiceLessonJournal(working, register, provider, staff.Actor, staff.Venue, true);
+                using var stale = new ServiceLessonJournal(working, register, vault, provider, staff.Actor, staff.Venue, true);
                 throw new ProofFailure("Reopened a stale lesson publication.");
             }
             catch (InvalidDataException)

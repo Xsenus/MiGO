@@ -19,6 +19,7 @@ public sealed partial class PricedServiceStartsTests
         {
             var working = root.CreateSubdirectory("working");
             var register = root.CreateSubdirectory("register");
+            var vault = root.CreateSubdirectory("vault");
             var keys = root.CreateSubdirectory("keys");
             var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
             var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
@@ -42,7 +43,7 @@ public sealed partial class PricedServiceStartsTests
             byte[] initial;
             var marker = Path.Combine(register.FullName, "accepted.bin");
             byte[] initialMark;
-            using (var file = new ServiceLessonJournal(working, register, DataProtectionProvider.Create(keys), Context, Venue, false))
+            using (var file = new ServiceLessonJournal(working, register, vault, DataProtectionProvider.Create(keys), Context, Venue, false))
             {
                 initial = File.ReadAllBytes(Path.Combine(working.FullName, "lessons.bin"));
                 initialMark = File.ReadAllBytes(marker);
@@ -60,7 +61,7 @@ public sealed partial class PricedServiceStartsTests
                 Assert.Equal(1, writes);
                 Assert.Equal(0, lookup.Calls);
                 Assert.Throws<IOException>(() =>
-                    new ServiceLessonJournal(working, register, DataProtectionProvider.Create(keys), Context, Venue, true));
+                    new ServiceLessonJournal(working, register, vault, DataProtectionProvider.Create(keys), Context, Venue, true));
                 var bytes = File.ReadAllBytes(Path.Combine(working.FullName, "lessons.alt.bin"));
                 Assert.DoesNotContain(document, Encoding.UTF8.GetString(bytes));
             }
@@ -72,7 +73,7 @@ public sealed partial class PricedServiceStartsTests
             {
                 Assert.Throws<InvalidDataException>(() =>
                 {
-                    using var stale = new ServiceLessonJournal(working, register, DataProtectionProvider.Create(keys), Context, Venue, true);
+                    using var stale = new ServiceLessonJournal(working, register, vault, DataProtectionProvider.Create(keys), Context, Venue, true);
                 });
                 Assert.Equal(initial, File.ReadAllBytes(active));
             }
@@ -85,7 +86,7 @@ public sealed partial class PricedServiceStartsTests
             {
                 Assert.Throws<InvalidDataException>(() =>
                 {
-                    using var stale = new ServiceLessonJournal(working, register, DataProtectionProvider.Create(keys), Context, Venue, true);
+                    using var stale = new ServiceLessonJournal(working, register, vault, DataProtectionProvider.Create(keys), Context, Venue, true);
                 });
                 Assert.Equal(initialMark, File.ReadAllBytes(marker));
             }
@@ -93,7 +94,7 @@ public sealed partial class PricedServiceStartsTests
             var replacement = Sessions();
             var fresh = await replacement.LoginAsync(code, default, default);
             var offline = new ServiceLessonRead(Book(terms), clock, _ => throw new InvalidOperationException());
-            using var reopened = new ServiceLessonJournal(working, register, DataProtectionProvider.Create(keys), Context, Venue, true);
+            using var reopened = new ServiceLessonJournal(working, register, vault, DataProtectionProvider.Create(keys), Context, Venue, true);
             var next = new ServiceLessonOrder(offline, replacement, Context, Venue,
                 _ => throw new InvalidOperationException(), lookup, (_, _, _, _) => throw new InvalidOperationException(), reopened);
             Assert.Equal(partition, next.Partition(fresh));
@@ -123,6 +124,7 @@ public sealed partial class PricedServiceStartsTests
         {
             var working = root.CreateSubdirectory("working");
             var register = root.CreateSubdirectory("register");
+            var vault = root.CreateSubdirectory("vault");
             var staff = new HistoryStaffSessions.Assignment(Context, Venue, "Администратор");
             var stamp = new PostgresVenueAuthority.VenueStamp(1, 1, Guid.NewGuid());
             var path = Path.Combine(working.FullName, duringRecheck ? "lessons.alt.bin" : "lessons.bin");
@@ -141,7 +143,7 @@ public sealed partial class PricedServiceStartsTests
             Assert.NotNull(list);
             var input = Displayed(list.Options[0]);
             var checkedPage = await reader.ReadAsync(Context, Venue, input, default, device.View);
-            using var journal = new ServiceLessonJournal(working, register, new EphemeralDataProtectionProvider(), Context, Venue, false);
+            using var journal = new ServiceLessonJournal(working, register, vault, new EphemeralDataProtectionProvider(), Context, Venue, false);
             var lookup = new MissingReceipt();
             var order = new ServiceLessonOrder(reader, sessions, Context, Venue, _ => "lesson-order", lookup,
                 (_, _, _, _) => throw new InvalidOperationException("Unexpected dispatch."), journal);
@@ -169,26 +171,27 @@ public sealed partial class PricedServiceStartsTests
         {
             var working = root.CreateSubdirectory("working");
             var register = root.CreateSubdirectory("register");
+            var vault = root.CreateSubdirectory("vault");
             var keys = new EphemeralDataProtectionProvider();
             var other = new VerifiedVenueCalendarContext("fixture-b", new(Guid.NewGuid(), new(Guid.NewGuid(), Account)));
             var colleague = new VerifiedVenueCalendarContext("fixture-a", new(Guid.NewGuid(), new(Tenant, Guid.NewGuid())));
-            Assert.Throws<FileNotFoundException>(() => new ServiceLessonJournal(working, register, keys, Context, Venue, true));
-            using (new ServiceLessonJournal(working, register, keys, Context, Venue, false)) { }
-            Assert.Throws<IOException>(() => new ServiceLessonJournal(working, register, keys, Context, Venue, false));
-            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, keys, other, Venue, true));
-            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, keys, colleague, Venue, true));
-            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, keys, Context, Guid.NewGuid(), true));
+            Assert.Throws<FileNotFoundException>(() => new ServiceLessonJournal(working, register, vault, keys, Context, Venue, true));
+            using (new ServiceLessonJournal(working, register, vault, keys, Context, Venue, false)) { }
+            Assert.Throws<IOException>(() => new ServiceLessonJournal(working, register, vault, keys, Context, Venue, false));
+            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, vault, keys, other, Venue, true));
+            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, vault, keys, colleague, Venue, true));
+            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, vault, keys, Context, Guid.NewGuid(), true));
             Assert.ThrowsAny<CryptographicException>(() =>
-                new ServiceLessonJournal(working, register, new EphemeralDataProtectionProvider(), Context, Venue, true));
+                new ServiceLessonJournal(working, register, vault, new EphemeralDataProtectionProvider(), Context, Venue, true));
             var path = Path.Combine(working.FullName, "lessons.bin");
             var bytes = File.ReadAllBytes(path);
             bytes[^1] ^= 1;
             File.WriteAllBytes(path, bytes);
-            Assert.Throws<InvalidDataException>(() => new ServiceLessonJournal(working, register, keys, Context, Venue, true));
+            Assert.Throws<InvalidDataException>(() => new ServiceLessonJournal(working, register, vault, keys, Context, Venue, true));
             Assert.Equal(bytes, File.ReadAllBytes(path));
             // Even a matching external fingerprint cannot replace data protection.
             File.WriteAllBytes(Path.Combine(register.FullName, "accepted.bin"), [0, .. SHA256.HashData(bytes)]);
-            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, keys, Context, Venue, true));
+            Assert.ThrowsAny<CryptographicException>(() => new ServiceLessonJournal(working, register, vault, keys, Context, Venue, true));
             Assert.Equal(bytes, File.ReadAllBytes(path));
         }
         finally { root.Delete(true); }
