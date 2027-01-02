@@ -124,6 +124,7 @@ export async function inspectStates(page,capture) {
   state.mode="mismatch";
   await page.reload();
   await focus(alert,/Не удалось проверить/);
+  assert.equal(await root.getByLabel("Другой день занятий").count(),0);
   assert.equal(await stored(),JSON.stringify(rule));
   await capture("mismatch",{ready:"main[data-coach-pay] [role=alert]"});
   state.mode="unavailable";

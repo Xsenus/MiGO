@@ -14,7 +14,8 @@ import s from "./pay.module.css";
 
 type Review = {body: Write; title: string; detail: string; terms?: Terms};
 type Panel = {kind:"rule"; current?:Policy} | {kind:"lesson"; row:Entry} | {kind:"history"};
-type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms; today?:string; dismiss?:Dismissal};
+type Feedback = {text:string; error?:boolean; pageError?:boolean; reload?:boolean; terms?:Terms; today?:string;
+  lookupError?:boolean; dismiss?:Dismissal};
 type Pending = {day:string; detail:string; terms?:Terms; ref:Reference; partition:string};
 
 export default function CoachPay() {
@@ -158,7 +159,7 @@ function Owner({user}:{user:Staff}) {
       if (e instanceof Denial && e.message==="denied") return denied();
       if (checking) {
         say({text:"Не удалось проверить запись. Проверьте соединение и доступ к хранилищу вкладки. Повторите загрузку.",
-          error:true,reload:true,today:data?.today ?? feedback?.today});
+          error:true,reload:true,lookupError:true});
         return;
       }
       const reason = e instanceof Denial ? e.message : "";
@@ -341,7 +342,7 @@ function Owner({user}:{user:Staff}) {
     {reconcile && <p>{reconcile.detail}</p>}
     {reconcile?.terms && <TermsSummary terms={reconcile.terms}/>}
     {feedback.terms && <TermsSummary terms={feedback.terms}/>}
-    {uncertain && review && data && <button disabled={busy} onClick={()=>reconcileReply(review,data.day,true)}>
+    {uncertain && review && data && <button className={c.primary} disabled={busy} onClick={()=>reconcileReply(review,data.day,true)}>
       Проверить запись</button>}
     {feedback.reload && <button disabled={busy} onClick={()=>void load(day || undefined,"Данные обновлены.")}>
       Повторить загрузку</button>}
@@ -396,7 +397,7 @@ function Owner({user}:{user:Staff}) {
         </div>}
       </div>
       {!panel && notice}
-      {!data && !busy && !lost && !reconcile && feedback?.reload &&
+      {!data && !busy && !lost && !reconcile && feedback?.reload && !feedback.lookupError &&
         <AnotherDay failed={day} today={feedback.today}
           load={date=>void load(date,"Показаны данные за "+when(date))}/>}
       {data && !busy && !reconcile && data.day!==day && <p className={s.note} role="status">
@@ -460,8 +461,9 @@ function Owner({user}:{user:Staff}) {
         {review && <div className={s.review}>
           <p>{review.detail}</p>
           {review.terms && <TermsSummary terms={review.terms}/>}
-          <p className={s.note}>Сохраним новую запись в истории. Деньги не перечисляются.</p>
-          <button className={review.body.action==="stop" || review.body.reason==="void" ? c.danger : c.primary}
+          <p className={s.note}>{uncertain ? "При повторе отправим те же данные с прежним ключом." :
+            "Сохраним новую запись в истории."} Деньги не перечисляются.</p>
+          <button className={uncertain ? undefined : review.body.action==="stop" || review.body.reason==="void" ? c.danger : c.primary}
             disabled={busy} onClick={()=>void confirm()}>{uncertain ? "Повторить тот же запрос" : review.title}</button>
         </div>}
         <div hidden={!!review}>
