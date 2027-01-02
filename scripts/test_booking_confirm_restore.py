@@ -544,10 +544,13 @@ class PriceSelectionEvidenceTest(TestCase):
         for failure in ({"profile_error": "sensitive"}, {"profile_code": 17},
                         {"profile": self.profiles.replace("300 ", "299 ")},
                         {"profile": self.profiles.replace("200 1024", "201 1024")},
+                        {"profile": self.profiles.replace("32 2 0", "32 2 526850")},
                         {"profile_code": 18, "profile": "sensitive"}):
             with self.assertRaises(RuntimeError) as error:
                 self.check_run(self.selection, **failure)
             self.assertNotIn("sensitive", str(error.exception))
+        with self.assertRaisesRegex(RuntimeError, "D5 history join rejected more than 4096"):
+            self.check_run(self.selection, profile_code=19)
         with self.assertRaisesRegex(RuntimeError, "Deadline exceeded.*stage=15.*pairs=90"):
             self.check_run(self.selection, profile_code=18,
                            profile="15 440 35000 90 18 1220 200 1024 0 34 101 32 2 0\n")

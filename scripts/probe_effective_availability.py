@@ -337,6 +337,7 @@ def profile_history(db, dotnet, passwords):
     got = subprocess.run([dotnet, SCHEDULE_READ_PROBE, "--profile-d5-history", db.socket],
                          cwd=ROOT, env=db.env, input="\n".join(passwords) + "\n",
                          text=True, capture_output=True, timeout=41)
+    require(got.returncode != 19, "D5 history join rejected more than 4096 pairs for one active snapshot.")
     require(got.returncode in (0, 18) and not got.stderr, f"D5 history comparison failed at stage {got.returncode}.")
     lines = got.stdout.splitlines()
     header = " ".join([r"([0-9]{1,10})"] * 14)
@@ -350,6 +351,7 @@ def profile_history(db, dotnet, passwords):
                "/".join(map(str, counts[:5])) + " after=" + "/".join(map(str, counts[5:])))
     require(got.returncode == 0, "Deadline exceeded. " + summary)
     require(stage == 17 and pairs == 300, "D5 history comparison incomplete.")
+    require(counts[9] <= 4096, "D5 history join exceeded the fixture limit.")
     # Do not forward arbitrary process output, even on failure. Two ordered rows of bounded aggregates.
     number = r"([1-9][0-9]{0,7})"
     group = "/".join([number] * 4)
