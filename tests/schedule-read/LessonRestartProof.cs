@@ -45,7 +45,11 @@ internal static class LessonRestartProof
         var root = previous?.Open() ?? Directory.CreateTempSubdirectory("migo-lessons-");
         try
         {
-            var keys = previous is null ? root.CreateSubdirectory("keys") : new DirectoryInfo(Path.Combine(root.FullName, "keys"));
+            DirectoryInfo Volume(string name) => previous is null
+                ? root.CreateSubdirectory(name) : new DirectoryInfo(Path.Combine(root.FullName, name));
+            var keys = Volume("keys");
+            var working = Volume("working");
+            var register = Volume("register");
             if (!keys.Exists || keys.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new ProofFailure("Missing private lesson key ring.");
             var tab = previous?.Entries ?? [];
@@ -54,7 +58,7 @@ internal static class LessonRestartProof
             {
                 var provider = resume ? DataProtectionProvider.Create(keys, policy => policy.DisableAutomaticKeyGeneration())
                     : DataProtectionProvider.Create(keys);
-                using var journal = new ServiceLessonJournal(root, provider,
+                using var journal = new ServiceLessonJournal(working, register, provider,
                     staff.Actor, staff.Venue, resume);
                 var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
                 var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
@@ -100,11 +104,30 @@ internal static class LessonRestartProof
             }
             await StartAsync(false);
             if (tab.Count != (multiple ? 2 : 1)) throw new ProofFailure("Missing tab selections.");
-            var file = Path.Combine(root.FullName, "lessons.bin");
-            var before = File.ReadAllBytes(file);
+            var even = Path.Combine(working.FullName, "lessons.bin");
+            var odd = Path.Combine(working.FullName, "lessons.alt.bin");
+            var marker = Path.Combine(register.FullName, "accepted.bin");
+            var active = multiple ? even : odd;
+            var prior = multiple ? odd : even;
+            var before = new[] { even, odd, marker }.ToDictionary(path => path, File.ReadAllBytes);
+            if (before[marker][0] != tab.Count) throw new ProofFailure("Unexpected lesson checkpoint.");
+            // Return the previous valid protected payload without changing the trusted register.
+            File.WriteAllBytes(active, before[prior]);
+            try
+            {
+                var provider = DataProtectionProvider.Create(keys, policy => policy.DisableAutomaticKeyGeneration());
+                using var stale = new ServiceLessonJournal(working, register, provider, staff.Actor, staff.Venue, true);
+                throw new ProofFailure("Reopened a stale lesson publication.");
+            }
+            catch (InvalidDataException)
+            {
+                if (!File.ReadAllBytes(active).AsSpan().SequenceEqual(before[prior]))
+                    throw new ProofFailure("Stale lesson was silently overwritten.");
+            }
+            finally { File.WriteAllBytes(active, before[active]); }
             if (restartChild is null) await StartAsync(true);
             else await restartChild(new(root.Name, tab));
-            if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(before))
+            if (before.Any(pair => !File.ReadAllBytes(pair.Key).AsSpan().SequenceEqual(pair.Value)))
                 throw new ProofFailure("Recovery changed the lesson journal.");
         }
         finally { if (previous is null) root.Delete(true); }
