@@ -9,6 +9,9 @@ namespace MiGO.Api.Modules.Booking;
 internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource resolver, NpgsqlDataSource reader)
     : IServiceHistoryAccess
 {
+    // Internal comparison on the disposable stand only. Neither request nor configuration can select it.
+    internal bool UnpreparedTimeControl { get; init; }
+
     public async ValueTask<ServiceHistoryEntry?> FindAsync(VerifiedVenueCalendarContext context,
         ServiceHistoryQuery query, CancellationToken cancellation) =>
         (await FindMatchAsync(context, query, cancellation)).Match?.Result;
@@ -90,11 +93,11 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
 
             phase = Stopwatch.GetTimestamp();
             var match = new ServiceHistoryMatch(context, query);
-            await using (var command = Candidates(c, tx, scope, query))
+            await using (var command = Candidates(c, tx, scope, query, UnpreparedTimeControl))
             {
                 // Only the measured time lookup reuses a plan. Rebind every scope and
                 // instant on this transaction and keep checking the document itself.
-                if (!query.Booking.HasValue) await command.PrepareAsync(ct);
+                if (!query.Booking.HasValue && !UnpreparedTimeControl) await command.PrepareAsync(ct);
                 await using var rows = await command.ExecuteReaderAsync(ct);
                 while (await rows.ReadAsync(ct))
                     if (!match.Inspect(rows.GetGuid(0), rows.GetString(1), rows.GetFieldValue<byte[]>(2),
@@ -135,7 +138,7 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
     // Every required resource covers the start of play. A buffer on just one member
     // of a pair must not consume a candidate. The verified price still decides the exact match.
     internal static NpgsqlCommand Candidates(NpgsqlConnection c, NpgsqlTransaction tx, BookingSelection scope,
-        ServiceHistoryQuery query)
+        ServiceHistoryQuery query, bool unpreparedTimeControl = false)
     {
         if (!scope.Valid || !query.Valid || query.Venue != scope.Scope.VenueId)
             throw new ArgumentException("Expected a complete venue history query.", nameof(query));
@@ -174,7 +177,9 @@ internal sealed partial class PostgresServiceBookingHistory(NpgsqlDataSource res
             ) hit
             LIMIT @limit
             """;
-        var sql = query.Booking.HasValue ? select + " AND r.booking_id=@booking LIMIT @limit" : atTime;
+        // Distinct constant text prevents reuse of a prepared plan by the control on the same connector.
+        var sql = query.Booking.HasValue ? select + " AND r.booking_id=@booking LIMIT @limit"
+            : unpreparedTimeControl ? "/* unprepared */ " + atTime : atTime;
         var q = new NpgsqlCommand(sql, c, tx);
         PostgresVenueAuthority.AddScope(q, scope);
         q.Parameters.AddWithValue("subject", scope.SubjectId);

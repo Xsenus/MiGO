@@ -117,7 +117,8 @@ internal static partial class ServiceHistoryProfile
                 await history.FindAsync(Actor, ServiceBookingHistoryProof.WestTime, ct) != b)
                 return stage;
             stage = 24;
-            var paced = await PacedReadsAsync(history, other, a, b, writer, pid, otherPid, socket.Run, ct);
+            var control = new PostgresServiceBookingHistory(resolver, writer) { UnpreparedTimeControl = true };
+            var paced = await PacedReadsAsync(history, control, other, a, b, writer, pid, otherPid, socket.Run, ct);
             stage = 17;
             Console.WriteLine(stats.Report(stage));
             Console.WriteLine(result);

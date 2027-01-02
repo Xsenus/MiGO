@@ -14,13 +14,20 @@ internal static partial class ServiceHistoryProfile
     private sealed record Desk(VerifiedVenueCalendarContext Staff, Guid Site, JsonElement Request,
         ServiceHistoryRead.Summary Expected, int Count, int PeriodUs);
 
+    private sealed record Mode(ServiceHistoryDirectory Directory, bool Prepared);
+
     private static async Task<string> PacedReadsAsync(PostgresServiceBookingHistory history,
+        PostgresServiceBookingHistory control,
         VerifiedVenueCalendarContext other, ServiceHistoryEntry a, ServiceHistoryEntry b,
         NpgsqlDataSource writer, int pid, int otherPid, string run, CancellationToken ct)
     {
-        var directory = ServiceHistoryCatalogProof.Open(history);
+        var paced = new Mode(ServiceHistoryCatalogProof.Open(history), true);
+        var plain = new Mode(ServiceHistoryCatalogProof.Open(control), false);
+        var directory = paced.Directory;
         if (await directory.ListAsync(other, ct) is not [{ Name: "Берлин" } berlin, _] ||
-            await directory.ListAsync(Actor, ct) is not [{ Name: "Запад" } west] || west.Key == berlin.Key)
+            await directory.ListAsync(Actor, ct) is not [{ Name: "Запад" } west] || west.Key == berlin.Key ||
+            await plain.Directory.ListAsync(other, ct) is not [{ Name: "Берлин" } site, _] || site.Key != berlin.Key ||
+            await plain.Directory.ListAsync(Actor, ct) is not [{ Name: "Запад" } home] || home.Key != west.Key)
             throw new ProofFailure("paced directory");
         var left = new Desk(other, berlin.Key, Local("2044-01-15T09:05:00.000000+01:00"),
             new(a.Booking, 1, true, "2044-01-15T09:05:00.000000+01:00", "2044-01-15T09:50:00.000000+01:00",
@@ -30,36 +37,39 @@ internal static partial class ServiceHistoryProfile
                 "UTC", "XXX", "1800"), 200, 5_000);
         static JsonElement Local(string start) => JsonSerializer.SerializeToElement(new object[] { 1, start });
 
-        async Task DenyOtherAsync(Desk own, Desk foreign)
+        async Task DenyOtherAsync(ServiceHistoryDirectory source, Desk own, Desk foreign)
         {
             var number = JsonSerializer.SerializeToElement(new[] { foreign.Expected.Booking });
-            if (await directory.FindAsync(own.Staff, own.Site, number, ct) is not { Receipt: null, Unavailable: false } ||
-                await directory.FindAsync(own.Staff, foreign.Site, foreign.Request, ct) is not { Receipt: null, Unavailable: false })
+            if (await source.FindAsync(own.Staff, own.Site, number, ct) is not { Receipt: null, Unavailable: false } ||
+                await source.FindAsync(own.Staff, foreign.Site, foreign.Request, ct) is not { Receipt: null, Unavailable: false })
                 throw new ProofFailure("paced isolation");
         }
 
-        await DenyOtherAsync(left, right);
-        await DenyOtherAsync(right, left);
-        // Hold one checkout so both clubs must use the same physical connector.
-        // Four time searches, one by number. Do not retain a result between calls.
-        await using (var held = await writer.OpenConnectionAsync(ct))
+        foreach (var mode in new[] { paced, plain })
         {
-            var available = held.ProcessID == pid ? otherPid : pid;
-            var initial = await PoolUsesAsync(writer, available, ct);
-            await ReadAsync(left);
-            await ReadAsync(right);
-            await ReadAsync(left with { Request = JsonSerializer.SerializeToElement(new[] { a.Booking }) });
-            await ReadAsync(right);
-            await ReadAsync(left);
-            var final = await PoolUsesAsync(writer, available, ct);
-            if (final.Candidate.Total - initial.Candidate.Total != 4 ||
-                final.Permission.Total - initial.Permission.Total != 10 ||
-                final.Recorder.Total - initial.Recorder.Total != 5 ||
-                await EffectiveAvailabilityD5Proof.CleanAsync(writer, run, ct) != available)
-                throw new ProofFailure("paced connector reuse");
+            await DenyOtherAsync(mode.Directory, left, right);
+            await DenyOtherAsync(mode.Directory, right, left);
+            // Hold one checkout so both clubs must use the same physical connector.
+            // Four time searches, one by number. Do not retain a result between calls.
+            await using (var held = await writer.OpenConnectionAsync(ct))
+            {
+                var available = held.ProcessID == pid ? otherPid : pid;
+                var initial = await PoolUsesAsync(writer, available, ct);
+                await ReadAsync(mode, left);
+                await ReadAsync(mode, right);
+                await ReadAsync(mode, left with { Request = JsonSerializer.SerializeToElement(new[] { a.Booking }) });
+                await ReadAsync(mode, right);
+                await ReadAsync(mode, left);
+                var final = await PoolUsesAsync(writer, available, ct);
+                if (final.Candidate.Total - initial.Candidate.Total != (mode.Prepared ? 4 : 0) ||
+                    final.Permission.Total - initial.Permission.Total != 10 ||
+                    final.Recorder.Total - initial.Recorder.Total != 5 ||
+                    await EffectiveAvailabilityD5Proof.CleanAsync(writer, run, ct) != available)
+                    throw new ProofFailure("paced connector reuse");
+            }
+            for (int i = 0; i < 5; i++)
+                await Task.WhenAll(ReadAsync(mode, left), ReadAsync(mode, right));
         }
-        for (int i = 0; i < 5; i++)
-            await Task.WhenAll(ReadAsync(left), ReadAsync(right));
 
         var before = await TotalsAsync();
         var reports = new List<string>();
@@ -67,37 +77,47 @@ internal static partial class ServiceHistoryProfile
         {
             foreach (var busy in new[] { round == 2, round != 2 })
             {
-                var origin = Stopwatch.GetTimestamp();
-                var quiet = SeriesAsync(left, origin);
-                var busyReads = busy ? SeriesAsync(right, origin) : Task.FromResult(Array.Empty<Window>());
-                await Task.WhenAll(quiet, busyReads);
-                var x = await quiet;
-                var y = await busyReads;
-                int overlap = CountOverlap(x, y);
-                if (busy && overlap == 0) throw new ProofFailure("missing paced overlap");
-                var after = await TotalsAsync();
-                var reads = left.Count + (busy ? right.Count : 0);
-                if (after.Permission - before.Permission != reads * 2 || after.Recorder - before.Recorder != reads ||
-                    after.Candidate - before.Candidate != reads)
-                    throw new ProofFailure("paced guards");
-                before = after;
-                reports.Add($"paced {round} {(busy ? 1 : 0)} {x.Length} {y.Length} {overlap} " +
-                    $"{Distribution(x, left.PeriodUs)} {Distribution(y, right.PeriodUs)}");
+                // Pair equal offered loads back to back. Reverse the order for the middle round
+                // and for the busy arm, so each implementation goes first three times.
+                bool preparedFirst = (round != 2) != busy;
+                foreach (var mode in preparedFirst ? new[] { paced, plain } : new[] { plain, paced })
+                {
+                    var origin = Stopwatch.GetTimestamp();
+                    var quiet = SeriesAsync(mode, left, origin);
+                    var busyReads = busy ? SeriesAsync(mode, right, origin) : Task.FromResult(Array.Empty<Window>());
+                    await Task.WhenAll(quiet, busyReads);
+                    var x = await quiet;
+                    var y = await busyReads;
+                    int overlap = CountOverlap(x, y);
+                    if (busy && overlap == 0) throw new ProofFailure("missing paced overlap");
+                    var after = await TotalsAsync();
+                    var reads = left.Count + (busy ? right.Count : 0);
+                    if (after.Permission - before.Permission != reads * 2 || after.Recorder - before.Recorder != reads ||
+                        after.Candidate - before.Candidate != (mode.Prepared ? reads : 0))
+                        throw new ProofFailure("paced guards");
+                    before = after;
+                    var label = mode.Prepared ? "paced" : "plain";
+                    reports.Add($"{label} {round} {(busy ? 1 : 0)} {x.Length} {y.Length} {overlap} " +
+                        $"{Distribution(x, left.PeriodUs)} {Distribution(y, right.PeriodUs)}");
+                }
             }
         }
-        await DenyOtherAsync(right, left);
-        await DenyOtherAsync(left, right);
+        foreach (var mode in new[] { plain, paced })
+        {
+            await DenyOtherAsync(mode.Directory, right, left);
+            await DenyOtherAsync(mode.Directory, left, right);
+        }
         await TotalsAsync();
         return string.Join("\n", reports);
 
-        async Task ReadAsync(Desk desk)
+        async Task ReadAsync(Mode mode, Desk desk)
         {
-            var reply = await directory.FindAsync(desk.Staff, desk.Site, desk.Request, ct);
+            var reply = await mode.Directory.FindAsync(desk.Staff, desk.Site, desk.Request, ct);
             if (reply is not { Unavailable: false } || reply.Receipt != desk.Expected)
                 throw new ProofFailure("paced receipt");
         }
 
-        async Task<Window[]> SeriesAsync(Desk desk, long origin)
+        async Task<Window[]> SeriesAsync(Mode mode, Desk desk, long origin)
         {
             long Now() => Stopwatch.GetElapsedTime(origin).Ticks / 10;
             var samples = new Window[desk.Count];
@@ -108,7 +128,7 @@ internal static partial class ServiceHistoryProfile
                 while ((remaining = due - Now()) > 0)
                     await Task.Delay((int)((remaining + 999) / 1000), ct);
                 var begin = Now();
-                await ReadAsync(desk);
+                await ReadAsync(mode, desk);
                 samples[i] = new(begin, Now());
             }
             return samples;

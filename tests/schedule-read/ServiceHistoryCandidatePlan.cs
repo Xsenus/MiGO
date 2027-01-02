@@ -13,9 +13,9 @@ internal static partial class ServiceHistoryProfile
     {
         async Task<ServiceHistoryEntry?> SearchAsync(ServiceHistoryQuery query, bool prepared)
         {
-            await using var q = PostgresServiceBookingHistory.Candidates(c, tx, scope, query);
+            await using var q = PostgresServiceBookingHistory.Candidates(c, tx, scope, query,
+                unpreparedTimeControl: !prepared);
             if (prepared) await q.PrepareAsync(ct);
-            else q.CommandText = "/* unprepared */ " + q.CommandText;
             return await InspectAsync(q, query, ct);
         }
 
