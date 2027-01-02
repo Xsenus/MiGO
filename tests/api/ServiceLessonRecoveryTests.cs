@@ -47,6 +47,7 @@ public sealed partial class PricedServiceStartsTests
     [InlineData("backup")]
     [InlineData("display")]
     [InlineData("foreign")]
+    [InlineData("retry")]
     public async Task RestoredJournalNeedsTheExactReceiptAndBothHistoryQueriesUnderCurrentAccess(string change)
     {
         var (_, claim, price) = await StoredAsync();
@@ -70,6 +71,7 @@ public sealed partial class PricedServiceStartsTests
             var working = root.CreateSubdirectory("working");
             var register = root.CreateSubdirectory("register");
             var vault = root.CreateSubdirectory("vault");
+            string marker;
             using (var journal = new ServiceLessonJournal(working, register, vault, keys, Context, Venue, false))
             {
                 journal.Attach(Context, Venue);
@@ -80,12 +82,36 @@ public sealed partial class PricedServiceStartsTests
                     SHA256.HashData(device.Recovery.ToByteArray()),
                     new("Клуб", price.Zone, 1, First.Coach.HasValue, price.Currency, [option]), PriceKey, document)
                     { View = device.View });
+                marker = journal.BackupId();
             }
             Assert.True(sessions.Logout(device.Handle, device.View));
             if (change == "grant") stamp = stamp with { GrantRevision = 2 };
             if (change == "foreign") staff = staff with { Actor = new VerifiedVenueCalendarContext("fixture-b",
                 new(Guid.NewGuid(), new(Guid.NewGuid(), Account))) };
             var fresh = await sessions.LoginAsync(code, default, default);
+            if (change == "retry")
+            {
+                var target = new DirectoryInfo(Path.Combine(root.FullName, "recovered"));
+                async Task<int?> Recover(TabReader source)
+                {
+                    ServiceLessonJournal.Restore(vault, marker, target, keys, Context, Venue);
+                    using var copy = new ServiceLessonJournal(new(Path.Combine(target.FullName, "working")),
+                        new(Path.Combine(target.FullName, "register")), vault, keys, Context, Venue, true);
+                    return await ServiceLessonRecovery.VerifyAsync(copy, sessions, fresh, source,
+                        new RecoveredHistory(row, "match", () => { }), default);
+                }
+                // The first schedule snapshot predates the confirmation. The
+                // corrected snapshot must be usable without removing anything.
+                var earlier = new TabReader(request, default);
+                Assert.Null(await Recover(earlier));
+                Assert.Equal(1, earlier.Calls);
+                Assert.False(Path.Exists(target.FullName));
+                Assert.Empty(root.EnumerateDirectories(".migo-lessons-*"));
+                Assert.Equal(1, await Recover(lookup));
+                Assert.Equal(1, lookup.Calls);
+                Assert.True(Path.Exists(target.FullName));
+                return;
+            }
             using var cancel = new CancellationTokenSource();
             var history = new RecoveredHistory(row, change, () =>
             {
