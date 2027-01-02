@@ -992,6 +992,25 @@ class RestoredAvailabilityReadTest(TestCase):
             d5.read_restored(self.db, "dotnet", self.expected)
         self.assert_closed()
 
+    def test_restored_price_must_confirm_d2_bindings_before_lesson_release(self):
+        bound = "both clubs denied mismatched D2 route, account and session by price, selection, ID and time"
+        complete = self.run.return_value.stdout
+        d5.read_restored(self.db, "dotnet", self.expected)
+        release = self.run.call_args.kwargs["release"]
+        missing = complete.replace(bound + ", ", "")
+        with self.assertRaises(RuntimeError):
+            release(missing.splitlines()[:-1])
+        for replaced in ("", "one club denied", bound.replace("account and ", ""),
+                         bound.replace("ID and time", "ID"), bound.replace("denied", "accepted")):
+            output = complete.replace(bound + ", ", replaced + ", " if replaced else "")
+            with self.subTest(case=replaced), patch.object(self.run.return_value, "stdout", output):
+                with self.assertRaises(RuntimeError):
+                    release(output.splitlines()[:-1])
+                with self.assertRaises(RuntimeError):
+                    d5.read_restored(self.db, "dotnet", self.expected)
+                self.assert_closed()
+        self.logged.assert_not_called()
+
     def test_restored_selection_cannot_skip_the_read_without_configuration(self):
         prefix = f"{d5.DECISIONS}\n{SOURCE_EVIDENCE}\n{TAB_EVIDENCE}\n{DIRECTORY_EVIDENCE}\n{d5.RESTORED_PRICE}\n"
         for suffix in ("", d5.RESTORED_CHOICE.replace("without", "with"), (d5.RESTORED_CHOICE + "\n") * 2):
